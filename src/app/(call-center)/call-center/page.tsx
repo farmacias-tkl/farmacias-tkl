@@ -1,7 +1,7 @@
 import Link from "next/link";
-import { BarChart3 } from "lucide-react";
+import { BarChart3, BookOpen } from "lucide-react";
 import { auth } from "@/lib/auth";
-import { canViewCallCenterMetrics } from "@/lib/permissions";
+import { canManageAgentKnowledge, canViewCallCenterMetrics } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { STATUS_META, STATUS_ORDER, parseStatus } from "@/lib/call-center/status-display";
 import { formatDateTimeAR } from "@/lib/dates/format";
@@ -35,6 +35,8 @@ export default async function CallCenterPage({
   // acceso a las métricas. La pantalla de métricas vuelve a comprobar el permiso por su cuenta.
   const session = await auth();
   const showMetricsLink = !!session?.user && canViewCallCenterMetrics(session.user);
+  // Solo decide si se muestra el enlace: la página vuelve a leer al usuario de la base.
+  const showKnowledgeLink = !!session?.user && canManageAgentKnowledge(session.user);
 
   const status = parseStatus(searchParams.status);
   const { accounts } = await loadOperatorDirectory();
@@ -81,6 +83,15 @@ export default async function CallCenterPage({
           >
             <BarChart3 className="w-3.5 h-3.5 shrink-0" />
             <span>Métricas</span>
+          </Link>
+        )}
+        {showKnowledgeLink && (
+          <Link
+            href="/call-center/agente/conocimiento"
+            className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-md border border-[#1E2D5A] px-3 text-xs font-semibold text-[#1E2D5A] hover:bg-[#1E2D5A] hover:text-white transition-colors"
+          >
+            <BookOpen className="w-3.5 h-3.5 shrink-0" />
+            <span>Conocimiento del agente</span>
           </Link>
         )}
       </div>

@@ -237,10 +237,14 @@ async function main() {
       const original = await prisma.agentKnowledgeVersion.findUniqueOrThrow({ where: { number: 2 } });
       const p = restore(7, 2, original.contentHash);
       await prisma.agentKnowledgeVersion.update({ where: { number: 2 }, data: { contentHash: "corregida" } });
-      const r = await p;
+      // Tres resultados posibles, según quién llegue primero: la vuelta atrás se hizo con la
+      // fila sana; se rechazó al volver a mirarla; o la leyó ya cambiada y, como la huella no
+      // cierra con el contenido, no la usó. Nunca queda una versión 8 con otra huella.
+      const r = await p.catch((e: Error) => {
+        assert.equal(e.name, "KnowledgeInvalidError");
+        return { ok: false as const, code: "hash_mismatch" as const };
+      });
       await prisma.agentKnowledgeVersion.update({ where: { number: 2 }, data: { contentHash: original.contentHash } });
-      // Según quién llegue primero, la vuelta atrás se hizo con la fila sana o se rechazó. Nunca
-      // queda una versión 8 que no corresponda a la huella pedida.
       const v8 = await prisma.agentKnowledgeVersion.findUnique({ where: { number: 8 } });
       if (r.ok) assert.equal(v8?.contentHash, original.contentHash);
       else { assert.equal(r.code, "hash_mismatch"); assert.equal(v8, null); }

@@ -1,0 +1,356 @@
+/**
+ * Planilla modelo e importador. PURO. Todos los datos son inventados (ver fixture.ts).
+ *
+ *   npx tsx src/lib/agent/knowledge/workbook.test.ts
+ */
+import assert from "node:assert/strict";
+import * as XLSX from "xlsx";
+import { BRANCH_A, sampleContent } from "./fixture";
+import { contentHash } from "./schema";
+import { SHEETS, buildTemplateWorkbook, formatIssue, importWorkbook, monthBounds, upcomingHolidays, type WorkbookImport } from "./workbook";
+import { XLSX_LIMITS, openXlsxSafely } from "./xlsx-safe";
+
+let passed = 0;
+const failures: string[] = [];
+function test(name: string, fn: () => void) {
+  try { fn(); passed++; console.log(`  ✓ ${name}`); }
+  catch (e) { failures.push(name); console.error(`  ✗ ${name}: ${e instanceof Error ? e.message : String(e)}`); }
+}
+
+import { A, B, BRANCHES, INPUT, TODAY, add, build, filled, set, templateTables, type Cell, type Tables } from "./workbook-fixture";
+
+const run = (t: Tables) => importWorkbook(build(t), INPUT);
+function issuesOf(r: WorkbookImport): string[] {
+  assert.equal(r.ok, false, "se esperaba un rechazo");
+  return r.ok ? [] : r.issues.map(formatIssue);
+}
+/** Espera exactamente un error, en ese lugar. */
+function expectIssue(t: Tables, sheet: string, row: number | null, column: string | null) {
+  const r = run(t);
+  assert.equal(r.ok, false, "se esperaba un rechazo");
+  if (r.ok) return "";
+  assert.equal(r.issues.length, 1, `errores: ${r.issues.map(formatIssue).join(" | ")}`);
+  assert.deepEqual({ sheet: r.issues[0].sheet, row: r.issues[0].row, column: r.issues[0].column }, { sheet, row, column });
+  return formatIssue(r.issues[0]);
+}
+
+test("la planilla modelo trae todas las hojas, los encabezados y las filas armadas", () => {
+  const t = templateTables();
+  for (const def of SHEETS) assert.deepEqual(t[def.name][0], [...def.columns], def.name);
+  assert.equal(t["Direcciones"].length, 1 + 3);
+  assert.equal(t["Horarios"].length, 1 + 3 * 7);
+  assert.equal(t["Feriados"].length, 1 + 3 * upcomingHolidays(TODAY).length);
+  assert.ok(upcomingHolidays(TODAY).some((h) => h.date === "2026-12-25"));
+  assert.equal(upcomingHolidays(TODAY).some((h) => h.date < TODAY), false);
+  assert.equal(t["Envíos"].length, 1 + 7);
+  assert.equal(t["Tienda online"].length, 1 + 4);
+});
+
+test("la planilla modelo sin completar se importa vacía y avisa las sucursales sin marcar", () => {
+  const r = importWorkbook(buildTemplateWorkbook(INPUT), INPUT);
+  assert.equal(r.ok, true);
+  if (!r.ok) return;
+  assert.equal(Object.values(r.content).every((rows) => rows.length === 0), true);
+  assert.equal(r.counts.sucursalesSinMarcar, 3);
+});
+
+test("la planilla completa da el mismo conocimiento que el de referencia", () => {
+  const r = run(filled());
+  assert.equal(r.ok, true, r.ok ? "" : r.issues.map(formatIssue).join(" | "));
+  if (!r.ok) return;
+  assert.equal(contentHash(r.content), contentHash(sampleContent()));
+  assert.equal(r.counts.promocionesConMesPorDefecto, 1);
+  assert.equal(r.counts.siafSinDecidir, 0);
+});
+
+test("horas, fechas y sí/no escritos como los guarda Excel dan lo mismo", () => {
+  const t = filled();
+  set(t, "Horarios", { ...A, "día": "lunes" }, { "abre 1": 8 / 24, "cierra 1": 20 / 24 });
+  set(t, "Horarios", { ...A, "día": "sábado" }, { "abre 1": 9, "cierra 1": 13 });
+  set(t, "Feriados", { ...B, fecha: "25/12/2026" }, { fecha: 46381, abre: 0.375, cierra: 13 / 24 }); // 46381 = 25/12/2026
+  set(t, "Direcciones", A, { "atiende público": true });
+  set(t, "Promociones", { identificador: "2026-12-b" }, { desde: "2026-12-10", hasta: 46376 }); // 46376 = 20/12/2026
+  set(t, "Promociones", { identificador: "2026-12-a" }, { ean: 7790000000017 });
+  set(t, "Envíos", { regla: "tarifa 1 importe" }, { valor: 1000 });
+  const r = run(t);
+  assert.equal(r.ok, true, r.ok ? "" : r.issues.map(formatIssue).join(" | "));
+  if (r.ok) assert.equal(contentHash(r.content), contentHash(sampleContent()));
+});
+
+test("reordenar las filas no cambia la huella", () => {
+  const t = filled();
+  for (const name of Object.keys(t)) t[name] = [t[name][0], ...t[name].slice(1).reverse()];
+  const r = run(t);
+  assert.equal(r.ok, true);
+  if (r.ok) assert.equal(contentHash(r.content), contentHash(sampleContent()));
+});
+
+test("abierto 24 h y horario partido", () => {
+  const t = filled();
+  set(t, "Horarios", { ...A, "día": "lunes" }, { "abre 1": null, "cierra 1": null, "abierto 24 h": "sí" });
+  set(t, "Horarios", { ...A, "día": "martes" }, { "abre 1": "8:00", "cierra 1": "12:30", "abre 2": "16:00", "cierra 2": "24:00" });
+  const r = run(t);
+  assert.equal(r.ok, true, r.ok ? "" : r.issues.map(formatIssue).join(" | "));
+  if (!r.ok) return;
+  const of = (dia: number) => r.content.horarios.find((h) => h.branchId === BRANCH_A && h.dia === dia)!.franjas;
+  assert.deepEqual(of(1), [{ from: "00:00", to: "24:00" }]);
+  assert.deepEqual(of(2), [{ from: "08:00", to: "12:30" }, { from: "16:00", to: "24:00" }]);
+});
+
+test("sucursal que no existe, o nombre que no es el de su id", () => {
+  let t = filled();
+  let row = add(t, "Servicios", { "sucursal id": "suc-que-no-existe", servicio: "Servicio Inventado", disponible: "sí" });
+  expectIssue(t, "Servicios", row, "sucursal id");
+  t = filled();
+  row = set(t, "Direcciones", A, { sucursal: "Sucursal Inventada B" });
+  expectIssue(t, "Direcciones", row, "sucursal");
+});
+
+test("un teléfono, un correo o un documento en un texto frenan la carga sin repetir el valor", () => {
+  const cases: Array<[string, Record<string, Cell>, Record<string, Cell>, string, string]> = [
+    ["Direcciones", A, { referencia: "Consultas al 11 5555 0000" }, "referencia", "5555"],
+    ["Retiro", { "sucursal id": "todas" }, { texto: "Escribir a retiro.inventado@example.com" }, "texto", "example.com"],
+    ["Promociones", { identificador: "2026-12-b" }, { condiciones: "Solo con DNI 30.555.000" }, "condiciones", "30.555"],
+    ["Obras sociales", { identificador: "os-alfa" }, { "nota para el operador": "Llamar al 1155550000" }, "nota para el operador", "1155550000"],
+  ];
+  for (const [sheet, match, values, column, secret] of cases) {
+    const t = filled();
+    const row = set(t, sheet, match, values);
+    const msg = expectIssue(t, sheet, row, column);
+    assert.equal(msg.includes(secret), false, msg);
+  }
+});
+
+test("ningún error repite lo que decía la celda", () => {
+  const t = filled();
+  const secrets = ["ZZTEXTOSECRETO", "suc-zzsecreta", "99:99", "31/31/2026", "quizas-zz"];
+  add(t, "Servicios", { "sucursal id": "suc-zzsecreta", servicio: "ZZTEXTOSECRETO", disponible: "quizas-zz" });
+  set(t, "Horarios", { ...A, "día": "lunes" }, { "abre 1": "99:99" });
+  set(t, "Promociones", { identificador: "2026-12-b" }, { desde: "31/31/2026" });
+  add(t, "Obras sociales", { identificador: "os-zz", nombre: "ZZTEXTOSECRETO", estado: "ZZTEXTOSECRETO" });
+  add(t, "Alias de obras sociales", { "obra social": "os-alfa", alias: "ZZTEXTOSECRETO ".repeat(20) });
+  const all = issuesOf(run(t)).join("\n");
+  assert.ok(all.length > 0);
+  for (const s of secrets) assert.equal(all.includes(s), false, s);
+});
+
+test("horas: mal escrita, cierre anterior, franjas que se pisan, cerrado con horas, un 1 suelto", () => {
+  const monday = { ...A, "día": "lunes" };
+  let t = filled(); let row = set(t, "Horarios", monday, { "abre 1": "8 y media" });
+  expectIssue(t, "Horarios", row, "abre 1");
+  t = filled(); row = set(t, "Horarios", monday, { "abre 1": "20:00", "cierra 1": "8:00" });
+  expectIssue(t, "Horarios", row, "cierra 1");
+  t = filled(); row = set(t, "Horarios", monday, { "abre 2": "19:00", "cierra 2": "22:00" });
+  expectIssue(t, "Horarios", row, "abre 2");
+  t = filled(); row = set(t, "Horarios", monday, { cerrado: "sí" });
+  expectIssue(t, "Horarios", row, "abre 1");
+  t = filled(); row = set(t, "Horarios", monday, { "cierra 1": 1 });
+  expectIssue(t, "Horarios", row, "cierra 1");
+  t = filled(); row = set(t, "Horarios", monday, { "cierra 1": null });
+  expectIssue(t, "Horarios", row, "cierra 1");
+  t = filled(); row = set(t, "Horarios", monday, { "abre 1": "24:00" });
+  expectIssue(t, "Horarios", row, "abre 1");
+});
+
+test("fechas: inválida, desde sin hasta, desde posterior a hasta", () => {
+  const promo = { identificador: "2026-12-b" };
+  let t = filled(); let row = set(t, "Promociones", promo, { desde: "31/02/2026" });
+  expectIssue(t, "Promociones", row, "desde");
+  t = filled(); row = set(t, "Promociones", promo, { hasta: null });
+  expectIssue(t, "Promociones", row, "hasta");
+  t = filled(); row = set(t, "Promociones", promo, { desde: "21/12/2026" });
+  expectIssue(t, "Promociones", row, "desde");
+});
+
+test("errores del documento, ubicados en su fila: clave repetida, obra social inexistente, sucursal sin promociones", () => {
+  let t = filled();
+  let row = add(t, "Obras sociales", { identificador: "os-alfa", nombre: "Otra Alfa", estado: "se trabaja" });
+  expectIssue(t, "Obras sociales", row, null);
+  t = filled();
+  row = add(t, "Alias de obras sociales", { "obra social": "os-que-no-esta", alias: "Alias Inventado" });
+  expectIssue(t, "Alias de obras sociales", row, "obra social");
+  t = filled();
+  set(t, "Promociones por sucursal", B, { "tiene promociones": null, texto: null });
+  expectIssue(t, "Direcciones", set(filled(), "Direcciones", B, {}), null);
+  t = filled();
+  row = add(t, "Obras sociales por sucursal", { ...A, "obra social": "os-beta", "se trabaja": "no" });
+  expectIssue(t, "Obras sociales por sucursal", row, "se trabaja");
+});
+
+test("falta una hoja, falta una columna, una hoja repetida", () => {
+  let t = filled(); delete t["Retiro"];
+  assert.deepEqual(issuesOf(run(t)), ['Hoja "Retiro": falta la hoja']);
+  t = filled(); t["Retiro"] = t["Retiro"].map((r) => r.slice(0, 2));
+  assert.deepEqual(issuesOf(run(t)), ['Hoja "Retiro", fila 1, columna "texto": falta la columna']);
+  t = filled(); t["RETIRO "] = t["Retiro"];
+  assert.deepEqual(issuesOf(run(t)), ['Hoja "Retiro": la hoja está dos veces']);
+});
+
+test("hojas y columnas que la plataforma no conoce se ignoran y se cuentan", () => {
+  const t = filled();
+  t["Hoja Inventada"] = [["a"], ["b"]];
+  t["Retiro"] = t["Retiro"].map((r, i) => [...r, i === 0 ? "columna inventada" : "x"]);
+  const r = run(t);
+  assert.equal(r.ok, true);
+  if (r.ok) {
+    assert.equal(r.counts.hojasDesconocidas, 1);
+    assert.equal(r.counts.columnasDesconocidas, 1);
+    assert.equal(contentHash(r.content), contentHash(sampleContent()));
+  }
+});
+
+test("filas de SIAF sin obra social o sin decidir no se importan y se cuentan", () => {
+  const t = filled();
+  add(t, "Obras sociales en SIAF", { ...A, "código siaf": "050", "nombre en siaf": "GAMA", "se trabaja": "sí" });
+  add(t, "Obras sociales en SIAF", { ...A, "código siaf": "051", "nombre en siaf": "DELTA", "obra social": "os-alfa" });
+  const r = run(t);
+  assert.equal(r.ok, true, r.ok ? "" : r.issues.map(formatIssue).join(" | "));
+  if (r.ok) {
+    assert.equal(r.counts.siafSinDecidir, 2);
+    assert.equal(r.content.obrasSocialesSiaf.length, 3);
+  }
+});
+
+test("un identificador con forma de documento frena la carga", () => {
+  for (const [sheet, column] of [["Promociones", "identificador"], ["Obras sociales", "identificador"], ["Alias de obras sociales", "obra social"]] as const) {
+    const t = filled();
+    const row = t[sheet].length;
+    t[sheet][row - 1][t[sheet][0].indexOf(column)] = "30555000";
+    const r = run(t);
+    assert.equal(r.ok, false, sheet);
+    if (!r.ok) {
+      assert.ok(r.issues.some((i) => i.sheet === sheet && i.row === row && i.column === column), sheet);
+      assert.equal(r.issues.map(formatIssue).join(" ").includes("30555000"), false);
+    }
+  }
+});
+
+test("una celda con un error de Excel no se toma como vacía", () => {
+  const t = filled();
+  const row = set(t, "Promociones", { identificador: "2026-12-b" }, { desde: null, hasta: null });
+  const wb = XLSX.read(build(t), { type: "buffer" });
+  const ws = wb.Sheets["Promociones"];
+  for (const column of ["desde", "hasta"]) {
+    ws[XLSX.utils.encode_cell({ r: row - 1, c: t["Promociones"][0].indexOf(column) })] = { t: "e", v: 0x2a, w: "#N/A" };
+  }
+  const r = importWorkbook(XLSX.write(wb, { type: "buffer", bookType: "xlsx" }) as Buffer, INPUT);
+  assert.equal(r.ok, false);
+  if (!r.ok) assert.deepEqual(r.issues.map((i) => [i.sheet, i.row, i.column, i.message]), [
+    ["Promociones", row, "desde", "la celda tiene un error de Excel o una fórmula sin resultado"], ["Promociones", row, "hasta", "la celda tiene un error de Excel o una fórmula sin resultado"],
+  ]);
+});
+
+test("una fórmula sin resultado guardado no se toma como vacía", () => {
+  const t = filled();
+  const row = set(t, "Promociones", { identificador: "2026-12-b" }, { desde: 99991, hasta: 99992 });
+  const wb = XLSX.read(build(t), { type: "buffer" });
+  for (const column of ["desde", "hasta"]) {
+    wb.Sheets["Promociones"][XLSX.utils.encode_cell({ r: row - 1, c: t["Promociones"][0].indexOf(column) })].f = "DATE(2027,2,1)";
+  }
+  // Se le saca el resultado guardado a las dos fórmulas, como lo deja un programa que no calcula.
+  const zip = XLSX.CFB.read(XLSX.write(wb, { type: "buffer", bookType: "xlsx" }) as Buffer, { type: "buffer" });
+  let removed = 0;
+  for (const entry of zip.FileIndex) {
+    if (!/^sheet\d+\.xml$/.test(entry.name)) continue;
+    const xml = Buffer.from(entry.content as Uint8Array).toString("utf8");
+    const out = xml.replace(/<v>9999[12]<\/v>/g, () => { removed++; return ""; });
+    entry.content = Buffer.from(out, "utf8");
+  }
+  assert.equal(removed, 2);
+  const r = importWorkbook(XLSX.CFB.write(zip, { type: "buffer", fileType: "zip" }) as Buffer, INPUT);
+  assert.equal(r.ok, false);
+  if (!r.ok) assert.deepEqual(r.issues.map((i) => [i.row, i.column]), [[row, "desde"], [row, "hasta"]]);
+});
+
+test("un EAN numérico conserva los ceros a la izquierda que muestra Excel", () => {
+  const t = filled();
+  const row = set(t, "Promociones", { identificador: "2026-12-b" }, { ean: 123456789012 });
+  const wb = XLSX.read(build(t), { type: "buffer" });
+  wb.Sheets["Promociones"][XLSX.utils.encode_cell({ r: row - 1, c: t["Promociones"][0].indexOf("ean") })].z = "0000000000000";
+  const r = importWorkbook(XLSX.write(wb, { type: "buffer", bookType: "xlsx" }) as Buffer, INPUT);
+  assert.equal(r.ok, true, r.ok ? "" : r.issues.map(formatIssue).join(" | "));
+  if (r.ok) assert.equal(r.content.promociones.find((p) => p.id === "2026-12-b")!.ean, "0123456789012");
+});
+
+test("un número con formato se lee como lo muestra Excel: 30% no pasa a ser 0.3", () => {
+  const t = filled();
+  const row = set(t, "Promociones", { identificador: "2026-12-b" }, { oferta: 0.3 });
+  set(t, "Obras sociales en SIAF", { "código siaf": "001" }, { "código siaf": 1 });
+  const wb = XLSX.read(build(t), { type: "buffer" });
+  wb.Sheets["Promociones"][XLSX.utils.encode_cell({ r: row - 1, c: t["Promociones"][0].indexOf("oferta") })].z = "0%";
+  const siaf = wb.Sheets["Obras sociales en SIAF"];
+  siaf[XLSX.utils.encode_cell({ r: 1, c: t["Obras sociales en SIAF"][0].indexOf("código siaf") })].z = "000";
+  const r = importWorkbook(XLSX.write(wb, { type: "buffer", bookType: "xlsx" }) as Buffer, INPUT);
+  assert.equal(r.ok, true, r.ok ? "" : r.issues.map(formatIssue).join(" | "));
+  if (r.ok) assert.equal(contentHash(r.content), contentHash(sampleContent()));
+});
+
+test("un libro que cuenta las fechas desde 1904 da las mismas fechas", () => {
+  const t = filled();
+  // 25/12/2026 y 10–20/12/2026, contados desde 1904 (1462 días menos).
+  set(t, "Feriados", { ...B, fecha: "25/12/2026" }, { fecha: 46381 - 1462 });
+  set(t, "Promociones", { identificador: "2026-12-b" }, { desde: 46366 - 1462, hasta: 46376 - 1462 });
+  const wb = XLSX.read(build(t), { type: "buffer" });
+  wb.Workbook = { ...(wb.Workbook ?? {}), WBProps: { date1904: true } };
+  const r = importWorkbook(XLSX.write(wb, { type: "buffer", bookType: "xlsx" }) as Buffer, INPUT);
+  assert.equal(r.ok, true, r.ok ? "" : r.issues.map(formatIssue).join(" | "));
+  if (r.ok) assert.equal(contentHash(r.content), contentHash(sampleContent()));
+});
+
+test("un rango declarado más chico que los datos no esconde filas", () => {
+  const bytes = build(filled());
+  const safe = openXlsxSafely(bytes);
+  assert.equal(safe.ok, true);
+  if (!safe.ok) return;
+  // Se reescribe el rango declarado de cada hoja para que diga que solo tiene la celda A1.
+  const wb = XLSX.read(bytes, { type: "buffer" });
+  const zip = XLSX.CFB.read(bytes, { type: "buffer" });
+  let touched = 0;
+  for (const entry of zip.FileIndex) {
+    if (!/^sheet\d+\.xml$/.test(entry.name)) continue;
+    const xml = Buffer.from(entry.content as Uint8Array).toString("utf8");
+    assert.ok(/<dimension ref="[^"]+"\/>/.test(xml));
+    entry.content = Buffer.from(xml.replace(/<dimension ref="[^"]+"\/>/, '<dimension ref="A1"/>'), "utf8");
+    touched++;
+  }
+  assert.equal(touched, wb.SheetNames.length);
+  const r = importWorkbook(XLSX.CFB.write(zip, { type: "buffer", fileType: "zip" }) as Buffer, INPUT);
+  assert.equal(r.ok, true, r.ok ? "" : r.issues.map(formatIssue).join(" | "));
+  if (r.ok) assert.equal(contentHash(r.content), contentHash(sampleContent()));
+});
+
+test("filas de SIAF que quedaron solo con lo que trae la planilla también se cuentan", () => {
+  const t = filled();
+  add(t, "Obras sociales en SIAF", { ...A, "código siaf": "060", "nombre en siaf": "EPSILON" });
+  const r = run(t);
+  assert.equal(r.ok, true);
+  if (r.ok) assert.equal(r.counts.siafSinDecidir, 1);
+});
+
+test("el mes por defecto es el del día de la importación", () => {
+  assert.deepEqual(monthBounds("2026-12-04"), ["2026-12-01", "2026-12-31"]);
+  assert.deepEqual(monthBounds("2028-02-29"), ["2028-02-01", "2028-02-29"]);
+  const r = importWorkbook(build(filled()), { branches: BRANCHES, today: "2027-02-10" });
+  assert.equal(r.ok, true);
+  if (r.ok) assert.deepEqual(r.content.promociones.filter((p) => p.id === "2026-12-a").map((p) => [p.desde, p.hasta]), [["2027-02-01", "2027-02-28"]]);
+});
+
+test("algo que no es un Excel, o una celda larguísima, rechazan el libro entero", () => {
+  assert.deepEqual(issuesOf(importWorkbook(Buffer.from("no soy un excel"), INPUT)), ["El archivo no es un Excel (.xlsx) que se pueda leer."]);
+  const t = filled();
+  const row = set(t, "Retiro", { "sucursal id": "todas" }, { texto: "x".repeat(XLSX_LIMITS.cellChars + 1) });
+  const r = run(t);
+  assert.equal(r.ok, false);
+  if (!r.ok) assert.deepEqual([r.issues.length, r.issues[0].sheet, r.issues[0].row], [1, "Retiro", row]);
+});
+
+test("con muchos errores se devuelven los primeros 200 y el total", () => {
+  const t = filled();
+  for (let i = 0; i < 250; i++) add(t, "Servicios", { "sucursal id": `suc-no-${i}`, servicio: "Servicio Inventado", disponible: "sí" });
+  const r = run(t);
+  assert.equal(r.ok, false);
+  if (!r.ok) assert.deepEqual([r.issues.length, r.totalIssues], [200, 250]);
+});
+
+console.log(`\nagent/knowledge/workbook: ${passed} ok, ${failures.length} fail`);
+if (failures.length) process.exit(1);

@@ -123,6 +123,25 @@ export function callCenterMetricsConfigAccess(u: { role: UserRole } | null | und
   return canConfigureCallCenterMetrics(u) ? 200 : 403;
 }
 
+// ---------------------------------------------------------------------------
+// Conocimiento del agente IA (/call-center/agente/conocimiento y su API)
+//
+// Decisión de Dirección (02/12/2026): Supervisión, Administrador y Dirección, con el mismo
+// nivel para todo: ver, bajar la planilla, subirla, ver la vista previa, confirmar y volver
+// a una versión anterior. RRHH y el resto, sin acceso; el flag callCenterAccess no interviene.
+// La confirmación no se ata a un usuario.
+//
+// Las rutas no usan el rol de la sesión: vuelven a leer al usuario de la base en cada pedido
+// (src/lib/agent/knowledge/access.ts).
+// ---------------------------------------------------------------------------
+
+export const AGENT_KNOWLEDGE_ROLES: readonly UserRole[] = ["OWNER", "ADMIN", "SUPERVISOR"];
+
+/** ¿Puede ver y cargar el conocimiento del agente? */
+export function canManageAgentKnowledge(u: { role: UserRole } | null | undefined): boolean {
+  return !!u && AGENT_KNOWLEDGE_ROLES.includes(u.role);
+}
+
 /** Ruta de entrada de la plataforma operativa: adonde lleva "Volver a la plataforma". */
 export const PLATFORM_HOME_ROUTE = "/dashboard";
 
