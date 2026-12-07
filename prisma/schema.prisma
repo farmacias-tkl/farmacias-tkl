@@ -2063,3 +2063,32 @@ model BranchDailyCashCloseStateHistory {
 //   model EiffelExportLine  { id, batchId, cashBoxSheetId, ...mapeo a códigos Gauss... }
 // La exportación bifurca desde CashBoxSheet (APROBADA → EXPORTADA), NO desde el cierre diario.
 // ---------------------------------------------------------------------------
+
+// ============================================================================
+// AGENTE IA — Documento de conocimiento con versiones
+//
+// Una fila por versión, con el documento entero (todas las hojas de la planilla).
+// Nunca se edita ni se borra: guardar o volver atrás crea la versión siguiente.
+// La vigente es la de `number` más alto; no hay marca "activa".
+// `number` único es lo que impide que dos confirmaciones a la vez creen la misma
+// versión: la regla no depende del código.
+// Sin claves foráneas: no toca ninguna tabla existente.
+// ============================================================================
+
+model AgentKnowledgeVersion {
+  id                 String   @id @default(cuid())
+  /// Número de versión: 1, 2, 3…
+  number             Int      @unique
+  /// Versión del formato de `data`.
+  schemaVersion      Int
+  /// El documento entero. Lo valida src/lib/agent/knowledge/schema.ts.
+  data               Json
+  /// Huella del contenido (sha256). Ata la confirmación a su vista previa.
+  contentHash        String
+  /// Versión contra la que se hizo la vista previa. NULL solo en la primera.
+  baseNumber         Int?
+  /// Si esta versión es una vuelta a una anterior, a cuál.
+  restoredFromNumber Int?
+  createdByUserId    String
+  createdAt          DateTime @default(now())
+}

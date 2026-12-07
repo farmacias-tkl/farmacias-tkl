@@ -1,0 +1,650 @@
+/**
+ * Planilla del conocimiento del agente: la planilla modelo y el importador.
+ *
+ * Una hoja por sección del documento. La primera fila de cada hoja son los encabezados. Las
+ * sucursales se identifican por su id, no por el nombre: el nombre va al lado solo para leer,
+ * y si no coincide con el id es un error.
+ *
+ * El importador lee, valida y arma el contenido. No guarda nada y no consulta la base: las
+ * sucursales y la fecha de hoy llegan como parámetros.
+ *
+ * Los errores dicen hoja, fila, columna y motivo. NUNCA repiten el valor de la celda.
+ */
+import * as XLSX from "xlsx";
+import { AR_HOLIDAYS_2026 } from "../../holidays/ar-2026";
+import { AR_HOLIDAYS_2027 } from "../../holidays/ar-2027";
+import { piiKind, piiMessage } from "./pii";
+import {
+  SECTION_NAMES, isValidDayISO, normalizeName, parseKnowledgeContent,
+  type KnowledgeContent, type SectionName,
+} from "./schema";
+import { XLSX_LIMITS, openXlsxSafely, xlsxRejectionMessage } from "./xlsx-safe";
+
+export interface TemplateBranch { id: string; name: string }
+
+// ---------------------------------------------------------------------------
+// Hojas y columnas
+// ---------------------------------------------------------------------------
+
+interface SheetDef {
+  section: SectionName;
+  name: string;
+  columns: readonly string[];
+  /** Columnas que la planilla modelo ya trae completas: una fila con solo esas no tiene datos. */
+  prefilled: readonly string[];
+  /** Campo del documento → columna, para ubicar un error del documento en la planilla. */
+  fields: Record<string, string>;
+}
+
+const BRANCH = ["sucursal id", "sucursal"] as const;
+
+export const SHEETS: readonly SheetDef[] = [
+  { section: "sucursales", name: "Direcciones", columns: [...BRANCH, "atiende público", "dirección", "localidad", "referencia"], prefilled: BRANCH,
+    fields: { branchId: "sucursal id", atiendePublico: "atiende público", direccion: "dirección", localidad: "localidad", referencia: "referencia" } },
+  { section: "horarios", name: "Horarios", columns: [...BRANCH, "día", "abre 1", "cierra 1", "abre 2", "cierra 2", "cerrado", "abierto 24 h"], prefilled: [...BRANCH, "día"],
+    fields: { branchId: "sucursal id", dia: "día", franjas: "abre 1" } },
+  { section: "feriados", name: "Feriados", columns: ["fecha", "feriado", ...BRANCH, "abre", "cierra", "cerrado"], prefilled: ["fecha", "feriado", ...BRANCH],
+    fields: { fecha: "fecha", branchId: "sucursal id", franjas: "abre" } },
+  { section: "obrasSociales", name: "Obras sociales", columns: ["identificador", "nombre", "estado", "nota para el operador"], prefilled: [],
+    fields: { id: "identificador", nombre: "nombre", estado: "estado", nota: "nota para el operador" } },
+  { section: "obrasSocialesAlias", name: "Alias de obras sociales", columns: ["obra social", "alias"], prefilled: [],
+    fields: { obraSocialId: "obra social", alias: "alias" } },
+  { section: "obrasSocialesSiaf", name: "Obras sociales en SIAF", columns: [...BRANCH, "código siaf", "nombre en siaf", "obra social", "se trabaja"], prefilled: [...BRANCH, "código siaf", "nombre en siaf"],
+    fields: { branchId: "sucursal id", codigoSiaf: "código siaf", nombreSiaf: "nombre en siaf", obraSocialId: "obra social", seTrabaja: "se trabaja" } },
+  { section: "obrasSocialesManual", name: "Obras sociales por sucursal", columns: [...BRANCH, "obra social", "se trabaja"], prefilled: [],
+    fields: { branchId: "sucursal id", obraSocialId: "obra social", seTrabaja: "se trabaja" } },
+  { section: "envios", name: "Envíos", columns: ["regla", "valor", "texto"], prefilled: ["regla"],
+    fields: { regla: "regla", valor: "valor", texto: "texto" } },
+  { section: "retiro", name: "Retiro", columns: [...BRANCH, "texto"], prefilled: BRANCH,
+    fields: { branchId: "sucursal id", texto: "texto" } },
+  { section: "servicios", name: "Servicios", columns: [...BRANCH, "servicio", "disponible", "días y horarios", "condiciones"], prefilled: [],
+    fields: { branchId: "sucursal id", servicio: "servicio", disponible: "disponible", diasHorarios: "días y horarios", condiciones: "condiciones" } },
+  { section: "tiendaOnline", name: "Tienda online", columns: ["tema", "texto", "dirección web"], prefilled: ["tema"],
+    fields: { tema: "tema", texto: "texto", url: "dirección web" } },
+  { section: "mediosDePago", name: "Medios de pago", columns: ["medio", "vale en", "condiciones"], prefilled: [],
+    fields: { medio: "medio", valeEn: "vale en", condiciones: "condiciones" } },
+  { section: "promociones", name: "Promociones", columns: ["identificador", "ean", "producto", "oferta", "canal", "desde", "hasta", "condiciones", "equivale a"], prefilled: [],
+    fields: { id: "identificador", ean: "ean", producto: "producto", oferta: "oferta", canal: "canal", desde: "desde", hasta: "hasta", condiciones: "condiciones", equivaleA: "equivale a" } },
+  { section: "promocionesPorSucursal", name: "Promociones por sucursal", columns: [...BRANCH, "tiene promociones", "texto"], prefilled: BRANCH,
+    fields: { branchId: "sucursal id", tienePromociones: "tiene promociones", texto: "texto" } },
+];
+
+const README_SHEET = "Leeme";
+const DAYS = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"] as const;
+
+const ENVIO_RULES: Array<[label: string, value: KnowledgeContent["envios"][number]["regla"]]> = [
+  ["información general", "informacion_general"], ["punto de salida", "punto_de_salida"],
+  ["tarifa 1 límite km", "tarifa1_limite_km"], ["tarifa 1 importe", "tarifa1_importe"],
+  ["tarifa 2 límite km", "tarifa2_limite_km"], ["tarifa 2 importe", "tarifa2_importe"],
+  ["margen de duda km", "margen_de_duda_km"],
+];
+const TIENDA_TEMAS: Array<[label: string, value: KnowledgeContent["tiendaOnline"][number]["tema"]]> = [
+  ["dirección del sitio", "direccion_del_sitio"], ["qué se puede comprar", "que_se_puede_comprar"],
+  ["cómo se retira", "como_se_retira"], ["cómo se paga", "como_se_paga"],
+];
+const OS_ESTADOS: Array<[string, KnowledgeContent["obrasSociales"][number]["estado"]]> = [
+  ["se trabaja", "se_trabaja"], ["suspendida", "suspendida"], ["no se trabaja", "no_se_trabaja"],
+];
+const VALE_EN: Array<[string, KnowledgeContent["mediosDePago"][number]["valeEn"][number]]> = [
+  ["sucursal", "sucursal"], ["envío", "envio"], ["tienda online", "tienda_online"],
+];
+const CANALES: Array<[string, KnowledgeContent["promociones"][number]["canal"]]> = [
+  ["tiendas", "tiendas"], ["tiendas físicas", "tiendas"], ["online", "online"], ["tienda online", "online"],
+  ["exclusivo tienda online", "online"], ["ambos", "ambos"],
+];
+
+function lookup<T>(table: Array<[string, T]>, text: string): T | undefined {
+  const n = normalizeName(text);
+  return table.find(([label]) => normalizeName(label) === n)?.[1];
+}
+
+/** Feriados nacionales que tiene cargados la plataforma, desde ese día en adelante. */
+export function upcomingHolidays(fromDay: string): Array<{ date: string; name: string }> {
+  return [...AR_HOLIDAYS_2026, ...AR_HOLIDAYS_2027]
+    .filter((h) => h.date >= fromDay)
+    .map((h) => ({ date: h.date, name: h.name }))
+    .sort((a, b) => (a.date < b.date ? -1 : 1));
+}
+
+// ---------------------------------------------------------------------------
+// Planilla modelo
+// ---------------------------------------------------------------------------
+
+const README = [
+  ["Planilla del conocimiento del agente"],
+  [""],
+  ["Cada hoja es un tema. La primera fila tiene los encabezados: no cambiarla ni mover columnas."],
+  ["Las sucursales van por su id (columna \"sucursal id\"). El nombre al lado es solo para leer; no cambiar ninguno de los dos."],
+  ["Sí o no: escribir \"sí\" o \"no\"."],
+  ["Horas: 9:00, 13:30. Para medianoche como cierre, escribir 24:00 como texto."],
+  ["Fechas: 31/12/2026."],
+  ["Una fila que queda sin completar no se importa."],
+  ["No cargar teléfonos, correos ni documentos en ninguna celda: la carga se frena."],
+  ["Promociones: si \"desde\" y \"hasta\" quedan vacíos, vale el mes en curso completo."],
+  ["Promociones, \"equivale a\": productos de la misma fórmula, separados por punto y coma."],
+  ["Medios de pago, \"vale en\": sucursal, envío, tienda online (separados por coma)."],
+  ["Envíos, \"punto de salida\": en \"valor\" va el id de la sucursal."],
+  ["Esta hoja no se importa."],
+];
+
+export function buildTemplateWorkbook(input: { branches: TemplateBranch[]; today: string }): Buffer {
+  const branches = [...input.branches].sort((a, b) => a.name.localeCompare(b.name, "es"));
+  const b = (x: TemplateBranch) => [x.id, x.name];
+  const rowsOf: Partial<Record<SectionName, unknown[][]>> = {
+    sucursales: branches.map((x) => [...b(x), "", "", "", ""]),
+    horarios: branches.flatMap((x) => DAYS.map((d) => [...b(x), d, "", "", "", "", "", ""])),
+    feriados: upcomingHolidays(input.today).flatMap((h) => branches.map((x) => [formatDay(h.date), h.name, ...b(x), "", "", ""])),
+    envios: ENVIO_RULES.map(([label]) => [label, "", ""]),
+    retiro: [["todas", "Todas las sucursales", ""]],
+    tiendaOnline: TIENDA_TEMAS.map(([label]) => [label, "", ""]),
+    promocionesPorSucursal: branches.map((x) => [...b(x), "", ""]),
+  };
+  const wb = XLSX.utils.book_new();
+  const readme = XLSX.utils.aoa_to_sheet(README);
+  readme["!cols"] = [{ wch: 110 }];
+  XLSX.utils.book_append_sheet(wb, readme, README_SHEET);
+  for (const def of SHEETS) {
+    const ws = XLSX.utils.aoa_to_sheet([[...def.columns], ...(rowsOf[def.section] ?? [])]);
+    ws["!cols"] = def.columns.map((c) => ({ wch: c === "sucursal id" ? 28 : c === "texto" || c === "condiciones" ? 60 : 22 }));
+    XLSX.utils.book_append_sheet(wb, ws, def.name);
+  }
+  return XLSX.write(wb, { type: "buffer", bookType: "xlsx" }) as Buffer;
+}
+
+/** "2026-12-25" → "25/12/2026". */
+function formatDay(dayISO: string): string {
+  const [y, m, d] = dayISO.split("-");
+  return `${d}/${m}/${y}`;
+}
+
+// ---------------------------------------------------------------------------
+// Lectura del libro
+// ---------------------------------------------------------------------------
+
+export interface ImportIssue { sheet: string | null; row: number | null; column: string | null; message: string }
+
+export function formatIssue(i: ImportIssue): string {
+  const where = [i.sheet ? `Hoja "${i.sheet}"` : null, i.row ? `fila ${i.row}` : null, i.column ? `columna "${i.column}"` : null].filter(Boolean).join(", ");
+  return where ? `${where}: ${i.message}` : i.message;
+}
+
+type Cell = string | number | boolean | null;
+interface RawSheet {
+  def: SheetDef;
+  /** Posición de cada columna conocida. */
+  col: Map<string, number>;
+  rows: Cell[][];
+  /** Para las celdas numéricas, el texto que muestra Excel. */
+  shown: Array<Array<string | null>>;
+}
+/** Columnas que se leen de cada hoja. Ninguna hoja de la planilla llega a diez. */
+const MAX_COLUMNS = 100;
+
+type ReadResult =
+  | { ok: true; sheets: Map<SectionName, RawSheet>; unknownSheets: number; unknownColumns: number; date1904: boolean }
+  | { ok: false; issues: ImportIssue[] };
+
+function readWorkbook(file: Uint8Array): ReadResult {
+  const safe = openXlsxSafely(file);
+  if (!safe.ok) return { ok: false, issues: [{ sheet: null, row: null, column: null, message: xlsxRejectionMessage(safe.code) }] };
+  let wb: XLSX.WorkBook;
+  try {
+    wb = XLSX.read(safe.bytes, { type: "buffer", dense: true, cellHTML: false });
+  } catch {
+    return { ok: false, issues: [{ sheet: null, row: null, column: null, message: xlsxRejectionMessage("not_xlsx") }] };
+  }
+
+  const issues: ImportIssue[] = [];
+  const sheets = new Map<SectionName, RawSheet>();
+  const byName = new Map(SHEETS.map((d) => [normalizeName(d.name), d]));
+  let unknownSheets = 0, unknownColumns = 0;
+
+  for (const sheetName of wb.SheetNames) {
+    const key = normalizeName(sheetName);
+    if (key === normalizeName(README_SHEET)) continue;
+    const def = byName.get(key);
+    if (!def) { unknownSheets++; continue; }
+    if (sheets.has(def.section)) { issues.push({ sheet: def.name, row: null, column: null, message: "la hoja está dos veces" }); continue; }
+    // Se recorren las celdas que la librería leyó de verdad, no el rango que declara la hoja:
+    // un rango más chico que los datos escondería filas, y uno enorme gastaría memoria.
+    const data = ((wb.Sheets[sheetName] as { "!data"?: Array<Array<XLSX.CellObject | undefined> | undefined> })["!data"]) ?? [];
+    if (data.length > XLSX_LIMITS.rowsPerSheet) return { ok: false, issues: [{ sheet: null, row: null, column: null, message: xlsxRejectionMessage("too_many_rows") }] };
+    const rows: Cell[][] = [];
+    const shown: Array<Array<string | null>> = [];
+    const errorCells: Array<[row: number, col: number]> = [];
+    for (let r = 0; r < data.length; r++) {
+      const cells = data[r] ?? [];
+      const width = Math.min(cells.length, MAX_COLUMNS);
+      const raw: Cell[] = new Array(width).fill(null);
+      const text: Array<string | null> = new Array(width).fill(null);
+      for (let c = 0; c < width; c++) {
+        const cell = cells[c];
+        if (!cell) continue;
+        const v = cell.v;
+        // Un error de Excel, o una fórmula que no trae su resultado guardado: no es una celda vacía.
+        if (cell.t === "e" || (cell.f !== undefined && (v === undefined || v === null || v === ""))) { errorCells.push([r, c]); continue; }
+        if (typeof v === "string" && v.length > XLSX_LIMITS.cellChars) {
+          return { ok: false, issues: [{ sheet: def.name, row: r + 1, column: null, message: `una celda supera los ${XLSX_LIMITS.cellChars} caracteres` }] };
+        }
+        raw[c] = typeof v === "string" || typeof v === "number" || typeof v === "boolean" ? v : null;
+        // Lo que Excel muestra en una celda numérica ("30%", "001"): es lo que vio quien cargó.
+        text[c] = typeof v === "number" && typeof cell.w === "string" ? cell.w.trim() : null;
+      }
+      rows.push(raw);
+      shown.push(text);
+    }
+    const header = (rows[0] ?? []).map((v) => (typeof v === "string" ? normalizeName(v) : ""));
+    const col = new Map<string, number>();
+    const known = new Set(def.columns.map(normalizeName));
+    header.forEach((h, i) => {
+      if (!h) return;
+      if (!known.has(h)) { unknownColumns++; return; }
+      const column = def.columns.find((c) => normalizeName(c) === h)!;
+      if (col.has(column)) issues.push({ sheet: def.name, row: 1, column, message: "la columna está dos veces" });
+      else col.set(column, i);
+    });
+    for (const column of def.columns) {
+      if (!col.has(column)) issues.push({ sheet: def.name, row: 1, column, message: "falta la columna" });
+    }
+    // Una celda con un error de Excel (#N/A, #REF!) no es una celda vacía.
+    const columnAt = new Map([...col].map(([name, i]) => [i, name]));
+    for (const [r, c] of errorCells) {
+      if (r > 0 && columnAt.has(c)) issues.push({ sheet: def.name, row: r + 1, column: columnAt.get(c)!, message: "la celda tiene un error de Excel o una fórmula sin resultado" });
+    }
+    sheets.set(def.section, { def, col, rows, shown });
+  }
+  for (const def of SHEETS) {
+    if (!sheets.has(def.section)) issues.push({ sheet: def.name, row: null, column: null, message: "falta la hoja" });
+  }
+  // Un libro puede contar las fechas desde 1904 (Excel viejo de Mac) en vez de 1900.
+  const date1904 = Boolean((wb.Workbook?.WBProps as { date1904?: boolean } | undefined)?.date1904);
+  return issues.length > 0 ? { ok: false, issues } : { ok: true, sheets, unknownSheets, unknownColumns, date1904 };
+}
+
+// ---------------------------------------------------------------------------
+// Conversión de celdas
+// ---------------------------------------------------------------------------
+
+const empty = (v: Cell): boolean => v === null || (typeof v === "string" && v.trim() === "");
+
+/** `shown` es el texto que muestra Excel en una celda numérica; sin él, el número tal cual. */
+function asString(v: Cell, shown: string | null = null): string | null {
+  if (empty(v)) return null;
+  if (typeof v === "string") return v.trim();
+  if (typeof v === "number") return shown || (Number.isInteger(v) ? String(v) : String(Math.round(v * 100) / 100));
+  return v ? "sí" : "no";
+}
+
+function asYesNo(v: Cell): boolean | null | "invalid" {
+  if (empty(v)) return null;
+  if (typeof v === "boolean") return v;
+  const n = normalizeName(String(v));
+  if (["SI", "S", "VERDADERO", "TRUE"].includes(n)) return true;
+  if (["NO", "N", "FALSO", "FALSE"].includes(n)) return false;
+  return "invalid";
+}
+
+const pad = (n: number) => String(n).padStart(2, "0");
+
+/** Una hora como "HH:MM". Excel guarda una hora como fracción del día. */
+function asHour(v: Cell, closing: boolean): string | null | "invalid" {
+  if (empty(v)) return null;
+  let minutes: number;
+  if (typeof v === "number") {
+    if (v > 0 && v < 1) minutes = Math.round(v * 1440);
+    else if (v === 0) minutes = 0;
+    // Un 1 es ambiguo: puede ser la 1 de la mañana o un día entero (24:00). No se adivina.
+    else if (Number.isInteger(v) && v >= 2 && v <= 24) minutes = v * 60;
+    else return "invalid";
+  } else if (typeof v === "string") {
+    const m = v.trim().match(/^(\d{1,2})(?:[:.](\d{2}))?(?::\d{2})?(?:\s*hs?\.?)?$/i);
+    if (!m) return "invalid";
+    minutes = Number(m[1]) * 60 + Number(m[2] ?? 0);
+    if (Number(m[2] ?? 0) > 59) return "invalid";
+  } else return "invalid";
+  if (minutes === 1440) return closing ? "24:00" : "invalid";
+  if (minutes < 0 || minutes > 1439) return "invalid";
+  return `${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}`;
+}
+
+/** Un día como "AAAA-MM-DD". Excel guarda una fecha como días desde el 30/12/1899. */
+function asDay(v: Cell, date1904: boolean): string | null | "invalid" {
+  if (empty(v)) return null;
+  let iso: string;
+  if (typeof v === "number") {
+    if (!Number.isInteger(v) || v < 1 || v > 2958465) return "invalid";
+    iso = new Date(Date.UTC(1899, 11, 30) + (v + (date1904 ? 1462 : 0)) * 86400000).toISOString().slice(0, 10);
+  } else if (typeof v === "string") {
+    const s = v.trim();
+    const dmy = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    iso = dmy ? `${dmy[3]}-${pad(Number(dmy[2]))}-${pad(Number(dmy[1]))}` : s;
+  } else return "invalid";
+  return isValidDayISO(iso) ? iso : "invalid";
+}
+
+const toMinutes = (hhmm: string) => (hhmm === "24:00" ? 1440 : Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3)));
+
+// ---------------------------------------------------------------------------
+// Importador
+// ---------------------------------------------------------------------------
+
+export interface ImportCounts {
+  /** Filas de SIAF sin obra social o sin "se trabaja": no se importan. */
+  siafSinDecidir: number;
+  /** Sucursales sin marcar si atienden público: no se importan. */
+  sucursalesSinMarcar: number;
+  /** Promociones a las que se les completó el mes en curso. */
+  promocionesConMesPorDefecto: number;
+  hojasDesconocidas: number;
+  columnasDesconocidas: number;
+}
+
+export type WorkbookImport =
+  | { ok: true; content: KnowledgeContent; counts: ImportCounts }
+  | { ok: false; issues: ImportIssue[]; totalIssues: number };
+
+const MAX_ISSUES = 200;
+
+export function importWorkbook(file: Uint8Array, input: { branches: TemplateBranch[]; today: string }): WorkbookImport {
+  const read = readWorkbook(file);
+  if (!read.ok) return { ok: false, issues: read.issues.slice(0, MAX_ISSUES), totalIssues: read.issues.length };
+
+  const issues: ImportIssue[] = [];
+  const branchById = new Map(input.branches.map((x) => [x.id, x]));
+  const date1904 = read.date1904;
+  const counts: ImportCounts = {
+    siafSinDecidir: 0, sucursalesSinMarcar: 0, promocionesConMesPorDefecto: 0,
+    hojasDesconocidas: read.unknownSheets, columnasDesconocidas: read.unknownColumns,
+  };
+  const content = Object.fromEntries(SECTION_NAMES.map((s) => [s, []])) as unknown as KnowledgeContent;
+  /** Fila de la planilla de cada entrada, para ubicar los errores del documento. */
+  const origin = Object.fromEntries(SECTION_NAMES.map((s) => [s, [] as number[]])) as Record<SectionName, number[]>;
+
+  /** Recorre las filas con datos de una hoja. `get` lee una celda por nombre de columna. */
+  function eachRow(section: SectionName, fn: (r: RowReader) => void, onBlank?: () => void) {
+    const sheet = read.ok ? read.sheets.get(section)! : null;
+    if (!sheet) return;
+    const dataColumns = sheet.def.columns.filter((c) => !sheet.def.prefilled.includes(c));
+    for (let i = 1; i < sheet.rows.length; i++) {
+      const cells = sheet.rows[i];
+      const get = (column: string): Cell => cells[sheet.col.get(column)!] ?? null;
+      const shown = (column: string): string | null => sheet.shown[i][sheet.col.get(column)!] ?? null;
+      if (dataColumns.every((c) => empty(get(c)))) {
+        // Una fila que la planilla modelo trae armada y quedó sin completar.
+        if (onBlank && sheet.def.prefilled.some((c) => !empty(get(c)))) onBlank();
+        continue;
+      }
+      fn(new RowReader(sheet.def.name, i + 1, get, shown, issues, branchById, date1904));
+    }
+  }
+  function push<S extends SectionName>(section: S, r: RowReader, row: KnowledgeContent[S][number]) {
+    if (r.failed) return;
+    (content[section] as unknown[]).push(row);
+    origin[section].push(r.row);
+  }
+
+  eachRow("sucursales", (r) => {
+    const branchId = r.branch();
+    const atiendePublico = r.yesNo("atiende público");
+    const direccion = r.text("dirección"), localidad = r.text("localidad"), referencia = r.text("referencia");
+    if (atiendePublico === null) { if (!r.failed) counts.sucursalesSinMarcar++; return; }
+    push("sucursales", r, { branchId: branchId!, atiendePublico, direccion, localidad, referencia });
+  }, () => { counts.sucursalesSinMarcar++; });
+
+  eachRow("horarios", (r) => {
+    const branchId = r.branch();
+    const diaText = r.required("día");
+    const dia = diaText === null ? 0 : DAYS.findIndex((d) => normalizeName(d) === normalizeName(diaText)) + 1 || (/^[1-7]$/.test(diaText) ? Number(diaText) : 0);
+    if (diaText !== null && dia === 0) r.fail("día", "tiene que ser un día de la semana");
+    const franjas = r.ranges([["abre 1", "cierra 1"], ["abre 2", "cierra 2"]], "cerrado", "abierto 24 h");
+    push("horarios", r, { branchId: branchId!, dia, franjas: franjas! });
+  });
+
+  eachRow("feriados", (r) => {
+    const fecha = r.day("fecha", true);
+    const branchId = r.branch();
+    const franjas = r.ranges([["abre", "cierra"]], "cerrado", null);
+    push("feriados", r, { fecha: fecha!, branchId: branchId!, franjas: franjas! });
+  });
+
+  eachRow("obrasSociales", (r) => {
+    const id = r.required("identificador");
+    const nombre = r.text("nombre", true);
+    const estado = r.choice("estado", OS_ESTADOS, "tiene que ser: se trabaja, suspendida o no se trabaja");
+    push("obrasSociales", r, { id: id!, nombre: nombre!, estado: estado!, nota: r.text("nota para el operador") });
+  });
+
+  eachRow("obrasSocialesAlias", (r) => {
+    push("obrasSocialesAlias", r, { obraSocialId: r.required("obra social")!, alias: r.text("alias", true)! });
+  });
+
+  eachRow("obrasSocialesSiaf", (r) => {
+    const branchId = r.branch();
+    const codigoSiaf = r.required("código siaf");
+    const nombreSiaf = r.text("nombre en siaf", true);
+    const obraSocialId = r.text("obra social");
+    const seTrabaja = r.yesNo("se trabaja");
+    // Sin obra social o sin decidir si se trabaja: la fila no se importa, y se avisa cuántas son.
+    if (obraSocialId === null || seTrabaja === null) { if (!r.failed) counts.siafSinDecidir++; return; }
+    push("obrasSocialesSiaf", r, { branchId: branchId!, codigoSiaf: codigoSiaf!, nombreSiaf: nombreSiaf!, obraSocialId, seTrabaja });
+  }, () => { counts.siafSinDecidir++; });
+
+  eachRow("obrasSocialesManual", (r) => {
+    const branchId = r.branch();
+    const seTrabaja = r.yesNo("se trabaja", true);
+    push("obrasSocialesManual", r, { branchId: branchId!, obraSocialId: r.required("obra social")!, seTrabaja: seTrabaja! });
+  });
+
+  eachRow("envios", (r) => {
+    const regla = r.choice("regla", ENVIO_RULES, "no es una regla de la planilla modelo");
+    const texto = r.text("texto");
+    let valor: string | null;
+    if (regla === "punto_de_salida") {
+      valor = r.plain("valor");
+      if (valor !== null && !branchById.has(valor)) r.fail("valor", "tiene que ser el id de una sucursal");
+    } else if (regla === "informacion_general") {
+      valor = r.plain("valor");
+    } else {
+      valor = r.amount("valor");
+    }
+    push("envios", r, { regla: regla!, valor, texto });
+  });
+
+  eachRow("retiro", (r) => {
+    const branchId = r.plain("sucursal id") === "todas" ? "todas" : r.branch();
+    push("retiro", r, { branchId: branchId!, texto: r.text("texto", true)! });
+  });
+
+  eachRow("servicios", (r) => {
+    const branchId = r.branch();
+    const disponible = r.yesNo("disponible", true);
+    push("servicios", r, {
+      branchId: branchId!, servicio: r.text("servicio", true)!, disponible: disponible!,
+      diasHorarios: r.text("días y horarios"), condiciones: r.text("condiciones"),
+    });
+  });
+
+  eachRow("tiendaOnline", (r) => {
+    const tema = r.choice("tema", TIENDA_TEMAS, "no es un tema de la planilla modelo");
+    push("tiendaOnline", r, { tema: tema!, texto: r.text("texto"), url: r.text("dirección web") });
+  });
+
+  eachRow("mediosDePago", (r) => {
+    const medio = r.text("medio", true);
+    const raw = r.plain("vale en");
+    if (raw === null) r.fail("vale en", "falta el dato");
+    const valeEn: KnowledgeContent["mediosDePago"][number]["valeEn"] = [];
+    for (const part of (raw ?? "").split(/[,;]/).map((x) => x.trim()).filter(Boolean)) {
+      const v = lookup(VALE_EN, part);
+      if (!v) r.fail("vale en", "admite: sucursal, envío, tienda online");
+      else if (!valeEn.includes(v)) valeEn.push(v);
+    }
+    valeEn.sort((a, b) => VALE_EN.findIndex(([, v]) => v === a) - VALE_EN.findIndex(([, v]) => v === b));
+    push("mediosDePago", r, { medio: medio!, valeEn, condiciones: r.text("condiciones") });
+  });
+
+  const [monthFrom, monthTo] = monthBounds(input.today);
+  eachRow("promociones", (r) => {
+    const id = r.required("identificador");
+    const ean = r.digits("ean");
+    const producto = r.text("producto", true), oferta = r.text("oferta", true);
+    const canal = r.choice("canal", CANALES, "tiene que ser: tiendas, online o ambos");
+    let desde = r.day("desde"), hasta = r.day("hasta");
+    if (!r.failed && (desde === null) !== (hasta === null)) r.fail(desde === null ? "desde" : "hasta", "\"desde\" y \"hasta\" van los dos o ninguno");
+    // Vigencia por defecto: el mes en curso completo.
+    if (desde === null && hasta === null && !r.failed) { desde = monthFrom; hasta = monthTo; counts.promocionesConMesPorDefecto++; }
+    const equivaleA = (r.text("equivale a") ?? "").split(/[;\n]/).map((x) => x.trim()).filter(Boolean);
+    push("promociones", r, { id: id!, ean, producto: producto!, oferta: oferta!, canal: canal!, desde: desde!, hasta: hasta!, condiciones: r.text("condiciones"), equivaleA });
+  });
+
+  eachRow("promocionesPorSucursal", (r) => {
+    const branchId = r.branch();
+    const tienePromociones = r.yesNo("tiene promociones", true);
+    push("promocionesPorSucursal", r, { branchId: branchId!, tienePromociones: tienePromociones!, texto: r.text("texto") });
+  });
+
+  // Con errores de celda no se sigue: el documento saldría incompleto y daría errores falsos.
+  if (issues.length > 0) return { ok: false, issues: issues.slice(0, MAX_ISSUES), totalIssues: issues.length };
+
+  const parsed = parseKnowledgeContent(content);
+  if (!parsed.ok) {
+    const mapped = parsed.errors.map((e) => locate(e, origin));
+    return { ok: false, issues: mapped.slice(0, MAX_ISSUES), totalIssues: mapped.length };
+  }
+  return { ok: true, content: parsed.content, counts };
+}
+
+/** Primer y último día del mes de ese día. */
+export function monthBounds(dayISO: string): [string, string] {
+  const [y, m] = dayISO.split("-").map(Number);
+  const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return [`${y}-${pad(m)}-01`, `${y}-${pad(m)}-${pad(last)}`];
+}
+
+/** Ubica en la planilla un error del documento ("horarios.12.franjas: …"). */
+function locate(error: string, origin: Record<SectionName, number[]>): ImportIssue {
+  const m = error.match(/^([A-Za-z]+)(?:\.(\d+))?(?:\.([A-Za-z]+))?[^:]*: (.*)$/);
+  const def = m ? SHEETS.find((d) => d.section === m[1]) : undefined;
+  if (!m || !def) return { sheet: null, row: null, column: null, message: error };
+  const row = m[2] !== undefined ? origin[def.section][Number(m[2])] ?? null : null;
+  return { sheet: def.name, row, column: m[3] ? def.fields[m[3]] ?? null : null, message: m[4] };
+}
+
+class RowReader {
+  failed = false;
+  constructor(
+    readonly sheet: string,
+    readonly row: number,
+    private readonly get: (column: string) => Cell,
+    private readonly shown: (column: string) => string | null,
+    private readonly issues: ImportIssue[],
+    private readonly branches: Map<string, TemplateBranch>,
+    private readonly date1904: boolean,
+  ) {}
+
+  fail(column: string, message: string) {
+    this.failed = true;
+    this.issues.push({ sheet: this.sheet, row: this.row, column, message });
+  }
+
+  /** El valor tal cual, sin control de datos personales: solo para lo que se valida contra una lista cerrada. */
+  plain(column: string): string | null {
+    return asString(this.get(column), this.shown(column));
+  }
+
+  /** Solo dígitos (un EAN): el número entero, no como lo muestra Excel. */
+  digits(column: string): string | null {
+    const shown = this.shown(column);
+    // Si Excel lo muestra como dígitos (con sus ceros a la izquierda), vale eso.
+    return shown !== null && /^\d+$/.test(shown) ? shown : asString(this.get(column));
+  }
+
+  /**
+   * Texto que escribe quien carga, libre o un identificador: no puede tener forma de teléfono,
+   * correo o documento. Un identificador también queda guardado y se muestra.
+   */
+  text(column: string, required = false): string | null {
+    const v = this.plain(column);
+    if (v === null) { if (required) this.fail(column, "falta el dato"); return null; }
+    const kind = piiKind(v);
+    if (kind) { this.fail(column, piiMessage(kind)); return null; }
+    return v;
+  }
+
+  required(column: string): string | null {
+    return this.text(column, true);
+  }
+
+  yesNo(column: string, required = false): boolean | null {
+    const v = asYesNo(this.get(column));
+    if (v === "invalid") { this.fail(column, "tiene que ser sí o no"); return null; }
+    if (v === null && required) this.fail(column, "falta el dato");
+    return v;
+  }
+
+  day(column: string, required = false): string | null {
+    const v = asDay(this.get(column), this.date1904);
+    if (v === "invalid") { this.fail(column, "la fecha no es válida"); return null; }
+    if (v === null && required) this.fail(column, "falta el dato");
+    return v;
+  }
+
+  amount(column: string): string | null {
+    const cell = this.get(column);
+    if (typeof cell === "number" && (cell < 0 || Math.abs(cell * 100 - Math.round(cell * 100)) > 1e-6)) {
+      this.fail(column, "tiene que ser un número sin signo, con hasta dos decimales");
+      return null;
+    }
+    const v = asString(cell);
+    if (v !== null && !/^\d{1,7}([.,]\d{1,2})?$/.test(v)) { this.fail(column, "tiene que ser un número sin signo, con hasta dos decimales"); return null; }
+    return v;
+  }
+
+  choice<T>(column: string, table: Array<[string, T]>, message: string): T | null {
+    const v = this.plain(column);
+    if (v === null) { this.fail(column, "falta el dato"); return null; }
+    const found = lookup(table, v);
+    if (found === undefined) { this.fail(column, message); return null; }
+    return found;
+  }
+
+  /** La sucursal de la fila: el id tiene que existir y el nombre, si está, tiene que ser el suyo. */
+  branch(): string | null {
+    const id = this.plain("sucursal id");
+    if (id === null) { this.fail("sucursal id", "falta el dato"); return null; }
+    const branch = this.branches.get(id);
+    if (!branch) { this.fail("sucursal id", "la sucursal no existe o no está activa"); return null; }
+    const name = this.plain("sucursal");
+    if (name !== null && normalizeName(name) !== normalizeName(branch.name)) { this.fail("sucursal", "el nombre no corresponde al id de la sucursal"); return null; }
+    return id;
+  }
+
+  /** Franjas de un día. "Cerrado" y "abierto 24 h" no llevan horas. */
+  ranges(pairs: Array<[open: string, close: string]>, closedColumn: string, allDayColumn: string | null): Array<{ from: string; to: string }> | null {
+    const closed = this.yesNo(closedColumn) === true;
+    const allDay = allDayColumn !== null && this.yesNo(allDayColumn) === true;
+    const hours = pairs.map(([o, c]) => ({ o, c, from: asHour(this.get(o), false), to: asHour(this.get(c), true) }));
+    for (const h of hours) {
+      if (h.from === "invalid") this.fail(h.o, "la hora no es válida");
+      if (h.to === "invalid") this.fail(h.c, "la hora no es válida");
+    }
+    if (this.failed) return null;
+    const anyHour = hours.some((h) => h.from !== null || h.to !== null);
+    if (closed && allDay) { this.fail(closedColumn, "no puede estar cerrado y abierto 24 h a la vez"); return null; }
+    if (closed || allDay) {
+      if (anyHour) { this.fail(hours[0].o, "con \"cerrado\" o \"abierto 24 h\" no van horas"); return null; }
+      return closed ? [] : [{ from: "00:00", to: "24:00" }];
+    }
+    const out: Array<{ from: string; to: string }> = [];
+    for (const h of hours) {
+      if (h.from === null && h.to === null) continue;
+      if (h.from === null || h.to === null) { this.fail(h.from === null ? h.o : h.c, "falta la hora de apertura o la de cierre"); return null; }
+      const from = h.from as string, to = h.to as string;
+      if (toMinutes(from) >= toMinutes(to)) { this.fail(h.c, "el cierre tiene que ser posterior a la apertura"); return null; }
+      if (out.length > 0 && toMinutes(from) < toMinutes(out[out.length - 1].to)) { this.fail(h.o, "las franjas se pisan o están desordenadas"); return null; }
+      out.push({ from, to });
+    }
+    if (out.length === 0) { this.fail(pairs[0][0], "faltan las horas, o marcar \"cerrado\""); return null; }
+    return out;
+  }
+}

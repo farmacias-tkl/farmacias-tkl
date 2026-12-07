@@ -1,0 +1,564 @@
+/**
+ * Documento de conocimiento del agente: lo que el agente puede usar para responder.
+ *
+ * Tiene una sección por hoja de la planilla. Cada fila es una entrada con clave estable
+ * ("horarios/<sucursal>", "promociones/<identificador>"): es lo que se cita y lo que se
+ * compara entre versiones. Cada entrada guarda `since`, la versión en que cambió por última vez.
+ *
+ * PURO: sin base, sin red y sin registros. Los errores dicen dónde está el problema y nunca
+ * repiten el valor cargado.
+ */
+import { createHash } from "node:crypto";
+import { z } from "zod";
+
+export const KNOWLEDGE_SCHEMA_VERSION = 1;
+
+// ---------------------------------------------------------------------------
+// Piezas
+// ---------------------------------------------------------------------------
+
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+function minutes(s: string): number {
+  if (s === "24:00") return 1440;
+  const [h, m] = s.split(":").map(Number);
+  return h * 60 + m;
+}
+
+export function isValidDayISO(s: string): boolean {
+  if (!DAY.test(s)) return false;
+  const d = new Date(`${s}T00:00:00.000Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+}
+
+/**
+ * Texto que se puede guardar y comparar: sin caracteres de control (Postgres no admite U+0000
+ * en JSONB) y sin mitades sueltas de un par Unicode.
+ */
+function isCleanText(s: string): boolean {
+  if (/\p{Cc}/u.test(s)) return false;
+  return !/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(s);
+}
+
+const id = z.string().trim().min(1).max(64).regex(/^[A-Za-z0-9._-]+$/);
+// La comprobación va antes de recortar los extremos: si no, un salto de línea al final se
+// perdería sin que nadie lo vea.
+const shortText = z.string().refine(isCleanText).pipe(z.string().trim().min(1).max(120));
+const longText = z.string().refine(isCleanText).pipe(z.string().trim().min(1).max(600));
+/** Un número sin signo, con hasta dos decimales: kilómetros o un importe. */
+const amount = z.string().regex(/^\d{1,7}([.,]\d{1,2})?$/);
+/** Una dirección https que un navegador puede abrir: con nombre de dominio, sin usuario, puerto, consulta ni ancla. */
+function isPublicHttpsUrl(s: string): boolean {
+  if (!/^https:\/\/[A-Za-z0-9.-]+(\/[A-Za-z0-9._~\/-]*)?$/.test(s)) return false;
+  try {
+    const u = new URL(s);
+    return u.protocol === "https:" && /^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/.test(u.hostname);
+  } catch { return false; }
+}
+const url = z.string().max(200).refine(isPublicHttpsUrl);
+const day = z.string().refine(isValidDayISO);
+
+const timeRange = z
+  .object({ from: z.string().regex(HHMM), to: z.string().refine((v) => v === "24:00" || HHMM.test(v)) })
+  .strict()
+  .refine((r) => minutes(r.from) < minutes(r.to));
+
+/** Franjas de un día, en orden y sin pisarse. Lista vacía = cerrado. */
+const dayRanges = z.array(timeRange).max(4).refine((ranges) => {
+  for (let i = 1; i < ranges.length; i++) if (minutes(ranges[i].from) < minutes(ranges[i - 1].to)) return false;
+  return true;
+});
+
+
+// ---------------------------------------------------------------------------
+// Secciones: una por hoja de la planilla
+// ---------------------------------------------------------------------------
+
+/** El punto de salida es una sucursal; los límites y los importes son números. */
+const ENVIO_RULES = [
+  "punto_de_salida", "tarifa1_limite_km", "tarifa1_importe", "tarifa2_limite_km", "tarifa2_importe",
+  "margen_de_duda_km", "informacion_general",
+] as const;
+
+const rowSchemas = {
+  sucursales: z.object({
+    branchId: id,
+    atiendePublico: z.boolean(),
+    direccion: shortText.nullable(),
+    localidad: shortText.nullable(),
+    referencia: shortText.nullable(),
+  }).strict(),
+
+  /**
+   * Una fila por sucursal y día (1 = lunes … 7 = domingo). Sin franjas = cerrado. Un día sin
+   * fila = sin dato: el agente no afirma nada de ese día. Cada día lleva su propia versión de carga.
+   */
+  horarios: z.object({ branchId: id, dia: z.number().int().min(1).max(7), franjas: dayRanges }).strict(),
+
+  /** Qué hace una sucursal en un feriado. Sin fila = sin dato, no "cerrado". */
+  feriados: z.object({ fecha: day, branchId: id, franjas: dayRanges }).strict(),
+
+  obrasSociales: z.object({
+    id,
+    nombre: shortText,
+    estado: z.enum(["se_trabaja", "suspendida", "no_se_trabaja"]),
+    nota: longText.nullable(),
+  }).strict(),
+
+  obrasSocialesAlias: z.object({ obraSocialId: id, alias: shortText }).strict(),
+
+  /** Fila de la propuesta que sale de las ventas, ya revisada: da el par sucursal–obra social y un alias. */
+  obrasSocialesSiaf: z.object({
+    branchId: id,
+    codigoSiaf: z.string().trim().min(1).max(32).regex(/^[A-Za-z0-9._ -]+$/),
+    nombreSiaf: shortText,
+    obraSocialId: id,
+    seTrabaja: z.boolean(),
+  }).strict(),
+
+  /** Lo que se sabe y no sale de las ventas. */
+  obrasSocialesManual: z.object({ branchId: id, obraSocialId: id, seTrabaja: z.boolean() }).strict(),
+
+  /**
+   * Reglas de envío. Solo "informacion_general" lleva un texto que el agente puede decir.
+   * El punto de salida, los límites, el margen y los importes son de uso interno: van en
+   * `valor` y esas filas no admiten texto.
+   */
+  envios: z.object({
+    regla: z.enum(ENVIO_RULES),
+    valor: shortText.nullable(),
+    texto: longText.nullable(),
+  }).strict().superRefine((r, ctx) => {
+    const fail = (path: string) => ctx.addIssue({ code: "custom", path: [path] });
+    if (r.regla === "informacion_general") {
+      if (r.texto === null) fail("texto");
+      if (r.valor !== null) fail("valor");
+      return;
+    }
+    if (r.texto !== null) fail("texto");
+    if (r.valor === null) fail("valor");
+    else if (r.regla === "punto_de_salida" ? !id.safeParse(r.valor).success : !amount.safeParse(r.valor).success) fail("valor");
+  }),
+
+  retiro: z.object({ branchId: z.union([z.literal("todas"), id]), texto: longText }).strict(),
+
+  servicios: z.object({
+    branchId: id,
+    servicio: shortText,
+    disponible: z.boolean(),
+    diasHorarios: shortText.nullable(),
+    condiciones: longText.nullable(),
+  }).strict(),
+
+  /**
+   * La dirección del sitio va en `url`, que inserta el código: un link no pasa por el modelo.
+   * Los demás temas llevan un texto que el agente puede decir.
+   */
+  tiendaOnline: z.object({
+    tema: z.enum(["direccion_del_sitio", "que_se_puede_comprar", "como_se_retira", "como_se_paga"]),
+    texto: longText.nullable(),
+    url: url.nullable(),
+  }).strict().superRefine((r, ctx) => {
+    const fail = (path: string) => ctx.addIssue({ code: "custom", path: [path] });
+    const isSite = r.tema === "direccion_del_sitio";
+    if (isSite ? r.url === null : r.url !== null) fail("url");
+    if (isSite ? r.texto !== null : r.texto === null) fail("texto");
+  }),
+
+  mediosDePago: z.object({
+    medio: shortText,
+    valeEn: z.array(z.enum(["sucursal", "envio", "tienda_online"])).min(1).max(3),
+    condiciones: longText.nullable(),
+  }).strict(),
+
+  /**
+   * Una fila de la tabla de promociones. No hay texto armado: el texto de la oferta lo
+   * escribe el código con estos campos. `equivaleA` lista productos de la misma fórmula,
+   * cargados y confirmados por una persona; el modelo nunca decide una equivalencia.
+   */
+  promociones: z.object({
+    id,
+    ean: z.string().regex(/^\d{8,14}$/).nullable(),
+    producto: shortText,
+    oferta: shortText,
+    canal: z.enum(["tiendas", "online", "ambos"]),
+    desde: day,
+    hasta: day,
+    condiciones: longText.nullable(),
+    equivaleA: z.array(shortText).max(10),
+  }).strict(),
+
+  /** Cada sucursal dice de forma explícita si tiene las promociones de la cadena. */
+  promocionesPorSucursal: z.object({
+    branchId: id,
+    tienePromociones: z.boolean(),
+    texto: longText.nullable(),
+  }).strict(),
+} as const;
+
+export type SectionName = keyof typeof rowSchemas;
+export const SECTION_NAMES = Object.keys(rowSchemas) as SectionName[];
+
+export type KnowledgeContent = { [S in SectionName]: Array<z.infer<(typeof rowSchemas)[S]>> };
+type Row<S extends SectionName> = KnowledgeContent[S][number];
+
+const MAX_ROWS: Record<SectionName, number> = {
+  sucursales: 100, horarios: 700, feriados: 4000, obrasSociales: 2000, obrasSocialesAlias: 6000,
+  obrasSocialesSiaf: 8000, obrasSocialesManual: 8000, envios: 20, retiro: 101, servicios: 1000,
+  tiendaOnline: 10, mediosDePago: 100, promociones: 2000, promocionesPorSucursal: 100,
+};
+
+/** Normaliza un nombre para compararlo: mayúsculas, sin acentos ni signos. Es la misma regla que usa el núcleo. */
+export function normalizeName(s: string): string {
+  return s.normalize("NFD").replace(/[̀-ͯ]/g, "").toUpperCase().replace(/[^A-Z0-9]+/g, " ").trim();
+}
+
+/**
+ * Clave de una fila dentro de su sección. Las claves se citan, se muestran y se comparan, así
+ * que no llevan texto libre de la planilla ni dicen qué obra social es: la sucursal y la
+ * promoción van tal cual, y todo lo que sale de un nombre o de una obra social va como una
+ * huella corta. Largo máximo: unos 150 caracteres.
+ */
+const opaque = (...parts: string[]) => createHash("sha256").update(parts.map((p) => `${p.length}:${p}`).join("|")).digest("hex").slice(0, 16);
+const rowKeys: { [S in SectionName]: (row: Row<S>) => string } = {
+  sucursales: (r) => r.branchId,
+  horarios: (r) => `${r.branchId}/${r.dia}`,
+  feriados: (r) => `${r.fecha}/${r.branchId}`,
+  // El identificador de una obra social lo escribe quien carga y suele decir cuál es: va opaco.
+  obrasSociales: (r) => opaque(r.id),
+  obrasSocialesAlias: (r) => opaque(normalizeName(r.alias)),
+  // El código y el nombre tal como figuran en SIAF, sin normalizar: dos filas que solo
+  // difieren en mayúsculas o signos son dos filas.
+  obrasSocialesSiaf: (r) => `${r.branchId}/${opaque(r.codigoSiaf, r.nombreSiaf)}`,
+  obrasSocialesManual: (r) => `${r.branchId}/${opaque(r.obraSocialId)}`,
+  envios: (r) => r.regla,
+  retiro: (r) => r.branchId,
+  servicios: (r) => `${r.branchId}/${opaque(normalizeName(r.servicio))}`,
+  tiendaOnline: (r) => r.tema,
+  mediosDePago: (r) => opaque(normalizeName(r.medio)),
+  promociones: (r) => r.id,
+  promocionesPorSucursal: (r) => r.branchId,
+};
+/** Tope de largo de una clave guardada. Holgado respecto del máximo que puede generar `rowKeys`. */
+const MAX_KEY_LENGTH = 400;
+
+export function entryKey<S extends SectionName>(section: S, row: Row<S>): string {
+  return `${section}/${rowKeys[section](row)}`;
+}
+
+// ---------------------------------------------------------------------------
+// Destino de cada campo. Lista cerrada.
+//   modelo:   se le puede mandar al modelo y el agente lo puede decir.
+//   codigo:   lo usa el código (y puede insertarlo en una respuesta). Nunca va al modelo.
+//   personas: solo lo leen personas. Nunca va al modelo ni a una respuesta.
+// Un campo sin destino declarado no compila; una prueba comprueba que no sobra ni falta ninguno.
+// ---------------------------------------------------------------------------
+
+export type FieldDestination = "modelo" | "codigo" | "personas";
+
+export const FIELD_DESTINATIONS: { [S in SectionName]: { [F in keyof Row<S>]-?: FieldDestination } } = {
+  // La dirección de un local es pública, pero tiene forma de dato personal: la inserta el código.
+  sucursales: { branchId: "codigo", atiendePublico: "codigo", direccion: "codigo", localidad: "codigo", referencia: "codigo" },
+  horarios: { branchId: "codigo", dia: "modelo", franjas: "modelo" },
+  feriados: { fecha: "modelo", branchId: "codigo", franjas: "modelo" },
+  // La obra social del cliente no va al modelo: la respuesta sobre obras sociales la arma el código.
+  obrasSociales: { id: "codigo", nombre: "codigo", estado: "codigo", nota: "personas" },
+  obrasSocialesAlias: { obraSocialId: "codigo", alias: "codigo" },
+  obrasSocialesSiaf: { branchId: "codigo", codigoSiaf: "codigo", nombreSiaf: "codigo", obraSocialId: "codigo", seTrabaja: "codigo" },
+  obrasSocialesManual: { branchId: "codigo", obraSocialId: "codigo", seTrabaja: "codigo" },
+  // Límites e importes de envío son de uso interno. El único texto que existe es el de la
+  // información general: las demás reglas no lo admiten (ver el esquema de la fila).
+  envios: { regla: "codigo", valor: "codigo", texto: "modelo" },
+  retiro: { branchId: "codigo", texto: "modelo" },
+  servicios: { branchId: "codigo", servicio: "modelo", disponible: "modelo", diasHorarios: "modelo", condiciones: "modelo" },
+  // La dirección del sitio es un link: la inserta el código.
+  tiendaOnline: { tema: "modelo", texto: "modelo", url: "codigo" },
+  mediosDePago: { medio: "modelo", valeEn: "modelo", condiciones: "modelo" },
+  // El modelo ve la oferta para elegir cuál ofrecer, por identificador. El texto lo arma el código.
+  promociones: {
+    id: "modelo", ean: "codigo", producto: "modelo", oferta: "modelo", canal: "modelo", desde: "codigo", hasta: "codigo",
+    condiciones: "modelo", equivaleA: "codigo",
+  },
+  promocionesPorSucursal: { branchId: "codigo", tienePromociones: "codigo", texto: "modelo" },
+};
+
+export function fieldsWithDestination(section: SectionName, destination: FieldDestination): string[] {
+  return Object.entries(FIELD_DESTINATIONS[section]).filter(([, d]) => d === destination).map(([f]) => f);
+}
+
+// ---------------------------------------------------------------------------
+// Validación del contenido
+// ---------------------------------------------------------------------------
+
+const contentShape = z
+  .object(Object.fromEntries(SECTION_NAMES.map((s) => [s, z.array(rowSchemas[s]).max(MAX_ROWS[s])])) as {
+    [S in SectionName]: z.ZodArray<(typeof rowSchemas)[S]>;
+  })
+  .strict();
+
+export type ParseContentResult = { ok: true; content: KnowledgeContent } | { ok: false; errors: string[] };
+
+/** Un pedido de sucursal y obra social: de dónde sale y qué dice. */
+interface PairSource { path: string; branchId: string; obraSocialId: string; seTrabaja: boolean }
+
+function crossChecks(c: KnowledgeContent): string[] {
+  const errors: string[] = [];
+
+  // Claves únicas dentro de cada sección.
+  for (const section of SECTION_NAMES) {
+    const seen = new Set<string>();
+    (c[section] as Array<Row<SectionName>>).forEach((row, i) => {
+      const key = entryKey(section, row as never);
+      if (seen.has(key)) errors.push(`${section}.${i}: clave repetida en la sección`);
+      seen.add(key);
+    });
+  }
+
+  // Sucursales: toda sucursal nombrada tiene que estar en la sección de sucursales.
+  const branches = new Set(c.sucursales.map((s) => s.branchId));
+  const branchRefs: Array<[SectionName, Array<{ branchId: string }>]> = [
+    ["horarios", c.horarios], ["feriados", c.feriados], ["obrasSocialesSiaf", c.obrasSocialesSiaf],
+    ["obrasSocialesManual", c.obrasSocialesManual], ["servicios", c.servicios],
+    ["promocionesPorSucursal", c.promocionesPorSucursal], ["retiro", c.retiro.filter((r) => r.branchId !== "todas")],
+  ];
+  for (const [section, rows] of branchRefs) {
+    const all = c[section] as Array<{ branchId: string }>;
+    for (const row of rows) if (!branches.has(row.branchId)) errors.push(`${section}.${all.indexOf(row)}.branchId: la sucursal no está en la sección de sucursales`);
+  }
+
+  // Obras sociales: los identificadores nombrados existen.
+  const osIds = new Set(c.obrasSociales.map((o) => o.id));
+  const osRefs: Array<[SectionName, Array<{ obraSocialId: string }>]> = [
+    ["obrasSocialesAlias", c.obrasSocialesAlias], ["obrasSocialesSiaf", c.obrasSocialesSiaf], ["obrasSocialesManual", c.obrasSocialesManual],
+  ];
+  for (const [section, rows] of osRefs) {
+    rows.forEach((row, i) => { if (!osIds.has(row.obraSocialId)) errors.push(`${section}.${i}.obraSocialId: la obra social no está en la sección de obras sociales`); });
+  }
+
+  // Un mismo nombre normalizado no puede llevar a dos obras sociales distintas.
+  const owner = new Map<string, string>();
+  const claim = (path: string, name: string, osId: string) => {
+    const n = normalizeName(name);
+    if (!n) { errors.push(`${path}: el nombre queda vacío al normalizarlo`); return; }
+    const prev = owner.get(n);
+    if (prev !== undefined && prev !== osId) errors.push(`${path}: el mismo nombre ya apunta a otra obra social`);
+    else owner.set(n, osId);
+  };
+  c.obrasSociales.forEach((o, i) => claim(`obrasSociales.${i}.nombre`, o.nombre, o.id));
+  c.obrasSocialesAlias.forEach((a, i) => claim(`obrasSocialesAlias.${i}.alias`, a.alias, a.obraSocialId));
+  c.obrasSocialesSiaf.forEach((s, i) => claim(`obrasSocialesSiaf.${i}.nombreSiaf`, s.nombreSiaf, s.obraSocialId));
+
+  // Sucursal y obra social: las filas de SIAF y las manuales tienen que coincidir en "se trabaja".
+  const pairs = new Map<string, boolean>();
+  const sources: PairSource[] = [
+    ...c.obrasSocialesSiaf.map((r, i) => ({ path: `obrasSocialesSiaf.${i}`, ...r })),
+    ...c.obrasSocialesManual.map((r, i) => ({ path: `obrasSocialesManual.${i}`, ...r })),
+  ];
+  for (const s of sources) {
+    const k = `${s.branchId}/${s.obraSocialId}`;
+    const prev = pairs.get(k);
+    if (prev !== undefined && prev !== s.seTrabaja) errors.push(`${s.path}.seTrabaja: otra fila de la misma sucursal y obra social dice lo contrario en "se trabaja"`);
+    else pairs.set(k, s.seTrabaja);
+  }
+
+  // Promociones.
+  c.promociones.forEach((p, i) => { if (p.desde > p.hasta) errors.push(`promociones.${i}.desde: "desde" es posterior a "hasta"`); });
+  const promoBranches = new Set(c.promocionesPorSucursal.map((p) => p.branchId));
+  c.sucursales.forEach((s, i) => {
+    if (s.atiendePublico && !promoBranches.has(s.branchId)) errors.push(`sucursales.${i}: atiende público y falta su fila en promocionesPorSucursal`);
+  });
+  // El punto de salida de los envíos es una sucursal cargada.
+  c.envios.forEach((e, i) => {
+    if (e.regla === "punto_de_salida" && e.valor !== null && !branches.has(e.valor)) errors.push(`envios.${i}.valor: la sucursal no está en la sección de sucursales`);
+  });
+  c.promocionesPorSucursal.forEach((p, i) => {
+    if (!p.tienePromociones && p.texto === null) errors.push(`promocionesPorSucursal.${i}.texto: una sucursal sin promociones necesita el texto que lo explica`);
+  });
+
+  return errors;
+}
+
+/** Mensaje de un error de zod sin el valor: el lugar y el tipo de problema. */
+function zodErrors(error: z.ZodError): string[] {
+  return error.issues.map((i) => {
+    // Los campos de más se cuentan, no se nombran: el nombre lo escribió quien cargó.
+    const what = i.code === "unrecognized_keys" ? "hay campos que no se conocen" : `valor inválido (${i.code})`;
+    return `${i.path.join(".") || "(raíz)"}: ${what}`;
+  });
+}
+
+export function parseKnowledgeContent(raw: unknown): ParseContentResult {
+  const r = contentShape.safeParse(raw);
+  if (!r.success) return { ok: false, errors: zodErrors(r.error) };
+  const content = r.data as KnowledgeContent;
+  const errors = crossChecks(content);
+  return errors.length > 0 ? { ok: false, errors } : { ok: true, content };
+}
+
+// ---------------------------------------------------------------------------
+// Documento guardado, huella y diferencias
+// ---------------------------------------------------------------------------
+
+export interface KnowledgeEntry<S extends SectionName = SectionName> {
+  key: string;
+  /** Versión en que esta entrada cambió por última vez. */
+  since: number;
+  value: Row<S>;
+}
+
+export interface KnowledgeDocument {
+  schemaVersion: number;
+  sections: { [S in SectionName]: Array<KnowledgeEntry<S>> };
+}
+
+/** JSON con las claves de cada objeto en orden: dos contenidos iguales dan el mismo texto. */
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  if (value !== null && typeof value === "object") {
+    const o = value as Record<string, unknown>;
+    return `{${Object.keys(o).sort().map((k) => `${JSON.stringify(k)}:${canonical(o[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function sortedEntries<S extends SectionName>(section: S, rows: Array<Row<S>>): Array<{ key: string; value: Row<S> }> {
+  return rows.map((value) => ({ key: entryKey(section, value), value })).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+}
+
+/** Huella del contenido. No depende del orden de las filas ni de los campos, ni de `since`. */
+export function contentHash(content: KnowledgeContent): string {
+  const sections = SECTION_NAMES.map((s) => [s, sortedEntries(s, content[s] as never)]);
+  return createHash("sha256").update(canonical({ schemaVersion: KNOWLEDGE_SCHEMA_VERSION, sections })).digest("hex");
+}
+
+/**
+ * Arma el documento de la versión `number`. Una entrada igual a la de la versión base
+ * conserva su `since`; una nueva o cambiada toma `number`.
+ */
+export function buildDocument(content: KnowledgeContent, base: KnowledgeDocument | null, number: number): KnowledgeDocument {
+  const sections = {} as KnowledgeDocument["sections"];
+  for (const s of SECTION_NAMES) {
+    const previous = new Map((base?.sections[s] ?? []).map((e) => [e.key, e]));
+    (sections[s] as KnowledgeEntry[]) = sortedEntries(s, content[s] as never).map(({ key, value }) => {
+      const before = previous.get(key);
+      const unchanged = before !== undefined && canonical(before.value) === canonical(value);
+      return { key, since: unchanged ? before.since : number, value };
+    });
+  }
+  return { schemaVersion: KNOWLEDGE_SCHEMA_VERSION, sections };
+}
+
+export function contentOf(doc: KnowledgeDocument): KnowledgeContent {
+  const content = {} as KnowledgeContent;
+  for (const s of SECTION_NAMES) (content[s] as unknown[]) = doc.sections[s].map((e) => e.value);
+  return content;
+}
+
+export type ParseDocumentResult = { ok: true; document: KnowledgeDocument } | { ok: false; errors: string[] };
+
+const entryShape = z.object({ key: z.string().min(1).max(MAX_KEY_LENGTH), since: z.number().int().min(1), value: z.unknown() }).strict();
+const documentShape = z
+  .object({
+    schemaVersion: z.literal(KNOWLEDGE_SCHEMA_VERSION),
+    sections: z.object(Object.fromEntries(SECTION_NAMES.map((s) => [s, z.array(entryShape)])) as Record<SectionName, z.ZodArray<typeof entryShape>>).strict(),
+  })
+  .strict();
+
+/**
+ * Lee un documento guardado. Valida el contenido completo y que cada clave sea la de su fila.
+ * Con `number`, además comprueba que ninguna entrada diga haberse cargado en una versión posterior.
+ */
+export function parseKnowledgeDocument(raw: unknown, number?: number): ParseDocumentResult {
+  const shape = documentShape.safeParse(raw);
+  if (!shape.success) return { ok: false, errors: zodErrors(shape.error) };
+  const rawContent = Object.fromEntries(SECTION_NAMES.map((s) => [s, shape.data.sections[s].map((e) => e.value)]));
+  const parsed = parseKnowledgeContent(rawContent);
+  if (!parsed.ok) return parsed;
+  const sections = {} as KnowledgeDocument["sections"];
+  const errors: string[] = [];
+  for (const s of SECTION_NAMES) {
+    (sections[s] as KnowledgeEntry[]) = shape.data.sections[s].map((e, i) => {
+      const value = (parsed.content[s] as Array<Row<SectionName>>)[i];
+      if (entryKey(s, value as never) !== e.key) errors.push(`${s}.${i}: la clave guardada no corresponde a la fila`);
+      if (number !== undefined && e.since > number) errors.push(`${s}.${i}: la versión de carga es posterior a la del documento`);
+      return { key: e.key, since: e.since, value };
+    });
+  }
+  return errors.length > 0 ? { ok: false, errors } : { ok: true, document: { schemaVersion: KNOWLEDGE_SCHEMA_VERSION, sections } };
+}
+
+export interface SectionDiff { added: string[]; changed: string[]; removed: string[] }
+export type ContentDiff = { [S in SectionName]: SectionDiff };
+
+/** Qué entradas se agregan, cambian o se quitan respecto de la versión base. Solo claves. */
+export function diffContent(base: KnowledgeDocument | null, content: KnowledgeContent): ContentDiff {
+  const diff = {} as ContentDiff;
+  for (const s of SECTION_NAMES) {
+    const before = new Map((base?.sections[s] ?? []).map((e) => [e.key, canonical(e.value)]));
+    const after = sortedEntries(s, content[s] as never);
+    const afterKeys = new Set(after.map((e) => e.key));
+    diff[s] = {
+      added: after.filter((e) => !before.has(e.key)).map((e) => e.key),
+      changed: after.filter((e) => before.has(e.key) && before.get(e.key) !== canonical(e.value)).map((e) => e.key),
+      removed: [...before.keys()].filter((k) => !afterKeys.has(k)).sort(),
+    };
+  }
+  return diff;
+}
+
+// ---------------------------------------------------------------------------
+// Lecturas derivadas
+// ---------------------------------------------------------------------------
+
+/** Día calendario de Argentina (UTC−3, sin horario de verano) de un instante. */
+export function arDayISO(at: Date): string {
+  return new Date(at.getTime() - 3 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+/**
+ * Promociones vigentes en ese instante. Nada se borra ni se modifica al vencer: se decide
+ * al leer. `hasta` es inclusive: vale hasta las 23:59 de ese día, hora de Argentina.
+ */
+export function activePromotions(content: KnowledgeContent, at: Date): KnowledgeContent["promociones"] {
+  const today = arDayISO(at);
+  return content.promociones.filter((p) => p.desde <= today && today <= p.hasta).sort((a, b) => (a.id < b.id ? -1 : 1));
+}
+
+export type DayRanges = Array<{ from: string; to: string }>;
+
+/** La semana de una sucursal: por día, sus franjas, o `null` si ese día no tiene dato. */
+export function weekHoursOf(content: KnowledgeContent, branchId: string): Record<1 | 2 | 3 | 4 | 5 | 6 | 7, DayRanges | null> {
+  const week = { 1: null, 2: null, 3: null, 4: null, 5: null, 6: null, 7: null } as Record<number, DayRanges | null>;
+  for (const h of content.horarios) if (h.branchId === branchId) week[h.dia] = h.franjas;
+  return week;
+}
+
+export interface BranchCoverage {
+  branchId: string;
+  direccion: boolean;
+  horarios: "completo" | "incompleto" | "falta";
+  obrasSociales: boolean;
+  promociones: "si" | "no" | "sin_definir";
+  servicios: boolean;
+}
+
+/** Qué dato hay cargado para cada sucursal que atiende público. */
+export function branchCoverage(content: KnowledgeContent): BranchCoverage[] {
+  return content.sucursales
+    .filter((s) => s.atiendePublico)
+    .map((s) => {
+      const days = new Set(content.horarios.filter((h) => h.branchId === s.branchId).map((h) => h.dia)).size;
+      const promo = content.promocionesPorSucursal.find((p) => p.branchId === s.branchId);
+      const hasPair = [...content.obrasSocialesSiaf, ...content.obrasSocialesManual].some((p) => p.branchId === s.branchId);
+      return {
+        branchId: s.branchId,
+        direccion: s.direccion !== null,
+        horarios: days === 0 ? "falta" as const : days === 7 ? "completo" as const : "incompleto" as const,
+        obrasSociales: hasPair,
+        promociones: !promo ? "sin_definir" as const : promo.tienePromociones ? "si" as const : "no" as const,
+        servicios: content.servicios.some((x) => x.branchId === s.branchId),
+      };
+    })
+    .sort((a, b) => (a.branchId < b.branchId ? -1 : 1));
+}
