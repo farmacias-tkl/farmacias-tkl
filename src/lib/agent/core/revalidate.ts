@@ -13,7 +13,7 @@
  *
  * PURO.
  */
-import { conversationKey, effectiveAction, lastCustomerMessageId, segmentMs, type Decision } from "./decide";
+import { conversationKey, effectiveAction, lastCustomerMessageId, looseOrderSummaryAllowed, segmentMs, type Decision } from "./decide";
 import { runGates, type SilentReason } from "./gates";
 import type { KnowledgeSource } from "./model";
 import type { ConversationSnapshot } from "./types";
@@ -26,7 +26,7 @@ export type RevalidationReason =
   // Derivar.
   | "WINDOW_CLOSED"
   // Recalcular.
-  | "NEW_CUSTOMER_MESSAGE" | "GATE_CHANGED" | "SEGMENT_CHANGED" | "BRANCH_CHANGED" | "BRANCH_NAME_CHANGED" | "ORDER_MODE_CHANGED" | "KNOWLEDGE_VERSION_CHANGED" | "METRICS_CONFIG_CHANGED" | "CITED_DATA_EXPIRED"
+  | "NEW_CUSTOMER_MESSAGE" | "GATE_CHANGED" | "SEGMENT_CHANGED" | "BRANCH_CHANGED" | "BRANCH_NAME_CHANGED" | "ORDER_MODE_CHANGED" | "ORDER_SUMMARY_CHANGED" | "KNOWLEDGE_VERSION_CHANGED" | "METRICS_CONFIG_CHANGED" | "CITED_DATA_EXPIRED"
   | "KNOWLEDGE_NOT_LOADED";
 
 export interface Revalidation {
@@ -68,6 +68,9 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
     : gate.action === "order_summary" ? decision.reason === "ORDER_FLOW_CLOSED" && decision.orderSummary?.closingMessageId === gate.closingMessageId
     : decision.gate === gate.gate && decision.reason === gate.reason;
   if (!sameGate) return { action: "recalculate", reason: "GATE_CHANGED" };
+
+  // El permiso para armar el resumen de un pedido suelto se vence si alguien ya lo contestó.
+  if (gate.action === "pass" && decision.orderSummaryAllowed !== looseOrderSummaryAllowed(s)) return { action: "recalculate", reason: "ORDER_SUMMARY_CHANGED" };
 
   // 4. Con qué se decidió.
   if ((s.branchId ?? null) !== decision.branchId) return { action: "recalculate", reason: "BRANCH_CHANGED" };

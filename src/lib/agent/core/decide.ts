@@ -171,6 +171,9 @@ export function segmentMs(s: ConversationSnapshot): number | null {
   return s.segmentStartAt instanceof Date && !Number.isNaN(s.segmentStartAt.getTime()) ? s.segmentStartAt.getTime() : null;
 }
 
+/** Un pedido escrito suelto que pasó las compuertas: deja armar el resumen. La revalidación lo vuelve a mirar. */
+export const looseOrderSummaryAllowed = (s: ConversationSnapshot): boolean => s.segmentStartAt !== null && asksForProduct(s.messages, s.segmentStartAt);
+
 export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise<Decision> {
   // Lo que se lee de la foto se lee una sola vez, acá: si quien llama la cambia mientras el
   // modelo trabaja, la decisión sigue siendo de una sola sucursal y una sola hora.
@@ -205,7 +208,7 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   }
 
   // Un pedido escrito suelto ("quiero un ibuprofeno") lleva resumen, responda lo que responda el agente.
-  if (s.segmentStartAt !== null && asksForProduct(s.messages)) base.orderSummaryAllowed = true;
+  if (looseOrderSummaryAllowed(s)) base.orderSummaryAllowed = true;
 
   // 2. Filtro. Un error de configuración no deja pasar nada: se deriva.
   const filterConfig: PiiFilterConfig = {

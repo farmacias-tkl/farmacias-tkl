@@ -233,6 +233,14 @@ test("una modalidad que no es ninguna de las dos se lee igual al decidir y al re
   assert.equal(check(decision, snap(messages, odd)), "keep:UNCHANGED");
 });
 
+test("el permiso para armar el resumen de un pedido suelto se vence cuando alguien ya contestó", async () => {
+  const messages = [msg("customer", 0, "Quiero una crema")];
+  const decision = await decide(snap(messages), { model: scriptedModel({ classify: { value: { topic: "horarios", intent: "pedido", clear: true } } }), knowledge: KNOWLEDGE });
+  assert.equal(decision.orderSummaryAllowed, true);
+  assert.equal(check(decision, snap(messages)), "keep:UNCHANGED");
+  assert.equal(check(decision, snap([...messages, msg("agent", 1, "Te derivo con un operador")])), "recalculate:ORDER_SUMMARY_CHANGED");
+});
+
 test("'todas nuestras sucursales' deja de valer si aparece una sucursal nueva", async () => {
   const messages = [msg("customer", 0, "¿Trabajan con Obra Social Alfa?")];
   const names = { [BRANCH_A]: "Inventada A", [BRANCH_B]: "Inventada B" };

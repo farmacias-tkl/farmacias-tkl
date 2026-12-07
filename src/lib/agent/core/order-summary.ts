@@ -188,7 +188,7 @@ export async function summarizeOrder(s: ConversationSnapshot, deps: OrderSummary
   // Escrito suelto: una consulta de envío (compuerta 14), o un mensaje sin contestar que pide un
   // producto y pasó todas las compuertas: sin reclamo, urgencia ni una persona atendiendo.
   const loose = (gate.action === "derive" && gate.gate === 14 && "orderSummaryAllowed" in gate)
-    || (gate.action === "pass" && asksForProduct(s.messages));
+    || (gate.action === "pass" && asksForProduct(s.messages, s.segmentStartAt));
   if (!round && !loose) return { ok: false, reason: "NOT_DUE" };
 
   // 2. Los mensajes de esta vuelta. De acá en adelante no se vuelve a leer la foto.

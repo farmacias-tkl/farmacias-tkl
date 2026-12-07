@@ -746,9 +746,10 @@ test("ninguna decisión lleva el texto del cliente", async () => {
 });
 
 test("un pedido escrito suelto deja armar el resumen, responda lo que responda el agente", async () => {
-  const classify = { classify: { value: { topic: "otro", intent: "pedido", clear: true } } } as Script;
+  const classify = { classify: { value: { topic: "horarios", intent: "pedido", clear: true } } } as Script;
   for (const text of ["Quiero un ibuprofeno", "Hola, necesito paracetamol"]) {
-    assert.equal((await run([c(0, text)], classify)).decision.orderSummaryAllowed, true, text);
+    const { decision } = await run([c(0, text)], classify);
+    assert.deepEqual([short(decision), decision.orderSummaryAllowed], ["derive:INTENT_NOT_HANDLED", true], text);
   }
   for (const text of ["¿A qué hora cierran hoy?", "Quiero saber el horario", "necesito hablar con alguien"]) {
     assert.equal((await run([c(0, text)], classify)).decision.orderSummaryAllowed, false, text);

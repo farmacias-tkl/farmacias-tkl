@@ -473,8 +473,33 @@ test("un pedido escrito suelto, sin envío, también lleva resumen", async () =>
   assert.deepEqual((await run([c(0, "Quiero un ibuprofeno")], { extract: { value: { items: [] } } })).result, { ok: false, reason: "NO_ORDER" });
 });
 
+test("un pedido suelto con la cantidad en cifras también lleva resumen", async () => {
+  const s = await summaryOf([c(0, "Quiero 2 cajas de crema")], [item({ message: 1, span: "2 cajas de crema", product: "crema", quantity: "2" })]);
+  assert.deepEqual(s.items.map((i) => [show(i.product), show(i.quantity)]), [["crema", "2"]]);
+});
+
+test("un pedido que entró por el menú no tiene resumen suelto: sale una sola vez, cuando el menú cierra", async () => {
+  const inMenu = [c(0, "Pedir medicamentos"), bot(1, "¿Qué necesitás?"), c(2, "Quiero una crema")];
+  const before = await run(inMenu, {});
+  assert.deepEqual([before.result, before.model.calls.length], [{ ok: false, reason: "NOT_DUE" }, 0]);
+  const closed = await run([...inMenu, bot(3, CLOSING)], { extract: { value: { items: [item({ message: 2, span: "una crema", product: "crema", quantity: "una" })] } } });
+  assert.equal(closed.summary?.closingMessageId !== null, true);
+  // Después de ese cierre, otro pedido escrito suelto sí tiene el suyo.
+  const later = await run([...inMenu, bot(3, CLOSING), msg("agent", 4, "Ya te atienden"), c(5, "Quiero también un jabón")], { extract: { value: { items: [item({ message: 1, span: "un jabón", product: "jabón", quantity: "un" })] } } });
+  assert.deepEqual(later.summary?.items.map((i) => show(i.product)), ["jabón"]);
+});
+
+test("el pedido suelto se busca solo en este tramo", async () => {
+  // Una opción del menú de antes de la reapertura no frena un pedido nuevo.
+  const old = await run([c(-700, "Pedir medicamentos"), c(0, "Quiero una crema")], { extract: { value: { items: [item({ message: 1, span: "una crema", product: "crema", quantity: "una" })] } } });
+  assert.deepEqual(old.summary?.items.map((i) => show(i.product)), ["crema"]);
+  // Y un pedido de antes de la reapertura no arma un resumen con un "gracias" de ahora.
+  const stale = await run([c(-700, "Quiero una crema"), c(0, "Gracias")], {});
+  assert.deepEqual([stale.result, stale.model.calls.length], [{ ok: false, reason: "NOT_DUE" }, 0]);
+});
+
 test("pedir otra cosa que un producto no arma un resumen, ni llama al modelo", async () => {
-  for (const text of ["¿A qué hora cierran hoy?", "Quiero saber el horario", "necesito hablar con alguien", "quiero consultar por una obra social", "Hola, buenas tardes", "necesito ayuda"]) {
+  for (const text of ["Quiero saber si puedo comprar crema", "No quiero crema", "no necesito ibuprofeno", "¿Se puede pedir una crema por acá?", "¿Cómo hago para comprar una crema?","¿A qué hora cierran hoy?", "Quiero saber el horario", "necesito hablar con alguien", "quiero consultar por una obra social", "Hola, buenas tardes", "necesito ayuda"]) {
     const { result, model } = await run([c(0, text)], {});
     assert.deepEqual([result, model.calls.length], [{ ok: false, reason: "NOT_DUE" }, 0], text);
   }
@@ -544,10 +569,13 @@ test("el resumen y sus fragmentos no llegan a ningún registro: ni a la consola,
     }
   };
   walk(root);
-  const touches = /order-summary|summarizeOrder|renderOrderNote|OrderSummary/;
+  const touches = /order-summary|summarizeOrder|renderOrderNote|(?<![A-Za-z])OrderSummary/;
   const logs = /console[.]|syncLog|auditLog|SyncLog|AuditLog|logger[.]|process[.]std(out|err)/;
   const touching = files.filter((f) => touches.test(fs.readFileSync(f, "utf8")));
-  assert.ok(touching.some((f) => f.endsWith("order-summary.ts")), "la búsqueda no encontró el propio archivo del resumen");
+  // La lista de quiénes tocan el resumen es cerrada. Un archivo nuevo que lo use hace fallar esta
+  // prueba aunque no escriba nada él mismo: puede pasarle el resumen a otro que sí. Antes de
+  // agregarlo acá hay que revisar a mano adónde lo manda.
+  assert.deepEqual(touching.map((f) => path.relative(root, f).split(path.sep).join("/")).sort(), ["lib/agent/core/order-summary.ts"]);
   const offenders = touching.filter((f) => logs.test(fs.readFileSync(f, "utf8"))).map((f) => path.relative(root, f));
   assert.deepEqual(offenders, []);
 });

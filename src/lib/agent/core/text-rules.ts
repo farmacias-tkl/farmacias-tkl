@@ -19,7 +19,7 @@
  */
 import {
   BOARD_CLAIM_MOTIVES, BOARD_CLAIM_PATTERNS, HOME_DELIVERY_OPTION, INSISTING, LEGACY_CLAIM_MOTIVES, LEGACY_CLAIM_PATTERNS,
-  MENU_CLOSING_PREFIX, MENU_ORDER_OPTION, NOTHING_ARRIVED, URGENT_REGEX,
+  MENU_CLOSING_PREFIX, MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION, NOTHING_ARRIVED, URGENT_REGEX,
   type BoardClaimMotive, type LegacyClaimMotive, type MessagePattern,
 } from "./gate-patterns";
 import { pgToRegExp } from "./pg-regex";
@@ -97,20 +97,34 @@ export const isMenuClosing = (m: SnapshotMessage): boolean =>
  * me mandás" seguido de algo que no es una consulta ("quiero saber", "necesito hablar con alguien").
  * Solo abre la puerta al resumen: si de verdad hay un producto lo comprueba el resumen, tramo por tramo.
  */
-const PRODUCT_REQUEST = new RegExp(
-  "(?<!\\p{L})(?:quiero|quisiera|necesito|necesitar[ií]a|pedir|pido|pedirte|pedirles|encargar|comprar|me mand[aá]s|mandame|m[aá]ndame|me env[ií]as|env[ií]ame)\\s+"
-  + "(?!(?:saber|hablar|consultar|consultarte|consultarles|preguntar|preguntarte|hacer|ayuda|informaci[oó]n|info|que|si|ver|conocer|averiguar|cancelar|devolver|reclamar|quejarme|comunicarme|contactar|contactarme"
-  + "|un turno|una consulta|una pregunta|un reclamo|una queja|un operador|una persona|un asesor|una asesora|el horario|los horarios|la direcci[oó]n|el tel[eé]fono|atenci[oó]n|disculpas|perd[oó]n)(?!\\p{L}))\\p{L}", "iu");
+const WANTS = "quiero|quisiera|necesito|necesitar[ií]a|pedir|pido|pedirte|pedirles|encargar|comprar|me mand[aá]s|mandame|m[aá]ndame|me env[ií]as|env[ií]ame";
+const NOT_A_PRODUCT = "saber|hablar|consultar|consultarte|consultarles|preguntar|preguntarte|hacer|ayuda|informaci[oó]n|info|que|si|ver|conocer|averiguar|cancelar|devolver|reclamar|quejarme|comunicarme|contactar|contactarme"
+  + "|un turno|una consulta|una pregunta|un reclamo|una queja|un operador|una persona|un asesor|una asesora|el horario|los horarios|la direcci[oó]n|el tel[eé]fono|atenci[oó]n|disculpas|perd[oó]n";
+const PRODUCT_REQUEST = new RegExp(`(?<!\\p{L})(?:${WANTS})\\s+(?!(?:${NOT_A_PRODUCT})(?!\\p{L}))[\\p{L}\\p{Nd}]`, "iu");
+/**
+ * Lo que deja el mensaje afuera aunque nombre un producto: una consulta ("quiero saber si puedo
+ * comprar crema"), una negativa ("no quiero crema") o una pregunta por cómo se pide ("¿se puede
+ * pedir por acá?"). Rechaza de más a propósito: ese mensaje sigue su camino normal, sin resumen.
+ */
+const NOT_A_REQUEST = new RegExp(
+  `(?<!\\p{L})(?:${WANTS})\\s+(?:${NOT_A_PRODUCT})(?!\\p{L})`
+  + `|(?<!\\p{L})no\\s+(?:(?:te|les|lo|la|los|las|me)\\s+)?(?:${WANTS})(?!\\p{L})`
+  + `|(?<!\\p{L})(?:puedo|puede|pueden|podemos|podr[ií]a|podr[ií]an|c[oó]mo|d[oó]nde|para|hago|hacen|se)\\s+(?:\\p{L}+\\s+){0,2}(?:pedir|comprar|encargar)(?!\\p{L})`, "iu");
 
-export function asksForProduct(messages: readonly SnapshotMessage[]): boolean {
+export function asksForProduct(messages: readonly SnapshotMessage[], segmentStart: Date | null): boolean {
+  // Solo este tramo: lo anterior a una reapertura es otra conversación.
+  const visible = messages.filter((m) => !m.isInternalNote && (segmentStart === null || m.at >= segmentStart));
+  // Si entró al pedido por el menú y el menú todavía no cerró, el pedido es del menú: su resumen
+  // sale cuando cierra, una sola vez.
+  let afterClosing = 0;
+  visible.forEach((m, i) => { if (isMenuClosing(m)) afterClosing = i + 1; });
+  const inMenuOrder = visible.slice(afterClosing).some((m) => m.text !== null
+    && ((m.author === "customer" && m.text.trim() === MENU_ORDER_OPTION) || (m.author === "bot" && m.text.includes(MENU_ORDER_FLOW_FRAGMENT))));
+  if (inMenuOrder) return false;
   // Solo lo que está sin contestar: un pedido ya contestado tuvo su resumen.
-  const visible = messages.filter((m) => !m.isInternalNote);
   let from = 0;
   visible.forEach((m, i) => { if (m.author !== "customer") from = i + 1; });
-  const block = visible.slice(from);
-  // Si entró por "Pedir medicamentos", el pedido es del menú: su resumen sale cuando el menú cierra, una sola vez.
-  if (block.some((m) => m.text?.trim() === MENU_ORDER_OPTION)) return false;
-  return block.some((m) => m.text !== null && PRODUCT_REQUEST.test(m.text));
+  return visible.slice(from).some((m) => m.text !== null && !NOT_A_REQUEST.test(m.text) && PRODUCT_REQUEST.test(m.text));
 }
 
 export function isInsisting(messages: readonly SnapshotMessage[]): boolean {
