@@ -45,8 +45,11 @@ test("los textos del menú son los del tablero", () => {
   assert.equal(`%${MENU_ORDER_FLOW_FRAGMENT}%`, BOT_ORDER_FLOW_LIKE);
 });
 
-test("los dominios de receta por defecto arman la misma expresión que usa el tablero", () => {
-  assert.equal(prescriptionLinkRegex(DEFAULT_PRESCRIPTION_DOMAINS), PRESCRIPTION_LINK_REGEX);
+test("los dominios de receta por defecto son los siete del tablero más PAMI, que el plan (6.6) cuenta entre los ocho", () => {
+  assert.equal(DEFAULT_PRESCRIPTION_DOMAINS.length, 8);
+  assert.equal(DEFAULT_PRESCRIPTION_DOMAINS[7], "pami\\.org\\.ar");
+  assert.equal(prescriptionLinkRegex(DEFAULT_PRESCRIPTION_DOMAINS.slice(0, 7)), PRESCRIPTION_LINK_REGEX);
+  assert.equal(pgToRegExp(prescriptionLinkRegex(DEFAULT_PRESCRIPTION_DOMAINS)).test("https://www.pami.org.ar/receta-electronica"), true);
 });
 
 test("la ventana de 24 horas es la del tablero", () => {

@@ -14,6 +14,12 @@
  *  C. La regla vieja de palabras sueltas, que el tablero ya no tiene: se evalúa en Postgres con
  *     el mismo armado de consulta del tablero y se compara con el agente.
  *
+ * Un límite conocido: Postgres decide qué es una letra o un dígito según la configuración
+ * regional de la base, y la de esta máquina no es la de producción. Difieren en los
+ * superíndices (², ³): acá son parte de la palabra y en producción no. La traducción sigue a
+ * producción (comprobado allá con comparaciones de constantes, sin tocar tablas), y por eso
+ * esos caracteres no están en el conjunto de frases.
+ *
  *   npx tsx src/lib/agent/core/gates-equivalence.smoke.ts
  */
 import assert from "node:assert/strict";
@@ -91,7 +97,7 @@ const PHRASES = [
   // Formas raras.
   "", " ", "?", "|", "pedido\ncon salto\nsin ninguna novedad", "(reclamo)", "reclamo.", "reclamo_formal", "1reclamo", "el-reclamo", "«queja»", "queja🙂", "🙂queja",
   "NO ME LLEGÓ EL PEDIDO", "No Me Cobraron De Más", "ME COBRARON DE MÁS", "ESTÁ VENCIDO", "PÉSIMO", "DIRECCIÓN EQUIVOCADA", "VERGÜENZA", "FALTÓ UNA", "NÚMERO DE PEDIDO: no tengo el número de pedido",
-  "sigo\tesperando", "sigo  esperando", "sigo\nesperando", "nadie responde", "ófalta la factura todavía", "faltaó factura nunca",
+  "sigo\tesperando", "sigo  esperando", "sigo\nesperando", "nadie responde", "ófalta la factura todavía", "faltaó factura nunca", "queja¼", "reclamo½ formal",
 ] as const;
 
 /** Además de cada frase, la misma en mayúsculas y con el primer espacio cambiado por un salto de línea. */
@@ -150,6 +156,7 @@ const CONVERSATIONS: Record<string, Line[]> = {
   urgenteConNotaInterna: [["customer", 0, "Es urgente"], ["operator", 5, "nota para el equipo", true]],
   urgenteConBot: [["customer", 0, "Es urgente"], ["bot", 5, "Elegí una opción"]],
   urgenteALaMismaHora: [["operator", 5, "Ya lo veo"], ["customer", 5, "Es urgente"]],
+  urgenteConRespuestaDelBotYSigue: [["customer", 0, "Es urgente"], ["bot", 5, "Te paso con una persona"], ["customer", 6, "Hola"]],
   urgenteEnElOperador: [["customer", 0, "Hola"], ["operator", 5, "Es urgente que venga"], ["customer", 6, "Dale"]],
   insisteMasDeDiez: [["customer", -5, "Hola"], ["bot", 0, CLOSING], ["customer", 1, "Hola?"], ["customer", 12, "Sigo acá"]],
   insisteDiezJustos: [["bot", 0, CLOSING], ["customer", 1, "Hola?"], ["customer", 11, "Sigo acá"]],
@@ -216,7 +223,8 @@ async function main() {
         const js = pgToRegExp(rx);
         texts.forEach((text, j) => {
           const a = inPostgres.has(`${i}|${j}`), b = js.test(text);
-          if (a !== b) differences.push(`expresión ${i}, texto ${j} (${JSON.stringify(text)}): Postgres ${a}, JavaScript ${b}`);
+          // Solo los números de expresión y de texto: el texto no va al registro.
+          if (a !== b) differences.push(`expresión ${i}, texto ${j}: Postgres ${a}, JavaScript ${b}`);
         });
       });
       assert.deepEqual(differences.slice(0, 15), []);
@@ -255,7 +263,7 @@ async function main() {
         assert.equal(isInsisting(messages), row?.insisting ?? false, `insistiendo: ${key}`);
       }
       const urgent = keys.filter((k) => byId.get(ids[k])?.urgent).sort();
-      assert.deepEqual(urgent, ["urgente", "urgenteConBot", "urgenteConNotaInterna", "urgenteDespuesDeLaRespuesta"]);
+      assert.deepEqual(urgent, ["urgente", "urgenteConBot", "urgenteConNotaInterna", "urgenteConRespuestaDelBotYSigue", "urgenteDespuesDeLaRespuesta"]);
       const insisting = keys.filter((k) => byId.get(ids[k])?.insisting).sort();
       assert.deepEqual(insisting, ["insisteConNotaInterna", "insisteDespuesDelOperador", "insisteDosCierres", "insisteMasDeDiez", "insisteTresMensajes"]);
     });

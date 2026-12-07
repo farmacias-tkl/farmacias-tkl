@@ -12,13 +12,20 @@
  *  - En Postgres el punto y una clase negada toman también el salto de línea.
  *  - Las clases con nombre: `[[:space:]]`, `[[:alnum:]]`, `[[:alpha:]]`, `[[:digit:]]`.
  *
+ * Lo que queda distinto, y para qué lado: Postgres clasifica los caracteres según la
+ * configuración regional de la base, y JavaScript según Unicode. Con el modo sin distinguir
+ * mayúsculas, JavaScript además iguala algunas letras raras (la "s" larga con la "s"). En esos
+ * casos JavaScript coincide de más, nunca de menos: para una compuerta, derivar de más.
+ *
  * Lo que no está en esa lista NO se adivina: la función tira. Así una expresión nueva del
  * tablero con una construcción distinta se ve en las pruebas y no en producción.
  *
  * PURO, sin dependencias.
  */
 
-const WORD = "[\\p{L}\\p{N}_]";
+// Letras, dígitos y guion bajo. Dígitos, no "números": una fracción (¼) o un superíndice (²)
+// no son parte de la palabra para el Postgres de producción (configuración regional C.UTF-8).
+const WORD = "[\\p{L}\\p{Nd}_]";
 const WORD_START = `(?<!${WORD})(?=${WORD})`;
 const WORD_END = `(?<=${WORD})(?!${WORD})`;
 

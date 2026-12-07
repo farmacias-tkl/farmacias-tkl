@@ -87,9 +87,9 @@ test("urgente: en un mensaje del cliente posterior a la última respuesta públi
   assert.equal(isUrgent([c(0, "Hola"), msg("operator", 5, "Ya lo veo"), c(6, "¿Hay alguien?")]), true);
 });
 
-test("urgente: una nota interna no cuenta como respuesta; una respuesta del agente sí", () => {
+test("urgente: solo corta la respuesta pública de un operador; ni una nota interna ni una respuesta del agente", () => {
   assert.equal(isUrgent([c(0, "Es urgente"), msg("operator", 5, "nota", { isInternalNote: true })]), true);
-  assert.equal(isUrgent([c(0, "Es urgente"), msg("agent", 5, "Te paso con una persona")]), false);
+  assert.equal(isUrgent([c(0, "Es urgente"), msg("agent", 5, "Te paso con una persona"), c(6, "Hola")]), true);
   assert.equal(isUrgent([c(0, "Es urgente"), msg("bot", 5, "Elegí una opción")]), true);
 });
 
@@ -115,6 +115,11 @@ test("insistiendo: un operador que responde en el medio corta la cuenta", () => 
   assert.equal(isInsisting([closing, c(1, "Hola?"), msg("operator", 5, "nota", { isInternalNote: true }), c(20, "¿Y?")]), true);
 });
 
+test("insistiendo: una respuesta del agente en el medio no corta la cuenta", () => {
+  const closing = msg("bot", 0, "✅ ¡Listo! Ya te atiende una persona");
+  assert.equal(isInsisting([closing, c(1, "Hola?"), msg("agent", 5, "Ya te atiende una persona"), c(20, "¿Y?")]), true);
+});
+
 test("insistiendo: cuenta desde el PRIMER cierre del menú, y el cierre es por cómo empieza el mensaje", () => {
   const first = msg("bot", 0, "✅ ¡Listo! Ya te atiende una persona");
   const second = msg("bot", 30, "✅ ¡Listo! Ya te atiende una persona");
@@ -126,7 +131,7 @@ test("insistiendo: cuenta desde el PRIMER cierre del menú, y el cierre es por c
 test("la última respuesta pública", () => {
   assert.equal(lastPublicReplyAt([c(0, "Hola")]), null);
   const at = lastPublicReplyAt([msg("operator", 3, "a"), msg("agent", 7, "b"), msg("operator", 9, "nota", { isInternalNote: true }), msg("bot", 10, "menú")]);
-  assert.equal(at?.getTime(), T0 + 7 * 60_000);
+  assert.equal(at?.getTime(), T0 + 3 * 60_000);
 });
 
 console.log(`\ntext-rules: ${passed} ok, ${failures.length} fail`);

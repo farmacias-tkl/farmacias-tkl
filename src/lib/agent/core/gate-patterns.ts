@@ -114,15 +114,25 @@ export const MENU_ORDER_OPTION = "Pedir medicamentos";
 /** Pregunta del menú que solo aparece dentro del recorrido de pedido. */
 export const MENU_ORDER_FLOW_FRAGMENT = "cobertura médica o lo abonás";
 
+/**
+ * Etiqueta con la que cualquier operador frena al agente en una conversación (plan, 2.5). Es
+ * fija a propósito: si fuera parte de la configuración, una configuración vacía o con otro
+ * nombre dejaría al operador sin freno.
+ */
+export const PAUSE_LABEL = "ia_pausa";
+
 // ── Receta y pago ────────────────────────────────────────────────────────────────────
 
 /**
  * Dominios de las plataformas de receta electrónica, como fragmentos de expresión. Es el valor
  * por defecto de la configuración del agente. Se mira solo el dominio: el link nunca se abre.
+ * Son los siete del tablero más PAMI, que el plan (6.6) cuenta entre los ocho y al tablero le
+ * falta.
  */
 export const DEFAULT_PRESCRIPTION_DOMAINS: readonly string[] = [
   "qbitos\\.com", "meducar\\.com", "misrx\\.com\\.ar", "receto\\.com\\.ar", "drapp\\.la", "rcta\\.me",
   "consultoriodigital[0-9]*\\.osde\\.com\\.ar",
+  "pami\\.org\\.ar",
 ];
 
 /** La expresión del link de receta, con la misma forma que la del tablero. */

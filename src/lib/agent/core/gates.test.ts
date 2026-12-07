@@ -25,7 +25,7 @@ const msg = (author: MessageAuthor, minute: number, text: string | null, extra: 
 const c = (minute: number, text: string | null, extra: Partial<SnapshotMessage> = {}) => msg("customer", minute, text, extra);
 
 const SCOPE = { provider: "prueba", accountId: "cuenta-1", inboxId: "inbox-1", channel: "whatsapp" };
-const CONFIG: AgentConfig = { mode: "reply", enabledTopics: ["horarios"], scopes: [SCOPE], pauseLabel: "ia_pausa", prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS };
+const CONFIG: AgentConfig = { mode: "reply", enabledTopics: ["horarios"], scopes: [SCOPE], prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS };
 const CLOSING = "✅ ¡Listo! En breve te atiende una persona";
 
 function snap(messages: SnapshotMessage[], o: Partial<ConversationSnapshot> = {}): ConversationSnapshot {
@@ -59,6 +59,8 @@ test("3 · etiqueta de pausa: callar", () => {
   assert.equal(short(runGates(snap(QUESTION, { labels: ["tkl_centro", "ia_pausa"] }))), "silent:3:PAUSED");
   assert.equal(short(runGates(snap(QUESTION, { labels: [" IA_Pausa "] }))), "silent:3:PAUSED");
   assert.equal(short(runGates(snap(QUESTION, { labels: ["ia_pausado"] }))), "pass");
+  // La etiqueta es fija: ninguna configuración la puede desactivar.
+  assert.equal("pauseLabel" in CONFIG, false);
 });
 
 test("4 · conversación resuelta: callar", () => {
@@ -86,6 +88,11 @@ test("7 · un operador escribió en público después del último mensaje del ag
   assert.equal(short(runGates(snap([c(0, "Hola"), msg("agent", 1, "Buenas"), msg("operator", 2, "Sigo yo"), c(3, "¿A qué hora cierran?")]))), "silent:7:HUMAN_WROTE");
   // El agente escribió después del operador: ese mensaje del operador ya no frena.
   assert.equal(short(runGates(snap([c(0, "Hola"), msg("operator", 1, "Buenas"), msg("agent", 2, "Te ayudo"), c(3, "¿A qué hora cierran?")]))), "pass");
+});
+
+test("7 · una nota interna del agente no levanta el freno de un operador que escribió", () => {
+  const messages = [c(0, "Hola"), msg("operator", 1, "Buenas"), msg("agent", 2, "sugerencia para el operador", { isInternalNote: true }), c(3, "¿A qué hora cierran?")];
+  assert.equal(short(runGates(snap(messages))), "silent:7:HUMAN_WROTE");
 });
 
 test("7 · una nota interna de un operador no cuenta", () => {
@@ -144,8 +151,12 @@ test("11 · pedido, cierre, reapertura, \"Asesor\", cierre: el pedido del tramo 
   const messages = [c(0, "Pedir medicamentos"), msg("bot", 1, "¿Tenés cobertura médica o lo abonás particular?"), c(2, "Particular"), msg("bot", 3, CLOSING),
     c(300, "Hola de nuevo"), msg("bot", 301, "Elegí una opción"), c(302, "Asesor"), msg("bot", 303, CLOSING)];
   assert.equal(short(runGates(snap(messages, { segmentStartAt: at(299), now: at(304) }))), "silent:11:MENU_ACTIVE");
-  // Con el tramo empezando antes del pedido, ese mismo cierre sí sería de un pedido.
-  assert.equal(short(runGates(snap(messages, { segmentStartAt: at(-1), now: at(304) }))), "order_summary:11:ORDER_FLOW_CLOSED");
+  // Sin reapertura (el tramo empieza antes del pedido) tampoco: el menú empezó de nuevo después
+  // del primer cierre, y el pedido es de la vuelta anterior.
+  assert.equal(short(runGates(snap(messages, { segmentStartAt: at(-1), now: at(304) }))), "silent:11:MENU_ACTIVE");
+  // Con un pedido también en la segunda vuelta, el resumen es de ese cierre.
+  const again = [...messages.slice(0, 6), c(302, "Pedir medicamentos"), msg("bot", 303, CLOSING)];
+  assert.equal(short(runGates(snap(again, { segmentStartAt: at(-1), now: at(304) }))), "order_summary:11:ORDER_FLOW_CLOSED");
 });
 
 test("11 · una reapertura sin ningún mensaje de bienvenida antes del cierre nuevo", () => {
@@ -234,14 +245,29 @@ test("una foto mal armada no se interpreta: callar y marcar para una persona", (
   assert.equal(short(runGates(snap(QUESTION, { now: new Date(NaN) }))), "silent:0:INVALID_SNAPSHOT");
   const dup = c(0, "Hola");
   assert.equal(short(runGates(snap([dup, { ...dup }]))), "silent:0:INVALID_SNAPSHOT");
-  // Con el agente apagado ni siquiera se mira la foto.
+  // Las compuertas 1 a 4 no leen los mensajes: ganan, y no se marca nada para una persona.
   assert.equal(short(runGates(snap(disordered, { masterSwitch: false }))), "silent:1:MASTER_SWITCH_OFF");
+  assert.deepEqual(runGates(snap(disordered, { ref: { ...SCOPE, inboxId: "otro", conversationId: "conv-1" } })), { action: "silent", gate: 2, reason: "OUT_OF_SCOPE", needsHuman: false });
+  assert.equal(short(runGates(snap(disordered, { labels: ["ia_pausa"] }))), "silent:3:PAUSED");
+  assert.equal(short(runGates(snap(disordered, { status: "resolved" }))), "silent:4:RESOLVED");
 });
 
-test("la salida no lleva texto del cliente", () => {
-  const secret = "Me cobraron de más, soy Fulano Inventado";
-  const outcomes = [runGates(snap([c(0, secret)])), runGates(snap([c(0, secret)], { status: "pending" })), runGates(snap([c(0, `${secret} urgente`)]))];
-  for (const o of outcomes) assert.equal(JSON.stringify(o).includes("Fulano"), false);
+test("la salida no lleva texto del cliente, en ninguno de sus resultados", () => {
+  const name = "Fulano Inventado";
+  const seen = new Set<string>();
+  const outcomes = [
+    runGates(snap([c(0, `Hola, soy ${name}`)])),
+    runGates(snap([c(0, `Me cobraron de más, soy ${name}`)])),
+    runGates(snap([c(0, `Es urgente, soy ${name}`)])),
+    runGates(snap([c(0, `Soy ${name}`)], { status: "pending" })),
+    runGates(snap([c(0, `Soy ${name}`), c(1, "Pedir medicamentos"), msg("bot", 2, CLOSING)])),
+    runGates(snap([c(0, `Soy ${name}`, { attachment: "image" })])),
+    runGates(snap([c(0, `Soy ${name} https://app.receto.com.ar/r/abc`)])),
+    runGates(snap([c(0, `Soy ${name}`), msg("unknown", 1, name)])),
+    runGates(snap([c(0, `Soy ${name} https://mpago.la/x`)])),
+  ];
+  for (const o of outcomes) { seen.add(o.action); assert.equal(JSON.stringify(o).includes("Fulano"), false); }
+  assert.deepEqual([...seen].sort(), ["derive", "order_summary", "pass", "silent"]);
 });
 
 test("el núcleo no importa nada del Call Center ni de la base", () => {

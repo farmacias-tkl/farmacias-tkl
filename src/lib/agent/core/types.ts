@@ -30,8 +30,6 @@ export interface AgentConfig {
   enabledTopics: readonly string[];
   /** Dónde puede actuar el agente: proveedor, cuenta, inbox y canal. */
   scopes: readonly ChannelScope[];
-  /** Etiqueta con la que un operador frena al agente en una conversación. */
-  pauseLabel: string;
   /** Dominios de las plataformas de receta, como fragmentos de expresión (gate-patterns.ts). */
   prescriptionDomains: readonly string[];
 }

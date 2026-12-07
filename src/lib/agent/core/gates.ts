@@ -23,7 +23,8 @@
  * Las compuertas 14 (consulta de envío) y 15 (obra social que no está en la lista) necesitan el
  * tema de la consulta y el conocimiento: van con la clasificación.
  *
- * Una foto mal armada no se interpreta: se calla y se marca para una persona.
+ * Una foto mal armada no se interpreta: se calla y se marca para una persona. Eso se mira
+ * después de la compuerta 4: las cuatro primeras no leen los mensajes.
  *
  * Qué hace el agente con cada resultado (una nota, una etiqueta, nada) depende del modo y se
  * resuelve después, con los permisos efectivos. Acá solo se decide.
@@ -31,7 +32,7 @@
  * PURO. La salida lleva códigos de listas cerradas e identificadores de mensajes, nunca texto.
  */
 import { scopeKey } from "../channel/types";
-import { MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION, PAYMENT_LINK_REGEX, prescriptionLinkRegex } from "./gate-patterns";
+import { MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION, PAUSE_LABEL, PAYMENT_LINK_REGEX, prescriptionLinkRegex } from "./gate-patterns";
 import { claimSignals, compiled, hasClaim, isInsisting, isMenuClosing, isUrgent, type ClaimSignals } from "./text-rules";
 import type { ConversationSnapshot, SnapshotMessage } from "./types";
 
@@ -101,7 +102,10 @@ function menuGate(s: ConversationSnapshot): GateOutcome | null {
     const closing = s.messages[lastBot];
     const start = s.segmentStartAt;
     if (isMenuClosing(closing) && closing.at >= start) {
-      const orderFlow = s.messages.slice(0, lastBot).some((m) => m.at >= start && m.text !== null && (
+      // El recorrido vale solo en ESTA vuelta del menú: después de la reapertura y después del
+      // cierre anterior, si lo hubo. Un pedido de una vuelta anterior no es de este cierre.
+      const previousClosing = lastIndex(s.messages.slice(0, lastBot), isMenuClosing);
+      const orderFlow = s.messages.slice(previousClosing + 1, lastBot).some((m) => m.at >= start && m.text !== null && (
         (m.author === "customer" && m.text === MENU_ORDER_OPTION) || (m.author === "bot" && m.text.includes(MENU_ORDER_FLOW_FRAGMENT))));
       if (orderFlow) return { action: "order_summary", gate: 11, reason: "ORDER_FLOW_CLOSED", closingMessageId: closing.id };
     }
@@ -113,24 +117,25 @@ export function runGates(s: ConversationSnapshot): GateOutcome {
   // 1
   if (!s.masterSwitch) return silent(1, "MASTER_SWITCH_OFF");
   if (s.config.mode === "off") return silent(1, "MODE_OFF");
-
-  if (!isValid(s)) return silent(0, "INVALID_SNAPSHOT", true);
-
   // 2
   const here = scopeKey(s.ref);
   if (!s.config.scopes.some((scope) => scopeKey(scope) === here)) return silent(2, "OUT_OF_SCOPE");
   // 3
-  const pause = normalizeLabel(s.config.pauseLabel);
-  if (pause !== "" && s.labels.some((l) => normalizeLabel(l) === pause)) return silent(3, "PAUSED");
+  if (s.labels.some((l) => normalizeLabel(l) === PAUSE_LABEL)) return silent(3, "PAUSED");
   // 4
   if (s.status === "resolved") return silent(4, "RESOLVED");
+
+  // Hasta acá no se leyeron los mensajes. De acá en más, una foto mal armada no se interpreta.
+  if (!isValid(s)) return silent(0, "INVALID_SNAPSHOT", true);
+
   // 5
   if (s.assignee.kind === "unknown" || s.messages.some((m) => m.author === "unknown")) return silent(5, "UNKNOWN_PARTY", true);
   // 6
   if (s.pending.errorFlagged) return silent(6, "ERROR_FLAGGED");
   // 7
   if (s.assignee.kind === "human") return silent(7, "HUMAN_ASSIGNED");
-  const lastAgent = lastIndex(s.messages, (m) => m.author === "agent");
+  // Una nota interna del agente (una sugerencia) no le devuelve la conversación al agente.
+  const lastAgent = lastIndex(s.messages, (m) => m.author === "agent" && !m.isInternalNote);
   const lastOperatorPublic = lastIndex(s.messages, (m) => m.author === "operator" && !m.isInternalNote);
   if (lastOperatorPublic > lastAgent) return silent(7, "HUMAN_WROTE");
   // 8

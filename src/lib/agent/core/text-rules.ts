@@ -11,9 +11,9 @@
  *  - Insistiendo: 2 mensajes o más del cliente, separados por más de 10 minutos, posteriores
  *    al cierre del menú y a la última respuesta pública.
  *
- * Una diferencia con el tablero, a propósito: para el agente, una respuesta pública del propio
- * agente cuenta como respuesta, igual que la de un operador. En el tablero todavía no hay
- * mensajes del agente.
+ * Igual que en el tablero, solo la respuesta pública de un OPERATOR corta el bloque sin
+ * responder. Una respuesta del agente no: un cliente que dijo "urgente" y recibió un "te paso
+ * con una persona" sigue esperando a esa persona.
  *
  * PURO. Devuelve códigos de una lista cerrada, nunca texto del cliente.
  */
@@ -68,11 +68,11 @@ export function claimSignals(messages: readonly SnapshotMessage[]): ClaimSignals
 
 export const hasClaim = (s: ClaimSignals): boolean => s.board.length > 0 || s.legacy.length > 0;
 
-/** La hora de la última respuesta pública de un operador o del agente; `null` si no hubo. */
+/** La hora de la última respuesta pública de un operador; `null` si no hubo. */
 export function lastPublicReplyAt(messages: readonly SnapshotMessage[]): Date | null {
   let last: Date | null = null;
   for (const m of messages) {
-    if ((m.author === "operator" || m.author === "agent") && !m.isInternalNote && (last === null || m.at > last)) last = m.at;
+    if (m.author === "operator" && !m.isInternalNote && (last === null || m.at > last)) last = m.at;
   }
   return last;
 }
