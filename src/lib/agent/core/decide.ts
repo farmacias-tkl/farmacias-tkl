@@ -90,6 +90,8 @@ export interface Decision {
   orderMode: OrderMode | null;
   /** Los nombres de sucursal con los que se armó una respuesta sobre una obra social. */
   usedBranchNames: Readonly<Record<string, string>>;
+  /** Si la respuesta dice "todas nuestras sucursales": los ids de las sucursales que existían. Si no, `null`. */
+  branchSet: string | null;
   /** De qué conversación y de qué tramo es. La clave es de identificadores, no de texto. */
   conversationKey: string;
   segmentStartAt: number | null;
@@ -149,6 +151,11 @@ export function cleanUsage(u: ModelUsage | null | undefined, task: ModelUsage["t
   return { task, model: typeof u.model === "string" && /^[A-Za-z0-9._-]{1,80}$/.test(u.model) ? u.model : "", inputTokens: n(u.inputTokens), outputTokens: n(u.outputTokens), ms: n(u.ms) };
 }
 
+/** Un mensaje que es solo un saludo. */
+const GREETING_ONLY = /^\s*(?:hola|buen(?:as|os)?(?:\s+(?:d[ií]as|tardes|noches))?|qu[eé] tal|gracias)(?:[\s,.!¡]+(?:hola|buen(?:as|os)?(?:\s+(?:d[ií]as|tardes|noches))?|qu[eé] tal))*[\s.!¡,]*$/iu;
+/** Un mensaje que pide algo: con eso ya no es una consulta sin pedido. */
+const ASKS_FOR_SOMETHING = /(?<!\p{L})(?:quiero|quisiera|necesito|necesitar[ií]a|me mand[aá]s|mandame|env[ií]ame|pedir|pedido|encargar|comprar|llevar|retirar|reservar)(?!\p{L})/iu;
+
 const normalizeWord = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 /** Si el texto trae alguna palabra del nombre del contacto (de dos letras o más). */
 function mentionsContact(text: string, contactNames: readonly string[]): boolean {
@@ -178,7 +185,7 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
     action: "silent", reason: "MODE_OFF", gate: null, needsHuman: false, topic: null, intent: null, text: null, template: null, orderSummary: null,
     orderSummaryAllowed: false, claim: null, usedKeys: [], knowledgeVersion: knowledgeOrNull?.version ?? null,
     verification: { failedRule: null, secondReading: "not_run" }, modelUsage: [], replaced: null, leakCodes: [],
-    branchId, orderMode, usedBranchNames: {}, conversationKey: conversationKey(s), segmentStartAt: segmentMs(s), topicEnabled: null, metricsConfigVersion: s.metricsConfigVersion ?? null, decidedAt: now, lastCustomerMessageId: lastCustomerMessageId(s),
+    branchId, orderMode, usedBranchNames: {}, branchSet: null, conversationKey: conversationKey(s), segmentStartAt: segmentMs(s), topicEnabled: null, metricsConfigVersion: s.metricsConfigVersion ?? null, decidedAt: now, lastCustomerMessageId: lastCustomerMessageId(s),
   };
   const derive = (reason: DecisionReason, extra: Partial<Decision> = {}): Decision => ({ ...base, action: "derive", reason, needsHuman: true, ...extra });
 
@@ -238,7 +245,10 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   // consulta. Si no, no se sabe cuál de las tres es: deriva.
   const segmentStart = segmentMs(s);
   const inThisSegment = (m: { at: Date }) => segmentStart === null || m.at.getTime() >= segmentStart;
-  const onlyThisQuestion = s.messages.filter((m) => m.author === "customer" && !m.isInternalNote && inThisSegment(m)).length <= 1;
+  const segmentCustomer = s.messages.filter((m) => m.author === "customer" && !m.isInternalNote && inThisSegment(m));
+  // Un saludo no es otra cosa que escribió. Y un mensaje que pide algo ("quiero una crema. ¿trabajan con…?") es un pedido.
+  const onlyThisQuestion = segmentCustomer.filter((m) => m.text === null || !GREETING_ONLY.test(m.text)).length <= 1
+    && !segmentCustomer.some((m) => m.text !== null && ASKS_FOR_SOMETHING.test(m.text));
   const orderStarted = s.messages.some((m) => !m.isInternalNote && m.text !== null && (segmentStart === null || m.at.getTime() >= segmentStart) && (
     (m.author === "customer" && m.text.trim() === MENU_ORDER_OPTION) || (m.author === "bot" && m.text.includes(MENU_ORDER_FLOW_FRAGMENT))));
   const insurerMode: InsurerMode | null = orderMode ?? (orderStarted || !onlyThisQuestion ? null : "inquiry");
@@ -302,8 +312,11 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
     if (!outcome) return derive("TOPIC_NOT_DRAFTED", known);
     const reason = outcome.template === "INSURER_OTHER_BRANCHES" ? "INSURER_OTHER_BRANCHES" : "INSURER_ACCEPTED";
     // Con qué nombres se armó el texto: si una sucursal cambia de nombre, la revalidación lo ve.
-    const usedBranchNames = Object.fromEntries(outcome.branchIds.filter((id) => Object.hasOwn(branchNames, id)).map((id) => [id, branchNames[id]]));
-    return { ...base, ...known, action, reason, template: outcome.template, text: outcome.text, usedBranchNames };
+    // Solo los que figuran en el texto, que ya pasaron el control de nombres.
+    const usedBranchNames = Object.fromEntries(outcome.named.map((id) => [id, branchNames[id]]));
+    // "Todas": con qué lista de sucursales se dijo. Si aparece una nueva, deja de valer.
+    const branchSet = outcome.all ? Object.keys(branchNames).sort().join("|") : null;
+    return { ...base, ...known, action, reason, template: outcome.template, text: outcome.text, usedBranchNames, branchSet };
   }
 
   // 6. El conocimiento de ese tema, para esa sucursal y esa fecha.

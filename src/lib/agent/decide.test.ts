@@ -201,14 +201,26 @@ test("15 · un pedido escrito suelto antes de la consulta no es una 'consulta si
 });
 
 test("15 · un nombre cargado que no es solo un nombre no sale en la respuesta: deriva", async () => {
-  for (const name of ["Centro (11-4567-8901)", "Centro 11 4567 8901", "Centro. No atendemos Beta", "Centro\nLlamar ya", ""]) {
+  for (const name of ["Centro (11-4567-8901)", "Centro 11 4567 8901", "Centro. No atendemos Beta", "Centro. Afiliada Lunoria Nimbo", "Una sucursal con un nombre larguísimo de frase", "Centro\nLlamar ya", ""]) {
     const d = await decide(snap(ASK_ALFA(), PICKUP), { model: scriptedModel({}), knowledge: KNOWLEDGE, branchNames: { ...NAMES, [BRANCH_A]: name } });
     assert.deepEqual([short(d), d.text], ["derive:INSURER_NO_DATA", null], name);
   }
   const content = sampleContent();
   content.obrasSociales[0].nombre = "Obra Social Alfa. No trabajamos con Beta";
-  const denial = await run([c(0, "¿Trabajan con Alfa Salud?")], {}, PICKUP, knowledgeSource(content, 7));
-  assert.deepEqual([short(denial.decision), denial.decision.text], ["derive:INSURER_NO_DATA", null]);
+  for (const nombre of ["Obra Social Alfa. No trabajamos con Beta", "Obra Social Alfa. Rechazamos Beta"]) {
+    content.obrasSociales[0].nombre = nombre;
+    for (const o of [PICKUP, DELIVERY, {}]) {
+      const denial = await run([c(0, "¿Trabajan con Alfa Salud?")], {}, o, knowledgeSource(content, 7));
+      assert.deepEqual([short(denial.decision), denial.decision.text], ["derive:INSURER_NO_DATA", null], nombre);
+    }
+  }
+  // En un envío las sucursales no se nombran, y sus nombres tampoco quedan en la decisión.
+  const delivery = await decide(snap(ASK_ALFA(), DELIVERY), { model: scriptedModel({ classify: CLASSIFY_INSURER }), knowledge: KNOWLEDGE, branchNames: { [BRANCH_A]: "Centro (11-4567-8901)", [BRANCH_B]: "Inventada B" } });
+  assert.equal(short(delivery), "reply:INSURER_ACCEPTED");
+  assert.ok(!JSON.stringify(delivery).includes("4567"));
+  // Sin la lista de sucursales no se dice "todas".
+  const noMap = await decide(snap(ASK_ALFA()), { model: scriptedModel({}), knowledge: KNOWLEDGE });
+  assert.deepEqual([short(noMap), noMap.text], ["derive:INSURER_NO_DATA", null]);
   // Un nombre con número de local sí es un nombre.
   const ok = await decide(snap(ASK_ALFA(), PICKUP), { model: scriptedModel({ classify: CLASSIFY_INSURER }), knowledge: KNOWLEDGE, branchNames: { ...NAMES, [BRANCH_A]: "Av. 9 de Julio" } });
   assert.equal(ok.text, "Sí, en TKL Av. 9 de Julio trabajamos con Obra Social Alfa. Un operador te confirma la cobertura de tu receta.");
@@ -229,9 +241,17 @@ test("15 · consulta sin pedido: si ninguna la trabaja, o el modelo no dice que 
   none.obrasSocialesManual = [{ branchId: BRANCH_A, obraSocialId: "os-alfa", seTrabaja: false }, { branchId: BRANCH_B, obraSocialId: "os-alfa", seTrabaja: false }];
   const d = await run(ASK_ALFA(), {}, {}, knowledgeSource(none, 7));
   assert.deepEqual([short(d.decision), d.decision.text, d.tasks.length], ["derive:INSURER_NOT_ACCEPTED", null, 0]);
-  // "Quiero pedir con Alfa": la intención es un pedido, no una consulta. No se sabe la modalidad: deriva.
-  const order = await run([c(0, "Quiero pedir con Obra Social Alfa")], { classify: { value: { topic: "obras_sociales", intent: "pedido", clear: true } } });
+  // El modelo dice que la intención es un pedido, no una consulta: deriva.
+  const order = await run([c(0, "Para la receta de Obra Social Alfa")], { classify: { value: { topic: "obras_sociales", intent: "pedido", clear: true } } });
   assert.deepEqual([short(order.decision), order.decision.text], ["derive:INTENT_NOT_HANDLED", null]);
+  // Un mensaje que pide algo ya no es una consulta sin pedido, diga lo que diga el modelo: deriva antes de llamarlo.
+  for (const text of ["Quiero pedir con Obra Social Alfa", "Quiero una crema. ¿Trabajan con Obra Social Alfa?", "Necesito ibuprofeno, ¿aceptan Obra Social Alfa?"]) {
+    const asks = await run([c(0, text)], { classify: CLASSIFY_INSURER });
+    assert.deepEqual([short(asks.decision), asks.tasks.length], ["derive:INSURER_MODE_UNKNOWN", 0], text);
+  }
+  // Un saludo antes de la consulta no la convierte en un pedido.
+  const greeted = await run([c(0, "Hola, buenas tardes"), msg("agent", 1, "¡Hola! ¿En qué te ayudo?"), c(2, "¿Trabajan con Obra Social Alfa?")], { classify: CLASSIFY_INSURER });
+  assert.equal(short(greeted.decision), "reply:INSURER_ACCEPTED");
   // Falta el nombre de una sucursal que habría que nombrar.
   const three = sampleContent();
   three.sucursales.push({ branchId: BRANCH_C, atiendePublico: true, direccion: null, localidad: null, referencia: null });

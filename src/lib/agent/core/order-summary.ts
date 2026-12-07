@@ -34,13 +34,13 @@
  */
 import { FAILURE_REASON, cleanUsage, conversationKey, lastCustomerMessageId, segmentMs } from "./decide";
 import { finalCheck, type LeakCode } from "./final-check";
-import { HOME_DELIVERY_OPTION, PICKUP_OPTION } from "./gate-patterns";
+import { HOME_DELIVERY_OPTION, PICKUP_OPTION, prescriptionLinkRegex } from "./gate-patterns";
 import { closedOrderRound, runGates } from "./gates";
 import type { AgentModel, ExtractOutput, KnowledgeSource, ModelMessage, ModelResult, ModelUsage } from "./model";
 import {
-  DEFAULT_PII_FILTER_CONFIG, filterConversation, readSafeText, type CoverageState, type PiiCounts, type PiiFilterConfig,
+  DEFAULT_PII_FILTER_CONFIG, PLACEHOLDER_LABELS, filterConversation, readSafeText, type CoverageState, type PiiCounts, type PiiFilterConfig,
 } from "./pii-filter";
-import { isMenuClosing } from "./text-rules";
+import { compiled, isMenuClosing } from "./text-rules";
 import type { ConversationSnapshot, OrderMode } from "./types";
 
 export const PENDING_TEXT = "falta confirmar";
@@ -81,7 +81,7 @@ export interface OrderSummary {
   branchId: string | null;
   /** Esa y las que nombró el cliente. Más de una, o una que solo nombró el cliente: falta confirmar. */
   branchIds: string[];
-  /** Plataformas de receta electrónica cuyos links mandó el cliente. */
+  /** Plataformas de receta electrónica cuyos links mandó el cliente: el dominio de la configuración, no el link. */
   prescriptionProviders: string[];
   items: SummaryItem[];
   /** Ítems que devolvió el modelo y no se pudieron comprobar: no se muestran. */
@@ -90,7 +90,9 @@ export interface OrderSummary {
   cancellationSeen: boolean;
   /** El cliente corrigió algo y no se pudo atar a un ítem. */
   correctionSeen: boolean;
-  /** La vuelta tenía más mensajes de los que se le mandan al modelo: los primeros no se leyeron. */
+  /** Una corrección traía un valor que no se pudo comprobar: el ítem no se da por corregido. */
+  uncheckedCorrection: boolean;
+  /** La vuelta tenía más mensajes de los que se le mandan al modelo, o uno demasiado largo para leerlo: algo no se leyó. */
   truncated: boolean;
   /** Adjuntos del cliente en esta vuelta. No se identifican. */
   attachments: number;
@@ -105,9 +107,10 @@ export type OrderSummaryResult =
   | { ok: true; summary: OrderSummary }
   /**
    * NOT_DUE: no corresponde un resumen. NO_ORDER: correspondía mirar y no hay ningún producto.
-   * FINAL_CHECK y KNOWLEDGE_NOT_LOADED: en un pedido escrito suelto no se pudo mirar; `leakCodes` dice por qué.
+   * FINAL_CHECK, KNOWLEDGE_NOT_LOADED y EXTRACTION_FAILED: en un pedido escrito suelto no se pudo mirar, y dice por qué.
    */
   | { ok: false; reason: "NOT_DUE" | "NO_ORDER" | "INVALID_SNAPSHOT" | "KNOWLEDGE_NOT_LOADED" }
+  | { ok: false; reason: "EXTRACTION_FAILED"; extraction: ExtractionState; modelUsage: ModelUsage[] }
   | { ok: false; reason: "FINAL_CHECK"; leakCodes: LeakCode[] };
 
 export interface OrderSummaryDeps {
@@ -128,12 +131,18 @@ const KINDS = ["item", "correction", "cancellation"];
 
 const JOINS = /[\p{L}\p{Nd}]/u;
 const DIGIT = /\p{Nd}/u;
+/** Lo que separa dos ítems dentro de un mensaje. Una coma entre dígitos ("2,5") no lo es. */
+const ITEM_SEPARATOR = /\s[ye]\s|[;\n+]|,\s/iu;
+const ADDRESS_MARK = `[${PLACEHOLDER_LABELS.DIRECCION}`;
 /** Si lo que está en `[at, at + length)` empieza y termina en un borde: no corta una palabra ni un número. */
 function bounded(text: string, at: number, length: number): boolean {
   const end = at + length;
   const before = text[at - 1], after = text[end];
   if (before !== undefined && JOINS.test(before)) return false;
   if (after !== undefined && JOINS.test(after)) return false;
+  // "1 250" también es un solo número: un espacio entre dígitos no es un borde.
+  if (before === " " && DIGIT.test(text[at] ?? "") && DIGIT.test(text[at - 2] ?? "")) return false;
+  if (after === " " && DIGIT.test(text[end - 1] ?? "") && DIGIT.test(text[end + 1] ?? "")) return false;
   // "2,5" y "1/2" son un solo número: un fragmento no puede empezar ni terminar en el medio.
   if (before !== undefined && /[.,/]/.test(before) && DIGIT.test(text[at] ?? "") && DIGIT.test(text[at - 2] ?? "")) return false;
   if (after !== undefined && /[.,/]/.test(after) && DIGIT.test(text[end - 1] ?? "") && DIGIT.test(text[end + 1] ?? "")) return false;
@@ -157,6 +166,8 @@ interface Checked {
   end: number;
   messageId: string;
   fields: Record<(typeof FIELDS)[number], string | null>;
+  /** El modelo dio algún campo que no se pudo comprobar. */
+  rejected: boolean;
 }
 
 /** La forma de lo que devolvió el modelo. Cualquier cosa fuera de esto invalida la respuesta entera. */
@@ -179,9 +190,10 @@ export async function summarizeOrder(s: ConversationSnapshot, deps: OrderSummary
 
   // 2. Los mensajes de esta vuelta. De acá en adelante no se vuelve a leer la foto.
   const all = s.messages.map((m) => ({ ...m }));
-  // Escrito suelto: lo que vino después del último cierre del menú. Lo anterior ya tuvo su resumen.
+  // Escrito suelto: solo lo que está sin contestar. Lo anterior a un cierre del menú o a una
+  // respuesta ya tuvo su resumen; así un "gracias" posterior no arma otra nota del mismo pedido.
   let looseFrom = 0;
-  all.forEach((m, i) => { if (isMenuClosing(m) && !m.isInternalNote) looseFrom = i + 1; });
+  all.forEach((m, i) => { if (!m.isInternalNote && (isMenuClosing(m) || (m.author !== "customer" && m.author !== "unknown"))) looseFrom = i + 1; });
   const inRound = all.filter((m, i) => m.at.getTime() >= start && (round ? i >= round.from && i <= round.closing : i >= looseFrom));
   const customer = inRound.filter((m) => m.author === "customer" && !m.isInternalNote);
   const branchNames = { ...(deps.branchNames ?? {}) };
@@ -214,19 +226,27 @@ export async function summarizeOrder(s: ConversationSnapshot, deps: OrderSummary
   const safe = whole.messages.filter((m) => m.author === "customer" && roundIds.has(m.id)).map((m) => ({ id: m.id, text: m.text, plain: readSafeText(m.text) }));
   const plainById = new Map(safe.map((m) => [m.id, m.plain]));
 
-  // Sucursales que nombró el cliente. Un mensaje donde el filtro reemplazó algo no cuenta: "en el centro" puede ser su casa.
+  // Sucursales que nombró el cliente. Un mensaje donde el filtro vio una dirección no cuenta: "en el centro" puede ser su casa.
   const named = Object.entries(branchNames).filter(([, name]) => {
     const wanted = normalize(String(name)).replace(/^tkl /, "");
     if (wanted === "") return false;
     return customer.some((m) => {
-      if (m.text === null || (plainById.get(m.id) ?? "[").includes("[")) return false;
+      if (m.text === null || (plainById.get(m.id) ?? ADDRESS_MARK).includes(ADDRESS_MARK)) return false;
       const text = normalize(m.text);
       const at = text.indexOf(wanted);
       return at !== -1 && bounded(text, at, wanted.length);
     });
   }).map(([id]) => id);
   const branchIds = distinct([...(snapshotBranch ? [snapshotBranch] : []), ...named.sort()]);
-  const prescriptionProviders = distinct(safe.flatMap((m) => [...m.plain.matchAll(/\[RECETA DIGITAL(?:: ([^\]]*))?\]/g)].map((x) => (x[1] ?? "").trim()))).sort();
+  // Receta electrónica: se busca el link en el mensaje original, dominio por dominio de la
+  // configuración. Lo que se anota es ese dominio de la configuración, nunca texto del cliente.
+  let prescriptionProviders: string[];
+  try {
+    prescriptionProviders = s.config.prescriptionDomains.filter((domain) => {
+      const rx = compiled(prescriptionLinkRegex([domain]));
+      return customer.some((m) => m.text !== null && rx.test(m.text));
+    }).map((domain) => domain.replace(/\\/g, "")).sort();
+  } catch { return { ok: false, reason: "INVALID_SNAPSHOT" }; }
 
   const summary: OrderSummary = {
     conversationKey: conversationKey(s), segmentStartAt: start,
@@ -235,13 +255,16 @@ export async function summarizeOrder(s: ConversationSnapshot, deps: OrderSummary
     // Una obra social que solo mencionó no es su cobertura: se muestra solo si contestó que tiene.
     insurerIds: filtered.coverage === "obra_social" ? [...filtered.insurerIds].sort() : [], unlistedInsurer: filtered.unlistedInsurer,
     branchId: snapshotBranch, branchIds, prescriptionProviders,
-    items: [], unverifiedItems: 0, cancellationSeen: false, correctionSeen: false, truncated: safe.length > MAX_MESSAGES,
+    items: [], unverifiedItems: 0, cancellationSeen: false, correctionSeen: false, uncheckedCorrection: false,
+    truncated: safe.length > MAX_MESSAGES || safe.some((m) => m.plain.includes(`[${PLACEHOLDER_LABELS.TEXTO_LARGO}`)),
     attachments: customer.filter((m) => m.attachment !== null).length,
     extraction: "ok", leakCodes: [], needsHuman: false, modelUsage: [], replaced: whole.counts,
   };
   const failed = (extraction: ExtractionState, extra: Partial<OrderSummary> = {}): OrderSummaryResult =>
-    // Sin ítems, un pedido escrito suelto no es un pedido comprobado; por el menú, el operador tiene que saber que hay uno.
-    (round ? { ok: true, summary: { ...summary, extraction, needsHuman: true, ...extra } } : { ok: false, reason: "NO_ORDER" });
+    // Por el menú, el operador tiene que saber que hay un pedido aunque no se haya podido leer.
+    // Escrito suelto no se sabe si lo hay: se informa que no se pudo mirar, no que no hay pedido.
+    (round ? { ok: true, summary: { ...summary, extraction, needsHuman: true, ...extra } }
+      : extraction === "ok" ? { ok: false, reason: "NO_ORDER" } : { ok: false, reason: "EXTRACTION_FAILED", extraction, modelUsage: summary.modelUsage });
 
   // 4. Control final, y la llamada al modelo con los mensajes del cliente.
   // Sin el conocimiento el filtro no reconoce las obras sociales: no se manda nada.
@@ -267,6 +290,12 @@ export async function summarizeOrder(s: ConversationSnapshot, deps: OrderSummary
     // Tiene que estar tal cual, una sola vez (si aparece dos veces no se sabe cuál es) y sin cortar una palabra o un número.
     const at = locate(message.plain, raw.span);
     if (at === -1) return null;
+    // Un tramo es UN ítem: si adentro hay un separador de ítems ("dos cremas y tres"), puede traer el dato de otro.
+    // Una cancelación solo marca, no trae valores: puede ser la frase entera.
+    if (raw.kind !== "cancellation" && ITEM_SEPARATOR.test(raw.span)) return null;
+    // Y no toca una marca del filtro: lo que hay adentro de los corchetes no lo escribió el cliente.
+    const end = at + raw.span.length;
+    for (const mark of message.plain.matchAll(/\[[^\]]*\]/g)) if (at < mark.index + mark[0].length && mark.index < end) return null;
     const fields = Object.fromEntries(FIELDS.map((f) => {
       const fragment = raw[f]?.trim() ?? "";
       // Dentro del tramo de su ítem, una sola vez, entero y sin marcas del filtro.
@@ -275,7 +304,8 @@ export async function summarizeOrder(s: ConversationSnapshot, deps: OrderSummary
     })) as Checked["fields"];
     // Un ítem nuevo sin producto comprobado no se puede nombrar.
     if (raw.kind === "item" && fields.product === null) return null;
-    return { kind: raw.kind, n: raw.message, start: at, end: at + raw.span.length, messageId: message.id, fields };
+    const rejected = FIELDS.some((f) => raw[f] !== null && fields[f] === null);
+    return { kind: raw.kind, n: raw.message, start: at, end: at + raw.span.length, messageId: message.id, fields, rejected };
   });
   // Los tramos de dos ítems no se pisan: si se pisan, no se usa ninguno de los dos.
   const overlapping = new Set<number>();
@@ -307,25 +337,32 @@ export async function summarizeOrder(s: ConversationSnapshot, deps: OrderSummary
     const earlier = placed.filter((p) => after(x, p.source));
     const product = x.fields.product;
     const same = product === null ? [] : earlier.filter((p) => p.item.product.status === "ok" && normalize(p.item.product.value) === normalize(product));
+    // Los que lo nombran por una parte ("crema" por "crema hidratante", "ibuprofeno" por "ibuprofeno 400").
+    const wanted = product === null ? [] : words(product);
+    const related = wanted.length === 0 ? [] : earlier.filter((p) => {
+      const have = p.item.product.status === "ok" ? words(p.item.product.value) : [];
+      return have.length > 0 && (wanted.every((w) => have.includes(w)) || have.every((w) => wanted.includes(w)));
+    });
+    // Un aviso de cancelación no se pisa con nada posterior.
+    const mark = (item: SummaryItem, note: ItemNote) => { if (item.note !== "POSSIBLY_CANCELLED") item.note = note; };
     if (x.kind === "cancellation") {
-      // Para marcar alcanza con que lo nombre por una parte ("la crema" por "crema hidratante"). Marcar no borra nada.
-      const wanted = product === null ? [] : words(product);
-      const partial = same.length > 0 ? same : wanted.length === 0 ? [] : earlier.filter((p) => {
-        const have = p.item.product.status === "ok" ? words(p.item.product.value) : [];
-        return wanted.every((w) => have.includes(w)) || (have.length > 0 && have.every((w) => wanted.includes(w)));
-      });
-      const targets = partial.length > 0 ? partial : product === null && earlier.length === 1 ? earlier : [];
+      // Para marcar alcanza con que lo nombre por una parte. Marcar no borra nada.
+      const targets = related.length > 0 ? related : product === null && earlier.length === 1 ? earlier : [];
       if (targets.length === 0) summary.cancellationSeen = true;
       for (const t of targets) t.item.note = "POSSIBLY_CANCELLED";
       continue;
     }
-    if (same.length === 1) {
-      // El mismo producto, uno solo, y después: valen los valores nuevos.
+    if (same.length === 1 && related.length === 1 && !x.rejected) {
+      // El mismo producto, uno solo, después, y con todos sus campos comprobados: valen los valores nuevos.
       for (const f of DETAILS) if (x.fields[f] !== null) same[0].item[f] = ok(x.fields[f]!);
-      same[0].item.note = "CORRECTED";
+      mark(same[0].item, "CORRECTED");
+    } else if (same.length === 1 && related.length === 1) {
+      // Es de ese ítem, pero trae un valor que no se pudo comprobar: no se da por corregido.
+      mark(same[0].item, "POSSIBLE_CORRECTION");
+      summary.uncheckedCorrection = true;
     } else if (product !== null) {
-      // Otro producto, o más de un ítem con ese producto: no pisa nada. Queda como otro ítem, para confirmar.
-      for (const t of same) t.item.note = "POSSIBLE_CORRECTION";
+      // Otro producto, o más de un ítem que puede ser: no pisa nada. Queda como otro ítem, para confirmar.
+      for (const t of related) mark(t.item, "POSSIBLE_CORRECTION");
       summary.items.push(toItem(x, "POSSIBLE_CORRECTION"));
     } else if (earlier.length === 1) {
       // No nombra el producto y hay un solo ítem: los dos valores, y falta confirmar.
@@ -336,14 +373,15 @@ export async function summarizeOrder(s: ConversationSnapshot, deps: OrderSummary
         const before = target[f];
         target[f] = pending(distinct([...(before.status === "ok" ? [before.value] : before.values), value]));
       }
-      target.note = "POSSIBLE_CORRECTION";
+      mark(target, "POSSIBLE_CORRECTION");
     } else {
       summary.correctionSeen = true;
     }
   }
 
-  if (!round && summary.items.length === 0) return { ok: false, reason: "NO_ORDER" };
-  summary.needsHuman = summary.unverifiedItems > 0 || summary.truncated;
+  summary.needsHuman = summary.unverifiedItems > 0 || summary.truncated || summary.uncheckedCorrection;
+  // Escrito suelto y sin ningún producto: no hay pedido. Salvo que no se haya leído todo.
+  if (!round && summary.items.length === 0 && !summary.truncated) return { ok: false, reason: "NO_ORDER" };
   return { ok: true, summary };
 }
 
@@ -371,7 +409,8 @@ export function renderOrderNote(summary: OrderSummary, deps: { knowledge: Knowle
 
   const insurers = summary.insurerIds.map((id) => deps.knowledge?.insurerDisplayName(id) ?? null).filter((n): n is string => n !== null);
   let coverage = field(summary.coverage, (v) => COVERAGE_TEXT[v]);
-  if (insurers.length > 0) coverage += ` (${insurers.join(" / ")})`;
+  // Las nombró en la conversación; cuál es la suya lo confirma el operador.
+  if (insurers.length > 0) coverage += ` (nombró: ${insurers.join(" / ")})`;
   if (summary.unlistedInsurer) coverage += " — nombró una obra social que no está en la lista";
   lines.push(`Cobertura: ${coverage}`);
 
@@ -388,8 +427,9 @@ export function renderOrderNote(summary: OrderSummary, deps: { knowledge: Knowle
   }
   if (summary.unverifiedItems > 0) lines.push(`Hay ${plural(summary.unverifiedItems, "ítem que no se pudo", "ítems que no se pudieron")} comprobar: leer la conversación.`);
   if (summary.cancellationSeen) lines.push(`El cliente dio algo de baja y no se pudo saber qué: ${PENDING_TEXT}.`);
+  if (summary.uncheckedCorrection) lines.push(`El cliente corrigió un valor que el agente no pudo comprobar: ${PENDING_TEXT}.`);
   if (summary.correctionSeen) lines.push(`El cliente corrigió algo y no se pudo saber qué: ${PENDING_TEXT}.`);
-  if (summary.truncated) lines.push("La conversación es larga y el agente leyó solo los últimos mensajes: puede faltar algún producto.");
+  if (summary.truncated) lines.push("El agente no leyó todos los mensajes (son muchos, o alguno es demasiado largo): puede faltar algún producto.");
   if (summary.prescriptionProviders.length > 0) lines.push(`Receta electrónica: ${summary.prescriptionProviders.map((p) => p || "link recibido").join(" / ")}.`);
   if (summary.attachments > 0) lines.push(`Adjuntos: ${plural(summary.attachments, "adjunto recibido", "adjuntos recibidos")}, sin identificar.`);
   if (summary.extraction !== "ok") lines.push("El agente no pudo leer el pedido.");

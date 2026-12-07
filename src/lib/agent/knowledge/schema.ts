@@ -136,7 +136,7 @@ const rowSchemas = {
   envios: z.object({
     regla: z.enum(ENVIO_RULES),
     // Más largo que un texto corto: una lista de ids de sucursales entra entera.
-    valor: z.string().refine(isCleanText).pipe(z.string().trim().min(1).max(700)).nullable(),
+    valor: z.string().refine(isCleanText).pipe(z.string().trim().min(1).max(4000)).nullable(),
     texto: longText.nullable(),
   }).strict().superRefine((r, ctx) => {
     const fail = (path: string) => ctx.addIssue({ code: "custom", path: [path] });
@@ -149,7 +149,7 @@ const rowSchemas = {
     if (r.valor === null) fail("valor");
     else if (r.regla === "sucursales_de_despacho") {
       const ids = splitIds(r.valor);
-      if (ids.length > 10 || new Set(ids).size !== ids.length || ids.some((part) => !id.safeParse(part).success)) fail("valor");
+      if (ids.length > 50 || new Set(ids).size !== ids.length || ids.some((part) => !id.safeParse(part).success)) fail("valor");
     } else if (r.regla === "punto_de_salida" ? !id.safeParse(r.valor).success : !amount.safeParse(r.valor).success) fail("valor");
   }),
 

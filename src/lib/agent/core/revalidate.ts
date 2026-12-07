@@ -53,8 +53,9 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
     if (allowed === null || disabled || (decision.action === "reply" && allowed !== "reply")) return { action: "discard", reason: "MODE_NO_LONGER_ALLOWS" };
   }
   // Una derivación que lleva un aviso para el cliente (obra social fuera de la lista): el aviso también necesita permiso.
+  // No se descarta: el pase a una persona sigue haciendo falta. Se decide de nuevo y sale sin el aviso.
   if (decision.action === "derive" && decision.text !== null && decision.topic !== null && effectiveAction(s.config.mode, decision.topic, s.config.enabledTopics) !== "reply") {
-    return { action: "discard", reason: "MODE_NO_LONGER_ALLOWS" };
+    return { action: "recalculate", reason: "MODE_NO_LONGER_ALLOWS" };
   }
   // Una reapertura sin mensaje: es otro tramo.
   if (segmentMs(s) !== decision.segmentStartAt) return { action: "recalculate", reason: "SEGMENT_CHANGED" };
@@ -73,10 +74,12 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
   // Leída igual que al decidir: un valor que no es ninguna de las dos modalidades es "no se sabe".
   const orderMode = s.orderMode === "pickup" || s.orderMode === "delivery" ? s.orderMode : null;
   if (orderMode !== decision.orderMode) return { action: "recalculate", reason: "ORDER_MODE_CHANGED" };
+  // Una respuesta que nombra sucursales, o que dice "todas", no se puede mantener sin la lista de hoy.
   const names = deps.branchNames;
-  if (names && Object.entries(decision.usedBranchNames).some(([id, name]) => !Object.hasOwn(names, id) || names[id] !== name)) {
-    return { action: "recalculate", reason: "BRANCH_NAME_CHANGED" };
-  }
+  const used = Object.entries(decision.usedBranchNames);
+  if ((used.length > 0 || decision.branchSet !== null) && !names) return { action: "recalculate", reason: "BRANCH_NAME_CHANGED" };
+  if (names && used.some(([id, name]) => !Object.hasOwn(names, id) || names[id] !== name)) return { action: "recalculate", reason: "BRANCH_NAME_CHANGED" };
+  if (names && decision.branchSet !== null && Object.keys(names).sort().join("|") !== decision.branchSet) return { action: "recalculate", reason: "BRANCH_NAME_CHANGED" };
   if ((deps.knowledge?.version ?? null) !== decision.knowledgeVersion) return { action: "recalculate", reason: "KNOWLEDGE_VERSION_CHANGED" };
   if ((s.metricsConfigVersion ?? null) !== decision.metricsConfigVersion) return { action: "recalculate", reason: "METRICS_CONFIG_CHANGED" };
 

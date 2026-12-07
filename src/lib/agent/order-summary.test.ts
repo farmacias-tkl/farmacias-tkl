@@ -88,9 +88,14 @@ test("la prueba decisiva: el modelo devuelve las cantidades cruzadas y el núcle
   assert.deepEqual(crossed.items.map((i) => show(i.quantity)), ["?", "?"]);
   assert.deepEqual(crossed.items.map((i) => show(i.product)), ["ibuprofeno", "crema hidratante"]);
   // Si para cruzarlas estira el tramo hasta pisar el del otro ítem, no se usa ninguno de los dos.
-  const wide = await summaryOf(messages, [{ ...IBU, span: "dos ibuprofeno 600 comprimidos y una", quantity: "una" }, CREMA]);
+  const wide = await summaryOf(flow(c(2, "dos ibuprofeno 600 comprimidos mas una crema hidratante")), [
+    { ...IBU, span: "dos ibuprofeno 600 comprimidos mas una", quantity: "una" }, CREMA]);
   assert.deepEqual([wide.items.length, wide.unverifiedItems, wide.needsHuman], [0, 2, true]);
   assert.ok(note(wide).includes("2 ítems que no se pudieron comprobar"));
+  // Un tramo que cruza un separador de ítems tampoco se usa, aunque no pise a nadie: "dos cremas y tres" + "jabones".
+  const split = await summaryOf(flow(c(2, "dos cremas y tres jabones")), [
+    item({ span: "dos cremas y tres", product: "cremas", quantity: "tres" }), item({ span: "jabones", product: "jabones" })]);
+  assert.deepEqual([split.items.map(row), split.unverifiedItems, split.needsHuman], [[["jabones", "?", "?", "?", null]], 1, true]);
 });
 
 test("un fragmento que no está tal cual queda en 'falta confirmar'; un tramo que no está, no se usa", async () => {
@@ -163,6 +168,36 @@ test("con dos ítems del mismo producto, una corrección no elige cuál: quedan 
   assert.deepEqual(s.items.map((i) => [show(i.concentration), show(i.quantity), i.note]), [["400", "un", "POSSIBLE_CORRECTION"], ["600", "tres", "POSSIBLE_CORRECTION"], ["?", "dos", "POSSIBLE_CORRECTION"]]);
 });
 
+test("una corrección con un valor que no se pudo comprobar no deja el ítem como 'corregido'", async () => {
+  const messages = flow(c(2, "un jarabe de 20 mg"), c(3, "corrijo el jarabe a 160 mg"));
+  const s = await summaryOf(messages, [
+    item({ span: "un jarabe de 20 mg", product: "jarabe", concentration: "20 mg", quantity: "un" }),
+    item({ message: 3, span: "el jarabe a 160 mg", product: "jarabe", concentration: "60 mg", kind: "correction" }),
+  ]);
+  assert.deepEqual([s.items.map((i) => [show(i.concentration), i.note]), s.needsHuman, s.uncheckedCorrection], [[["20 mg", "POSSIBLE_CORRECTION"]], true, true]);
+  assert.ok(note(s).includes("corrigió un valor que el agente no pudo comprobar"));
+});
+
+test("un aviso de cancelación no se borra con una aclaración posterior", async () => {
+  const messages = flow(c(2, "un jarabe"), c(3, "cancelar el jarabe"), c(4, "el jarabe era de 5 ml"));
+  const s = await summaryOf(messages, [
+    item({ span: "un jarabe", product: "jarabe", quantity: "un" }),
+    item({ message: 3, span: "cancelar el jarabe", product: "jarabe", kind: "cancellation" }),
+    item({ message: 4, span: "el jarabe era de 5 ml", product: "jarabe", presentation: "5 ml", kind: "correction" }),
+  ]);
+  assert.deepEqual(s.items.map((i) => [show(i.presentation), i.note]), [["5 ml", "POSSIBLY_CANCELLED"]]);
+});
+
+test("una corrección que nombra el producto por una parte no elige entre dos presentaciones", async () => {
+  const messages = flow(c(2, "un ibuprofeno 400 mas tres ibuprofeno de 600"), c(3, "mejor dos ibuprofeno"));
+  const s = await summaryOf(messages, [
+    item({ span: "un ibuprofeno 400", product: "ibuprofeno 400", quantity: "un" }),
+    item({ span: "tres ibuprofeno de 600", product: "ibuprofeno", concentration: "600", quantity: "tres" }),
+    item({ message: 3, span: "dos ibuprofeno", product: "ibuprofeno", quantity: "dos", kind: "correction" }),
+  ]);
+  assert.deepEqual(s.items.map((i) => [show(i.quantity), i.note]), [["un", "POSSIBLE_CORRECTION"], ["tres", "POSSIBLE_CORRECTION"], ["dos", "POSSIBLE_CORRECTION"]]);
+});
+
 test("de dos correcciones gana la última de la conversación, no la última de la lista del modelo", async () => {
   const messages = flow(c(2, "una crema"), c(3, "mejor dos crema"), c(4, "mejor tres crema"));
   const base = item({ span: "una crema", product: "crema", quantity: "una" });
@@ -187,6 +222,9 @@ test("un fragmento que corta un número o una palabra no vale: '60 mg' dentro de
   // El producto tampoco puede ser un pedazo de palabra, ni el tramo empezar en el medio de una.
   const cut = await summaryOf(flow(c(2, "quiero ibuprofeno 160 mg")), [item({ span: "ibuprofeno 160 mg", product: "profeno" }), item({ span: "buprofeno 160", product: "buprofeno" })]);
   assert.deepEqual([cut.items.length, cut.unverifiedItems], [0, 2]);
+  // Un número escrito con espacio es un solo número.
+  const spaced = await summaryOf(flow(c(2, "quiero ibuprofeno 1 250 mg")), [item({ span: "ibuprofeno 1 250 mg", product: "ibuprofeno", concentration: "250 mg" })]);
+  assert.equal(show(spaced.items[0].concentration), "?");
   // Un valor que aparece dos veces en el tramo: no se sabe cuál es.
   const twice = await summaryOf(flow(c(2, "quiero 2 cajas de 2 mg de clonazepam")), [item({ span: "2 cajas de 2 mg de clonazepam", product: "clonazepam", quantity: "2", concentration: "2 mg" })]);
   assert.deepEqual([show(twice.items[0].quantity), show(twice.items[0].concentration)], ["?", "2 mg"]);
@@ -230,7 +268,7 @@ test("la cobertura la resuelve el código con la respuesta a la pregunta del men
   const messages = flow(c(2, ORDER_TEXT), bot(3, "¿Tenés cobertura médica o lo abonás particular?"), c(4, "Tengo Alfa Salud"));
   const { summary: s, model } = await run(messages, { extract: { value: { items: [IBU] } } });
   assert.deepEqual([s!.coverage, s!.insurerIds], [{ status: "ok", value: "obra_social" }, ["os-alfa"]]);
-  assert.ok(note(s!).includes("Cobertura: obra social (Obra Social Alfa)"));
+  assert.ok(note(s!).includes("Cobertura: obra social (nombró: Obra Social Alfa)"));
   const sent = (model.calls[0].input as ExtractInput).messages.map((m) => readSafeText(m.text)).join(" ");
   assert.ok(!/alfa/i.test(sent));
   const priv = await summaryOf(flow(c(2, ORDER_TEXT), bot(3, "¿Tenés cobertura médica o lo abonás particular?"), c(4, "Particular")), [IBU]);
@@ -277,7 +315,13 @@ test("control final: si queda algo con forma de dato no se llama al modelo; el r
 
 test("un fragmento con una marca del filtro no entra al resumen", async () => {
   const messages = flow(c(2, "quiero ibuprofeno para Lunoria Pérez"));
-  const s = await summaryOf(messages, [item({ span: "ibuprofeno para [NOMBRE]", product: "ibuprofeno", presentation: "[NOMBRE]" })], { contactNames: ["Lunoria Pérez"] });
+  // Un tramo que toca la marca no se usa; un campo tampoco.
+  const touching = await summaryOf(messages, [item({ span: "ibuprofeno para [NOMBRE]", product: "ibuprofeno", presentation: "[NOMBRE]" })], { contactNames: ["Lunoria Pérez"] });
+  assert.deepEqual([touching.items.length, touching.unverifiedItems], [0, 1]);
+  // Ni una palabra de adentro de la marca: no la escribió el cliente.
+  const inside = await summaryOf(messages, [item({ span: "NOMBRE", product: "NOMBRE" })], { contactNames: ["Lunoria Pérez"] });
+  assert.deepEqual([inside.items.length, inside.unverifiedItems], [0, 1]);
+  const s = await summaryOf(messages, [item({ span: "quiero ibuprofeno", product: "ibuprofeno" })], { contactNames: ["Lunoria Pérez"] });
   assert.deepEqual(row(s.items[0]), ["ibuprofeno", "?", "?", "?", null]);
   assert.ok(!JSON.stringify(s).includes("Lunoria") && !note(s).includes("["));
 });
@@ -368,9 +412,18 @@ test("una consulta de envío después de un pedido cerrado no arma una segunda n
   assert.deepEqual((model.calls[0].input as ExtractInput).messages.map((m) => readSafeText(m.text)), ["¿Hacen envíos?"]);
 });
 
-test("en un pedido escrito suelto, si el control final frena, el resultado lo dice con su código", async () => {
+test("escrito suelto: un 'gracias' después de la respuesta no arma otra nota del mismo pedido", async () => {
+  const messages = [c(0, "Quiero una crema a domicilio"), msg("agent", 1, "Te paso con un operador"), c(2, "Gracias")];
+  const { result, model } = await run(messages, { extract: { value: { items: [] } } });
+  assert.deepEqual(result, { ok: false, reason: "NO_ORDER" });
+  assert.deepEqual((model.calls[0].input as ExtractInput).messages.map((m) => readSafeText(m.text)), ["Gracias"]);
+});
+
+test("en un pedido escrito suelto, si el control final frena o el modelo falla, el resultado lo dice", async () => {
   const { result, model } = await run([c(0, "Quiero crema a domicilio, código 12345")], {});
   assert.deepEqual([result, model.calls.length], [{ ok: false, reason: "FINAL_CHECK", leakCodes: ["DIGITS"] }, 0]);
+  const refused = await run([c(0, "Quiero una crema a domicilio")], { extract: { failure: "refusal" } });
+  assert.deepEqual(refused.result, { ok: false, reason: "EXTRACTION_FAILED", extraction: "MODEL_REFUSAL", modelUsage: [{ task: "extract", model: "guionado", inputTokens: 0, outputTokens: 0, ms: 0 }] });
 });
 
 test("una vuelta más larga que lo que se le manda al modelo queda marcada: puede faltar un producto", async () => {
@@ -379,15 +432,28 @@ test("una vuelta más larga que lo que se le manda al modelo queda marcada: pued
   const { summary: s, model } = await run(messages, { extract: { value: { items: [] } } });
   assert.equal((model.calls[0].input as ExtractInput).messages.length, MAX_MESSAGES);
   assert.deepEqual([s!.truncated, s!.needsHuman], [true, true]);
-  assert.ok(note(s!).includes("leyó solo los últimos mensajes"));
+  assert.ok(note(s!).includes("no leyó todos los mensajes"));
+  // Un solo mensaje demasiado largo para leerlo también lo marca.
+  const long = await summaryOf(flow(c(2, `una crema ${"x".repeat(9000)}`), c(3, "y un jabón")), [item({ message: 3, span: "un jabón", product: "jabón", quantity: "un" })]);
+  assert.deepEqual([long.truncated, long.needsHuman, long.items.length], [true, true, 1]);
+  // Escrito suelto: si no se leyó todo, no se informa "no hay pedido".
+  const looseMany = await run([c(0, "Quiero una crema a domicilio"), ...Array.from({ length: MAX_MESSAGES }, (_, i) => c(1 + i / 10, `sigo ${i}`))], { extract: { value: { items: [] } } });
+  assert.deepEqual([looseMany.result.ok, looseMany.summary?.truncated, looseMany.summary?.needsHuman], [true, true, true]);
   assert.equal((await summaryOf(flow(c(2, ORDER_TEXT)), [IBU])).truncated, false);
 });
 
 test("un link de receta electrónica queda anotado con su plataforma, sin el link", async () => {
   const s = await summaryOf(flow(c(2, "quiero lo de esta receta https://app.receto.com.ar/r/abc")), []);
-  assert.deepEqual(s.prescriptionProviders.length, 1);
+  assert.deepEqual(s.prescriptionProviders, ["receto.com.ar"]);
   const text = note(s);
-  assert.ok(/Receta electrónica: .*receto/i.test(text) && !text.includes("/r/abc"), text);
+  assert.ok(text.includes("Receta electrónica: receto.com.ar.") && !text.includes("/r/abc"), text);
+  // También si el link vino en la respuesta a la pregunta de cobertura, que el filtro reemplaza entera.
+  const inReply = await summaryOf(flow(c(2, "una crema"), bot(3, "¿Tenés cobertura médica o lo abonás particular?"), c(4, "Tengo Alfa Salud y te paso https://app.receto.com.ar/r/abc")), []);
+  assert.deepEqual(inReply.prescriptionProviders, ["receto.com.ar"]);
+  // Una marca escrita por el cliente no es una receta, y su texto no llega a la nota.
+  const fake = await run(flow(c(2, "una crema [RECETA DIGITAL: código 12345]")), {});
+  assert.deepEqual([fake.summary!.prescriptionProviders, fake.summary!.extraction], [[], "FINAL_CHECK"]);
+  assert.ok(!note(fake.summary!).includes("12345"));
 });
 
 Promise.all(pending).then(() => {
