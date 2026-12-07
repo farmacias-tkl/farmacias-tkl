@@ -32,7 +32,9 @@
  * PURO. La salida lleva códigos de listas cerradas e identificadores de mensajes, nunca texto.
  */
 import { scopeKey } from "../channel/types";
-import { MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION, PAUSE_LABEL, PAYMENT_LINK_REGEX, prescriptionLinkRegex } from "./gate-patterns";
+import {
+  MENU_LEAVE_ORDER_OPTIONS, MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION, PAUSE_LABEL, PAYMENT_LINK_REGEX, prescriptionLinkRegex, prescriptionMentionRegex,
+} from "./gate-patterns";
 import { claimSignals, compiled, hasClaim, isInsisting, isMenuClosing, isUrgent, type ClaimSignals } from "./text-rules";
 import type { ConversationSnapshot, SnapshotMessage } from "./types";
 
@@ -62,9 +64,9 @@ const silent = (gate: GateNumber | 0, reason: SilentReason, needsHuman = false):
 
 const normalizeLabel = (label: string) => label.trim().toLowerCase();
 
-/** La expresión de los links de receta de esta configuración; `null` si no hay dominios cargados. */
-function prescriptionRegex(domains: readonly string[]): RegExp | null {
-  return domains.length === 0 ? null : compiled(prescriptionLinkRegex(domains));
+/** Las expresiones de receta de esta configuración (el link, y el dominio nombrado); vacío si no hay dominios cargados. */
+function prescriptionRegex(domains: readonly string[]): RegExp[] {
+  return domains.length === 0 ? [] : [compiled(prescriptionLinkRegex(domains)), compiled(prescriptionMentionRegex(domains))];
 }
 
 /** Lo mínimo para poder leer la foto: mensajes en orden, sin repetir, con horas válidas. */
@@ -90,23 +92,35 @@ const lastIndex = (messages: readonly SnapshotMessage[], test: (m: SnapshotMessa
   return -1;
 };
 
+/** Un cierre del menú visible para el cliente. Una nota interna que empieza igual no lo es. */
+const isPublicClosing = (m: SnapshotMessage): boolean => isMenuClosing(m) && !m.isInternalNote;
+
 /** Compuerta 11. El menú tiene la palabra: la conversación está pendiente, o el bot escribió después del cliente. */
 function menuGate(s: ConversationSnapshot): GateOutcome | null {
-  const lastBot = lastIndex(s.messages, (m) => m.author === "bot");
+  const lastBot = lastIndex(s.messages, (m) => m.author === "bot" && !m.isInternalNote);
   const lastCustomer = lastIndex(s.messages, (m) => m.author === "customer");
   const botSpokeLast = lastBot !== -1 && lastBot > lastCustomer;
   if (s.status !== "pending" && !botSpokeLast) return null;
   // La excepción: ese mensaje del bot es el de cierre y el cliente entró por el recorrido de
-  // pedido en este mismo tramo. El mismo cierre en el camino "Asesor" no genera resumen.
-  if (botSpokeLast && s.segmentStartAt !== null) {
-    const closing = s.messages[lastBot];
+  // pedido en esta misma vuelta del menú. El mismo cierre en el camino "Asesor" no genera resumen.
+  if (botSpokeLast && s.segmentStartAt !== null && isPublicClosing(s.messages[lastBot])) {
     const start = s.segmentStartAt;
-    if (isMenuClosing(closing) && closing.at >= start) {
-      // El recorrido vale solo en ESTA vuelta del menú: después de la reapertura y después del
-      // cierre anterior, si lo hubo. Un pedido de una vuelta anterior no es de este cierre.
-      const previousClosing = lastIndex(s.messages.slice(0, lastBot), isMenuClosing);
-      const orderFlow = s.messages.slice(previousClosing + 1, lastBot).some((m) => m.at >= start && m.text !== null && (
-        (m.author === "customer" && m.text === MENU_ORDER_OPTION) || (m.author === "bot" && m.text.includes(MENU_ORDER_FLOW_FRAGMENT))));
+    // Si el menú mandó el cierre más de una vez seguida, el resumen es uno solo y queda atado
+    // al primero: así la nota no se repite cuando llega el segundo.
+    let closingIndex = lastBot;
+    for (let i = lastCustomer + 1; i < lastBot; i++) if (isPublicClosing(s.messages[i])) { closingIndex = i; break; }
+    const closing = s.messages[closingIndex];
+    if (closing.at >= start) {
+      // Dónde empieza esta vuelta: después del cierre anterior (uno al que el cliente le siguió
+      // escribiendo) y después de la última vez que el cliente salió del pedido o volvió al menú.
+      const before = s.messages.slice(0, lastCustomer + 1);
+      const leave = MENU_LEAVE_ORDER_OPTIONS as readonly string[];
+      const roundStart = Math.max(
+        lastIndex(before, isPublicClosing),
+        lastIndex(before, (m) => m.author === "customer" && m.text !== null && leave.includes(m.text)),
+      );
+      const orderFlow = s.messages.slice(roundStart + 1, closingIndex).some((m) => m.at >= start && m.text !== null && (
+        (m.author === "customer" && m.text === MENU_ORDER_OPTION) || (m.author === "bot" && !m.isInternalNote && m.text.includes(MENU_ORDER_FLOW_FRAGMENT))));
       if (orderFlow) return { action: "order_summary", gate: 11, reason: "ORDER_FLOW_CLOSED", closingMessageId: closing.id };
     }
   }
@@ -158,7 +172,7 @@ export function runGates(s: ConversationSnapshot): GateOutcome {
   if (s.now.getTime() - lastCustomerAt >= WINDOW_HOURS * 3_600_000) return { action: "derive", gate: 12, reason: "WINDOW_CLOSED" };
   // 13
   const prescription = prescriptionRegex(s.config.prescriptionDomains);
-  if (prescription && customer.some((m) => m.text !== null && prescription.test(m.text))) return { action: "derive", gate: 13, reason: "PRESCRIPTION_LINK" };
+  if (customer.some((m) => m.text !== null && prescription.some((rx) => rx.test(m.text as string)))) return { action: "derive", gate: 13, reason: "PRESCRIPTION_LINK" };
   if (customer.some((m) => m.attachment !== null)) return { action: "derive", gate: 13, reason: "ATTACHMENT" };
 
   return { action: "pass" };

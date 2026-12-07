@@ -34,6 +34,11 @@ test("\\m y \\M son límites de palabra, también al lado de una letra con acent
   // Una fracción o un superíndice no son parte de la palabra: Postgres corta ahí.
   assert.equal(match("\\mfalta\\M", "falta¼"), true);
   assert.equal(match("\\mfalta\\M", "²falta"), true);
+  // Como el Postgres de producción: un dígito que no es 0-9 no es parte de la palabra; un número
+  // romano de un solo carácter, sí.
+  assert.equal(match("\\mfalta\\M", "falta\u0661"), true);
+  assert.equal(match("\\mfalta\\M", "falta\uFF11"), true);
+  assert.equal(match("\\mfalta\\M", "falta\u2160"), false);
 });
 
 test("un límite al final de una palabra que termina en acento", () => {

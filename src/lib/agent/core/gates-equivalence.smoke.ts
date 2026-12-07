@@ -16,7 +16,8 @@
  *
  * Un límite conocido: Postgres decide qué es una letra o un dígito según la configuración
  * regional de la base, y la de esta máquina no es la de producción. Difieren en los
- * superíndices (², ³): acá son parte de la palabra y en producción no. La traducción sigue a
+ * superíndices (², ³) y en los dígitos de otras escrituras: acá son parte de la palabra y en
+ * producción no. La traducción sigue a
  * producción (comprobado allá con comparaciones de constantes, sin tocar tablas), y por eso
  * esos caracteres no están en el conjunto de frases.
  *
@@ -27,7 +28,7 @@ import { Prisma, type ConversationMessageAuthor, type PrismaClient } from "@pris
 import { withEphemeralDb } from "../../call-center/metrics/smoke-db";
 import {
   BOARD_CLAIM_PATTERNS, DEFAULT_PRESCRIPTION_DOMAINS, LEGACY_CLAIM_MOTIVES, LEGACY_CLAIM_PATTERNS, NOTHING_ARRIVED, PAYMENT_LINK_REGEX,
-  URGENT_REGEX, prescriptionLinkRegex, type MessagePattern,
+  URGENT_REGEX, prescriptionLinkRegex, prescriptionMentionRegex, type MessagePattern,
 } from "./gate-patterns";
 import { pgToRegExp } from "./pg-regex";
 import { claimSignals, isInsisting, isUrgent } from "./text-rules";
@@ -97,7 +98,7 @@ const PHRASES = [
   // Formas raras.
   "", " ", "?", "|", "pedido\ncon salto\nsin ninguna novedad", "(reclamo)", "reclamo.", "reclamo_formal", "1reclamo", "el-reclamo", "«queja»", "queja🙂", "🙂queja",
   "NO ME LLEGÓ EL PEDIDO", "No Me Cobraron De Más", "ME COBRARON DE MÁS", "ESTÁ VENCIDO", "PÉSIMO", "DIRECCIÓN EQUIVOCADA", "VERGÜENZA", "FALTÓ UNA", "NÚMERO DE PEDIDO: no tengo el número de pedido",
-  "sigo\tesperando", "sigo  esperando", "sigo\nesperando", "nadie responde", "ófalta la factura todavía", "faltaó factura nunca", "queja¼", "reclamo½ formal",
+  "sigo\tesperando", "sigo  esperando", "sigo\nesperando", "nadie responde", "ófalta la factura todavía", "faltaó factura nunca", "queja¼", "reclamo½ formal", "quejaⅠ", "www.pami.org.ar/receta-electronica", "https://www.pami.org.ar/r", "xpami.org.ar",
 ] as const;
 
 /** Además de cada frase, la misma en mayúsculas y con el primer espacio cambiado por un salto de línea. */
@@ -119,7 +120,7 @@ function corpus(): string[] {
 const PROBES = ["sigo.esperando", "\\mfalta\\M", "\\mfalt[oó]\\M", "[[:alpha:]]+[[:digit:]]", "[[:alnum:]]+ñ", "sigo[[:space:]]+esperando"];
 
 function allExpressions(): string[] {
-  const out = new Set<string>([URGENT_REGEX, PAYMENT_LINK_REGEX, prescriptionLinkRegex(DEFAULT_PRESCRIPTION_DOMAINS), ...PROBES]);
+  const out = new Set<string>([URGENT_REGEX, PAYMENT_LINK_REGEX, prescriptionLinkRegex(DEFAULT_PRESCRIPTION_DOMAINS), prescriptionMentionRegex(DEFAULT_PRESCRIPTION_DOMAINS), ...PROBES]);
   for (const group of [BOARD_CLAIM_PATTERNS, LEGACY_CLAIM_PATTERNS, { NOTHING_ARRIVED }]) {
     for (const patterns of Object.values(group) as ReadonlyArray<readonly MessagePattern[]>) {
       for (const p of patterns) for (const rx of [...p.all, ...(p.none ?? [])]) out.add(rx);

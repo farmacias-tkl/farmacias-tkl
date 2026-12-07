@@ -12,10 +12,11 @@
  *  - En Postgres el punto y una clase negada toman también el salto de línea.
  *  - Las clases con nombre: `[[:space:]]`, `[[:alnum:]]`, `[[:alpha:]]`, `[[:digit:]]`.
  *
- * Lo que queda distinto, y para qué lado: Postgres clasifica los caracteres según la
- * configuración regional de la base, y JavaScript según Unicode. Con el modo sin distinguir
- * mayúsculas, JavaScript además iguala algunas letras raras (la "s" larga con la "s"). En esos
- * casos JavaScript coincide de más, nunca de menos: para una compuerta, derivar de más.
+ * Lo que puede quedar distinto: Postgres clasifica los caracteres según la configuración
+ * regional de la base, y JavaScript según Unicode. La traducción sigue a la base de producción
+ * en los casos que se probaron allá; con un carácter raro que no se probó, puede coincidir de
+ * más o de menos. Con el modo sin distinguir mayúsculas, JavaScript además iguala algunas
+ * letras raras (la "s" larga con la "s").
  *
  * Lo que no está en esa lista NO se adivina: la función tira. Así una expresión nueva del
  * tablero con una construcción distinta se ve en las pruebas y no en producción.
@@ -23,9 +24,11 @@
  * PURO, sin dependencias.
  */
 
-// Letras, dígitos y guion bajo. Dígitos, no "números": una fracción (¼) o un superíndice (²)
-// no son parte de la palabra para el Postgres de producción (configuración regional C.UTF-8).
-const WORD = "[\\p{L}\\p{Nd}_]";
+// Qué es "parte de una palabra" para el Postgres de producción (configuración regional
+// C.UTF-8), comprobado allá con comparaciones de constantes: las letras, los dígitos 0-9, los
+// números con forma de letra (el romano de un solo carácter) y el guion bajo. No lo son los
+// dígitos de otras escrituras, las fracciones ni los superíndices.
+const WORD = "[\\p{L}\\p{Nl}0-9_]";
 const WORD_START = `(?<!${WORD})(?=${WORD})`;
 const WORD_END = `(?<=${WORD})(?!${WORD})`;
 

@@ -113,6 +113,11 @@ export const MENU_CLOSING_PREFIX = "✅ ¡Listo!";
 export const MENU_ORDER_OPTION = "Pedir medicamentos";
 /** Pregunta del menú que solo aparece dentro del recorrido de pedido. */
 export const MENU_ORDER_FLOW_FRAGMENT = "cobertura médica o lo abonás";
+/**
+ * Opciones con las que el cliente sale del recorrido de pedido o vuelve a empezar el menú. Un
+ * pedido elegido ANTES de una de estas quedó abandonado: no es el del cierre que venga después.
+ */
+export const MENU_LEAVE_ORDER_OPTIONS = ["Volver al menú", "Asesor", "Tienda online", "Suc. y Horarios"] as const;
 
 /**
  * Etiqueta con la que cualquier operador frena al agente en una conversación (plan, 2.5). Es
@@ -138,6 +143,14 @@ export const DEFAULT_PRESCRIPTION_DOMAINS: readonly string[] = [
 /** La expresión del link de receta, con la misma forma que la del tablero. */
 export function prescriptionLinkRegex(domains: readonly string[]): string {
   return `https?://[^[:space:]/]*(${domains.join("|")})`;
+}
+
+/**
+ * El dominio de una plataforma de receta nombrado sin "https://". El tablero no lo cuenta; la
+ * compuerta sí, porque solo se amplía.
+ */
+export function prescriptionMentionRegex(domains: readonly string[]): string {
+  return `\\m(${domains.join("|")})`;
 }
 
 /** Link de pago de Mercado Pago: hay una venta en curso. Vale con o sin "https://". */

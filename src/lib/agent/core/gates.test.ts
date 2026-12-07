@@ -159,6 +159,34 @@ test("11 · pedido, cierre, reapertura, \"Asesor\", cierre: el pedido del tramo 
   assert.equal(short(runGates(snap(again, { segmentStartAt: at(-1), now: at(304) }))), "order_summary:11:ORDER_FLOW_CLOSED");
 });
 
+test("11 · el cliente vuelve al menú sin que haya un cierre en el medio: el pedido abandonado no cuenta", () => {
+  for (const option of ["Volver al menú", "Asesor", "Tienda online", "Suc. y Horarios"]) {
+    const messages = [c(0, "Pedir medicamentos"), msg("bot", 1, "¿Qué necesitás?"), c(2, option), msg("bot", 3, "Elegí una opción"), c(4, "Asesor"), msg("bot", 5, CLOSING)];
+    assert.equal(short(runGates(snap(messages))), "silent:11:MENU_ACTIVE", option);
+  }
+  // Si después vuelve a entrar por el pedido, sí.
+  const back = [c(0, "Pedir medicamentos"), c(2, "Volver al menú"), msg("bot", 3, "Elegí una opción"), c(4, "Pedir medicamentos"), c(5, "Un ibuprofeno"), msg("bot", 6, CLOSING)];
+  assert.equal(short(runGates(snap(back))), "order_summary:11:ORDER_FLOW_CLOSED");
+});
+
+test("11 · un cierre repetido es del mismo pedido: hay resumen, atado al PRIMER cierre de los dos", () => {
+  const first = msg("bot", 3, CLOSING), second = msg("bot", 4, CLOSING);
+  const base = [c(0, "Pedir medicamentos"), c(1, "Un ibuprofeno")];
+  const one = runGates(snap([...base, first]));
+  const two = runGates(snap([...base, first, second]));
+  assert.deepEqual(one, { action: "order_summary", gate: 11, reason: "ORDER_FLOW_CLOSED", closingMessageId: first.id });
+  assert.deepEqual(two, one);
+});
+
+test("11 · una nota interna que empieza como el cierre no es un cierre", () => {
+  const note = msg("bot", 2, CLOSING, { isInternalNote: true });
+  const closing = msg("bot", 3, CLOSING);
+  const o = runGates(snap([c(0, "Pedir medicamentos"), c(1, "Un ibuprofeno"), note, closing]));
+  assert.deepEqual(o, { action: "order_summary", gate: 11, reason: "ORDER_FLOW_CLOSED", closingMessageId: closing.id });
+  // Y tampoco es el menú hablando: con solo la nota, el menú no tiene la palabra.
+  assert.equal(short(runGates(snap([c(0, "Pedir medicamentos"), c(1, "Un ibuprofeno"), note]))), "pass");
+});
+
 test("11 · una reapertura sin ningún mensaje de bienvenida antes del cierre nuevo", () => {
   const messages = [c(0, "Pedir medicamentos"), msg("bot", 1, CLOSING), c(300, "Hola"), msg("bot", 301, CLOSING)];
   assert.equal(short(runGates(snap(messages, { segmentStartAt: at(299), now: at(302) }))), "silent:11:MENU_ACTIVE");
@@ -186,7 +214,10 @@ test("12 · sin ningún mensaje del cliente no hay a quién responder: callar", 
 test("13 · receta: link de una plataforma o adjunto del cliente: derivar", () => {
   assert.equal(short(runGates(snap([c(0, "Te paso la receta https://app.receto.com.ar/r/abc")]))), "derive:13:PRESCRIPTION_LINK");
   assert.equal(short(runGates(snap([c(0, null, { attachment: "image" })]))), "derive:13:ATTACHMENT");
-  assert.equal(short(runGates(snap([c(0, "Mirá https://sitio-inventado.example/receto.com.ar")]))), "pass");
+  // El dominio nombrado sin "https://" también deriva: es el lado conservador.
+  assert.equal(short(runGates(snap([c(0, "Entrá a www.pami.org.ar/receta-electronica")]))), "derive:13:PRESCRIPTION_LINK");
+  assert.equal(short(runGates(snap([c(0, "Mirá https://sitio-inventado.example/receto.com.ar")]))), "derive:13:PRESCRIPTION_LINK");
+  assert.equal(short(runGates(snap([c(0, "Mirá https://sitio-inventado.example/otra-cosa")]))), "pass");
   // Un adjunto del operador no es una receta del cliente.
   assert.equal(short(runGates(snap([c(0, "Hola"), msg("agent", 1, "Hola", { attachment: "image" }), c(2, "¿A qué hora cierran?")]))), "pass");
 });

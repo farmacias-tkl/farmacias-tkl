@@ -12,6 +12,7 @@ export type MessageAuthor = "customer" | "bot" | "operator" | "agent" | "unknown
 export type AttachmentKind = "image" | "file" | "audio" | "video" | "other";
 
 export interface SnapshotMessage {
+  /** Identificador opaco del mensaje. Sale en las decisiones: no puede llevar un nombre, un teléfono ni texto. */
   id: string;
   author: MessageAuthor;
   /** Nota interna entre operadores: el cliente no la ve. */
