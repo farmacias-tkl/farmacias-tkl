@@ -82,10 +82,10 @@ test("un nombre cortado por una coma va primero, marcado, sin importes y sin \"s
     day(A, "2026-11-02", os("001", "ALFA", 1000, 1000), { codigo: "077", nombre: "\"GAMA", ventas_bruto: 0, tickets: 1234 }),
   ], BRANCHES);
   const r = find(p.principales, A, "077")!;
-  assert.equal(r.nombre, "GAMA");
+  assert.equal(r.nombre, "");
   assert.equal(r.seTrabaja, null);
   assert.equal(r.tickets, null);
-  assert.deepEqual(r.avisos, ["nombre incompleto: escribir el nombre completo"]);
+  assert.deepEqual(r.avisos, ["nombre incompleto, empieza con \"GAMA\": escribir el nombre completo"]);
   // Sus tickets no cuentan para decidir qué códigos van primero.
   assert.equal(p.codigosTotales, 1);
 });
@@ -110,11 +110,38 @@ test("con los mismos tickets, el orden de los códigos no depende del orden de l
   assert.deepEqual(one, two);
 });
 
-test("una fila que la carga rechazaría (código raro, número largo en el nombre) se avisa", () => {
-  const p = buildSiafProposal([day(A, "2026-11-01", os("0/1", "ALFA"), os("002", "BETA 5550000000"), os("003", "x".repeat(121)))], BRANCHES);
+test("un nombre o un código con forma de dato personal, o demasiado largo, no se escribe en la propuesta", () => {
+  const p = buildSiafProposal([day(A, "2026-11-01",
+    os("002", "BETA 5550000000"), os("003", "x".repeat(121)), os("5550000000", "GAMA"), { codigo: "077", nombre: "\"DELTA 5550000000", ventas_bruto: 0, tickets: 1 },
+  )], BRANCHES);
   const rows = [...p.principales, ...p.resto];
-  assert.equal(rows.length, 3);
-  for (const r of rows) assert.ok(r.avisos.some((x) => x.startsWith("la carga va a rechazar")), r.codigo);
+  assert.equal(rows.length, 4);
+  const text = JSON.stringify(rows);
+  assert.equal(text.includes("5550000000"), false);
+  assert.equal(text.includes("xxxxxxxx"), false);
+  assert.ok(find(rows, A, "002")!.nombre === "" && find(rows, A, "002")!.avisos.some((x) => x.startsWith("el nombre no se muestra")));
+  assert.ok(find(rows, A, "003")!.nombre === "" && find(rows, A, "003")!.avisos.some((x) => x.startsWith("el nombre no se muestra")));
+  assert.ok(find(rows, A, "", "GAMA")!.avisos.some((x) => x.startsWith("el código no se muestra")));
+  assert.deepEqual(find(rows, A, "077")!.avisos, ["nombre incompleto: escribir el nombre completo"]);
+});
+
+test("un código que la carga rechazaría se muestra y se avisa", () => {
+  const p = buildSiafProposal([day(A, "2026-11-01", os("0/1", "ALFA"))], BRANCHES);
+  const r = [...p.principales, ...p.resto][0];
+  assert.equal(r.codigo, "0/1");
+  assert.ok(r.avisos.includes("la carga va a rechazar este código tal como está"));
+});
+
+test("un nombre cortado que empieza con \"Particular\" no se descarta", () => {
+  const p = buildSiafProposal([day(A, "2026-11-01", os("001", "ALFA"), { codigo: "000", nombre: "\"PARTICULAR", ventas_bruto: 0, tickets: 9 })], BRANCHES);
+  assert.ok(find(p.principales, A, "000"));
+});
+
+test("dos filas del mismo día cuentan un solo día con venta", () => {
+  const p = buildSiafProposal([day(A, "2026-11-01", os("001", "ALFA", 500, 4), os("001", "ALFA", 300, 4)), day(A, "2026-11-02", os("001", "ALFA", 500, 1), os("001", "ALFA", -500, 1))], BRANCHES);
+  const r = [...p.principales, ...p.resto][0];
+  assert.deepEqual({ diasConVenta: r.diasConVenta, tickets: r.tickets }, { diasConVenta: 1, tickets: 10 });
+  assert.ok(r.avisos.includes("un solo día con venta"));
 });
 
 test("lo que no se puede leer se cuenta y no rompe", () => {

@@ -77,7 +77,7 @@ export default function KnowledgeImporter({ currentNumber, canWrite, versions }:
         </p>
         <p className="mt-1 text-xs text-gray-500">
           La planilla modelo trae la propuesta de obras sociales por sucursal, armada con las ventas de los últimos 90 días.
-          Si ya tenés una planilla en uso, copiá de la modelo las hojas de obras sociales en SIAF.
+          Si ya tenés una planilla en uso, agregale las filas nuevas de la modelo sin borrar las obras sociales que ya escribiste: una fila que deja de estar se da de baja.
         </p>
         <div className="mt-3 flex flex-wrap items-center gap-3">
           <input

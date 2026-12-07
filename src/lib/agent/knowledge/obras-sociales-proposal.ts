@@ -19,7 +19,9 @@ export interface SalesDay { branchId: string; day: string; obrasSociales: unknow
 
 export interface SiafProposalRow {
   branchId: string;
+  /** Vacío si no se puede mostrar: demasiado largo, o con forma de teléfono, correo o documento. */
   codigo: string;
+  /** Vacío si no se puede mostrar, o si quedó cortado por una coma: hay que escribirlo a mano. */
   nombre: string;
   /** `true` si hubo algún día con venta positiva; `null` si hay que decidirlo a mano. */
   seTrabaja: true | null;
@@ -45,10 +47,13 @@ const MAIN_SHARE = 0.95;
 /** Lo mismo que exige el documento del conocimiento para una fila de SIAF. */
 const CODE = /^[A-Za-z0-9._ -]{1,32}$/;
 const MAX_NAME = 120;
+const MAX_CODE = 32;
 
 interface Entry {
   branchId: string; codigo: string; nombre: string; damaged: boolean;
-  tickets: number; diasConVenta: number; ultimoDia: string;
+  tickets: number; ultimoDia: string;
+  /** Venta bruta de cada día: un día cuenta una sola vez aunque traiga dos filas. */
+  brutoByDay: Map<string, number>;
 }
 
 const text = (v: unknown): string => (typeof v === "string" ? v.trim() : typeof v === "number" && Number.isFinite(v) ? String(v) : "");
@@ -72,11 +77,12 @@ export function buildSiafProposal(days: SalesDay[], branches: Array<{ id: string
       const damaged = stored.startsWith("\"");
       const nombre = stored.replace(/^"+|"+$/g, "").trim();
       if (!codigo || !nombre) { filasIlegibles++; continue; }
-      if (normalizeName(nombre) === "PARTICULAR") continue;
+      // Un nombre cortado que empieza igual no es "Particular": le falta la otra mitad.
+      if (!damaged && normalizeName(nombre) === "PARTICULAR") continue;
       const key = JSON.stringify([d.branchId, codigo, nombre, damaged]);
-      const e = entries.get(key) ?? { branchId: d.branchId, codigo, nombre, damaged, tickets: 0, diasConVenta: 0, ultimoDia: d.day };
+      const e = entries.get(key) ?? { branchId: d.branchId, codigo, nombre, damaged, tickets: 0, ultimoDia: d.day, brutoByDay: new Map<string, number>() };
       e.tickets += number(o!.tickets);
-      if (number(o!.ventas_bruto) > 0) e.diasConVenta++;
+      e.brutoByDay.set(d.day, (e.brutoByDay.get(d.day) ?? 0) + number(o!.ventas_bruto));
       if (d.day > e.ultimoDia) e.ultimoDia = d.day;
       entries.set(key, e);
     }
@@ -111,21 +117,25 @@ export function buildSiafProposal(days: SalesDay[], branches: Array<{ id: string
     || byText(branchName.get(a.branchId)!, branchName.get(b.branchId)!) || byText(a.branchId, b.branchId)
     || byText(a.codigo, b.codigo) || byText(a.nombre, b.nombre) || Number(a.damaged) - Number(b.damaged));
   for (const e of ordered) {
+    const diasConVenta = [...e.brutoByDay.values()].filter((bruto) => bruto > 0).length;
+    // Lo que tiene forma de dato personal, o no entra en una celda de la planilla, no se escribe.
+    const showName = e.nombre.length <= MAX_NAME && !/\p{Cc}/u.test(e.nombre) && piiKind(e.nombre) === null;
+    const showCode = e.codigo.length <= MAX_CODE && !/\p{Cc}/u.test(e.codigo) && piiKind(e.codigo) === null;
     const avisos: string[] = [];
-    if (e.damaged) avisos.push("nombre incompleto: escribir el nombre completo");
+    if (e.damaged) avisos.push(showName ? `nombre incompleto, empieza con "${e.nombre}": escribir el nombre completo` : "nombre incompleto: escribir el nombre completo");
     else {
-      if (e.diasConVenta === 0) avisos.push("sin ningún día con venta positiva");
-      if (e.diasConVenta === 1) avisos.push("un solo día con venta");
+      if (diasConVenta === 0) avisos.push("sin ningún día con venta positiva");
+      if (diasConVenta === 1) avisos.push("un solo día con venta");
       if (e.tickets < 3) avisos.push("menos de 3 tickets");
     }
     if (namesByBranchCode.get(JSON.stringify([e.branchId, e.codigo]))!.size > 1) avisos.push("este código figura con otro nombre en la sucursal: revisar si es la misma");
-    if (!CODE.test(e.codigo) || e.nombre.length > MAX_NAME || /\p{Cc}/u.test(e.nombre) || piiKind(e.nombre) !== null) {
-      avisos.push("la carga va a rechazar esta fila tal como está: revisar el código y el nombre");
-    }
+    if (!e.damaged && !showName) avisos.push("el nombre no se muestra (es muy largo o tiene forma de teléfono, correo o documento): escribirlo a mano");
+    if (!showCode) avisos.push("el código no se muestra (es muy largo o tiene forma de teléfono o documento): escribirlo a mano");
+    else if (!CODE.test(e.codigo)) avisos.push("la carga va a rechazar este código tal como está");
     const row: SiafProposalRow = {
-      branchId: e.branchId, codigo: e.codigo, nombre: e.nombre,
-      seTrabaja: !e.damaged && e.diasConVenta > 0 ? true : null,
-      tickets: e.damaged ? null : e.tickets, diasConVenta: e.diasConVenta, ultimoDia: e.ultimoDia, avisos,
+      branchId: e.branchId, codigo: showCode ? e.codigo : "", nombre: e.damaged || !showName ? "" : e.nombre,
+      seTrabaja: !e.damaged && diasConVenta > 0 ? true : null,
+      tickets: e.damaged ? null : e.tickets, diasConVenta, ultimoDia: e.ultimoDia, avisos,
     };
     (e.damaged || main.has(e.codigo) ? principales : resto).push(row);
   }

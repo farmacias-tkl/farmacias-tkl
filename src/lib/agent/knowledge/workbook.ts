@@ -147,7 +147,7 @@ export function buildTemplateWorkbook(input: { branches: TemplateBranch[]; today
   const nameOf = new Map(branches.map((x) => [x.id, x.name]));
   // El código va como texto: "001" no es 1.
   const siafRow = (r: SiafProposalRow) => [
-    r.branchId, nameOf.get(r.branchId) ?? "", r.codigo, r.nombre, null, r.seTrabaja ? "sí" : null,
+    r.branchId, nameOf.get(r.branchId) ?? "", r.codigo || null, r.nombre || null, null, r.seTrabaja ? "sí" : null,
     r.tickets, r.diasConVenta, formatDay(r.ultimoDia), r.avisos.join("; ") || null,
   ];
   const siafDef = SHEETS.find((d) => d.section === "obrasSocialesSiaf")!;

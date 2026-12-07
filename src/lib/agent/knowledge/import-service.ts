@@ -77,7 +77,8 @@ async function sellingBranches(prisma: PrismaClient, today: string): Promise<Tem
 /**
  * Las obras sociales de cada día de venta de esas sucursales, en la misma ventana de 90 días.
  * De cada venta se lee solo la lista de obras sociales: lo demás (los vendedores, los importes
- * del día) no sale de la base. Es una lectura; no guarda nada.
+ * del día) no sale de la base. Solo cuentan las ventas que vinieron de SIAF. Es una lectura; no
+ * guarda nada.
  */
 async function salesDays(prisma: PrismaClient, branchIds: string[], today: string): Promise<SalesDay[]> {
   if (branchIds.length === 0) return [];
@@ -86,6 +87,7 @@ async function salesDays(prisma: PrismaClient, branchIds: string[], today: strin
     FROM "SalesSnapshot"
     WHERE "snapshotDate" > ${addDays(today, -SALES_WINDOW_DAYS)}::date AND "snapshotDate" <= ${today}::date
       AND "branchId" IN (${Prisma.join(branchIds)})
+      AND "dataSource" = 'siaf'
     ORDER BY "branchId", "snapshotDate"`);
 }
 

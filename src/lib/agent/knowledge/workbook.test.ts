@@ -71,11 +71,11 @@ test("la planilla modelo trae la propuesta de obras sociales: primero las de má
   const t = proposalTables();
   const main = t["Obras sociales en SIAF"], rest = t[SIAF_REST_SHEET];
   assert.deepEqual(rest[0], main[0]);
-  // Ordenadas por nombre: ALFA OBRA SOCIAL, BETA, GAMA (nombre incompleto), O.S. ALFA.
+  // Ordenadas por nombre: ALFA OBRA SOCIAL, BETA, GAMA (incompleto: el nombre queda para escribir), O.S. ALFA.
   assert.deepEqual(main.slice(1), [
     [B["sucursal id"], "Sucursal Inventada B", "014", "ALFA OBRA SOCIAL", null, "sí", 100, 1, "20/11/2026", "un solo día con venta"],
     [A["sucursal id"], "Sucursal Inventada A", "002", "BETA", null, null, 90, 0, "20/11/2026", "sin ningún día con venta positiva"],
-    [A["sucursal id"], "Sucursal Inventada A", "077", "GAMA", null, null, null, 0, "20/11/2026", "nombre incompleto: escribir el nombre completo"],
+    [A["sucursal id"], "Sucursal Inventada A", "077", null, null, null, null, 0, "20/11/2026", "nombre incompleto, empieza con \"GAMA\": escribir el nombre completo"],
     [A["sucursal id"], "Sucursal Inventada A", "001", "O.S. ALFA", null, "sí", 200, 2, "21/11/2026", null],
   ]);
   assert.deepEqual(rest.slice(1).map((r) => r[2]), ["090"]);
