@@ -14,6 +14,8 @@ import type { SafeText } from "./pii-filter";
 
 export const TOPICS = [
   "horarios", "sucursales", "obras_sociales", "envios", "retiro", "servicios", "tienda_online", "medios_de_pago", "promociones",
+  // El horario del chat y de la toma de pedidos no es el del local, y todavía no tiene fuente: se clasifica aparte y deriva.
+  "atencion_por_chat",
 ] as const;
 export type Topic = (typeof TOPICS)[number];
 
@@ -89,6 +91,8 @@ export interface RawEntry {
   fields: Readonly<Record<string, string | null>>;
   /** Campos que se pueden ocultar sin perder la entrada (las condiciones de una promoción). */
   optional: readonly string[];
+  /** La entrada dice que de eso NO hay dato (un feriado sin fila). Si el modelo la cita, se deriva. */
+  noData?: boolean;
 }
 
 export type SelectFailure =

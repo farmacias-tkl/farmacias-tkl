@@ -44,12 +44,12 @@ function snap(messages: SnapshotMessage[], o: Partial<ConversationSnapshot> = {}
 const KNOWLEDGE = knowledgeSource(sampleContent(), 7);
 const HOURS: Script = {
   classify: { value: { topic: "horarios", intent: "consulta", clear: true } },
-  draft: { value: { text: "Hoy abrimos de 08:00 a 20:00.", citations: [`horarios/${BRANCH_A}/2`] } },
+  draft: { value: { text: "Hoy abrimos de 08:00 a 20:00.", citations: ["e1"] } },
   verify: { value: { supported: true } },
 };
 const PROMO: Script = {
   classify: { value: { topic: "promociones", intent: "consulta", clear: true } },
-  draft: { value: { text: "", citations: ["promociones/2026-12-b"] } },
+  draft: { value: { text: "", citations: ["e2"] } },
 };
 
 /** Una respuesta lista, y la conversación tal como estaba al decidir. */
@@ -168,9 +168,11 @@ test("una derivación se mantiene si nada cambió, y se recalcula si una compuer
   const decision = await decide(snap(messages), { model: scriptedModel({}), knowledge: KNOWLEDGE });
   assert.deepEqual([decision.action, decision.gate], ["derive", 14]);
   assert.equal(check(decision, snap(messages, { now: at(2) })), "keep:UNCHANGED");
-  // Un agente que contestó en el medio: la consulta de envío ya no está sin responder.
+  // El agente avisó que deriva: la consulta de envío sigue siendo de una persona.
   const replied = [...messages, msg("agent", 2, "Te derivo con un operador.")];
-  assert.equal(check(decision, snap(replied, { now: at(3) })), "recalculate:GATE_CHANGED");
+  assert.equal(check(decision, snap(replied, { now: at(3) })), "keep:UNCHANGED");
+  // La conversación se reabrió después: ese mensaje ya no es del tramo y la compuerta no frena.
+  assert.equal(check(decision, snap(messages, { now: at(3), segmentStartAt: at(1) })), "recalculate:GATE_CHANGED");
 });
 
 test("la revalidación no devuelve texto", async () => {

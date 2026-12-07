@@ -259,9 +259,10 @@ test("14 · 'quiero X a domicilio' frena la respuesta, pero no el resumen intern
   assert.deepEqual(menu, { action: "order_summary", gate: 11, reason: "ORDER_FLOW_CLOSED", closingMessageId: closing.id });
 });
 
-test("14 · una consulta de envío ya contestada por una persona o por el agente no vuelve a frenar", () => {
-  const answered = [c(0, "¿hacen envíos?"), msg("agent", 1, "Te derivo con un operador."), c(2, "¿y a qué hora cierran?")];
-  assert.deepEqual(runGates(snap(answered)), { action: "pass" });
+test("14 · una consulta de envío sigue frenando en todo el tramo; en un tramo nuevo, no", () => {
+  const answered = [c(0, "¿Llegan a mi zona?"), msg("agent", 1, "Lo reviso."), c(2, "¿Y el envío?")];
+  assert.deepEqual(runGates(snap(answered)), SHIPPING);
+  assert.deepEqual(runGates(snap(answered, { segmentStartAt: at(2) })), { action: "pass" });
 });
 
 test("14 · un reclamo de envío deriva por reclamo, antes", () => {

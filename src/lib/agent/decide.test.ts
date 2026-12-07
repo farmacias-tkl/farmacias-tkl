@@ -46,7 +46,7 @@ function snap(messages: SnapshotMessage[], o: Partial<ConversationSnapshot> = {}
 const KNOWLEDGE = knowledgeSource(sampleContent(), 7);
 const HOURS_KEY = `horarios/${BRANCH_A}/2`; // martes
 const CLASSIFY_HOURS = { value: { topic: "horarios", intent: "consulta", clear: true } };
-const HOURS_ANSWER = { value: { text: "Hoy abrimos de 08:00 a 20:00.", citations: [HOURS_KEY] } };
+const HOURS_ANSWER = { value: { text: "Hoy abrimos de 08:00 a 20:00.", citations: ["e1"] } };
 const SUPPORTED = { value: { supported: true } };
 const HAPPY: Script = { classify: CLASSIFY_HOURS, draft: HOURS_ANSWER, verify: SUPPORTED };
 const QUESTION = () => [c(0, "Hola, ¿a qué hora cierran hoy?")];
@@ -76,16 +76,20 @@ test("una consulta de horarios se responde, con su cita, su versión y el uso de
 test("al modelo le llegan solo las entradas de esa sucursal y esa fecha", async () => {
   const a = await run(QUESTION(), HAPPY);
   const draftA = a.model.calls[1].input as DraftInput;
-  assert.equal(draftA.entries.length, 7);
-  assert.ok(draftA.entries.every((e) => e.key.startsWith(`horarios/${BRANCH_A}/`)));
+  // Al modelo le llega un número de orden, no la clave de la entrada.
+  assert.deepEqual(draftA.entries.map((e) => e.key), ["e1", "e2", "e3", "e4", "e5", "e6", "e7"]);
+  assert.deepEqual(a.decision.usedKeys, [HOURS_KEY]);
   assert.equal(readSafeText(draftA.entries[0].fields.dia), "hoy, martes");
   assert.equal(readSafeText(draftA.entries[0].fields.franjas), "de 08:00 a 20:00");
   // La otra sucursal tiene otro horario y no tiene fila del domingo: llegan seis, todas suyas.
-  const b = await run(QUESTION(), { ...HAPPY, draft: { value: { text: "Hoy abrimos de 09:00 a 13:00.", citations: [`horarios/${BRANCH_B}/2`] } } }, { branchId: BRANCH_B });
+  const b = await run(QUESTION(), { ...HAPPY, draft: { value: { text: "Hoy abrimos de 09:00 a 13:00.", citations: ["e1"] } } }, { branchId: BRANCH_B });
   const draftB = b.model.calls[1].input as DraftInput;
-  assert.equal(draftB.entries.length, 6);
-  assert.ok(draftB.entries.every((e) => e.key.startsWith(`horarios/${BRANCH_B}/`)));
-  assert.equal(short(b.decision), "reply:ANSWERED");
+  assert.equal(readSafeText(draftB.entries[0].fields.franjas), "de 09:00 a 13:00");
+  assert.deepEqual([short(b.decision), b.decision.usedKeys], ["reply:ANSWERED", [`horarios/${BRANCH_B}/2`]]);
+  // El domingo de la sucursal B no tiene fila: va como "sin dato", y si el modelo lo cita se deriva.
+  assert.equal(readSafeText(draftB.entries[5].fields.franjas), "sin dato");
+  const sunday = await run(QUESTION(), { ...HAPPY, draft: { value: { text: "El domingo abrimos.", citations: ["e6"] } } }, { branchId: BRANCH_B });
+  assert.deepEqual([short(sunday.decision), sunday.decision.text], ["derive:NO_ENTRY", null]);
 });
 
 test("una cita de la otra sucursal no respalda nada: no se mandó", async () => {
@@ -114,7 +118,10 @@ test("14 · una consulta de envío deriva sin llamar al modelo, ni para clasific
 test("14 · 'quiero X a domicilio' frena la respuesta al cliente y deja armar el resumen interno", async () => {
   const loose = await run([c(0, "Quiero un ibuprofeno 600 a domicilio")], {});
   assert.deepEqual([short(loose.decision), loose.decision.gate, loose.tasks.length], ["derive:SHIPPING_QUERY", 14, 0]);
-  assert.deepEqual(loose.decision.orderSummary, { closingMessageId: null });
+  // No dice que haya un pedido (eso es del 7b): dice que esta decisión no frena su resumen.
+  assert.deepEqual([loose.decision.orderSummaryAllowed, loose.decision.orderSummary], [true, null]);
+  const unknownSegment = await run([c(0, "Quiero un ibuprofeno 600 a domicilio")], {}, { segmentStartAt: null });
+  assert.equal(unknownSegment.decision.orderSummaryAllowed, false);
   // Por el menú, el pedido cerrado tiene su resumen atado al mensaje de cierre.
   const closing = msg("bot", 3, "✅ ¡Listo! En breve te atiende una persona");
   const menu = await run([c(0, "Pedir medicamentos"), c(1, "Quiero un ibuprofeno 600 a domicilio"), closing], {});
@@ -205,7 +212,9 @@ test("negativa, salida inválida, error y excepción del modelo derivan", async 
     [{ classify: { value: { topic: "horarios", intent: "consulta", clear: "sí" } } }, "derive:MODEL_INVALID_OUTPUT"],
     [{ classify: CLASSIFY_HOURS, draft: { failure: "refusal" } }, "derive:MODEL_REFUSAL"],
     [{ classify: CLASSIFY_HOURS, draft: { throws: "se cayó" } }, "derive:MODEL_ERROR"],
-    [{ classify: CLASSIFY_HOURS, draft: { value: null } }, "derive:DRAFT_REJECTED"],
+    [{ classify: CLASSIFY_HOURS, draft: { value: null } }, "derive:MODEL_INVALID_OUTPUT"],
+    [{ classify: CLASSIFY_HOURS, draft: { value: { citations: ["e1"] } } }, "derive:MODEL_INVALID_OUTPUT"],
+    [{ classify: CLASSIFY_HOURS, draft: { value: { text: "Hola.", citations: [7] } } }, "derive:MODEL_INVALID_OUTPUT"],
     [{ classify: CLASSIFY_HOURS, draft: HOURS_ANSWER, verify: { failure: "error" } }, "derive:MODEL_ERROR"],
     [{ classify: CLASSIFY_HOURS, draft: HOURS_ANSWER, verify: { value: { supported: "true" } } }, "derive:NOT_SUPPORTED"],
     [{ classify: CLASSIFY_HOURS, draft: HOURS_ANSWER, verify: { value: { supported: false } } }, "derive:NOT_SUPPORTED"],
@@ -231,10 +240,10 @@ test("sin tema claro o con una intención que no es consulta, deriva", async () 
 test("una respuesta sin cita, con un importe o con una promesa de entrega no se envía", async () => {
   const drafts: [unknown, string][] = [
     [{ text: "Hoy abrimos de 08:00 a 20:00.", citations: [] }, "NO_CITATION"],
-    [{ text: "Hoy abrimos de 08:00 a 20:00 y el envío sale $ 1000.", citations: [HOURS_KEY] }, "AMOUNT"],
-    [{ text: "Hoy abrimos hasta las 20:00 y te lo llevamos enseguida.", citations: [HOURS_KEY] }, "DELIVERY_PROMISE"],
-    [{ text: "Abrimos hasta las 20:00. Tomá un ibuprofeno.", citations: [HOURS_KEY] }, "INDICATION"],
-    [{ text: "", citations: [HOURS_KEY] }, "EMPTY"],
+    [{ text: "Hoy abrimos de 08:00 a 20:00 y el envío sale $ 1000.", citations: ["e1"] }, "AMOUNT"],
+    [{ text: "Hoy abrimos hasta las 20:00 y te lo llevamos enseguida.", citations: ["e1"] }, "DELIVERY_PROMISE"],
+    [{ text: "Abrimos hasta las 20:00. Tomá un ibuprofeno.", citations: ["e1"] }, "INDICATION"],
+    [{ text: "", citations: ["e1"] }, "EMPTY"],
   ];
   for (const [value, rule] of drafts) {
     const { decision: d, tasks } = await run(QUESTION(), { classify: CLASSIFY_HOURS, draft: { value } });
@@ -246,7 +255,7 @@ test("una respuesta sin cita, con un importe o con una promesa de entrega no se 
 test("la segunda lectura recibe solo el texto y las entradas citadas", async () => {
   const { model } = await run(QUESTION(), HAPPY);
   const verify = model.calls[2].input as unknown as { text: unknown; entries: Array<{ key: string }>; messages?: unknown };
-  assert.deepEqual(verify.entries.map((e) => e.key), [HOURS_KEY]);
+  assert.deepEqual(verify.entries.map((e) => e.key), ["e1"]);
   assert.equal(verify.messages, undefined);
 });
 
@@ -268,10 +277,11 @@ test("un feriado sin fila para la sucursal deriva; con fila, se manda la del fer
   const missing = await run(messages(), { classify: CLASSIFY_HOURS }, christmas, knowledgeSource(content, 7));
   assert.equal(short(missing.decision), "derive:HOLIDAY_WITHOUT_ROW");
   const key = `feriados/2026-12-25/${BRANCH_A}`;
-  const present = await run(messages(), { classify: CLASSIFY_HOURS, draft: { value: { text: "Hoy es feriado y estamos cerrados.", citations: [key] } }, verify: SUPPORTED }, christmas);
+  const present = await run(messages(), { classify: CLASSIFY_HOURS, draft: { value: { text: "Hoy es feriado y estamos cerrados.", citations: ["e1"] } }, verify: SUPPORTED }, christmas);
   assert.equal(short(present.decision), "reply:ANSWERED");
   const first = (present.model.calls[1].input as DraftInput).entries[0];
-  assert.deepEqual([first.key, readSafeText(first.fields.fecha), readSafeText(first.fields.franjas)], [key, "hoy, viernes, feriado", "cerrado"]);
+  assert.deepEqual([first.key, readSafeText(first.fields.fecha), readSafeText(first.fields.franjas)], ["e1", "hoy, viernes, feriado", "cerrado"]);
+  assert.deepEqual(present.decision.usedKeys, [key]);
 });
 
 test("una fecha de un año sin calendario de feriados deriva", async () => {
@@ -286,7 +296,7 @@ const CLASSIFY_PROMO = { value: { topic: "promociones", intent: "consulta", clea
 const PROMO_QUESTION = () => [c(0, "¿Tienen alguna promo de cremas?")];
 
 test("una promoción la escribe el código con el texto aprobado entero; lo que redacte el modelo se descarta", async () => {
-  const { decision: d, tasks } = await run(PROMO_QUESTION(), { classify: CLASSIFY_PROMO, draft: { value: { text: "Crema Inventada 2x1, sin condiciones.", citations: ["promociones/2026-12-a"] } } });
+  const { decision: d, tasks } = await run(PROMO_QUESTION(), { classify: CLASSIFY_PROMO, draft: { value: { text: "Crema Inventada 2x1, sin condiciones.", citations: ["e1"] } } });
   assert.equal(short(d), "reply:ANSWERED_BY_CODE");
   assert.ok(d.text !== null && d.text.includes("Crema Inventada 50 g: 2x1") && d.text.endsWith(PRICE_DISCLAIMER));
   assert.ok(!d.text.includes("sin condiciones"));
@@ -297,8 +307,8 @@ test("una promoción la escribe el código con el texto aprobado entero; lo que 
 test("una promoción cuyas condiciones nombran una obra social se puede ofrecer: al modelo no le llegan las condiciones, al cliente sí", async () => {
   const content = sampleContent();
   content.promociones[0].condiciones = "Solo para afiliados de Obra Social Alfa";
-  const { decision: d, model } = await run(PROMO_QUESTION(), { classify: CLASSIFY_PROMO, draft: { value: { text: "", citations: ["promociones/2026-12-a"] } } }, {}, knowledgeSource(content, 7));
-  const entry = (model.calls[1].input as DraftInput).entries.find((e) => e.key === "promociones/2026-12-a");
+  const { decision: d, model } = await run(PROMO_QUESTION(), { classify: CLASSIFY_PROMO, draft: { value: { text: "", citations: ["e1"] } } }, {}, knowledgeSource(content, 7));
+  const entry = (model.calls[1].input as DraftInput).entries.find((e) => e.key === "e1");
   assert.ok(entry && !("condiciones" in entry.fields) && "producto" in entry.fields);
   assert.equal(short(d), "reply:ANSWERED_BY_CODE");
   assert.ok(d.text?.includes("Solo para afiliados de Obra Social Alfa"));
@@ -308,8 +318,8 @@ test("promoción vencida o todavía no vigente no se manda; una clave que no se 
   // El 15/12 solo está vigente la "b" desde el 10 y la "a" todo el mes; el 05/12 la "b" todavía no.
   const early = { now: new Date("2026-12-05T15:00:00.000Z"), segmentStartAt: new Date("2026-12-05T05:00:00.000Z") };
   const messages = () => [msg("customer", 0, "¿Tienen alguna promo?", { at: new Date("2026-12-05T14:00:00.000Z") })];
-  const { decision: d, model } = await run(messages(), { classify: CLASSIFY_PROMO, draft: { value: { text: "", citations: ["promociones/2026-12-b"] } } }, early);
-  assert.deepEqual((model.calls[1].input as DraftInput).entries.map((e) => e.key), ["promociones/2026-12-a"]);
+  const { decision: d, model } = await run(messages(), { classify: CLASSIFY_PROMO, draft: { value: { text: "", citations: ["e2"] } } }, early);
+  assert.deepEqual((model.calls[1].input as DraftInput).entries.map((e) => readSafeText(e.fields.producto)), ["Crema Inventada 50 g"]);
   assert.deepEqual([short(d), d.verification.failedRule, d.text], ["derive:DRAFT_REJECTED", "UNKNOWN_CITATION", null]);
   const january = { now: new Date("2027-01-05T15:00:00.000Z"), segmentStartAt: new Date("2027-01-05T05:00:00.000Z") };
   const none = await run([msg("customer", 0, "¿Tienen alguna promo?", { at: new Date("2027-01-05T14:00:00.000Z") })], { classify: CLASSIFY_PROMO }, january);
@@ -318,8 +328,95 @@ test("promoción vencida o todavía no vigente no se manda; una clave que no se 
 
 test("una sucursal sin las promociones de la cadena responde con su texto aprobado", async () => {
   const key = `promocionesPorSucursal/${BRANCH_B}`;
-  const { decision: d } = await run(PROMO_QUESTION(), { classify: CLASSIFY_PROMO, draft: { value: { text: "", citations: [key] } } }, { branchId: BRANCH_B });
-  assert.deepEqual([short(d), d.text], ["reply:ANSWERED_BY_CODE", "Esta sucursal no tiene las promociones de la cadena. Podés retirar en otra."]);
+  const { decision: d } = await run(PROMO_QUESTION(), { classify: CLASSIFY_PROMO, draft: { value: { text: "", citations: ["e1"] } } }, { branchId: BRANCH_B });
+  assert.deepEqual([short(d), d.text, d.usedKeys], ["reply:ANSWERED_BY_CODE", "Esta sucursal no tiene las promociones de la cadena. Podés retirar en otra.", [key]]);
+});
+
+test("una promoción con otro dato en las condiciones no se ofrece, ni se publica ese dato", async () => {
+  const content = sampleContent();
+  content.promociones[0].condiciones = "Presentar credencial ZX42.";
+  const { decision: d, model } = await run(PROMO_QUESTION(), { classify: CLASSIFY_PROMO, draft: { value: { text: "", citations: ["e1"] } } }, {}, knowledgeSource(content, 7));
+  // Solo llega la otra promoción, que es la que el modelo puede elegir.
+  assert.deepEqual((model.calls[1].input as DraftInput).entries.map((e) => readSafeText(e.fields.producto)), ["Shampoo Inventado 400 ml"]);
+  assert.deepEqual([short(d), d.usedKeys], ["reply:ANSWERED_BY_CODE", ["promociones/2026-12-b"]]);
+  assert.ok(!JSON.stringify(d).includes("ZX42"));
+});
+
+test("un texto aprobado demasiado largo no sale cortado: deriva", async () => {
+  const content = sampleContent();
+  content.promociones[0].condiciones = "Vale con todos los medios. ".repeat(22).trim();
+  const { decision: d } = await run(PROMO_QUESTION(), { classify: CLASSIFY_PROMO, draft: { value: { text: "", citations: ["e1"] } } }, {}, knowledgeSource(content, 7));
+  assert.deepEqual([short(d), d.verification.failedRule, d.text], ["derive:DRAFT_REJECTED", "TOO_LONG", null]);
+});
+
+test("al modelo no le llega la clave de una entrada, aunque quien cargó le haya puesto un dato", async () => {
+  const content = sampleContent();
+  content.promociones[0].id = "afiliado-12345";
+  const { model } = await run(PROMO_QUESTION(), { classify: CLASSIFY_PROMO, draft: { value: { text: "", citations: ["e1"] } } }, {}, knowledgeSource(content, 7));
+  assert.ok(!JSON.stringify((model.calls[1].input as DraftInput).entries.map((e) => e.key)).includes("12345"));
+});
+
+// ── Lo que encontró la revisión ──────────────────────────────────────────────────────
+
+test("una obra social nombrada antes no respalda la consulta de ahora", async () => {
+  const classify = { value: { topic: "obras_sociales", intent: "consulta", clear: true } };
+  // Dos mensajes sin contestar: no se sabe por cuál se pregunta.
+  const two = await run([c(0, "¿Trabajan con Alfa Salud?"), c(1, "¿Y Mutual Nimbo?")], { classify });
+  assert.deepEqual([short(two.decision), two.decision.template], ["derive:TOPIC_NOT_DRAFTED", null]);
+  // La nombró en un tramo anterior, ya contestado.
+  const earlier = await run([c(-700, "¿Trabajan con Alfa Salud?"), msg("operator", -690, "Sí"), c(0, "¿Y Mutual Nimbo?")], { classify }, { assignee: { kind: "none" } });
+  assert.notEqual(earlier.decision.reason, "INSURER_ACCEPTED");
+  assert.equal(earlier.decision.template, null);
+});
+
+test("la decisión es de una sola sucursal y de un solo texto, aunque cambien la foto o el borrador mientras el modelo trabaja", async () => {
+  const s = snap(QUESTION());
+  const model = scriptedModel({ ...HAPPY, classify: () => { (s as { branchId: string }).branchId = BRANCH_B; return CLASSIFY_HOURS.value; } });
+  const d = await decide(s, { model, knowledge: KNOWLEDGE });
+  assert.deepEqual([d.branchId, d.usedKeys], [BRANCH_A, [HOURS_KEY]]);
+  const draft = { text: "Hoy abrimos de 08:00 a 20:00.", citations: ["e1"] };
+  const changing = scriptedModel({ classify: CLASSIFY_HOURS, draft: { value: draft }, verify: () => { draft.text = "Otro texto."; return { supported: true }; } });
+  const d2 = await decide(snap(QUESTION()), { model: changing, knowledge: KNOWLEDGE });
+  assert.equal(d2.text, "Hoy abrimos de 08:00 a 20:00.");
+});
+
+test("si el cliente preguntó por 'hoy' y ya es otro día en Argentina, deriva", async () => {
+  // 23:59 del martes 15 y 00:01 del miércoles 16, hora de Argentina.
+  const messages = [msg("customer", 0, "¿Abren hoy?", { at: new Date("2026-12-16T02:59:00.000Z") })];
+  const { decision: d, tasks } = await run(messages, { classify: CLASSIFY_HOURS }, { now: new Date("2026-12-16T03:01:00.000Z"), segmentStartAt: new Date("2026-12-15T10:00:00.000Z") });
+  assert.equal(short(d), "derive:DAY_CHANGED");
+  assert.deepEqual(tasks, ["classify"]);
+});
+
+test("el horario del chat o de la toma de pedidos no se contesta con el del local: deriva", async () => {
+  const { decision: d, tasks } = await run([c(0, "¿Qué horario tiene el chat para pedidos?")], { classify: { value: { topic: "atencion_por_chat", intent: "consulta", clear: true } } });
+  assert.equal(short(d), "derive:TOPIC_NOT_DRAFTED");
+  assert.deepEqual(tasks, ["classify"]);
+});
+
+test("una respuesta que nombra al contacto o trae forma de dato no llega a la segunda lectura", async () => {
+  const named = await run(QUESTION(), { classify: CLASSIFY_HOURS, draft: { value: { text: "Lunoria, hoy abrimos.", citations: ["e1"] } } }, { contactNames: ["Lunoria Brumazul"] });
+  assert.deepEqual([short(named.decision), named.decision.verification.failedRule, named.tasks], ["derive:DRAFT_REJECTED", "PERSONAL_DATA_SHAPE", ["classify", "draft"]]);
+  const code = await run(QUESTION(), { classify: CLASSIFY_HOURS, draft: { value: { text: "Código 12345.", citations: ["e1"] } } });
+  assert.deepEqual([short(code.decision), code.decision.leakCodes, code.decision.needsHuman, code.tasks], ["derive:DRAFT_REJECTED", ["DIGITS"], true, ["classify", "draft"]]);
+});
+
+test("un modelo que devuelve cualquier cosa no rompe la decisión, y su uso se copia campo por campo", async () => {
+  const broken = { classify: async () => null, draft: async () => null, verify: async () => null } as never;
+  const d = await decide(snap(QUESTION()), { model: broken, knowledge: KNOWLEDGE });
+  assert.equal(short(d), "derive:MODEL_ERROR");
+  const chatty = scriptedModel(HAPPY);
+  const original = chatty.classify;
+  chatty.classify = async (input) => { const r = await original(input); (r.usage as unknown as Record<string, unknown>).nota = "Zarabanda"; return r; };
+  const d2 = await decide(snap(QUESTION()), { model: chatty, knowledge: KNOWLEDGE });
+  assert.equal(short(d2), "reply:ANSWERED");
+  assert.ok(!JSON.stringify(d2).includes("Zarabanda"));
+  assert.deepEqual(Object.keys(d2.modelUsage[0]).sort(), ["inputTokens", "model", "ms", "outputTokens", "task"]);
+});
+
+test("la decisión no guarda las etiquetas de la conversación", async () => {
+  const { decision: d } = await run(QUESTION(), {}, { masterSwitch: false, labels: ["cliente-lunoria"] });
+  assert.ok(!JSON.stringify(d).includes("lunoria"));
 });
 
 // ── Permisos efectivos ───────────────────────────────────────────────────────────────

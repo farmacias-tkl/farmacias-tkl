@@ -15,7 +15,7 @@ import type { DraftOutput } from "./model";
 
 export const POST_RULES = [
   "EMPTY", "TOO_LONG", "NO_CITATION", "UNKNOWN_CITATION", "PLACEHOLDER", "PERSONAL_DATA_SHAPE", "AMOUNT", "DOSE", "INDICATION", "DELIVERY_PROMISE",
-  "COVERAGE_PROMISE",
+  "COVERAGE_PROMISE", "INSURER_CLAIM",
 ] as const;
 export type PostRule = (typeof POST_RULES)[number];
 
@@ -32,10 +32,12 @@ const PATTERNS: [PostRule, RegExp][] = [
   ["DOSE", new RegExp(
     `\\p{Nd}\\s*(?:mg|mcg|ml|ui|g|gr|gotas|comprimidos?|c[aá]psulas?|pastillas?)(?![${L}])|cada\\s+\\p{Nd}+\\s*(?:hs?|horas)(?![${L}])|veces\\s+(?:al|por)\\s+d[ií]a`, "iu")],
   // "Tomá", no "la toma de presión": solo las formas que le hablan al cliente.
-  ["INDICATION", word("tomá|tomate|tomalo|tomala|tome|pod[eé]s tomar|ten[eé]s que tomar|te recomiendo|recomendamos|te sugiero|deber[ií]as|aplicá|aplicate|es bueno para|sirve para|indicado para")],
+  ["INDICATION", word("tomá|tomate|tomalo|tomala|tome|pod[eé]s tomar|ten[eé]s que tomar|te recomiendo|recomendamos|te sugiero|deber[ií]as|aplicá|aplicate|ingerí|ingerir|ingiera|colocate|usalo|usala|es bueno para|sirve para|indicado para")],
   ["DELIVERY_PROMISE", word(
     "(?:te|se) (?:lo|la|los|las) (?:llevamos|enviamos|mandamos|entregamos)|llega (?:hoy|ma[nñ]ana|en)|en \\p{Nd}+ (?:minutos|horas|d[ií]as)|entrega (?:inmediata|en el d[ií]a|garantizada)")],
   ["COVERAGE_PROMISE", word("(?:te|lo|la|se) cubren?|cubre el|cobertura del|descuento del|cubiert[oa]s?|sin cargo|gratis")],
+  // Lo que se dice de una obra social lo arma el código. El modelo no la nombra, ni para decir que no se trabaja.
+  ["INSURER_CLAIM", word("obras? sociales?|prepagas?|mutual(?:es)?|no (?:la |lo |las |los )?(?:trabajamos|aceptamos|atendemos)|no se trabaja|no tenemos convenio")],
 ];
 
 /** La primera regla que no cumple, o `null`. `sentKeys`: las claves de las entradas que se le mandaron al modelo. */

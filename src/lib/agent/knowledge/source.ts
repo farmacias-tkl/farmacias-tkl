@@ -22,12 +22,19 @@ import { activePromotions, arDayISO, entryKey, type DayRanges, type KnowledgeCon
 export interface HolidayCalendar {
   hasYear(year: number): boolean;
   isHoliday(dayISO: string): boolean;
+  /** Un día cerca de un feriado cuya fecha todavía no está fijada: no se sabe si es feriado. */
+  isUncertain?(dayISO: string): boolean;
 }
 
-const NATIONAL = [...AR_HOLIDAYS_2026, ...AR_HOLIDAYS_2027].map((h) => h.date);
+const ALL_NATIONAL = [...AR_HOLIDAYS_2026, ...AR_HOLIDAYS_2027];
+const NATIONAL = ALL_NATIONAL.map((h) => h.date);
+const UNCONFIRMED = ALL_NATIONAL.filter((h) => h.unconfirmed).map((h) => Date.parse(`${h.date}T00:00:00.000Z`));
+/** Un feriado sin fecha fijada puede pasar al viernes anterior o al lunes siguiente: tres días para cada lado. */
+const UNCERTAIN_DAYS = 3;
 export const NATIONAL_CALENDAR: HolidayCalendar = {
   hasYear: (year) => NATIONAL.some((d) => Number(d.slice(0, 4)) === year),
   isHoliday: (dayISO) => NATIONAL.includes(dayISO),
+  isUncertain: (dayISO) => UNCONFIRMED.some((t) => Math.abs(Date.parse(`${dayISO}T00:00:00.000Z`) - t) <= UNCERTAIN_DAYS * 86_400_000),
 };
 
 /** Cuántos días, contando hoy, se le mandan al modelo en una consulta de horarios. */
@@ -70,7 +77,7 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
 
   /** El horario de una sucursal en un día concreto: la fila del feriado si es feriado, la del día de la semana si no. */
   function hoursOn(branchId: string, dayISO: string, label: string): HoursDay {
-    if (!calendar.hasYear(Number(dayISO.slice(0, 4)))) return { ok: false, reason: "OUT_OF_CALENDAR" };
+    if (!calendar.hasYear(Number(dayISO.slice(0, 4))) || calendar.isUncertain?.(dayISO)) return { ok: false, reason: "OUT_OF_CALENDAR" };
     const dia = weekday(dayISO);
     if (calendar.isHoliday(dayISO)) {
       const row = content.feriados.find((f) => f.fecha === dayISO && f.branchId === branchId);
@@ -82,16 +89,20 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
     return { ok: true, entry: { key: entryKey("horarios", row), fields: { dia: label, franjas: rangesText(row.franjas) }, optional: [] } };
   }
 
+  const label = (i: number, name: string) => (i === 0 ? `hoy, ${name}` : i === 1 ? `mañana, ${name}` : `el ${name} que viene`);
+
   function hours(branchId: string, at: Date): SelectResult {
     const today = arDayISO(at);
     const entries: RawEntry[] = [];
     for (let i = 0; i < HOURS_DAYS_AHEAD; i++) {
       const dayISO = addDays(today, i);
       const name = DAY_NAMES[weekday(dayISO) - 1];
-      const r = hoursOn(branchId, dayISO, i === 0 ? `hoy, ${name}` : i === 1 ? `mañana, ${name}` : `el ${name} que viene`);
-      // Hoy tiene que estar. De un día siguiente sin dato no se manda nada: el modelo no lo puede afirmar.
-      if (r.ok) entries.push(r.entry);
-      else if (i === 0) return r;
+      const r = hoursOn(branchId, dayISO, label(i, name));
+      if (r.ok) { entries.push(r.entry); continue; }
+      // Hoy y mañana tienen que estar. De un día siguiente sin dato va una entrada que lo dice: si
+      // el modelo la cita, la consulta es sobre ese día y el núcleo deriva. No se manda en su lugar la fila de otro día.
+      if (i <= 1) return r;
+      entries.push({ key: `sin-dato/${branchId}/${dayISO}`, fields: { dia: label(i, name), franjas: "sin dato" }, optional: [], noData: true });
     }
     return { ok: true, entries, writtenByCode: false };
   }
@@ -129,6 +140,8 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
         })));
       case "retiro": {
         // La fila de la sucursal, y si no la hay, la general. Sin sucursal, solo la general.
+        // Sin sucursal, si alguna tiene su propia forma de retiro, la general puede no valer para esta.
+        if (branch === null && content.retiro.some((r) => r.branchId !== "todas")) return { ok: false, reason: "NO_BRANCH" };
         const own = branch === null ? [] : content.retiro.filter((r) => r.branchId === branch);
         const rows = own.length > 0 ? own : content.retiro.filter((r) => r.branchId === "todas");
         return drafted(rows.map((r) => ({ key: entryKey("retiro", r), fields: { texto: r.texto }, optional: [] })));
@@ -145,6 +158,8 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
           optional: [],
         })));
       // La dirección de un local la inserta el código y la respuesta sobre una obra social la arma el código.
+      // El horario del chat y de la toma de pedidos está en la configuración de métricas, no acá.
+      case "atencion_por_chat":
       case "sucursales":
       case "obras_sociales":
         return { ok: false, reason: "TOPIC_NOT_DRAFTED" };

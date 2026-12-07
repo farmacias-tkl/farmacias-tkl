@@ -23,7 +23,7 @@ import { readSafeText } from "../core/pii-filter";
 /** Lo que este archivo usa del cliente del SDK. El cliente real y el falso de las pruebas tienen esta forma. */
 export interface ParseClient {
   messages: {
-    parse(params: ParseParams): PromiseLike<ParseResponse>;
+    parse(params: ParseParams, options?: { maxRetries: number }): PromiseLike<ParseResponse>;
   };
 }
 
@@ -69,11 +69,13 @@ export const SYSTEM_PROMPTS: Record<ModelTask, string> = {
   classify:
     "Sos el clasificador de consultas del chat de una cadena de farmacias. Leé la conversación y decí de qué tema es la última consulta del cliente, " +
     "eligiendo solo entre los temas de la lista, y cuál es la intención: consulta, pedido, saludo u otro. " +
+    "Si pregunta por el horario de atención de este chat o de la toma de pedidos, el tema es atencion_por_chat, no horarios. " +
     "Si no hay un tema claro, o hay más de uno, devolvé el tema vacío y clear en falso. No respondas la consulta. " + DATA_NOTE,
   draft:
     "Sos el asistente del chat de una cadena de farmacias. Respondé la última consulta del cliente usando SOLO lo que dicen las entradas. " +
     "En citations poné las claves de las entradas que respaldan cada dato de tu respuesta. Si las entradas no alcanzan, devolvé el texto vacío. " +
-    "Respuesta breve, en español de Argentina, de vos. No des precios, dosis ni indicaciones, no recomiendes medicamentos y no prometas entregas ni coberturas. " +
+    "Respuesta breve, en español de Argentina, de vos. No des precios, dosis ni indicaciones, no recomiendes medicamentos, no prometas entregas ni coberturas y no nombres obras sociales. " +
+    "El horario de un local no es el horario de este chat ni el de la toma de pedidos. Las claves de las entradas (e1, e2…) son solo para citar. " +
     DATA_NOTE,
   verify:
     "Sos el revisor de una respuesta del chat de una cadena de farmacias. Decí si CADA afirmación del texto está respaldada por las entradas. " +
@@ -106,7 +108,7 @@ export function anthropicModel(config: AnthropicModelConfig): AgentModel {
         system: SYSTEM_PROMPTS[task],
         messages: [{ role: "user", content: JSON.stringify(data) }],
         output_config: { effort: settings.effort, format: zodOutputFormat(schema) },
-      });
+      }, { maxRetries: 0 }); // No se reintenta: ante una falla el agente deriva.
     } catch {
       // El error puede traer el pedido adentro: no se guarda ni se muestra.
       return { ok: false, failure: "error", usage: null };

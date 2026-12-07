@@ -48,6 +48,13 @@ test("un importe, una dosis, una indicación, una promesa de entrega o de cobert
   for (const [text, rule] of cases) assert.equal(check(text), rule, text);
 });
 
+test("el modelo no dice nada de una obra social, ni que no se trabaja", () => {
+  for (const t of ["No trabajamos con esa mutual.", "Esa obra social no se trabaja.", "Con tu prepaga no hay problema.", "No la aceptamos en esta sucursal."]) {
+    assert.equal(check(t), "INSURER_CLAIM", t);
+  }
+  assert.equal(check("Ingerí una cápsula."), "INDICATION");
+});
+
 test("una marca del filtro copiada, o algo con forma de dato personal", () => {
   assert.equal(check("Anotado tu [DNI]."), "PLACEHOLDER");
   assert.equal(check("Mandalo a [DIRECCIÓN]."), "PLACEHOLDER");
@@ -58,7 +65,7 @@ test("una marca del filtro copiada, o algo con forma de dato personal", () => {
 
 test("la lista de reglas es cerrada y cada una tiene un caso", () => {
   assert.deepEqual([...POST_RULES].sort(), [
-    "AMOUNT", "COVERAGE_PROMISE", "DELIVERY_PROMISE", "DOSE", "EMPTY", "INDICATION", "NO_CITATION", "PERSONAL_DATA_SHAPE", "PLACEHOLDER", "TOO_LONG",
+    "AMOUNT", "COVERAGE_PROMISE", "DELIVERY_PROMISE", "DOSE", "EMPTY", "INDICATION", "INSURER_CLAIM", "NO_CITATION", "PERSONAL_DATA_SHAPE", "PLACEHOLDER", "TOO_LONG",
     "UNKNOWN_CITATION",
   ]);
 });

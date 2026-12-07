@@ -17,6 +17,7 @@ const word = (source: string) => new RegExp(`(?<![${L}])(?:${source})`, "iu");
 
 /** En orden: la primera que coincide gana. */
 const TOPIC_WORDS: [Topic, RegExp][] = [
+  ["atencion_por_chat", word("chat|whatsapp|por ac[aá]|toman pedidos|para pedidos|call center")],
   ["promociones", word("promo|oferta|descuento|2x1")],
   ["obras_sociales", word("obra social|prepaga|cobertura|trabajan con")],
   ["envios", word("env[ií]o|delivery|domicilio")],

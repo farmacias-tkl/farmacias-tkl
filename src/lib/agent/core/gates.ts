@@ -184,11 +184,12 @@ export function runGates(s: ConversationSnapshot): GateOutcome {
   const prescription = prescriptionRegex(s.config.prescriptionDomains);
   if (customer.some((m) => m.text !== null && prescription.some((rx) => rx.test(m.text as string)))) return { action: "derive", gate: 13, reason: "PRESCRIPTION_LINK" };
   if (customer.some((m) => m.attachment !== null)) return { action: "derive", gate: 13, reason: "ATTACHMENT" };
-  // 14. Lo que el cliente escribió y nadie contestó todavía: después del último mensaje público
-  // de un operador o del agente.
-  const lastReply = lastIndex(s.messages, (m) => (m.author === "operator" || m.author === "agent") && !m.isInternalNote);
+  // 14. Todo lo que el cliente escribió en el tramo, como el reclamo: una consulta de envío a la
+  // que el agente ya contestó "te derivo" sigue siendo de una persona ("¿y el envío?").
   const shipping = SHIPPING_REGEXES();
-  const asksShipping = s.messages.slice(lastReply + 1).some((m) => m.author === "customer" && m.text !== null && shipping.some((rx) => rx.test(m.text as string)));
+  const segmentStart = s.segmentStartAt;
+  const asksShipping = s.messages.some((m) =>
+    m.author === "customer" && !m.isInternalNote && m.text !== null && (segmentStart === null || m.at >= segmentStart) && shipping.some((rx) => rx.test(m.text as string)));
   if (asksShipping) return { action: "derive", gate: 14, reason: "SHIPPING_QUERY", orderSummaryAllowed: true };
 
   return { action: "pass" };

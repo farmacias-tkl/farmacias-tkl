@@ -45,20 +45,23 @@ const ENTRY = { key: "horarios/suc-a/2", fields: { dia: safe("hoy, martes"), fra
 
 function fakeClient(respond: (params: ParseParams) => ParseResponse | Promise<ParseResponse>) {
   const requests: ParseParams[] = [];
-  const client: ParseClient = { messages: { parse: async (params) => { requests.push(params); return respond(params); } } };
-  return { client, requests };
+  const options: unknown[] = [];
+  const client: ParseClient = { messages: { parse: async (params, o) => { requests.push(params); options.push(o); return respond(params); } } };
+  return { client, requests, options };
 }
 const response = (parsed_output: unknown, stop_reason: string | null = "end_turn"): ParseResponse => ({ parsed_output, stop_reason, usage: { input_tokens: 120, output_tokens: 30 } });
 
 // ── Anthropic, con cliente falso ─────────────────────────────────────────────────────
 
 test("clasificar: arma el pedido con el texto ya filtrado, la lista de temas y salida estructurada", async () => {
-  const { client, requests } = fakeClient(() => response({ topic: "horarios", intent: "consulta", clear: true }));
+  const { client, requests, options } = fakeClient(() => response({ topic: "horarios", intent: "consulta", clear: true }));
   let clock = 1000;
   const model = anthropicModel({ client, now: () => (clock += 250) });
   const r = await model.classify({ messages: safeMessages("Hola, mi dni es 30.555.000. ¿A qué hora cierran?"), topics: TOPICS });
   assert.deepEqual(r, { ok: true, value: { topic: "horarios", intent: "consulta", clear: true }, usage: { task: "classify", model: DEFAULT_TASKS.classify.model, inputTokens: 120, outputTokens: 30, ms: 250 } });
   assert.equal(requests.length, 1);
+  // Sin reintentos del SDK: ante una falla el agente deriva.
+  assert.deepEqual(options, [{ maxRetries: 0 }]);
   const req = requests[0];
   assert.deepEqual([req.model, req.max_tokens, req.system, req.output_config.effort], [DEFAULT_TASKS.classify.model, DEFAULT_TASKS.classify.maxTokens, SYSTEM_PROMPTS.classify, "low"]);
   assert.equal(req.output_config.format.type, "json_schema");
