@@ -13,6 +13,7 @@ import { prisma } from "@/lib/prisma";
 import { can, requireAuth } from "@/lib/permissions";
 import { z } from "zod";
 import { typeAllowsReasonDetail } from "@/lib/absences";
+import { safeErrorCode } from "@/lib/call-center/safe-error";
 import type { AbsenceStatus, AbsenceType } from "@prisma/client";
 
 const ABSENCE_STATUSES = [
@@ -207,7 +208,7 @@ export async function PATCH(
 
     return u;
   }).catch((err) => {
-    console.error("[PATCH /api/absences/[id]] error en transacción:", err);
+    console.error("[PATCH /api/absences/[id]] error en transacción:", safeErrorCode(err, "absences.patch"));
     throw err;
   });
 

@@ -19,6 +19,7 @@
  * - Archivo inválido: la sucursal no se carga (ni sus filas válidas). Nada se borra.
  */
 import { prisma } from "@/lib/prisma";
+import { safeErrorCode } from "@/lib/call-center/safe-error";
 import {
   listCosegurosFiles, downloadDriveFileText, type CoseguroFileRef, type DriveCallLimits,
 } from "@/lib/integrations/google-drive";
@@ -217,7 +218,7 @@ export async function syncCoseguros(deps: SyncCosegurosDeps = defaultDeps()): Pr
     // Sin registro la corrida no puede informarse como éxito: ERROR, para que la
     // ruta lo devuelva como error y el run de Actions quede en rojo. `loadStatus`
     // conserva cómo había terminado la carga en sí.
-    console.error("Error escribiendo sync_log (coseguros):", e);
+    console.error("Error escribiendo sync_log (coseguros):", safeErrorCode(e, "sync_coseguros.synclog"));
     result.logWritten = false;
     result.status     = "ERROR";
     result.message    = `No quedó registrada en SyncLog (${errMsg(e)}). Resultado de la carga: ${result.message}`;

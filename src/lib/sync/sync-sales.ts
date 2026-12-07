@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { safeErrorCode } from "@/lib/call-center/safe-error";
 import { downloadSalesCSVs } from "@/lib/integrations/google-drive";
 import {
   parseSalesCSV,
@@ -231,6 +232,6 @@ async function writeSyncLog(result: SyncSalesResult, syncDate: Date) {
       },
     });
   } catch (e) {
-    console.error("Error escribiendo sync_log (sales):", e);
+    console.error("Error escribiendo sync_log (sales):", safeErrorCode(e, "sync_sales.synclog"));
   }
 }

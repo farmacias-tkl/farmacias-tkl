@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { safeErrorCode } from "@/lib/call-center/safe-error";
 import { getBalancesFileBuffer } from "@/lib/integrations/google-drive";
 import { parseBalancesExcel, resolveBranchId, type BranchMapping } from "@/lib/integrations/excel-parser";
 import type { SyncStatus } from "@prisma/client";
@@ -185,6 +186,6 @@ async function writeSyncLog(result: SyncBalancesResult, syncDate: Date) {
       },
     });
   } catch (e) {
-    console.error("Error escribiendo sync_log:", e);
+    console.error("Error escribiendo sync_log:", safeErrorCode(e, "sync_balances.synclog"));
   }
 }
