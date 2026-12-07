@@ -94,7 +94,7 @@ export const PLACEHOLDER_KINDS = [
 export type PlaceholderKind = (typeof PLACEHOLDER_KINDS)[number];
 export type PiiCounts = Record<PlaceholderKind, number>;
 
-const LABELS: Record<PlaceholderKind, string> = {
+export const PLACEHOLDER_LABELS: Record<PlaceholderKind, string> = {
   RECETA_DIGITAL: "RECETA DIGITAL", LINK: "LINK", CORREO: "CORREO", DNI: "DNI", AFILIADO: "AFILIADO", TELEFONO: "TELÉFONO", NUMERO: "NÚMERO",
   DIRECCION: "DIRECCIÓN", NOMBRE: "NOMBRE", DATO_PERSONAL: "DATO PERSONAL", COBERTURA: "COBERTURA", OBRA_SOCIAL: "OBRA SOCIAL",
   TEXTO_LARGO: "TEXTO DEMASIADO LARGO",
@@ -126,7 +126,7 @@ class Work {
   private readonly labels: string[] = [];
   mark(kind: PlaceholderKind, detail?: string): string {
     this.counts[kind]++;
-    const index = this.labels.push(detail ? `${LABELS[kind]}: ${detail}` : LABELS[kind]) - 1;
+    const index = this.labels.push(detail ? `${PLACEHOLDER_LABELS[kind]}: ${detail}` : PLACEHOLDER_LABELS[kind]) - 1;
     return MARK_OPEN + String.fromCharCode(MARK_BASE + index) + MARK_CLOSE;
   }
   render(text: string): string {
