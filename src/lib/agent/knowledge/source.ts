@@ -16,7 +16,7 @@ import { AR_HOLIDAYS_2026 } from "../../holidays/ar-2026";
 import { AR_HOLIDAYS_2027 } from "../../holidays/ar-2027";
 import type { InsurerAtBranch, KnowledgeInsurer, KnowledgeSource, RawEntry, SelectResult, Topic } from "../core/model";
 import { promotionOfferText } from "./offer-text";
-import { activePromotions, arDayISO, entryKey, type DayRanges, type KnowledgeContent } from "./schema";
+import { activePromotions, arDayISO, dispatchBranchIds, entryKey, type DayRanges, type KnowledgeContent } from "./schema";
 
 /** Qué días son feriado, y para qué años se sabe. Un año sin lista NO es un año sin feriados. */
 export interface HolidayCalendar {
@@ -196,5 +196,12 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
     });
   }
 
-  return { version, insurers, insurerAtBranch, select, approvedText, stillHolds };
+  const insurerDisplayName = (insurerId: string) => content.obrasSociales.find((o) => o.id === insurerId)?.nombre ?? null;
+  const branchesAccepting = (insurerId: string) =>
+    content.sucursales.filter((s) => s.atiendePublico && insurerAtBranch(insurerId, s.branchId) === "se_trabaja").map((s) => s.branchId).sort();
+  const dispatch = dispatchBranchIds(content).filter((id) => publicBranch(id) !== null);
+
+  const publicBranchIds = content.sucursales.filter((s) => s.atiendePublico).map((s) => s.branchId).sort();
+
+  return { version, insurers, insurerAtBranch, insurerDisplayName, branchesAccepting, publicBranchIds, dispatchBranchIds: dispatch, select, approvedText, stillHolds };
 }

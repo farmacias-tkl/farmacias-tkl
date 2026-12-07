@@ -79,7 +79,15 @@ const dayRanges = z.array(timeRange).max(4).refine((ranges) => {
 const ENVIO_RULES = [
   "punto_de_salida", "tarifa1_limite_km", "tarifa1_importe", "tarifa2_limite_km", "tarifa2_importe",
   "margen_de_duda_km", "informacion_general",
+  // De qué sucursales salen los envíos: sus ids, separados por coma. Con eso se responde si una
+  // obra social se trabaja cuando el pedido es con envío.
+  "sucursales_de_despacho",
 ] as const;
+
+/** Los ids de una lista separada por comas, sin espacios de más. */
+export function splitIds(valor: string): string[] {
+  return valor.split(",").map((part) => part.trim());
+}
 
 const rowSchemas = {
   sucursales: z.object({
@@ -138,7 +146,10 @@ const rowSchemas = {
     }
     if (r.texto !== null) fail("texto");
     if (r.valor === null) fail("valor");
-    else if (r.regla === "punto_de_salida" ? !id.safeParse(r.valor).success : !amount.safeParse(r.valor).success) fail("valor");
+    else if (r.regla === "sucursales_de_despacho") {
+      const ids = splitIds(r.valor);
+      if (ids.length > 10 || new Set(ids).size !== ids.length || ids.some((part) => !id.safeParse(part).success)) fail("valor");
+    } else if (r.regla === "punto_de_salida" ? !id.safeParse(r.valor).success : !amount.safeParse(r.valor).success) fail("valor");
   }),
 
   retiro: z.object({ branchId: z.union([z.literal("todas"), id]), texto: longText }).strict(),
@@ -371,6 +382,13 @@ function crossChecks(c: KnowledgeContent): string[] {
   // El punto de salida de los envíos es una sucursal cargada.
   c.envios.forEach((e, i) => {
     if (e.regla === "punto_de_salida" && e.valor !== null && !branches.has(e.valor)) errors.push(`envios.${i}.valor: la sucursal no está en la sección de sucursales`);
+    if (e.regla === "sucursales_de_despacho" && e.valor !== null) {
+      for (const branchId of splitIds(e.valor)) {
+        const branch = c.sucursales.find((s) => s.branchId === branchId);
+        if (!branch) errors.push(`envios.${i}.valor: una sucursal de despacho no está en la sección de sucursales`);
+        else if (!branch.atiendePublico) errors.push(`envios.${i}.valor: una sucursal de despacho no atiende público`);
+      }
+    }
   });
   c.promocionesPorSucursal.forEach((p, i) => {
     if (!p.tienePromociones && p.texto === null) errors.push(`promocionesPorSucursal.${i}.texto: una sucursal sin promociones necesita el texto que lo explica`);
@@ -523,6 +541,12 @@ export function arDayISO(at: Date): string {
 export function activePromotions(content: KnowledgeContent, at: Date): KnowledgeContent["promociones"] {
   const today = arDayISO(at);
   return content.promociones.filter((p) => p.desde <= today && today <= p.hasta).sort((a, b) => (a.id < b.id ? -1 : 1));
+}
+
+/** Las sucursales de las que salen los envíos. Vacío si no está cargado. */
+export function dispatchBranchIds(content: KnowledgeContent): string[] {
+  const row = content.envios.find((e) => e.regla === "sucursales_de_despacho");
+  return row && row.valor !== null ? splitIds(row.valor) : [];
 }
 
 export type DayRanges = Array<{ from: string; to: string }>;

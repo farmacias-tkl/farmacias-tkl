@@ -10,7 +10,10 @@ import { DEFAULT_PRESCRIPTION_DOMAINS } from "./core/gate-patterns";
 import type { DraftInput, KnowledgeSource } from "./core/model";
 import { readSafeText } from "./core/pii-filter";
 import type { AgentConfig, ConversationSnapshot, MessageAuthor, SnapshotMessage } from "./core/types";
-import { BRANCH_A, BRANCH_B, sampleContent } from "./knowledge/fixture";
+import { INSURER_UNDER_REVIEW_TEXT, insurerTexts } from "./core/insurer-reply";
+import { BRANCH_A, BRANCH_B, BRANCH_DEPOSITO, sampleContent } from "./knowledge/fixture";
+
+const BRANCH_C = "suc-inventada-c";
 import { PRICE_DISCLAIMER } from "./knowledge/offer-text";
 import { knowledgeSource } from "./knowledge/source";
 import { scriptedModel, type Script } from "./model/scripted";
@@ -44,6 +47,12 @@ function snap(messages: SnapshotMessage[], o: Partial<ConversationSnapshot> = {}
 }
 
 const KNOWLEDGE = knowledgeSource(sampleContent(), 7);
+/** Nombres inventados; uno ya trae "TKL" adelante, para ver que no se repite. */
+const NAMES = { [BRANCH_A]: "Inventada A", [BRANCH_B]: "TKL Inventada B", [BRANCH_C]: "Inventada C" };
+const PICKUP = { orderMode: "pickup" } as const;
+const DELIVERY = { orderMode: "delivery" } as const;
+const CLASSIFY_INSURER = { value: { topic: "obras_sociales", intent: "consulta", clear: true } };
+const ASK_ALFA = () => [c(0, "¿Trabajan con Obra Social Alfa?")];
 const HOURS_KEY = `horarios/${BRANCH_A}/2`; // martes
 const CLASSIFY_HOURS = { value: { topic: "horarios", intent: "consulta", clear: true } };
 const HOURS_ANSWER = { value: { text: "Hoy abrimos de 08:00 a 20:00.", citations: ["e1"] } };
@@ -53,7 +62,7 @@ const QUESTION = () => [c(0, "Hola, ¿a qué hora cierran hoy?")];
 
 async function run(messages: SnapshotMessage[], script: Script, o: Partial<ConversationSnapshot> = {}, knowledge: KnowledgeSource | null = KNOWLEDGE) {
   const model = scriptedModel(script);
-  const decision = await decide(snap(messages, o), { model, knowledge });
+  const decision = await decide(snap(messages, o), { model, knowledge, branchNames: NAMES });
   return { decision, model, tasks: model.calls.map((call) => call.task) };
 }
 const short = (d: Decision) => `${d.action}:${d.reason}`;
@@ -132,36 +141,187 @@ test("14 · 'quiero X a domicilio' frena la respuesta al cliente y deja armar el
 test("15 · una obra social que no está en la lista deriva con el aviso de revisión, sin modelo", async () => {
   const { decision: d, tasks } = await run([c(0, "¿Trabajan con la obra social Mutual de la Nube?")], {});
   assert.deepEqual([short(d), d.gate, d.template, d.needsHuman, tasks.length], ["derive:INSURER_NOT_LISTED", 15, "INSURER_UNDER_REVIEW", true, 0]);
-  assert.equal(d.text, null);
+  // El aviso es el texto aprobado, igual en cualquier modalidad.
+  assert.equal(d.text, "Gracias por tu consulta. Vamos a revisar si podemos atender tu obra social y te respondemos a la brevedad.");
+  assert.equal(d.text, INSURER_UNDER_REVIEW_TEXT);
+  for (const o of [PICKUP, DELIVERY]) assert.equal((await run([c(0, "¿Trabajan con la obra social Mutual de la Nube?")], {}, o)).decision.text, INSURER_UNDER_REVIEW_TEXT);
+});
+
+test("15 · si no se sabe si pide retiro, envío o solo consulta, deriva sin modelo", async () => {
+  // Empezó un pedido por el menú en este tramo y la modalidad no se conoce.
+  const byButton = [c(0, "Pedir medicamentos"), c(2, "¿Trabajan con Obra Social Alfa?")];
+  const byFlow = [msg("bot", 0, "Contanos qué necesitás: ¿tenés cobertura médica o lo abonás vos?"), c(2, "¿Trabajan con Obra Social Alfa?")];
+  for (const messages of [byButton, byFlow]) {
+    for (const o of [{}, { orderMode: null }, { orderMode: "otra" as never }]) {
+      const { decision: d, tasks } = await run(messages, { classify: CLASSIFY_INSURER }, o);
+      assert.deepEqual([short(d), d.gate, d.text, d.template, tasks.length], ["derive:INSURER_MODE_UNKNOWN", 15, null, null, 0], JSON.stringify(o));
+    }
+  }
+  // Un pedido de un tramo anterior no cuenta: en este tramo es una consulta.
+  const old = [c(-700, "Pedir medicamentos"), msg("agent", -690, "Listo"), c(0, "¿Trabajan con Obra Social Alfa?")];
+  assert.equal(short((await run(old, { classify: CLASSIFY_INSURER })).decision), "reply:INSURER_ACCEPTED");
+});
+
+test("15 · consulta sin pedido: se miran todas las sucursales y se responde cuáles la trabajan", async () => {
+  // Todas las que atienden público la trabajan (el depósito no cuenta).
+  const all = await run(ASK_ALFA(), { classify: CLASSIFY_INSURER });
+  assert.deepEqual([short(all.decision), all.decision.template, all.tasks], ["reply:INSURER_ACCEPTED", "INSURER_ACCEPTED_CHAIN", ["classify"]]);
+  assert.equal(all.decision.text, "Sí, trabajamos con Obra Social Alfa en todas nuestras sucursales.");
+  // Sin sucursal en la conversación también: no hace falta.
+  assert.equal((await run(ASK_ALFA(), { classify: CLASSIFY_INSURER }, { branchId: null })).decision.text, "Sí, trabajamos con Obra Social Alfa en todas nuestras sucursales.");
+  // Algunas: se nombran, con los nombres que inserta el código.
+  const three = sampleContent();
+  three.sucursales.push({ branchId: BRANCH_C, atiendePublico: true, direccion: "Pasaje Inventado 300", localidad: "Ciudad Inventada", referencia: null });
+  three.promocionesPorSucursal.push({ branchId: BRANCH_C, tienePromociones: true, texto: null });
+  three.obrasSocialesManual = [{ branchId: BRANCH_C, obraSocialId: "os-alfa", seTrabaja: false }];
+  const two = await run(ASK_ALFA(), { classify: CLASSIFY_INSURER }, {}, knowledgeSource(three, 7));
+  assert.equal(two.decision.text, "Sí, trabajamos con Obra Social Alfa en TKL Inventada A y TKL Inventada B.");
+  three.obrasSocialesManual.push({ branchId: BRANCH_B, obraSocialId: "os-alfa", seTrabaja: false });
+  const one = await run(ASK_ALFA(), { classify: CLASSIFY_INSURER }, {}, knowledgeSource(three, 7));
+  assert.equal(one.decision.text, "Sí, trabajamos con Obra Social Alfa en TKL Inventada A.");
+  // Una sucursal sin fila no impide nombrar las que sí; pero no se dice "todas".
+  const gap = sampleContent();
+  gap.obrasSocialesSiaf = gap.obrasSocialesSiaf.filter((r) => !(r.branchId === BRANCH_B && r.obraSocialId === "os-alfa"));
+  assert.equal((await run(ASK_ALFA(), { classify: CLASSIFY_INSURER }, {}, knowledgeSource(gap, 7))).decision.text, "Sí, trabajamos con Obra Social Alfa en TKL Inventada A.");
+});
+
+test("15 · consulta sin pedido: si ninguna la trabaja, o el modelo no dice que es una consulta, deriva", async () => {
+  const none = sampleContent();
+  none.obrasSocialesSiaf = none.obrasSocialesSiaf.filter((r) => r.obraSocialId !== "os-alfa");
+  none.obrasSocialesManual = [{ branchId: BRANCH_A, obraSocialId: "os-alfa", seTrabaja: false }, { branchId: BRANCH_B, obraSocialId: "os-alfa", seTrabaja: false }];
+  const d = await run(ASK_ALFA(), {}, {}, knowledgeSource(none, 7));
+  assert.deepEqual([short(d.decision), d.decision.text, d.tasks.length], ["derive:INSURER_NOT_ACCEPTED", null, 0]);
+  // "Quiero pedir con Alfa": la intención es un pedido, no una consulta. No se sabe la modalidad: deriva.
+  const order = await run([c(0, "Quiero pedir con Obra Social Alfa")], { classify: { value: { topic: "obras_sociales", intent: "pedido", clear: true } } });
+  assert.deepEqual([short(order.decision), order.decision.text], ["derive:INTENT_NOT_HANDLED", null]);
+  // Falta el nombre de una sucursal que habría que nombrar.
+  const three = sampleContent();
+  three.sucursales.push({ branchId: BRANCH_C, atiendePublico: true, direccion: null, localidad: null, referencia: null });
+  three.promocionesPorSucursal.push({ branchId: BRANCH_C, tienePromociones: true, texto: null });
+  const noName = await decide(snap(ASK_ALFA()), { model: scriptedModel({}), knowledge: knowledgeSource(three, 7), branchNames: { [BRANCH_A]: "Inventada A" } });
+  assert.equal(short(noName), "derive:INSURER_NO_DATA");
+});
+
+test("15 · después de una consulta con 'sí', si pide envío y ninguna sucursal de despacho la trabaja, deriva: no se rechaza la venta", async () => {
+  // La trabaja la sucursal C, que no despacha envíos.
+  const content = sampleContent();
+  content.sucursales.push({ branchId: BRANCH_C, atiendePublico: true, direccion: null, localidad: null, referencia: null });
+  content.promocionesPorSucursal.push({ branchId: BRANCH_C, tienePromociones: true, texto: null });
+  content.obrasSocialesSiaf = content.obrasSocialesSiaf.filter((r) => r.obraSocialId !== "os-alfa");
+  content.obrasSocialesManual = [
+    { branchId: BRANCH_A, obraSocialId: "os-alfa", seTrabaja: false }, { branchId: BRANCH_B, obraSocialId: "os-alfa", seTrabaja: false },
+    { branchId: BRANCH_C, obraSocialId: "os-alfa", seTrabaja: true },
+  ];
+  const source = knowledgeSource(content, 7);
+  const first = await run(ASK_ALFA(), { classify: CLASSIFY_INSURER }, {}, source);
+  assert.equal(first.decision.text, "Sí, trabajamos con Obra Social Alfa en TKL Inventada C.");
+  // Sigue la conversación: el cliente pide envío, sin volver a nombrar la obra social.
+  const messages = [...ASK_ALFA(), msg("agent", 1, first.decision.text), c(2, "Lo quiero con envío")];
+  const then = await run(messages, { classify: CLASSIFY_INSURER }, DELIVERY, source);
+  assert.deepEqual([then.decision.action, then.decision.reason, then.decision.gate, then.decision.text, then.decision.needsHuman, then.tasks.length], ["derive", "INSURER_NOT_ACCEPTED", 15, null, true, 0]);
+});
+
+test("15 · retiro: si la sucursal la trabaja, se confirma nombrando la sucursal y la obra social", async () => {
+  const { decision: d, tasks } = await run(ASK_ALFA(), { classify: CLASSIFY_INSURER }, PICKUP);
+  assert.deepEqual([short(d), d.template, tasks], ["reply:INSURER_ACCEPTED", "INSURER_ACCEPTED_PICKUP", ["classify"]]);
+  assert.equal(d.text, "Sí, en TKL Inventada A trabajamos con Obra Social Alfa. Un operador te confirma la cobertura de tu receta.");
+  // Un nombre que ya trae "TKL" no lo repite. Preguntada por un alias, se nombra con el nombre de la lista.
+  const b = await run([c(0, "¿Trabajan con Alfa Salud?")], { classify: CLASSIFY_INSURER }, { ...PICKUP, branchId: BRANCH_B });
+  assert.equal(b.decision.text, "Sí, en TKL Inventada B trabajamos con Obra Social Alfa. Un operador te confirma la cobertura de tu receta.");
+});
+
+test("15 · retiro: si esa sucursal no la trabaja y otras sí, se ofrecen esas, sin decir que no se atiende", async () => {
+  const content = sampleContent();
+  content.obrasSocialesManual = [{ branchId: BRANCH_A, obraSocialId: "os-alfa", seTrabaja: false }];
+  const one = await run(ASK_ALFA(), { classify: CLASSIFY_INSURER }, PICKUP, knowledgeSource(content, 7));
+  assert.deepEqual([short(one.decision), one.decision.template], ["reply:INSURER_OTHER_BRANCHES", "INSURER_OTHER_BRANCHES"]);
+  assert.equal(one.decision.text, "Con Obra Social Alfa podés retirar en TKL Inventada B. ¿Te queda cómodo?");
+  assert.ok(!/\bno\b/i.test(one.decision.text!));
+  // Con varias, se listan. Una que no atiende público no se ofrece.
+  const many = sampleContent();
+  many.sucursales.push({ branchId: BRANCH_C, atiendePublico: true, direccion: "Pasaje Inventado 300", localidad: "Ciudad Inventada", referencia: null });
+  many.promocionesPorSucursal.push({ branchId: BRANCH_C, tienePromociones: true, texto: null });
+  many.obrasSocialesManual = [
+    { branchId: BRANCH_A, obraSocialId: "os-alfa", seTrabaja: false }, { branchId: BRANCH_C, obraSocialId: "os-alfa", seTrabaja: true },
+    { branchId: BRANCH_DEPOSITO, obraSocialId: "os-alfa", seTrabaja: true },
+  ];
+  const several = await run(ASK_ALFA(), { classify: CLASSIFY_INSURER }, PICKUP, knowledgeSource(many, 7));
+  assert.equal(several.decision.text, "Con Obra Social Alfa podés retirar en TKL Inventada B o TKL Inventada C. ¿Alguna te queda cómoda?");
+});
+
+test("15 · retiro: si ninguna sucursal la trabaja, o falta un nombre, deriva sin texto", async () => {
+  const content = sampleContent();
+  content.obrasSocialesSiaf = content.obrasSocialesSiaf.filter((r) => r.obraSocialId !== "os-alfa");
+  content.obrasSocialesManual = [{ branchId: BRANCH_A, obraSocialId: "os-alfa", seTrabaja: false }, { branchId: BRANCH_B, obraSocialId: "os-alfa", seTrabaja: false }];
+  const none = await run(ASK_ALFA(), {}, PICKUP, knowledgeSource(content, 7));
+  assert.deepEqual([short(none.decision), none.decision.text, none.tasks.length], ["derive:INSURER_NOT_ACCEPTED", null, 0]);
+  // Sin el nombre de la sucursal no se arma el texto.
+  const d = await decide(snap(ASK_ALFA(), PICKUP), { model: scriptedModel({}), knowledge: KNOWLEDGE });
+  assert.deepEqual([short(d), d.text], ["derive:INSURER_NO_DATA", null]);
+  const blank = await decide(snap(ASK_ALFA(), PICKUP), { model: scriptedModel({}), knowledge: KNOWLEDGE, branchNames: { [BRANCH_A]: "  " } });
+  assert.equal(short(blank), "derive:INSURER_NO_DATA");
+});
+
+test("15 · envío: se miran las sucursales de despacho de la planilla y no se nombra ninguna", async () => {
+  // La sucursal de la conversación no la trabaja; una de despacho sí.
+  const content = sampleContent();
+  content.obrasSocialesManual = [{ branchId: BRANCH_A, obraSocialId: "os-alfa", seTrabaja: false }];
+  const { decision: d, tasks } = await run(ASK_ALFA(), { classify: CLASSIFY_INSURER }, DELIVERY, knowledgeSource(content, 7));
+  assert.deepEqual([short(d), d.template, tasks], ["reply:INSURER_ACCEPTED", "INSURER_ACCEPTED_DELIVERY", ["classify"]]);
+  assert.equal(d.text, "Sí, trabajamos con Obra Social Alfa. Un operador te confirma la cobertura de tu receta.");
+  assert.ok(!d.text!.includes("Inventada"));
+  // Sin sucursal en la conversación también se responde: no hace falta.
+  assert.equal(short((await run(ASK_ALFA(), { classify: CLASSIFY_INSURER }, { ...DELIVERY, branchId: null })).decision), "reply:INSURER_ACCEPTED");
+  // Las de despacho salen del dato: si solo despacha la que no la trabaja, deriva.
+  const onlyA = sampleContent();
+  onlyA.obrasSocialesManual = [{ branchId: BRANCH_A, obraSocialId: "os-alfa", seTrabaja: false }];
+  onlyA.envios.find((e) => e.regla === "sucursales_de_despacho")!.valor = BRANCH_A;
+  const no = await run(ASK_ALFA(), {}, DELIVERY, knowledgeSource(onlyA, 7));
+  assert.deepEqual([short(no.decision), no.decision.text, no.tasks.length], ["derive:INSURER_NOT_ACCEPTED", null, 0]);
+});
+
+test("15 · envío: sin el dato de las sucursales de despacho, o sin fila en ninguna, deriva", async () => {
+  const noRule = sampleContent();
+  noRule.envios = noRule.envios.filter((e) => e.regla !== "sucursales_de_despacho");
+  assert.equal(short((await run(ASK_ALFA(), {}, DELIVERY, knowledgeSource(noRule, 7))).decision), "derive:INSURER_NO_DATA");
+  const noRows = sampleContent();
+  noRows.obrasSocialesSiaf = noRows.obrasSocialesSiaf.filter((r) => r.obraSocialId !== "os-alfa");
+  assert.equal(short((await run(ASK_ALFA(), {}, DELIVERY, knowledgeSource(noRows, 7))).decision), "derive:INSURER_NO_DATA");
+});
+
+test("15 · un nombre cargado con forma de dato no sale en la respuesta: deriva", async () => {
+  const d = await decide(snap(ASK_ALFA(), PICKUP), { model: scriptedModel({}), knowledge: KNOWLEDGE, branchNames: { [BRANCH_A]: "Calle 12345" } });
+  assert.deepEqual([short(d), d.text], ["derive:INSURER_NO_DATA", null]);
 });
 
 test("15 · sin conocimiento cargado o sin sucursal, una obra social nombrada deriva", async () => {
   const noKnowledge = await run([c(0, "¿Trabajan con la obra social Mutual de la Nube?")], {}, {}, null);
   assert.deepEqual([short(noKnowledge.decision), noKnowledge.decision.gate, noKnowledge.decision.template, noKnowledge.tasks.length], ["derive:INSURER_NO_DATA", 15, null, 0]);
-  const noBranch = await run([c(0, "¿Trabajan con Obra Social Alfa?")], {}, { branchId: null });
+  const noBranch = await run([c(0, "¿Trabajan con Obra Social Alfa?")], {}, { ...PICKUP, branchId: null });
   assert.deepEqual([short(noBranch.decision), noBranch.decision.gate, noBranch.tasks.length], ["derive:INSURER_NO_DATA", 15, 0]);
   // La sucursal existe pero no tiene fila para esa obra social: sin dato, no "no se trabaja".
   const content = sampleContent();
   content.obrasSocialesSiaf = content.obrasSocialesSiaf.filter((r) => r.branchId !== BRANCH_A);
-  const noRow = await run([c(0, "¿Trabajan con Obra Social Alfa?")], {}, {}, knowledgeSource(content, 7));
+  const noRow = await run([c(0, "¿Trabajan con Obra Social Alfa?")], {}, PICKUP, knowledgeSource(content, 7));
   assert.equal(short(noRow.decision), "derive:INSURER_NO_DATA");
 });
 
 test("15 · el agente nunca responde que una obra social no se trabaja: deriva", async () => {
   // Suspendida: manda sobre la sucursal, que la tiene como trabajada.
-  const suspended = await run([c(0, "¿Trabajan con Obra Social Beta?")], {});
-  assert.deepEqual([short(suspended.decision), suspended.decision.gate, suspended.tasks.length], ["derive:INSURER_NOT_ACCEPTED", 15, 0]);
-  assert.deepEqual([suspended.decision.text, suspended.decision.template], [null, null]);
-  // No se trabaja en esta sucursal.
-  const content = sampleContent();
-  content.obrasSocialesManual = [{ branchId: BRANCH_A, obraSocialId: "os-alfa", seTrabaja: false }];
-  const notHere = await run([c(0, "¿Trabajan con Obra Social Alfa?")], {}, {}, knowledgeSource(content, 7));
-  assert.deepEqual([short(notHere.decision), notHere.decision.text, notHere.decision.template], ["derive:INSURER_NOT_ACCEPTED", null, null]);
+  for (const o of [{}, PICKUP, DELIVERY]) {
+    const suspended = await run([c(0, "¿Trabajan con Obra Social Beta?")], {}, o);
+    assert.deepEqual([short(suspended.decision), suspended.decision.gate, suspended.tasks.length], ["derive:INSURER_NOT_ACCEPTED", 15, 0]);
+    assert.deepEqual([suspended.decision.text, suspended.decision.template], [null, null]);
+  }
+  // Ningún texto de la compuerta dice que no.
+  for (const text of [insurerTexts.pickup("X", "Y"), insurerTexts.delivery("Y"), insurerTexts.allBranches("Y"), insurerTexts.someBranches(["X", "Z"], "Y"), insurerTexts.otherBranches(["X"], "Y"), insurerTexts.otherBranches(["X", "Z"], "Y"), INSURER_UNDER_REVIEW_TEXT]) {
+    assert.ok(!/\bno\b/i.test(text), text);
+  }
 });
 
 test("una obra social que se trabaja la responde el código; el modelo solo clasifica y no ve el nombre", async () => {
-  const { decision: d, model, tasks } = await run([c(0, "¿Trabajan con Alfa Salud?")], { classify: { value: { topic: "obras_sociales", intent: "consulta", clear: true } } });
-  assert.deepEqual([short(d), d.template, d.text], ["reply:INSURER_ACCEPTED", "INSURER_ACCEPTED", null]);
+  const { decision: d, model, tasks } = await run([c(0, "¿Trabajan con Alfa Salud?")], { classify: CLASSIFY_INSURER }, PICKUP);
+  assert.deepEqual([short(d), d.template], ["reply:INSURER_ACCEPTED", "INSURER_ACCEPTED_PICKUP"]);
   assert.deepEqual(tasks, ["classify"]);
   const sent = (model.calls[0].input as DraftInput).messages.map((m) => readSafeText(m.text)).join(" ");
   assert.ok(!/alfa/i.test(sent) && sent.includes("[OBRA SOCIAL]"));
@@ -361,10 +521,10 @@ test("al modelo no le llega la clave de una entrada, aunque quien cargó le haya
 test("una obra social nombrada antes no respalda la consulta de ahora", async () => {
   const classify = { value: { topic: "obras_sociales", intent: "consulta", clear: true } };
   // Dos mensajes sin contestar: no se sabe por cuál se pregunta.
-  const two = await run([c(0, "¿Trabajan con Alfa Salud?"), c(1, "¿Y Mutual Nimbo?")], { classify });
+  const two = await run([c(0, "¿Trabajan con Alfa Salud?"), c(1, "¿Y Mutual Nimbo?")], { classify }, PICKUP);
   assert.deepEqual([short(two.decision), two.decision.template], ["derive:TOPIC_NOT_DRAFTED", null]);
   // La nombró en un tramo anterior, ya contestado.
-  const earlier = await run([c(-700, "¿Trabajan con Alfa Salud?"), msg("operator", -690, "Sí"), c(0, "¿Y Mutual Nimbo?")], { classify }, { assignee: { kind: "none" } });
+  const earlier = await run([c(-700, "¿Trabajan con Alfa Salud?"), msg("operator", -690, "Sí"), c(0, "¿Y Mutual Nimbo?")], { classify }, { ...PICKUP, assignee: { kind: "none" } });
   assert.notEqual(earlier.decision.reason, "INSURER_ACCEPTED");
   assert.equal(earlier.decision.template, null);
 });
@@ -435,11 +595,12 @@ test("15 · una obra social suspendida nombrada en la respuesta a una pregunta d
 
 test("cambiar un mensaje de la foto mientras el modelo trabaja no cambia qué obra social se confirma", async () => {
   const messages = [c(0, "¿Trabajan con Alfa Salud?")];
-  const s = snap(messages);
+  const s = snap(messages, PICKUP);
   const model = scriptedModel({ classify: () => { (messages[0] as { text: string }).text = "¿Trabajan con Obra Social Beta?"; return { topic: "obras_sociales", intent: "consulta", clear: true }; } });
-  const d = await decide(s, { model, knowledge: KNOWLEDGE });
+  const d = await decide(s, { model, knowledge: KNOWLEDGE, branchNames: NAMES });
   // Se comprobó y se confirma la misma: la de la foto con la que empezó.
-  assert.deepEqual([short(d), d.template], ["reply:INSURER_ACCEPTED", "INSURER_ACCEPTED"]);
+  assert.deepEqual([short(d), d.template], ["reply:INSURER_ACCEPTED", "INSURER_ACCEPTED_PICKUP"]);
+  assert.ok(d.text?.includes("Obra Social Alfa") && !d.text.includes("Beta"));
 });
 
 test("lo que un modelo le haga a los mensajes que recibió no llega a la llamada siguiente", async () => {

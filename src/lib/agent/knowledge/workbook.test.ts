@@ -43,7 +43,7 @@ test("la planilla modelo trae todas las hojas, los encabezados y las filas armad
   assert.equal(t["Feriados"].length, 1 + 3 * upcomingHolidays(TODAY).length);
   assert.ok(upcomingHolidays(TODAY).some((h) => h.date === "2026-12-25"));
   assert.equal(upcomingHolidays(TODAY).some((h) => h.date < TODAY), false);
-  assert.equal(t["Envíos"].length, 1 + 7);
+  assert.equal(t["Envíos"].length, 1 + 8);
   assert.equal(t["Tienda online"].length, 1 + 4);
 });
 

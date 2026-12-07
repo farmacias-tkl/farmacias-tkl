@@ -34,16 +34,18 @@ import {
   type SafeText,
 } from "./pii-filter";
 import { joinKey } from "../channel/types";
+import { MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION } from "./gate-patterns";
+import { INSURER_UNDER_REVIEW_TEXT, insurerOutcome, type InsurerMode, type InsurerOutcome, type InsurerTemplate } from "./insurer-reply";
 import { checkDraft, INSURER_DENIAL, MAX_REPLY_CHARS, type PostRule } from "./post-rules";
 import type { ClaimSignals } from "./text-rules";
-import type { AgentMode, ConversationSnapshot } from "./types";
+import type { AgentMode, ConversationSnapshot, OrderMode } from "./types";
 
 export type DecisionAction = "reply" | "suggest" | "derive" | "silent";
 
 export type DecisionReason =
   | SilentReason | DeriveReason | "CLAIM" | "ORDER_FLOW_CLOSED" | "SHIPPING_QUERY"
   // Compuerta 15
-  | "INSURER_NOT_LISTED" | "INSURER_NO_DATA" | "INSURER_NOT_ACCEPTED"
+  | "INSURER_NOT_LISTED" | "INSURER_NO_DATA" | "INSURER_NOT_ACCEPTED" | "INSURER_MODE_UNKNOWN"
   // Antes del modelo
   | "FINAL_CHECK" | "KNOWLEDGE_NOT_LOADED"
   // El modelo
@@ -51,10 +53,10 @@ export type DecisionReason =
   // El conocimiento
   | SelectFailure | "KNOWLEDGE_ENTRY_REJECTED" | "DAY_CHANGED"
   // La respuesta
-  | "DRAFT_REJECTED" | "NOT_SUPPORTED" | "INSURER_ACCEPTED" | "ANSWERED" | "ANSWERED_BY_CODE";
+  | "DRAFT_REJECTED" | "NOT_SUPPORTED" | "INSURER_ACCEPTED" | "INSURER_OTHER_BRANCHES" | "ANSWERED" | "ANSWERED_BY_CODE";
 
 /** Respuestas que arma el código con un texto fijo. El texto lo pone quien ejecuta la decisión, con la redacción aprobada. */
-export type DecisionTemplate = "INSURER_ACCEPTED" | "INSURER_UNDER_REVIEW";
+export type DecisionTemplate = InsurerTemplate;
 
 export interface Decision {
   action: DecisionAction;
@@ -85,6 +87,7 @@ export interface Decision {
   leakCodes: LeakCode[];
   /** Con qué se decidió, para poder revalidar (revalidate.ts). */
   branchId: string | null;
+  orderMode: OrderMode | null;
   /** De qué conversación y de qué tramo es. La clave es de identificadores, no de texto. */
   conversationKey: string;
   segmentStartAt: number | null;
@@ -100,6 +103,8 @@ export interface DecideDeps {
   model: AgentModel;
   /** `null`: no hay ninguna versión confirmada del conocimiento. */
   knowledge: KnowledgeSource | null;
+  /** Nombre de cada sucursal, por su id. Lo usa el código para nombrarla en una respuesta. */
+  branchNames?: Readonly<Record<string, string>>;
 }
 
 /** Cuántas entradas escritas por el código (promociones) puede llevar una respuesta. */
@@ -164,12 +169,14 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   const now = new Date(s.now);
   const contactNames = [...(s.contactNames ?? [])];
   const knowledgeOrNull = deps.knowledge;
+  const orderMode = s.orderMode === "pickup" || s.orderMode === "delivery" ? s.orderMode : null;
+  const branchNames = { ...(deps.branchNames ?? {}) };
 
   const base: Decision = {
     action: "silent", reason: "MODE_OFF", gate: null, needsHuman: false, topic: null, intent: null, text: null, template: null, orderSummary: null,
     orderSummaryAllowed: false, claim: null, usedKeys: [], knowledgeVersion: knowledgeOrNull?.version ?? null,
     verification: { failedRule: null, secondReading: "not_run" }, modelUsage: [], replaced: null, leakCodes: [],
-    branchId, conversationKey: conversationKey(s), segmentStartAt: segmentMs(s), topicEnabled: null, metricsConfigVersion: s.metricsConfigVersion ?? null, decidedAt: now, lastCustomerMessageId: lastCustomerMessageId(s),
+    branchId, orderMode, conversationKey: conversationKey(s), segmentStartAt: segmentMs(s), topicEnabled: null, metricsConfigVersion: s.metricsConfigVersion ?? null, decidedAt: now, lastCustomerMessageId: lastCustomerMessageId(s),
   };
   const derive = (reason: DecisionReason, extra: Partial<Decision> = {}): Decision => ({ ...base, action: "derive", reason, needsHuman: true, ...extra });
 
@@ -212,19 +219,31 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
 
   // 3. Compuerta 15. Sin conocimiento no hay lista: no se puede decir ni que está ni que no está.
   if (filtered.unlistedInsurer && !knowledgeOrNull) return derive("INSURER_NO_DATA", { gate: 15, topic: "obras_sociales" });
-  if (filtered.unlistedInsurer) return derive("INSURER_NOT_LISTED", { gate: 15, topic: "obras_sociales", template: "INSURER_UNDER_REVIEW" });
+  // Fuera de la lista: el aviso de que se va a revisar, y pasa a una persona.
+  const underReview = () => derive("INSURER_NOT_LISTED", { gate: 15, topic: "obras_sociales", template: "INSURER_UNDER_REVIEW", text: INSURER_UNDER_REVIEW_TEXT });
+  if (filtered.unlistedInsurer) return underReview();
   // Las que nombró en toda la conversación y las del mensaje sin contestar, mirado solo: una
   // respuesta a una pregunta del menú se reemplaza entera y no deja ver qué obra social nombra.
   const namedInsurers = [...new Set([...filtered.insurerIds, ...asked.insurerIds])];
-  if (asked.unlistedInsurer) return derive("INSURER_NOT_LISTED", { gate: 15, topic: "obras_sociales", template: "INSURER_UNDER_REVIEW" });
+  if (asked.unlistedInsurer) return underReview();
+  // Qué se puede decir de cada una, según la modalidad (insurer-reply.ts). Si de alguna no se
+  // puede decir nada, deriva acá, antes de cualquier llamada al modelo.
+  // Sin modalidad: es una consulta sin pedido solo si en este tramo no empezó un pedido por el
+  // menú (y si el modelo, después, dice que la intención es una consulta). Con un pedido en
+  // curso y sin modalidad no se sabe cuál de las tres es: deriva.
+  const segmentStart = segmentMs(s);
+  const orderStarted = s.messages.some((m) => !m.isInternalNote && m.text !== null && (segmentStart === null || m.at.getTime() >= segmentStart) && (
+    (m.author === "customer" && m.text.trim() === MENU_ORDER_OPTION) || (m.author === "bot" && m.text.includes(MENU_ORDER_FLOW_FRAGMENT))));
+  const insurerMode: InsurerMode | null = orderMode ?? (orderStarted ? null : "inquiry");
+  const outcomes = new Map<string, Extract<InsurerOutcome, { ok: true }>>();
   if (namedInsurers.length > 0) {
-    if (!knowledgeOrNull || branchId === null) return derive("INSURER_NO_DATA", { gate: 15, topic: "obras_sociales" });
+    if (!knowledgeOrNull) return derive("INSURER_NO_DATA", { gate: 15, topic: "obras_sociales" });
     for (const id of namedInsurers) {
-      const insurer = knowledgeOrNull.insurers.find((i) => i.id === id);
-      const here = knowledgeOrNull.insurerAtBranch(id, branchId);
-      if (!insurer || here === "sin_dato") return derive("INSURER_NO_DATA", { gate: 15, topic: "obras_sociales" });
-      // La suspendida manda sobre la sucursal. Que no se trabaja no lo dice el agente: lo dice una persona.
-      if (insurer.status !== "se_trabaja" || here !== "se_trabaja") return derive("INSURER_NOT_ACCEPTED", { gate: 15, topic: "obras_sociales" });
+      const outcome = insurerOutcome(id, { knowledge: knowledgeOrNull, mode: insurerMode, branchId, branchNames });
+      if (!outcome.ok) return derive(outcome.reason, { gate: 15, topic: "obras_sociales" });
+      // Los nombres los carga una persona: el texto armado se mira igual que cualquier texto que sale.
+      if (outcome.text.length > MAX_REPLY_CHARS || leakCodes(outcome.text).length > 0) return derive("INSURER_NO_DATA", { gate: 15, topic: "obras_sociales" });
+      outcomes.set(id, outcome);
     }
   }
   if (!knowledgeOrNull) return derive("KNOWLEDGE_NOT_LOADED");
@@ -270,7 +289,10 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   // La que se confirma es la misma cuyo estado y sucursal comprobó la compuerta 15, antes de clasificar.
   if (topic === "obras_sociales") {
     if (unanswered.length !== 1 || asked.insurerIds.length !== 1) return derive("TOPIC_NOT_DRAFTED", known);
-    return { ...base, ...known, action, reason: "INSURER_ACCEPTED", template: "INSURER_ACCEPTED" };
+    const outcome = outcomes.get(asked.insurerIds[0]);
+    if (!outcome) return derive("TOPIC_NOT_DRAFTED", known);
+    const reason = outcome.template === "INSURER_OTHER_BRANCHES" ? "INSURER_OTHER_BRANCHES" : "INSURER_ACCEPTED";
+    return { ...base, ...known, action, reason, template: outcome.template, text: outcome.text };
   }
 
   // 6. El conocimiento de ese tema, para esa sucursal y esa fecha.

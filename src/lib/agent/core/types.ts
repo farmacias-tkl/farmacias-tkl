@@ -23,6 +23,9 @@ export interface SnapshotMessage {
   attachment: AttachmentKind | null;
 }
 
+/** Cómo va a recibir el pedido el cliente: lo retira en una sucursal o se lo envían. */
+export type OrderMode = "pickup" | "delivery";
+
 /** Apagado, solo sugerir, responder temas habilitados, ampliado (plan, 2.4). */
 export type AgentMode = "off" | "suggest" | "reply" | "extended";
 
@@ -62,6 +65,11 @@ export interface ConversationSnapshot {
    * sucursal). Sin ella no se responde nada que dependa de una sucursal: se deriva.
    */
   branchId?: string | null;
+  /**
+   * La modalidad del pedido, ya resuelta por quien arma la foto (sale de la etiqueta de modalidad
+   * o de la opción del menú). `null` si no se sabe: lo que depende de ella deriva.
+   */
+  orderMode?: OrderMode | null;
   /** La versión de la configuración de métricas (horarios del call center) con la que se armó la foto. */
   metricsConfigVersion?: number | null;
   /** El nombre del contacto según el canal. Solo lo usa el filtro, para reemplazarlo. */

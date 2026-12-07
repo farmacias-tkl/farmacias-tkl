@@ -16,7 +16,7 @@ import { AR_HOLIDAYS_2027 } from "../../holidays/ar-2027";
 import type { SiafProposal, SiafProposalRow } from "./obras-sociales-proposal";
 import { piiKind, piiMessage } from "./pii";
 import {
-  SECTION_NAMES, isValidDayISO, normalizeName, parseKnowledgeContent,
+  SECTION_NAMES, isValidDayISO, normalizeName, parseKnowledgeContent, splitIds,
   type KnowledgeContent, type SectionName,
 } from "./schema";
 import { XLSX_LIMITS, openXlsxSafely, xlsxRejectionMessage } from "./xlsx-safe";
@@ -84,7 +84,7 @@ const ENVIO_RULES: Array<[label: string, value: KnowledgeContent["envios"][numbe
   ["información general", "informacion_general"], ["punto de salida", "punto_de_salida"],
   ["tarifa 1 límite km", "tarifa1_limite_km"], ["tarifa 1 importe", "tarifa1_importe"],
   ["tarifa 2 límite km", "tarifa2_limite_km"], ["tarifa 2 importe", "tarifa2_importe"],
-  ["margen de duda km", "margen_de_duda_km"],
+  ["margen de duda km", "margen_de_duda_km"], ["sucursales de despacho", "sucursales_de_despacho"],
 ];
 const TIENDA_TEMAS: Array<[label: string, value: KnowledgeContent["tiendaOnline"][number]["tema"]]> = [
   ["dirección del sitio", "direccion_del_sitio"], ["qué se puede comprar", "que_se_puede_comprar"],
@@ -132,6 +132,7 @@ const README = [
   ["Promociones, \"equivale a\": productos de la misma fórmula, separados por punto y coma."],
   ["Medios de pago, \"vale en\": sucursal, envío, tienda online (separados por coma)."],
   ["Envíos, \"punto de salida\": en \"valor\" va el id de la sucursal."],
+  ["Envíos, \"sucursales de despacho\": en \"valor\" van los ids de las sucursales de las que salen los envíos, separados por coma."],
   ["Obras sociales: en la hoja \"Obras sociales\" va una fila por obra social, con el identificador que elijas (por ejemplo os-alfa)."],
   ["Obras sociales en SIAF: sale de las ventas de los últimos 90 días, una fila por sucursal, código y nombre. Escribir en \"obra social\" el identificador que le corresponde."],
   ["Dos filas son la misma obra social solo si les escribís el mismo identificador. La plataforma no une nombres por su cuenta."],
@@ -476,6 +477,13 @@ export function importWorkbook(file: Uint8Array, input: { branches: TemplateBran
     if (regla === "punto_de_salida") {
       valor = r.plain("valor");
       if (valor !== null && !branchById.has(valor)) r.fail("valor", "tiene que ser el id de una sucursal");
+    } else if (regla === "sucursales_de_despacho") {
+      valor = r.plain("valor");
+      if (valor !== null) {
+        const ids = splitIds(valor);
+        if (ids.some((branchId) => !branchById.has(branchId))) r.fail("valor", "tienen que ser ids de sucursales, separados por coma");
+        valor = ids.join(", ");
+      }
     } else if (regla === "informacion_general") {
       valor = r.plain("valor");
     } else {

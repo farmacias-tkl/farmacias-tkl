@@ -125,6 +125,14 @@ export interface KnowledgeSource {
   version: number;
   insurers: readonly KnowledgeInsurer[];
   insurerAtBranch(insurerId: string, branchId: string): InsurerAtBranch;
+  /** El nombre que se le dice al cliente. */
+  insurerDisplayName(insurerId: string): string | null;
+  /** Las sucursales que atienden público y la trabajan. */
+  branchesAccepting(insurerId: string): string[];
+  /** Todas las sucursales que atienden público. */
+  publicBranchIds: readonly string[];
+  /** Las sucursales de las que salen los envíos (dato de la planilla). Vacío si no está cargado. */
+  dispatchBranchIds: readonly string[];
   select(topic: Topic, branchId: string | null, at: Date): SelectResult;
   /**
    * Si lo que decían esas entradas cuando se decidió sigue valiendo ahora: la promoción no

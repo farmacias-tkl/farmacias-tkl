@@ -72,6 +72,7 @@ export function filled(): Tables {
   add(t, "Obras sociales por sucursal", { ...B, "obra social": "os-beta", "se trabaja": "no" });
   set(t, "Envíos", { regla: "información general" }, { texto: "Hacemos envíos a domicilio. El costo lo confirma el operador." });
   set(t, "Envíos", { regla: "punto de salida" }, { valor: BRANCH_A });
+  set(t, "Envíos", { regla: "sucursales de despacho" }, { valor: `${BRANCH_A},${BRANCH_B}` });
   set(t, "Envíos", { regla: "tarifa 1 límite km" }, { valor: "3" });
   set(t, "Envíos", { regla: "tarifa 1 importe" }, { valor: "1000" });
   set(t, "Retiro", { "sucursal id": "todas" }, { texto: "Se retira en el mostrador con el número de pedido." });

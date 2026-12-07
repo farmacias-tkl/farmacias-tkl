@@ -209,6 +209,16 @@ test("un horario de mañana no vence cuando pasa la hora de cierre de hoy", asyn
   assert.equal(check(decision, snap(messages, { now: at(12 * 60 + 1) })), "recalculate:CITED_DATA_EXPIRED");
 });
 
+test("si cambia la modalidad del pedido, se decide de nuevo", async () => {
+  const messages = [msg("customer", 0, "¿Trabajan con Obra Social Alfa?")];
+  const pickup = { orderMode: "pickup" } as const;
+  const decision = await decide(snap(messages, pickup), { model: scriptedModel({ classify: { value: { topic: "obras_sociales", intent: "consulta", clear: true } } }), knowledge: KNOWLEDGE, branchNames: { [BRANCH_A]: "Inventada A" } });
+  assert.equal(decision.reason, "INSURER_ACCEPTED");
+  assert.equal(check(decision, snap(messages, pickup)), "keep:UNCHANGED");
+  assert.equal(check(decision, snap(messages, { orderMode: "delivery" })), "recalculate:ORDER_MODE_CHANGED");
+  assert.equal(check(decision, snap(messages)), "recalculate:ORDER_MODE_CHANGED");
+});
+
 test("la revalidación no devuelve texto", async () => {
   const { decision, messages } = await answered(HOURS, "Zarabanda ¿a qué hora cierran hoy?");
   const r = revalidate(decision, snap([...messages, msg("customer", 2, "Zarabanda de nuevo")], { now: at(3) }), { knowledge: KNOWLEDGE });

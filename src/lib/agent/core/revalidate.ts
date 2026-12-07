@@ -26,7 +26,7 @@ export type RevalidationReason =
   // Derivar.
   | "WINDOW_CLOSED"
   // Recalcular.
-  | "NEW_CUSTOMER_MESSAGE" | "GATE_CHANGED" | "SEGMENT_CHANGED" | "BRANCH_CHANGED" | "KNOWLEDGE_VERSION_CHANGED" | "METRICS_CONFIG_CHANGED" | "CITED_DATA_EXPIRED"
+  | "NEW_CUSTOMER_MESSAGE" | "GATE_CHANGED" | "SEGMENT_CHANGED" | "BRANCH_CHANGED" | "ORDER_MODE_CHANGED" | "KNOWLEDGE_VERSION_CHANGED" | "METRICS_CONFIG_CHANGED" | "CITED_DATA_EXPIRED"
   | "KNOWLEDGE_NOT_LOADED";
 
 export interface Revalidation {
@@ -66,6 +66,7 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
 
   // 4. Con qué se decidió.
   if ((s.branchId ?? null) !== decision.branchId) return { action: "recalculate", reason: "BRANCH_CHANGED" };
+  if ((s.orderMode ?? null) !== decision.orderMode) return { action: "recalculate", reason: "ORDER_MODE_CHANGED" };
   if ((deps.knowledge?.version ?? null) !== decision.knowledgeVersion) return { action: "recalculate", reason: "KNOWLEDGE_VERSION_CHANGED" };
   if ((s.metricsConfigVersion ?? null) !== decision.metricsConfigVersion) return { action: "recalculate", reason: "METRICS_CONFIG_CHANGED" };
 
