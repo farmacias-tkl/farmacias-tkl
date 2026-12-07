@@ -4,7 +4,7 @@
  *   npx tsx src/lib/prisma-log.test.ts
  */
 import assert from "node:assert/strict";
-import { attachSafeErrorLog, safePrismaErrorLine } from "./prisma-log";
+import { attachSafeErrorLog, safePrismaErrorLine, stripPrismaErrorArguments, withArgumentFreeErrors } from "./prisma-log";
 
 let passed = 0;
 const failures: string[] = [];
@@ -75,6 +75,51 @@ test("en el entorno edge ni se intenta; en el resto se engancha y registra la l√
   assert.equal(attachSafeErrorLog(client, (l) => lines.push(l)), true);
   listener!({ message: `algo con ${MARK}` });
   assert.deepEqual(lines, ["prisma:error operaci√≥n desconocida tipo=otro"]);
+});
+
+/** Un error con la forma de los de Prisma. */
+function prismaLike(message: string, extra: Record<string, unknown> = {}): Error {
+  const e = new Error(message);
+  e.name = "PrismaClientKnownRequestError";
+  return Object.assign(e, { clientVersion: "5.22.0", ...extra });
+}
+
+test("a un error de Prisma se le saca el contenido del mensaje, de la pila y de los datos extra", () => {
+  const e = prismaLike(`\nInvalid \`prisma.user.create()\` invocation:\n\n{ data: { nota: "${MARK}" } }\n\nUnique constraint failed on the fields: (\`email\`)`,
+    { code: "P2002", meta: { target: ["email"], modelName: "User", message: MARK, detalle: { fila: MARK } } });
+  const same = stripPrismaErrorArguments(e) as Error & { code: string; meta: unknown };
+  assert.equal(same, e);
+  assert.equal(same.message, "prisma.user.create() tipo=unico codigo=P2002 campos=email");
+  assert.deepEqual(same.meta, { modelName: "User", target: ["email"] });
+  assert.equal(same.code, "P2002");
+  assert.equal(`${same.stack}${String(same)}${JSON.stringify(same.meta)}`.includes(MARK), false);
+  assert.ok(/\n\s+at /.test(same.stack ?? ""));
+});
+
+test("un campo de unicidad que no tiene forma de nombre de columna no se copia", () => {
+  const e = stripPrismaErrorArguments(prismaLike("Unique constraint failed", { code: "P2002", meta: { target: [`x ${MARK}`] } })) as Error & { meta: unknown };
+  assert.deepEqual(e.meta, {});
+  assert.equal(e.message.includes(MARK), false);
+});
+
+test("lo que no es un error de Prisma pasa sin tocar", () => {
+  const own = new Error(`propio ${MARK}`);
+  assert.equal(stripPrismaErrorArguments(own), own);
+  assert.equal(own.message, `propio ${MARK}`);
+  assert.equal(stripPrismaErrorArguments("texto"), "texto");
+  assert.equal(stripPrismaErrorArguments(null), null);
+});
+
+test("en el entorno edge, o con el sustituto del middleware, el cliente se devuelve tal cual y no tira", () => {
+  const stub = new Proxy({}, { get() { throw new Error("PrismaClient is not configured to run in Edge Runtime"); } });
+  assert.equal(withArgumentFreeErrors(stub as never), stub);
+  let touched = false;
+  const client = { $extends: () => { touched = true; return {}; } };
+  const before = process.env.NEXT_RUNTIME;
+  process.env.NEXT_RUNTIME = "edge";
+  assert.equal(withArgumentFreeErrors(client as never), client);
+  if (before === undefined) delete process.env.NEXT_RUNTIME; else process.env.NEXT_RUNTIME = before;
+  assert.equal(touched, false);
 });
 
 console.log(`\nprisma-log: ${passed} ok, ${failures.length} fail`);

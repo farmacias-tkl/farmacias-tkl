@@ -158,7 +158,9 @@ async function main() {
     assert.equal(r?.status, "PARTIAL");
     assert.match(r!.message, /Faltan: La Perla \(archivo inválido\)/);
     assert.equal([...t.mem.rows.values()].filter((x) => x.branchId === bid("La Perla")).length, 0);
-    assert.ok(r!.warnings.some((w) => /\[La Perla\] La Perla_coseguros\.csv inválido: línea 3: comprobantes inválido/.test(w)));
+    // El mensaje del error no se copia: queda la etapa y el nombre del error.
+    assert.ok(r!.warnings.includes("[La Perla] La Perla_coseguros.csv inválido: sync_coseguros.parse|Error|| — sucursal sin cargar"), r!.warnings.join(" / "));
+    assert.equal(JSON.stringify(r).includes("comprobantes inválido"), false);
   });
 
   await test("varias faltantes con motivos distintos → todas en el mensaje, en el orden de las esperadas", async () => {
@@ -252,7 +254,8 @@ async function main() {
     assert.deepEqual(r?.loaded, ["America", "Facultad", "Etcheverry"]);
     assert.match(r!.message, /Galesa \(tiempo agotado\)/);
     assert.equal([...t.mem.rows.values()].filter((x) => x.branchId === bid("Galesa")).length, 0);
-    assert.ok(r!.warnings.some((w) => w.startsWith("[Galesa] escritura revertida: Transaction timeout")));
+    assert.ok(r!.warnings.includes("[Galesa] escritura revertida: sync_coseguros.write|Error||"), r!.warnings.join(" / "));
+    assert.equal(JSON.stringify(r).includes("Transaction timeout"), false);
   });
 
   await test("falla a mitad de un archivo: todo o nada (no quedan las filas ya creadas de ese archivo)", async () => {
@@ -281,7 +284,7 @@ async function main() {
     const r = await syncCoseguros(t.d);
     assert.ok(Date.now() - t0 < 2000 + 200, `tardó ${Date.now() - t0} ms`);
     assert.deepEqual([r?.status, r?.loadStatus, r?.logWritten, r?.complete], ["ERROR", "SUCCESS", false, true]);
-    assert.match(r!.message, /^No quedó registrada en SyncLog \(SyncLog: sin respuesta en 1000 ms\)\. Resultado de la carga: Completa: 11 de 11/);
+    assert.ok(r!.message.startsWith("No quedó registrada en SyncLog (sync_coseguros.synclog|TimeoutError||). Resultado de la carga: Completa: 11 de 11"), r!.message);
   });
 
   await test("SyncLog que falla (Neon rechaza): ERROR con el resultado de la carga, también si era incompleta", async () => {
@@ -289,7 +292,8 @@ async function main() {
       const t = setup(files, { deps: { writeLog: async () => { throw new Error("connection terminated"); } } });
       const r = await syncCoseguros(t.d);
       assert.deepEqual([r?.status, r?.loadStatus, r?.logWritten], ["ERROR", loadStatus, false]);
-      assert.match(r!.message, /^No quedó registrada en SyncLog \(connection terminated\)\. Resultado de la carga: /);
+      assert.ok(r!.message.startsWith("No quedó registrada en SyncLog (sync_coseguros.synclog|Error||). Resultado de la carga: "), r!.message);
+      assert.equal(JSON.stringify(r).includes("connection terminated"), false);
     }
   });
 
@@ -401,7 +405,7 @@ async function main() {
     const t = setup(allFiles(), { env: { GOOGLE_DRIVE_SIAF_CSV_FOLDER_ID: undefined } });
     const r = await syncCoseguros(t.d);
     assert.equal(r?.status, "ERROR");
-    assert.equal(r?.message, "Incompleta: 0 de 11 sucursales. Falló la carga: GOOGLE_DRIVE_SIAF_CSV_FOLDER_ID not set");
+    assert.equal(r?.message, "Incompleta: 0 de 11 sucursales. Falló la carga: sync_coseguros.run|Error|DRIVE_FOLDER_NOT_SET|");
     assert.deepEqual(t.logs.map((l) => l.source), ["SALES_COSEGUROS"]);
   });
 

@@ -40,7 +40,25 @@ for (const path of sources("src")) {
   });
 }
 
+/**
+ * En las sincronizaciones y en el alta de usuarios, además, el mensaje de un error no se copia
+ * a ningún lado: lo que arman va a SyncLog, a la respuesta de la ruta y al registro de GitHub
+ * Actions, que es público.
+ */
+const NO_MESSAGE_COPY = ["src/lib/sync/", "src/app/api/sync/", "src/lib/integrations/excel-parser.ts", "src/lib/permissions/apply-new-user-defaults.ts"];
+const MESSAGE_COPY = new RegExp(String.raw`\b${CAUGHT}\.(?:message|stack)\b|String\(${CAUGHT}\)|\$\{${CAUGHT}\}`);
+const copies: string[] = [];
+for (const path of sources("src")) {
+  const unix = path.split(sep).join("/");
+  if (!NO_MESSAGE_COPY.some((prefix) => unix.startsWith(prefix))) continue;
+  readFileSync(path, "utf8").split("\n").forEach((line, i) => {
+    if (!/^\s*(\*|\/\/|\/\*)/.test(line) && MESSAGE_COPY.test(line)) copies.push(`${unix}:${i + 1}`);
+  });
+}
+
 let failed = false;
+if (copies.length) { failed = true; console.error(`  ✗ copian el mensaje de un error:\n    ${copies.join("\n    ")}`); }
+else console.log("  ✓ las sincronizaciones y el alta de usuarios no copian el mensaje de un error");
 try {
   assert.equal(printsRawError(`console.error("algo:", e);`), true);
   assert.equal(printsRawError(`}).catch((e) => console.error("algo", e));`), true);

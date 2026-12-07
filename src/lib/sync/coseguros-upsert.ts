@@ -14,6 +14,7 @@
  */
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { parseCosegurosCSV } from "@/lib/integrations/csv-coseguros-parser";
+import { safeErrorCode } from "@/lib/call-center/safe-error";
 import { resolveBranchId, type BranchMapping } from "@/lib/integrations/excel-parser";
 
 export interface CoseguroRow {
@@ -223,7 +224,7 @@ export async function processCoseguroFile(
   try {
     rows = parseCoseguroRows(input.csvContent);
   } catch (e) {
-    return { kind: "parse_error", sucursalName: input.sucursalName, error: e instanceof Error ? e.message : String(e) };
+    return { kind: "parse_error", sucursalName: input.sucursalName, error: safeErrorCode(e, "coseguros.parse") };
   }
 
   if (opts.write) {

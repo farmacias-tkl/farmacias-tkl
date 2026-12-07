@@ -84,7 +84,7 @@ export function deadlineFromEnv(raw: string | undefined): number {
   return Number.isInteger(n) && n >= 2_000 && n <= 600_000 ? n : DEFAULT_DEADLINE_MS;
 }
 
-class TimeoutError extends Error {}
+class TimeoutError extends Error { override name = "TimeoutError"; }
 
 /** Solo para LECTURAS o el propio SyncLog: si vence, se deja de esperar. */
 function within<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
@@ -95,7 +95,11 @@ function within<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
   ]).finally(() => clearTimeout(t));
 }
 
-const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+/**
+ * Un error nunca se copia con su mensaje: va a SyncLog, a la respuesta de la ruta y, de ahí, al
+ * registro de GitHub Actions, que es público. Se copia su código seguro (etapa, nombre, código).
+ */
+const errCode = (e: unknown, stage: string) => safeErrorCode(e, `sync_coseguros.${stage}`);
 
 /** Devuelve null si está apagada (no hace nada, ni SyncLog). Nunca tira. */
 export async function syncCoseguros(deps: SyncCosegurosDeps = defaultDeps()): Promise<SyncCosegurosResult | null> {
@@ -119,7 +123,7 @@ export async function syncCoseguros(deps: SyncCosegurosDeps = defaultDeps()): Pr
 
   try {
     const folderId = deps.env.GOOGLE_DRIVE_SIAF_CSV_FOLDER_ID;
-    if (!folderId) throw new Error("GOOGLE_DRIVE_SIAF_CSV_FOLDER_ID not set");
+    if (!folderId) throw Object.assign(new Error("GOOGLE_DRIVE_SIAF_CSV_FOLDER_ID not set"), { code: "DRIVE_FOLDER_NOT_SET" });
 
     const branches = await within(deps.getBranches(), Math.min(DB_READ_MAX_MS, remaining()), "lectura de sucursales");
     const files    = await deps.listFiles(folderId, driveLimits());
@@ -153,7 +157,7 @@ export async function syncCoseguros(deps: SyncCosegurosDeps = defaultDeps()): Pr
         text = await deps.downloadText(f.driveFileId, driveLimits());
       } catch (err) {
         missing.push({ sucursal: e.name, reason: timedOut() ? "tiempo agotado" : "error" });
-        warnings.push(`[${e.name}] descarga de ${f.driveFileName} falló: ${errMsg(err)}`);
+        warnings.push(`[${e.name}] descarga de ${f.driveFileName} falló: ${errCode(err, "download")}`);
         continue;
       }
       let rows: CoseguroRow[];
@@ -161,7 +165,7 @@ export async function syncCoseguros(deps: SyncCosegurosDeps = defaultDeps()): Pr
         rows = parseCoseguroRows(text);
       } catch (err) {
         missing.push({ sucursal: e.name, reason: "archivo inválido" });
-        warnings.push(`[${e.name}] ${f.driveFileName} inválido: ${errMsg(err)} — sucursal sin cargar`);
+        warnings.push(`[${e.name}] ${f.driveFileName} inválido: ${errCode(err, "parse")} — sucursal sin cargar`);
         continue;
       }
       if (timedOut()) { missing.push({ sucursal: e.name, reason: "tiempo agotado" }); continue; }
@@ -176,11 +180,11 @@ export async function syncCoseguros(deps: SyncCosegurosDeps = defaultDeps()): Pr
       } catch (err) {
         // La transacción se revirtió: nada escrito de esta sucursal.
         missing.push({ sucursal: e.name, reason: timedOut() ? "tiempo agotado" : "error" });
-        warnings.push(`[${e.name}] escritura revertida: ${errMsg(err)}`);
+        warnings.push(`[${e.name}] escritura revertida: ${errCode(err, "write")}`);
       }
     }
   } catch (err) {
-    fatal = timedOut() || err instanceof TimeoutError ? `tiempo agotado (${errMsg(err)})` : errMsg(err);
+    fatal = timedOut() || err instanceof TimeoutError ? `tiempo agotado (${errCode(err, "run")})` : errCode(err, "run");
   } finally {
     clearTimeout(abortTimer);
   }
@@ -221,7 +225,7 @@ export async function syncCoseguros(deps: SyncCosegurosDeps = defaultDeps()): Pr
     console.error("Error escribiendo sync_log (coseguros):", safeErrorCode(e, "sync_coseguros.synclog"));
     result.logWritten = false;
     result.status     = "ERROR";
-    result.message    = `No quedó registrada en SyncLog (${errMsg(e)}). Resultado de la carga: ${result.message}`;
+    result.message    = `No quedó registrada en SyncLog (${errCode(e, "synclog")}). Resultado de la carga: ${result.message}`;
   }
   return result;
 }

@@ -5,7 +5,8 @@
  *   npx tsx src/lib/prisma-log.smoke.ts
  */
 import assert from "node:assert/strict";
-import type { PrismaClient } from "@prisma/client";
+import { inspect } from "node:util";
+import { Prisma, type PrismaClient } from "@prisma/client";
 import { withEphemeralDb } from "./call-center/metrics/smoke-db";
 import { buildPrismaClient } from "./prisma-log";
 
@@ -66,6 +67,53 @@ async function main() {
         assert.equal(output, `prisma:error ${expected}\n`);
       });
     }
+
+    /** Todo lo que se puede sacar de un error atrapado: lo que imprimiría quien lo registre entero. */
+    const everything = (e: unknown) => [inspect(e, { depth: 6 }), String(e), (e as Error).message, (e as Error).stack, JSON.stringify((e as { meta?: unknown }).meta ?? null)].join(" | ");
+    const caught = async (run: () => Promise<unknown>) => { try { await run(); } catch (e) { return e; } throw new Error("no falló"); };
+    const clean = (e: unknown) => assert.equal(everything(e).includes(MARK) || everything(e).includes(FAKE_CODE), false);
+
+    for (const [name, expected, run] of FAILURES) {
+      await check(`producción · ${name}: el error que recibe el código no trae el contenido`, async () => {
+        const e = await caught(() => run(production)) as Error;
+        clean(e);
+        assert.ok(e.message.startsWith(expected), "el mensaje dice la operación y el tipo");
+        assert.ok(/\n\s+at /.test(e.stack ?? ""), "conserva la pila");
+      });
+    }
+
+    await check("producción · el error sigue siendo el mismo tipo de error, con su código y su campo", async () => {
+      const e = await caught(() => FAILURES[0][2](production));
+      assert.ok(e instanceof Prisma.PrismaClientKnownRequestError);
+      assert.equal(e.code, "P2002");
+      assert.deepEqual((e.meta as { target?: unknown }).target, ["number"]);
+      assert.equal(e.message, "prisma.agentKnowledgeVersion.create() tipo=unico codigo=P2002 campos=number");
+      const missing = await caught(() => FAILURES[4][2](production));
+      assert.ok(missing instanceof Prisma.PrismaClientKnownRequestError && missing.code === "P2025");
+      assert.ok(await caught(() => FAILURES[2][2](production)) instanceof Prisma.PrismaClientValidationError);
+    });
+
+    await check("producción · dentro de una transacción también; un error propio pasa sin tocar", async () => {
+      clean(await caught(() => production.$transaction(async (tx) => { await tx.agentKnowledgeVersion.create({ data: row(1) }); })));
+      clean(await caught(() => production.$transaction([production.agentKnowledgeVersion.create({ data: row(1) })])));
+      const own = new Error(`propio ${MARK}`);
+      assert.equal(await caught(() => production.$transaction(async () => { throw own; })), own);
+      assert.equal(own.message, `propio ${MARK}`);
+    });
+
+    await check("producción · lo que anda sigue andando: leer, escribir y transacción", async () => {
+      const made = await production.$transaction(async (tx) => tx.agentKnowledgeVersion.create({ data: { ...row(2), contentHash: "h2" } }));
+      assert.equal(made.number, 2);
+      assert.equal((await production.agentKnowledgeVersion.findUnique({ where: { number: 2 } }))?.contentHash, "h2");
+      assert.equal(await production.agentKnowledgeVersion.count(), 2);
+      await production.agentKnowledgeVersion.delete({ where: { number: 2 } });
+      assert.deepEqual(await production.$queryRaw`SELECT 1::int AS uno`, [{ uno: 1 }]);
+    });
+
+    await check("desarrollo · el error llega entero, como antes", async () => {
+      const e = await caught(() => FAILURES[2][2](development));
+      assert.equal(everything(e).includes(MARK), true);
+    });
 
     await check("la prueba sirve: con el registro de desarrollo el contenido sí sale", async () => {
       let leaks = 0;

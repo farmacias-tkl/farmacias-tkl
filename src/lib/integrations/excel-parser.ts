@@ -1,4 +1,5 @@
 import * as XLSX from "xlsx";
+import { safeErrorCode } from "@/lib/call-center/safe-error";
 
 export interface ParsedBalanceRow {
   sucursal: string;
@@ -50,7 +51,7 @@ function parseSheet(sheetName: string, sheet: XLSX.WorkSheet, warnings: string[]
   try {
     rawRows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: null });
   } catch (e) {
-    warnings.push(`Sheet "${sheetName}": error al parsear — ${String(e)}`);
+    warnings.push(`Sheet "${sheetName}": error al parsear — ${safeErrorCode(e, "excel.sheet")}`);
     return [];
   }
   if (rawRows.length === 0) return [];
@@ -104,7 +105,7 @@ export function parseBalancesExcel(buffer: ArrayBuffer): ParseResult {
   try {
     workbook = XLSX.read(buffer, { type: "array", cellDates: true });
   } catch (e) {
-    throw new Error(`No se pudo leer el Excel: ${String(e)}`);
+    throw Object.assign(new Error("No se pudo leer el Excel"), { code: "EXCEL_UNREADABLE" });
   }
   // Solo la primera hoja (índice 0 — "SALDOS"). Las restantes se ignoran explícitamente.
   const firstSheetName = workbook.SheetNames[0];

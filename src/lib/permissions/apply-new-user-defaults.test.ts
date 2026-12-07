@@ -139,6 +139,7 @@ async function main() {
       client: mockClient(OWNER, true), applyFn: fn,
     });
     assert("T8 loadActor throw → ok=false + warning (no throw)", r.ok === false && !!r.warning);
+    assert("T8 el aviso no copia el mensaje del error", r.warning!.message === "Error aplicando defaults (new_user_defaults.apply|Error||)" && !JSON.stringify(r).includes("db down"));
     assert("T8 applyFn NO llamado", calls.length === 0);
   }
 
@@ -150,6 +151,7 @@ async function main() {
       client: mockClient(OWNER), applyFn: fn,
     });
     assert("T9 motor throw → ok=false + warning (no throw)", r.ok === false && !!r.warning);
+    assert("T9 el aviso no copia el mensaje del error", !JSON.stringify(r).includes("motor exploded"));
     assert("T9 applyFn sí fue invocado (1)", calls.length === 1);
   }
 

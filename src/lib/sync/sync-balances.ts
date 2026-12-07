@@ -78,7 +78,7 @@ export async function syncBalances(): Promise<SyncBalancesResult> {
   } catch (e) {
     const result: SyncBalancesResult = {
       status: "ERROR",
-      message: `Error parseando Excel: ${String(e)}`,
+      message: `Error parseando Excel: ${safeErrorCode(e, "sync_balances.parse")}`,
       rowsProcessed: 0, rowsSkipped: 0, warnings: [],
       durationMs: Date.now() - startTime, isStale, syncDate: today,
     };
@@ -133,7 +133,7 @@ export async function syncBalances(): Promise<SyncBalancesResult> {
       });
       rowsProcessed++;
     } catch (e) {
-      warnings.push(`Error guardando "${row.sucursal}/${row.banco}": ${String(e)}`);
+      warnings.push(`Error guardando "${row.sucursal}/${row.banco}": ${safeErrorCode(e, "sync_balances.row")}`);
       rowsSkipped++;
     }
   }

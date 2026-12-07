@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { syncBalances } from "@/lib/sync/sync-balances";
 import { syncSales } from "@/lib/sync/sync-sales";
 import { syncCoseguros } from "@/lib/sync/sync-coseguros";
+import { safeErrorCode } from "@/lib/call-center/safe-error";
 
 export const runtime = "nodejs";
 
@@ -28,7 +29,7 @@ export async function POST(request: NextRequest) {
     try {
       results.balances = await syncBalances();
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
+      const msg = safeErrorCode(e, "sync_trigger.balances");
       errors.push(`balances: ${msg}`);
       results.balances = { status: "ERROR", message: msg };
     }
@@ -38,7 +39,7 @@ export async function POST(request: NextRequest) {
     try {
       results.sales = await syncSales();
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
+      const msg = safeErrorCode(e, "sync_trigger.sales");
       errors.push(`sales: ${msg}`);
       results.sales = { status: "ERROR", message: msg };
     }
@@ -54,7 +55,7 @@ export async function POST(request: NextRequest) {
       results.coseguros = r ??
         { status: "DISABLED", message: 'COSEGUROS_SYNC_ENABLED no es "true": no se hizo nada' };
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
+      const msg = safeErrorCode(e, "sync_trigger.coseguros");
       errors.push(`coseguros: ${msg}`);
       results.coseguros = { status: "ERROR", message: msg };
     }

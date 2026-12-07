@@ -100,7 +100,7 @@ export async function POST(request: NextRequest) {
       date:    dateStr,
     });
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
+    const msg = safeErrorCode(e, "reset_snapshot.run");
     console.error("[reset-snapshot] Error:", msg);
     return NextResponse.json(
       { error: "Error al ejecutar operación", detail: msg },
