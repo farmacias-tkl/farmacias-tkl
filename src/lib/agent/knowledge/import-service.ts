@@ -8,7 +8,8 @@
  *
  * El archivo nunca se guarda. La autorización la aplica quien llama.
  */
-import type { PrismaClient } from "@prisma/client";
+import { Prisma, type PrismaClient } from "@prisma/client";
+import { buildSiafProposal, type SalesDay } from "./obras-sociales-proposal";
 import { promotionOfferText } from "./offer-text";
 import {
   SECTION_NAMES, activePromotions, arDayISO, branchCoverage, buildDocument, contentHash, diffContent,
@@ -73,9 +74,30 @@ async function sellingBranches(prisma: PrismaClient, today: string): Promise<Tem
   });
 }
 
+/**
+ * Las obras sociales de cada día de venta de esas sucursales, en la misma ventana de 90 días.
+ * De cada venta se lee solo la lista de obras sociales: lo demás (los vendedores, los importes
+ * del día) no sale de la base. Es una lectura; no guarda nada.
+ */
+async function salesDays(prisma: PrismaClient, branchIds: string[], today: string): Promise<SalesDay[]> {
+  if (branchIds.length === 0) return [];
+  return prisma.$queryRaw<SalesDay[]>(Prisma.sql`
+    SELECT "branchId", to_char("snapshotDate", 'YYYY-MM-DD') AS "day", "rawData"->'obras_sociales' AS "obrasSociales"
+    FROM "SalesSnapshot"
+    WHERE "snapshotDate" > ${addDays(today, -SALES_WINDOW_DAYS)}::date AND "snapshotDate" <= ${today}::date
+      AND "branchId" IN (${Prisma.join(branchIds)})
+    ORDER BY "branchId", "snapshotDate"`);
+}
+
+/**
+ * La planilla modelo, con las sucursales, los feriados que vienen y la propuesta de obras
+ * sociales por sucursal armada desde las ventas.
+ */
 export async function templateWorkbook(prisma: PrismaClient, now: Date): Promise<Buffer> {
   const today = arDayISO(now);
-  return buildTemplateWorkbook({ branches: await sellingBranches(prisma, today), today });
+  const branches = await sellingBranches(prisma, today);
+  const siaf = buildSiafProposal(await salesDays(prisma, branches.map((b) => b.id), today), branches);
+  return buildTemplateWorkbook({ branches, today, siaf });
 }
 
 /**

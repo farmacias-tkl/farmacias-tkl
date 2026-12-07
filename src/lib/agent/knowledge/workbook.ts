@@ -13,6 +13,7 @@
 import * as XLSX from "xlsx";
 import { AR_HOLIDAYS_2026 } from "../../holidays/ar-2026";
 import { AR_HOLIDAYS_2027 } from "../../holidays/ar-2027";
+import type { SiafProposal, SiafProposalRow } from "./obras-sociales-proposal";
 import { piiKind, piiMessage } from "./pii";
 import {
   SECTION_NAMES, isValidDayISO, normalizeName, parseKnowledgeContent,
@@ -32,6 +33,8 @@ interface SheetDef {
   columns: readonly string[];
   /** Columnas que la planilla modelo ya trae completas: una fila con solo esas no tiene datos. */
   prefilled: readonly string[];
+  /** Columnas que la plataforma agrega para leer (la propuesta desde las ventas). No se importan ni son obligatorias. */
+  info?: readonly string[];
   /** Campo del documento → columna, para ubicar un error del documento en la planilla. */
   fields: Record<string, string>;
 }
@@ -49,7 +52,9 @@ export const SHEETS: readonly SheetDef[] = [
     fields: { id: "identificador", nombre: "nombre", estado: "estado", nota: "nota para el operador" } },
   { section: "obrasSocialesAlias", name: "Alias de obras sociales", columns: ["obra social", "alias"], prefilled: [],
     fields: { obraSocialId: "obra social", alias: "alias" } },
-  { section: "obrasSocialesSiaf", name: "Obras sociales en SIAF", columns: [...BRANCH, "código siaf", "nombre en siaf", "obra social", "se trabaja"], prefilled: [...BRANCH, "código siaf", "nombre en siaf"],
+  { section: "obrasSocialesSiaf", name: "Obras sociales en SIAF", columns: [...BRANCH, "código siaf", "nombre en siaf", "obra social", "se trabaja"],
+    // "se trabaja" llega propuesto desde las ventas: una fila cuenta como completada recién cuando tiene su obra social.
+    prefilled: [...BRANCH, "código siaf", "nombre en siaf", "se trabaja"], info: ["tickets", "días con venta", "último día", "aviso"],
     fields: { branchId: "sucursal id", codigoSiaf: "código siaf", nombreSiaf: "nombre en siaf", obraSocialId: "obra social", seTrabaja: "se trabaja" } },
   { section: "obrasSocialesManual", name: "Obras sociales por sucursal", columns: [...BRANCH, "obra social", "se trabaja"], prefilled: [],
     fields: { branchId: "sucursal id", obraSocialId: "obra social", seTrabaja: "se trabaja" } },
@@ -70,6 +75,9 @@ export const SHEETS: readonly SheetDef[] = [
 ];
 
 const README_SHEET = "Leeme";
+/** El resto de la propuesta de obras sociales: se entrega para revisar y no se importa. */
+export const SIAF_REST_SHEET = "Obras sociales en SIAF, resto";
+const IGNORED_SHEETS = new Set([README_SHEET, SIAF_REST_SHEET].map(normalizeName));
 const DAYS = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"] as const;
 
 const ENVIO_RULES: Array<[label: string, value: KnowledgeContent["envios"][number]["regla"]]> = [
@@ -124,29 +132,54 @@ const README = [
   ["Promociones, \"equivale a\": productos de la misma fórmula, separados por punto y coma."],
   ["Medios de pago, \"vale en\": sucursal, envío, tienda online (separados por coma)."],
   ["Envíos, \"punto de salida\": en \"valor\" va el id de la sucursal."],
+  ["Obras sociales: en la hoja \"Obras sociales\" va una fila por obra social, con el identificador que elijas (por ejemplo os-alfa)."],
+  ["Obras sociales en SIAF: sale de las ventas de los últimos 90 días, una fila por sucursal, código y nombre. Escribir en \"obra social\" el identificador que le corresponde."],
+  ["Dos filas son la misma obra social solo si les escribís el mismo identificador. La plataforma no une nombres por su cuenta."],
+  ["\"se trabaja\" viene en \"sí\" si hubo al menos un día con venta. Si viene vacío, decidirlo. Una fila sin obra social o sin \"se trabaja\" no se importa."],
+  ["Las columnas tickets, días con venta, último día y aviso son para leer: no se importan."],
+  [`La hoja "${SIAF_REST_SHEET}" trae las de menos ventas y no se importa. Para usar una fila, pasarla a "Obras sociales en SIAF".`],
   ["Esta hoja no se importa."],
 ];
 
-export function buildTemplateWorkbook(input: { branches: TemplateBranch[]; today: string }): Buffer {
+export function buildTemplateWorkbook(input: { branches: TemplateBranch[]; today: string; siaf?: SiafProposal }): Buffer {
   const branches = [...input.branches].sort((a, b) => a.name.localeCompare(b.name, "es"));
   const b = (x: TemplateBranch) => [x.id, x.name];
+  const nameOf = new Map(branches.map((x) => [x.id, x.name]));
+  // El código va como texto: "001" no es 1.
+  const siafRow = (r: SiafProposalRow) => [
+    r.branchId, nameOf.get(r.branchId) ?? "", r.codigo, r.nombre, null, r.seTrabaja ? "sí" : null,
+    r.tickets, r.diasConVenta, formatDay(r.ultimoDia), r.avisos.join("; ") || null,
+  ];
+  const siafDef = SHEETS.find((d) => d.section === "obrasSocialesSiaf")!;
+  const siafHeader = [...siafDef.columns, ...(siafDef.info ?? [])];
+  const widths = (columns: readonly string[]) => columns.map((c) => ({ wch: c === "sucursal id" ? 28 : c === "texto" || c === "condiciones" || c === "aviso" ? 60 : c === "nombre en siaf" ? 40 : 22 }));
   const rowsOf: Partial<Record<SectionName, unknown[][]>> = {
     sucursales: branches.map((x) => [...b(x), "", "", "", ""]),
     horarios: branches.flatMap((x) => DAYS.map((d) => [...b(x), d, "", "", "", "", "", ""])),
     feriados: upcomingHolidays(input.today).flatMap((h) => branches.map((x) => [formatDay(h.date), h.name, ...b(x), "", "", ""])),
+    obrasSocialesSiaf: (input.siaf?.principales ?? []).map(siafRow),
     envios: ENVIO_RULES.map(([label]) => [label, "", ""]),
     retiro: [["todas", "Todas las sucursales", ""]],
     tiendaOnline: TIENDA_TEMAS.map(([label]) => [label, "", ""]),
     promocionesPorSucursal: branches.map((x) => [...b(x), "", ""]),
   };
   const wb = XLSX.utils.book_new();
-  const readme = XLSX.utils.aoa_to_sheet(README);
+  const unreadable = input.siaf?.filasIlegibles ?? 0;
+  const readme = XLSX.utils.aoa_to_sheet(unreadable > 0
+    ? [...README.slice(0, -1), [`Obras sociales en SIAF: ${unreadable} ${unreadable === 1 ? "fila de ventas no tenía" : "filas de ventas no tenían"} código o nombre y no ${unreadable === 1 ? "está" : "están"} en la propuesta.`], ...README.slice(-1)]
+    : README);
   readme["!cols"] = [{ wch: 110 }];
   XLSX.utils.book_append_sheet(wb, readme, README_SHEET);
   for (const def of SHEETS) {
-    const ws = XLSX.utils.aoa_to_sheet([[...def.columns], ...(rowsOf[def.section] ?? [])]);
-    ws["!cols"] = def.columns.map((c) => ({ wch: c === "sucursal id" ? 28 : c === "texto" || c === "condiciones" ? 60 : 22 }));
+    const header = [...def.columns, ...(def.info ?? [])];
+    const ws = XLSX.utils.aoa_to_sheet([header, ...(rowsOf[def.section] ?? [])]);
+    ws["!cols"] = widths(header);
     XLSX.utils.book_append_sheet(wb, ws, def.name);
+  }
+  if (input.siaf) {
+    const rest = XLSX.utils.aoa_to_sheet([siafHeader, ...input.siaf.resto.map(siafRow)]);
+    rest["!cols"] = widths(siafHeader);
+    XLSX.utils.book_append_sheet(wb, rest, SIAF_REST_SHEET);
   }
   return XLSX.write(wb, { type: "buffer", bookType: "xlsx" }) as Buffer;
 }
@@ -201,7 +234,7 @@ function readWorkbook(file: Uint8Array): ReadResult {
 
   for (const sheetName of wb.SheetNames) {
     const key = normalizeName(sheetName);
-    if (key === normalizeName(README_SHEET)) continue;
+    if (IGNORED_SHEETS.has(key)) continue;
     const def = byName.get(key);
     if (!def) { unknownSheets++; continue; }
     if (sheets.has(def.section)) { issues.push({ sheet: def.name, row: null, column: null, message: "la hoja está dos veces" }); continue; }
@@ -236,8 +269,9 @@ function readWorkbook(file: Uint8Array): ReadResult {
     const header = (rows[0] ?? []).map((v) => (typeof v === "string" ? normalizeName(v) : ""));
     const col = new Map<string, number>();
     const known = new Set(def.columns.map(normalizeName));
+    const info = new Set((def.info ?? []).map(normalizeName));
     header.forEach((h, i) => {
-      if (!h) return;
+      if (!h || info.has(h)) return;
       if (!known.has(h)) { unknownColumns++; return; }
       const column = def.columns.find((c) => normalizeName(c) === h)!;
       if (col.has(column)) issues.push({ sheet: def.name, row: 1, column, message: "la columna está dos veces" });

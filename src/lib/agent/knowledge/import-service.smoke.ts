@@ -52,6 +52,39 @@ async function main() {
     const confirm = (f: Buffer, baseNumber: number | null, expectedHash: string, actorUserId = owner.id) =>
       confirmKnowledgeImport(prisma, { file: f, actorUserId, baseNumber, expectedHash, day: "2026-12-04" });
 
+    // Ventas con obras sociales, como las guarda la sincronización. El vendedor no tiene que salir en la planilla.
+    const withOs = (branchId: string, day: string, obras_sociales: unknown) => prisma.salesSnapshot.create({
+      data: {
+        branchId, snapshotDate: new Date(`${day}T00:00:00.000Z`), totalSales: 1000, units: 20, receipts: 10, avgTicket: 100, dataSource: "inventado",
+        rawData: { source: "inventado", vendedores: [{ codigo: "9", nombre: "VENDEDOR-INVENTADO", ventas: 1 }], obras_sociales } as object,
+      },
+    });
+    const osRow = (codigo: string, nombre: string, ventas_bruto = 1000, tickets = 50) => ({ codigo, nombre, ventas_bruto, descuentos: 0, ventas_neto: ventas_bruto, tickets, unidades: tickets });
+    await withOs(BRANCHES[0].id, "2026-11-25", [osRow("001", "O.S. ALFA"), osRow("000", "PARTICULAR", 9000, 900), osRow("090", "RARA", 100, 1)]);
+    await withOs(BRANCHES[0].id, "2026-12-04", [osRow("001", "O.S. ALFA")]);                 // el día de la carga entra
+    await withOs(BRANCHES[0].id, "2026-09-05", [osRow("001", "O.S. ALFA"), osRow("055", "VIEJA")]); // justo fuera de los 90 días
+    await withOs(BRANCHES[0].id, "2026-12-05", [osRow("056", "FUTURA")]);                    // posterior al día de la carga
+    await withOs(BRANCHES[1].id, "2026-11-25", [osRow("014", "ALFA OBRA SOCIAL")]);
+    await withOs(BRANCHES[1].id, "2026-11-26", "no es una lista");
+    await withOs("suc-inventada-cerrada", "2026-11-25", [osRow("070", "DE LA CERRADA")]);
+
+    await check("la planilla modelo trae la propuesta de obras sociales de las ventas de 90 días, sin nada más de la venta", async () => {
+      const file = await templateWorkbook(prisma, NOW);
+      const wb = XLSX.read(file, { type: "buffer" });
+      const rowsOf = (sheet: string) => XLSX.utils.sheet_to_json<Array<string | number>>(wb.Sheets[sheet], { header: 1 }).slice(1);
+      assert.deepEqual(rowsOf("Obras sociales en SIAF").map((r) => [r[0], r[2], r[3], r[5], r[6], r[7], r[8]]), [
+        [BRANCHES[1].id, "014", "ALFA OBRA SOCIAL", "sí", 50, 1, "25/11/2026"],
+        [BRANCHES[0].id, "001", "O.S. ALFA", "sí", 100, 2, "04/12/2026"],
+      ]);
+      assert.deepEqual(rowsOf("Obras sociales en SIAF, resto").map((r) => r[3]), ["RARA"]);
+      const all = wb.SheetNames.map((n) => XLSX.utils.sheet_to_csv(wb.Sheets[n])).join(" | ");
+      for (const absent of ["VENDEDOR-INVENTADO", "PARTICULAR", "VIEJA", "FUTURA", "DE LA CERRADA"]) assert.equal(all.includes(absent), false, absent);
+      assert.ok(all.includes("1 fila de ventas no tenía código o nombre"));
+      // La planilla que entrega la plataforma se puede volver a subir tal cual.
+      const p = await previewKnowledgeImport(prisma, file, NOW);
+      assert.equal(p.ok, true, p.ok ? "" : p.errors.join(" | "));
+    });
+
     await check("la planilla modelo trae las sucursales activas con ventas en 90 días; ni las inactivas ni las que no venden", async () => {
       const wb = XLSX.read(await templateWorkbook(prisma, NOW), { type: "buffer" });
       const rows = XLSX.utils.sheet_to_json<string[]>(wb.Sheets["Direcciones"], { header: 1 }).slice(1);

@@ -75,6 +75,10 @@ export default function KnowledgeImporter({ currentNumber, canWrite, versions }:
           <a href={`${BASE}/template`} className="font-medium text-[#1E2D5A] hover:underline">Bajar la planilla modelo</a>
           {" "}· La vista previa no guarda nada. Nada se usa hasta que confirmes.
         </p>
+        <p className="mt-1 text-xs text-gray-500">
+          La planilla modelo trae la propuesta de obras sociales por sucursal, armada con las ventas de los últimos 90 días.
+          Si ya tenés una planilla en uso, copiá de la modelo las hojas de obras sociales en SIAF.
+        </p>
         <div className="mt-3 flex flex-wrap items-center gap-3">
           <input
             type="file" accept=".xlsx" className="text-sm"
