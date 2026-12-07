@@ -292,6 +292,14 @@ test("solo el filtro produce el texto que acepta el modelo", () => {
   void forged; void raw;
 });
 
+test("el texto filtrado no deja un constructor ni un prototipo para fabricar otro", () => {
+  const real = run([msg("customer", "hola")]).messages[0].text;
+  assert.equal(Object.getPrototypeOf(real), Object.prototype);
+  assert.equal(isSafeText(Object.create(real as object)), false);
+  assert.equal(isSafeText({ ...real }), false);
+  assert.equal(Object.isFrozen(real), true);
+});
+
 test("las marcas que escribe el cliente no se confunden con las del filtro", () => {
   const out = run([msg("customer", " [DNI] hola")]);
   assert.equal(out.messages[0].text.text, " [DNI] hola");
@@ -329,10 +337,102 @@ test("ningún dato inventado sobrevive en una conversación completa", () => {
   assert.equal(text.includes("2 ibuprofeno 600 y vitamina D 100000 UI"), true);
 });
 
-test("un mensaje enorme se corta", () => {
+test("un mensaje más largo que el tope no se corta: se reemplaza entero", () => {
   const out = run([msg("customer", "a".repeat(20_000))]);
-  assert.equal(out.messages[0].text.text.length < 9_000, true);
-  assert.equal(out.messages[0].text.text.endsWith("[TEXTO CORTADO]"), true);
+  assert.equal(out.messages[0].text.text, "[TEXTO DEMASIADO LARGO]");
+  assert.equal(out.counts.TEXTO_LARGO, 1);
+  // Cortarlo dejaría el principio de un número que entero se habría reemplazado.
+  const edge = run([msg("customer", "Recordatorio de prueba. ".repeat(340).slice(0, 7997) + "00000000")]);
+  assert.equal(edge.messages[0].text.text, "[TEXTO DEMASIADO LARGO]");
+  assert.equal(filterKnowledgeText("a".repeat(8_001), config).ok, false);
+});
+
+test("un texto largo sin arroba no traba el filtro", () => {
+  const started = Date.now();
+  for (let i = 0; i < 20; i++) run([msg("customer", "a".repeat(8_000))]);
+  assert.equal(Date.now() - started < 1_000, true);
+});
+
+// ── Lo que encontró la revisión ──────────────────────────────────────────────────────
+
+test("pedir un dato sin signo de pregunta ni verbo abre el turno igual", () => {
+  const out = run([msg("bot", "Número de afiliado"), msg("customer", "ZX-42")]);
+  assert.equal(out.messages[1].text.text, "[DATO PERSONAL]");
+});
+
+test("cualquier pregunta que nombre la cobertura abre un turno de cobertura", () => {
+  const out = run([msg("bot", "¿Tenés obra social?"), msg("customer", "Mutual de la Nube")]);
+  assert.equal(out.messages[1].text.text, "[COBERTURA]");
+  assert.equal(out.coverage, "obra_social");
+  assert.equal(out.unlistedInsurer, true);
+});
+
+test("en el turno de cobertura una negación manda sobre un nombre, y no saber no resuelve nada", () => {
+  const q = "¿Cuál es tu obra social?";
+  const no = run([msg("bot", q), msg("customer", "No tengo Salud Inventada, pago particular")]);
+  assert.equal(no.coverage, "particular");
+  assert.deepEqual(no.insurerIds, []);
+  const unsure = run([msg("bot", q), msg("customer", "No sé")]);
+  assert.equal(unsure.coverage, null);
+  assert.equal(unsure.unlistedInsurer, false);
+  assert.equal(unsure.messages[1].text.text, "[COBERTURA]");
+});
+
+test("un número con guiones seguido de una unidad no es una concentración", () => {
+  assert.equal(one("teléfono 12-345-678 mg"), "teléfono [TELÉFONO] mg");
+  assert.equal(one("12 345 678 mg"), "[NÚMERO] mg");
+  assert.equal(one("llevo 2 100000 UI"), "llevo 2 100000 UI");
+  assert.equal(/\d/.test(one("dato 12    3456")), false);
+});
+
+test("un correo con www y un dominio con puerto no dejan nada a la vista", () => {
+  assert.equal(one("bruma@www.example.invalid"), "[CORREO]");
+  assert.equal(one("turnos.example.com:8443/r/brumalia"), "[LINK]");
+});
+
+test("me llamo, con el nombre del contacto conocido, se lleva también el apellido", () => {
+  assert.equal(one("me llamo Persona Brumazul", config), "me llamo [NOMBRE]");
+});
+
+test("una calle con una abreviatura en el nombre", () => {
+  assert.equal(one("Retirar en Av. Dra. Nubalia 742"), "Retirar en [DIRECCIÓN]");
+  assert.equal(filterKnowledgeText("Retirar en Av. Dra. Nubalia 742", config).ok, false);
+});
+
+test("un nombre de contacto con guion o apóstrofo no rompe el filtro", () => {
+  const c = { ...config, contactNames: ["Luz-de-Nube D'Invento"] };
+  assert.equal(one("hola", c), "hola");
+  assert.equal(one("soy luz-de-nube d'invento", c), "soy [NOMBRE] [NOMBRE]");
+});
+
+test("cambiar el contacto en la misma configuración cambia la regla", () => {
+  const c = { ...config, contactNames: ["Inventina"] };
+  assert.equal(one("soy Inventina", c), "soy [NOMBRE]");
+  c.contactNames = ["Brumalia"];
+  assert.equal(one("soy Brumalia", c), "soy [NOMBRE]");
+  assert.equal(one("soy Inventina", c), "soy Inventina");
+});
+
+test("entre dos días no es entre dos calles", () => {
+  assert.equal(one("se entrega entre lunes y viernes"), "se entrega entre lunes y viernes");
+  assert.equal(one("paso entre las 9 y las 12"), "paso entre las 9 y las 12");
+  assert.equal(filterKnowledgeText("Se entrega entre lunes y viernes.", config).ok, true);
+});
+
+test("el conocimiento pasa por las mismas reglas que un mensaje", () => {
+  for (const [t, kind] of [
+    ["credencial ZX-42", "AFILIADO"], ["Consultar con Persona", "NOMBRE"], ["tengo prepaga Mutual Nebuluna", "OBRA_SOCIAL"],
+    ["Descuento con Salud Inventada", "OBRA_SOCIAL"], ["A nombre de Tercero Inventado", "NOMBRE"],
+  ] as const) {
+    const r = filterKnowledgeText(t, config);
+    assert.equal(r.ok, false, t);
+    if (!r.ok) assert.deepEqual(r.kinds, [kind], t);
+  }
+});
+
+test("un error de configuración no lleva el nombre del contacto", () => {
+  try { run([msg("customer", "hola")], { ...config, identityQuestions: ["\\d+"], contactNames: ["Brumalia"] }); assert.fail("tenía que tirar"); }
+  catch (e) { assert.equal(String(e).includes("Brumalia"), false); }
 });
 
 // ── Textos del conocimiento ──────────────────────────────────────────────────────────
