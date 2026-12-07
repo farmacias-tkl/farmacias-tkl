@@ -6,7 +6,7 @@
  * entender: sirve para recorrer el camino completo sin un modelo de verdad.
  */
 import type {
-  AgentModel, ClassifyOutput, DraftOutput, Intent, ModelEntry, ModelResult, ModelTask, ModelUsage, Topic, VerifyOutput,
+  AgentModel, ClassifyOutput, DraftOutput, ExtractOutput, Intent, ModelEntry, ModelResult, ModelTask, ModelUsage, Topic, VerifyOutput,
 } from "../core/model";
 import { readSafeText } from "../core/pii-filter";
 
@@ -54,6 +54,10 @@ export function rulesModel(): AgentModel {
     async draft({ entries }) {
       const first = entries[0];
       return ok<DraftOutput>("draft", first ? { text: entryText(first), citations: [first.key] } : { text: "", citations: [] });
+    },
+    // No entiende un pedido: no extrae ningún ítem. El resumen sale con los datos del menú y "falta confirmar".
+    async extract() {
+      return ok<ExtractOutput>("extract", { items: [] });
     },
     async verify({ text, entries }) {
       const said = readSafeText(text);

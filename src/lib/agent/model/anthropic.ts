@@ -15,7 +15,7 @@
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import * as z from "zod/v4";
 import {
-  INTENTS, TOPICS, type AgentModel, type ClassifyOutput, type DraftOutput, type ModelEntry, type ModelMessage, type ModelResult, type ModelTask,
+  INTENTS, TOPICS, type AgentModel, type ClassifyOutput, type DraftOutput, type ExtractOutput, type ModelEntry, type ModelMessage, type ModelResult, type ModelTask,
   type VerifyOutput,
 } from "../core/model";
 import { finalCheck } from "../core/final-check";
@@ -60,6 +60,7 @@ export const DEFAULT_TASKS: Record<ModelTask, { model: string; effort: Effort; m
   classify: { model: "claude-haiku-5-5", effort: "low", maxTokens: 2000 },
   draft: { model: "claude-sonnet-5-5", effort: "low", maxTokens: 4000 },
   verify: { model: "claude-haiku-5-5", effort: "low", maxTokens: 2000 },
+  extract: { model: "claude-sonnet-5-5", effort: "low", maxTokens: 4000 },
 };
 
 const DATA_NOTE =
@@ -81,6 +82,13 @@ export const SYSTEM_PROMPTS: Record<ModelTask, string> = {
   verify:
     "Sos el revisor de una respuesta del chat de una cadena de farmacias. Decí si CADA afirmación del texto está respaldada por las entradas. " +
     "Si una sola no lo está, o el texto afirma algo que las entradas no dicen, supported es falso. " + DATA_NOTE,
+  extract:
+    "Sos el lector de pedidos del chat de una cadena de farmacias. De los mensajes del cliente, listá cada producto que pide. " +
+    "No escribas ni corrijas ningún valor: copiá fragmentos EXACTOS del mensaje, letra por letra. " +
+    "Por cada ítem: message es el número del mensaje; span es un solo tramo continuo de ese mensaje que contiene el producto y sus datos, y nada de otro producto; " +
+    "product, presentation (comprimidos, jarabe, crema), concentration (600 mg) y quantity son fragmentos exactos que están dentro del span, o null si el cliente no lo dijo. " +
+    "kind es item para un producto nuevo, correction si cambia un ítem anterior y cancellation si lo da de baja; en esos dos casos target es la posición (desde 1) del ítem anterior en tu lista. " +
+    "Si no hay ningún producto, devolvé la lista vacía. No interpretes recetas ni adjuntos. " + DATA_NOTE,
 };
 
 const topicEnum = z.enum(TOPICS);
@@ -88,6 +96,12 @@ const SCHEMAS = {
   classify: z.object({ topic: topicEnum.nullable(), intent: z.enum(INTENTS), clear: z.boolean() }),
   draft: z.object({ text: z.string(), citations: z.array(z.string()) }),
   verify: z.object({ supported: z.boolean() }),
+  extract: z.object({
+    items: z.array(z.object({
+      message: z.number(), span: z.string(), product: z.string().nullable(), presentation: z.string().nullable(), concentration: z.string().nullable(),
+      quantity: z.string().nullable(), kind: z.enum(["item", "correction", "cancellation"]), target: z.number().nullable(),
+    })),
+  }),
 } as const;
 
 const messagesData = (messages: readonly ModelMessage[]) => messages.map((m) => ({ n: m.n, autor: m.author, texto: readSafeText(m.text) }));
@@ -135,6 +149,7 @@ export function anthropicModel(config: AnthropicModelConfig): AgentModel {
     classify: ({ messages, topics }) => run<ClassifyOutput>("classify", messages.map((m) => m.text), () => ({ temas: topics, mensajes: messagesData(messages) })),
     draft: ({ messages, topic, entries }) =>
       run<DraftOutput>("draft", [...messages.map((m) => m.text), ...entryTexts(entries)], () => ({ tema: topic, mensajes: messagesData(messages), entradas: entriesData(entries) })),
+    extract: ({ messages }) => run<ExtractOutput>("extract", messages.map((m) => m.text), () => ({ mensajes: messagesData(messages) })),
     verify: ({ text, entries }) => run<VerifyOutput>("verify", [text, ...entryTexts(entries)], () => ({ texto: readSafeText(text), entradas: entriesData(entries) })),
   };
 }

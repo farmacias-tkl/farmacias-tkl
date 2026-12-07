@@ -88,6 +88,21 @@ test("redactar y verificar: mandan las entradas con su clave; verificar no manda
   assert.deepEqual(Object.keys(JSON.parse(verify.requests[0].messages[0].content)).sort(), ["entradas", "texto"]);
 });
 
+test("extraer el pedido: manda solo los mensajes, y una respuesta fuera del esquema no da un valor", async () => {
+  const items = [{ message: 1, span: "dos ibuprofeno", product: "ibuprofeno", presentation: null, concentration: null, quantity: "dos", kind: "item", target: null }];
+  const { client, requests } = fakeClient(() => response({ items }));
+  const r = await anthropicModel({ client }).extract({ messages: safeMessages("quiero dos ibuprofeno") });
+  assert.deepEqual(r.ok && r.value, { items });
+  assert.deepEqual([requests[0].model, requests[0].system], [DEFAULT_TASKS.extract.model, SYSTEM_PROMPTS.extract]);
+  assert.deepEqual(JSON.parse(requests[0].messages[0].content), { mensajes: [{ n: 1, autor: "cliente", texto: "quiero dos ibuprofeno" }] });
+  for (const bad of [{ items: [{ ...items[0], kind: "otra" }] }, { items: [{ ...items[0], quantity: 2 }] }, { items: "no" }, {}]) {
+    const res = await anthropicModel({ client: fakeClient(() => response(bad)).client }).extract({ messages: safeMessages("quiero dos ibuprofeno") });
+    assert.deepEqual([res.ok, !res.ok && res.failure], [false, "invalid_output"]);
+  }
+  // El modelo por reglas no entiende un pedido: no inventa ítems.
+  assert.deepEqual((await rulesModel().extract({ messages: safeMessages("quiero dos ibuprofeno") })), { ok: true, value: { items: [] }, usage: { task: "extract", model: "reglas", inputTokens: 0, outputTokens: 0, ms: 0 } });
+});
+
 test("una negativa, una respuesta cortada, vacía o que no cumple el esquema no dan un valor", async () => {
   const cases: [ParseResponse, string][] = [
     [response(null, "refusal"), "refusal"],

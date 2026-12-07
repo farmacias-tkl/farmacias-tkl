@@ -82,6 +82,8 @@ export const NOTHING_ARRIVED: readonly MessagePattern[] = [{
 
 /** Opción del menú con la que el cliente elige envío a domicilio. El mensaje es exactamente este texto. */
 export const HOME_DELIVERY_OPTION = "A mi domicilio";
+/** Opción del menú con la que el cliente elige retirar en una sucursal. */
+export const PICKUP_OPTION = "Retiro en sucursal";
 
 /**
  * La regla vieja de palabras de queja sueltas, tal como estaba en el tablero hasta el 24/11

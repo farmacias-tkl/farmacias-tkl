@@ -105,12 +105,14 @@ const lastIndex = (messages: readonly SnapshotMessage[], test: (m: SnapshotMessa
 /** Un cierre del menú visible para el cliente. Una nota interna que empieza igual no lo es. */
 const isPublicClosing = (m: SnapshotMessage): boolean => isMenuClosing(m) && !m.isInternalNote;
 
-/** Compuerta 11. El menú tiene la palabra: la conversación está pendiente, o el bot escribió después del cliente. */
-function menuGate(s: ConversationSnapshot): GateOutcome | null {
+/**
+ * La vuelta del menú que acaba de cerrar con un pedido: desde qué mensaje empieza y cuál es su
+ * cierre (posiciones en `s.messages`). `null` si lo último no es el cierre de un pedido.
+ */
+export function closedOrderRound(s: ConversationSnapshot): { from: number; closing: number } | null {
   const lastBot = lastIndex(s.messages, (m) => m.author === "bot" && !m.isInternalNote);
   const lastCustomer = lastIndex(s.messages, (m) => m.author === "customer");
   const botSpokeLast = lastBot !== -1 && lastBot > lastCustomer;
-  if (s.status !== "pending" && !botSpokeLast) return null;
   // La excepción: ese mensaje del bot es el de cierre y el cliente entró por el recorrido de
   // pedido en esta misma vuelta del menú. El mismo cierre en el camino "Asesor" no genera resumen.
   if (botSpokeLast && s.segmentStartAt !== null && isPublicClosing(s.messages[lastBot])) {
@@ -131,9 +133,20 @@ function menuGate(s: ConversationSnapshot): GateOutcome | null {
       );
       const orderFlow = s.messages.slice(roundStart + 1, closingIndex).some((m) => m.at >= start && m.text !== null && (
         (m.author === "customer" && m.text === MENU_ORDER_OPTION) || (m.author === "bot" && !m.isInternalNote && m.text.includes(MENU_ORDER_FLOW_FRAGMENT))));
-      if (orderFlow) return { action: "order_summary", gate: 11, reason: "ORDER_FLOW_CLOSED", closingMessageId: closing.id };
+      if (orderFlow) return { from: roundStart + 1, closing: closingIndex };
     }
   }
+  return null;
+}
+
+/** Compuerta 11. El menú tiene la palabra: la conversación está pendiente, o el bot escribió después del cliente. */
+function menuGate(s: ConversationSnapshot): GateOutcome | null {
+  const lastBot = lastIndex(s.messages, (m) => m.author === "bot" && !m.isInternalNote);
+  const lastCustomer = lastIndex(s.messages, (m) => m.author === "customer");
+  const botSpokeLast = lastBot !== -1 && lastBot > lastCustomer;
+  if (s.status !== "pending" && !botSpokeLast) return null;
+  const round = closedOrderRound(s);
+  if (round) return { action: "order_summary", gate: 11, reason: "ORDER_FLOW_CLOSED", closingMessageId: s.messages[round.closing].id };
   return silent(11, "MENU_ACTIVE");
 }
 

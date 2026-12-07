@@ -115,7 +115,7 @@ export const MAX_MODEL_MESSAGES = 30;
 
 const AUTHOR: Record<FilteredMessage["author"], ModelMessage["author"]> = { customer: "cliente", bot: "menu", operator: "operador", agent: "agente" };
 
-const FAILURE_REASON: Record<ModelFailure, DecisionReason> = { refusal: "MODEL_REFUSAL", invalid_output: "MODEL_INVALID_OUTPUT", error: "MODEL_ERROR" };
+export const FAILURE_REASON: Record<ModelFailure, "MODEL_REFUSAL" | "MODEL_INVALID_OUTPUT" | "MODEL_ERROR"> = { refusal: "MODEL_REFUSAL", invalid_output: "MODEL_INVALID_OUTPUT", error: "MODEL_ERROR" };
 
 /**
  * Qué permite el modo con una respuesta lista: en "solo sugerir" no hay respuesta pública
@@ -141,7 +141,7 @@ export function lastCustomerMessageId(s: ConversationSnapshot): string | null {
 const arDay = (at: Date) => new Date(at.getTime() - 3 * 60 * 60 * 1000).toISOString().slice(0, 10);
 
 /** El uso que informó el modelo, copiado campo por campo: lo que no es de la lista no entra en la decisión. */
-function cleanUsage(u: ModelUsage | null | undefined, task: ModelUsage["task"]): ModelUsage | null {
+export function cleanUsage(u: ModelUsage | null | undefined, task: ModelUsage["task"]): ModelUsage | null {
   if (!u || typeof u !== "object") return null;
   const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0);
   return { task, model: typeof u.model === "string" && /^[A-Za-z0-9._-]{1,80}$/.test(u.model) ? u.model : "", inputTokens: n(u.inputTokens), outputTokens: n(u.outputTokens), ms: n(u.ms) };

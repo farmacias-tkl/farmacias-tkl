@@ -4,7 +4,7 @@
  * El núcleo no importa el SDK ni el esquema del conocimiento. Todo texto que entra a una tarea
  * del modelo es un `SafeText`: lo que no pasó por el filtro no compila y no se puede leer.
  *
- * Tareas de este commit: clasificar, redactar y verificar. Extraer el pedido es del 7b.
+ * Tareas: clasificar, redactar, verificar y extraer el pedido (para el resumen interno).
  *
  * PURO.
  */
@@ -24,7 +24,7 @@ export type Intent = (typeof INTENTS)[number];
 
 // ── El modelo ────────────────────────────────────────────────────────────────────────
 
-export type ModelTask = "classify" | "draft" | "verify";
+export type ModelTask = "classify" | "draft" | "verify" | "extract";
 
 export interface ModelMessage {
   /** Número de orden dentro del pedido, desde 1. No es el identificador del mensaje. */
@@ -64,6 +64,28 @@ export interface DraftOutput { text: string; citations: string[] }
 export interface VerifyInput { text: SafeText; entries: readonly ModelEntry[] }
 export interface VerifyOutput { supported: boolean }
 
+/** Solo los mensajes del cliente de la vuelta del pedido. */
+export interface ExtractInput { messages: readonly ModelMessage[] }
+/**
+ * Un ítem del pedido. El modelo no escribe ningún valor: dice en qué mensaje está (`message`, el
+ * número `n`), cuál es el tramo continuo de ese mensaje que contiene el producto y sus datos
+ * (`span`), y qué fragmento exacto del tramo es cada campo. El código comprueba todo eso.
+ *
+ * `kind`: un ítem nuevo, una corrección de un ítem anterior o una cancelación ("no, mejor no").
+ * `target`: a qué ítem anterior de esta misma lista se refiere (su posición, desde 1).
+ */
+export interface ExtractedItem {
+  message: number;
+  span: string;
+  product: string | null;
+  presentation: string | null;
+  concentration: string | null;
+  quantity: string | null;
+  kind: string;
+  target: number | null;
+}
+export interface ExtractOutput { items: ExtractedItem[] }
+
 /**
  * Lo que devuelve el modelo NO es de confianza: el núcleo valida el tema y la intención contra
  * las listas, las citas contra las claves que mandó, y el texto contra sus reglas.
@@ -72,6 +94,7 @@ export interface AgentModel {
   classify(input: ClassifyInput): Promise<ModelResult<ClassifyOutput>>;
   draft(input: DraftInput): Promise<ModelResult<DraftOutput>>;
   verify(input: VerifyInput): Promise<ModelResult<VerifyOutput>>;
+  extract(input: ExtractInput): Promise<ModelResult<ExtractOutput>>;
 }
 
 // ── El conocimiento ──────────────────────────────────────────────────────────────────
