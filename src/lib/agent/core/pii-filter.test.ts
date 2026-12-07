@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import {
-  DEFAULT_PII_FILTER_CONFIG, filterConversation, filterKnowledgeText, isSafeText, PLACEHOLDER_KINDS,
+  DEFAULT_PII_FILTER_CONFIG, filterConversation, filterKnowledgeEntry, filterKnowledgeText, isSafeText, PLACEHOLDER_KINDS, readSafeText,
   type PiiFilterConfig, type SafeText,
 } from "./pii-filter";
 import type { MessageAuthor, SnapshotMessage } from "./types";
@@ -31,10 +31,11 @@ function msg(author: MessageAuthor, text: string | null, extra: Partial<Snapshot
   seq++;
   return { id: `m${seq}`, author, isInternalNote: false, at: new Date(Date.UTC(2026, 11, 7, 12, 0, seq)), text, attachment: null, ...extra };
 }
+const T = readSafeText;
 const run = (messages: SnapshotMessage[], c: PiiFilterConfig = config) => filterConversation(messages, c);
 /** El texto filtrado de un solo mensaje del cliente. */
-const one = (text: string, c: PiiFilterConfig = config) => run([msg("customer", text)], c).messages[0].text.text;
-const all = (messages: SnapshotMessage[]) => run(messages).messages.map((m) => m.text.text).join("\n");
+const one = (text: string, c: PiiFilterConfig = config) => T(run([msg("customer", text)], c).messages[0].text);
+const all = (messages: SnapshotMessage[]) => run(messages).messages.map((m) => T(m.text)).join("\n");
 
 // ── 1. Links ─────────────────────────────────────────────────────────────────────────
 
@@ -158,8 +159,8 @@ test("una dosis o una ruta no se confunden con una dirección", () => {
 
 test("el nombre del contacto se reemplaza donde aparezca, también en un mensaje del menú", () => {
   const out = run([msg("bot", "¡Hola Persona! ¿En qué te ayudamos?"), msg("customer", "soy persona inventada, quería ibuprofeno")]);
-  assert.equal(out.messages[0].text.text, "¡Hola [NOMBRE]! ¿En qué te ayudamos?");
-  assert.equal(out.messages[1].text.text, "soy [NOMBRE] [NOMBRE], quería ibuprofeno");
+  assert.equal(T(out.messages[0].text), "¡Hola [NOMBRE]! ¿En qué te ayudamos?");
+  assert.equal(T(out.messages[1].text), "soy [NOMBRE] [NOMBRE], quería ibuprofeno");
 });
 
 test("un nombre presentado con una fórmula se reemplaza", () => {
@@ -177,7 +178,7 @@ test("la respuesta a un pedido de identificación se reemplaza entera, sea lo qu
     msg("bot", "¡Gracias!"),
     msg("customer", "quiero ibuprofeno"),
   ]);
-  assert.deepEqual(out.messages.map((m) => m.text.text), [
+  assert.deepEqual(out.messages.map((m) => T(m.text)), [
     "Por favor indicanos tu número de afiliado", "[DATO PERSONAL]", "[DATO PERSONAL]", "¡Gracias!", "quiero ibuprofeno",
   ]);
   assert.equal(out.counts.DATO_PERSONAL, 2);
@@ -185,30 +186,30 @@ test("la respuesta a un pedido de identificación se reemplaza entera, sea lo qu
 
 test("el turno sigue abierto si el menú manda una aclaración antes de la respuesta", () => {
   const out = run([msg("bot", "¿Cuál es tu DNI?"), msg("bot", "Escribilo sin puntos"), msg("customer", "treinta millones")]);
-  assert.equal(out.messages[2].text.text, "[DATO PERSONAL]");
+  assert.equal(T(out.messages[2].text), "[DATO PERSONAL]");
 });
 
 test("un operador que pide un dato abre un turno igual que el menú", () => {
   const out = run([msg("operator", "¿Me pasás tu dirección?"), msg("customer", "Los Inventados al fondo")]);
-  assert.equal(out.messages[1].text.text, "[DATO PERSONAL]");
+  assert.equal(T(out.messages[1].text), "[DATO PERSONAL]");
 });
 
 test("un mensaje que nombra un dato personal abre el turno aunque hable de la farmacia", () => {
   const a = run([msg("bot", "Nuestra dirección es la de siempre."), msg("customer", "gracias, paso mañana")]);
-  assert.equal(a.messages[1].text.text, "[DATO PERSONAL]");
+  assert.equal(T(a.messages[1].text), "[DATO PERSONAL]");
   const b = run([msg("bot", "Para la sucursal, número de afiliado"), msg("customer", "ZX-42")]);
-  assert.equal(b.messages[1].text.text, "[DATO PERSONAL]");
+  assert.equal(T(b.messages[1].text), "[DATO PERSONAL]");
 });
 
 test("un mensaje del menú demasiado largo para leerlo abre un turno de identificación", () => {
   const out = run([msg("bot", "¿Cuál es tu DNI? " + "Información de prueba. ".repeat(370)), msg("customer", "ZX-42")]);
-  assert.deepEqual(out.messages.map((m) => m.text.text), ["[TEXTO DEMASIADO LARGO]", "[DATO PERSONAL]"]);
+  assert.deepEqual(out.messages.map((m) => T(m.text)), ["[TEXTO DEMASIADO LARGO]", "[DATO PERSONAL]"]);
 });
 
 test("la respuesta de cobertura se reemplaza y el código resuelve el estado", () => {
   const q = "¿Tenés cobertura médica o lo abonás de forma particular?";
   const a = run([msg("bot", q), msg("customer", "Particular")]);
-  assert.equal(a.messages[1].text.text, "[COBERTURA]");
+  assert.equal(T(a.messages[1].text), "[COBERTURA]");
   assert.equal(a.coverage, "particular");
   assert.equal(a.unlistedInsurer, false);
 
@@ -227,7 +228,7 @@ test("una respuesta de cobertura repartida en dos mensajes", () => {
     msg("customer", "inventada plan 210"),
     msg("bot", "Perfecto"),
   ]);
-  assert.deepEqual(out.messages.slice(1, 3).map((m) => m.text.text), ["[COBERTURA]", "[COBERTURA]"]);
+  assert.deepEqual(out.messages.slice(1, 3).map((m) => T(m.text)), ["[COBERTURA]", "[COBERTURA]"]);
   assert.equal(out.coverage, "obra_social");
   assert.deepEqual(out.insurerIds, ["os-1"]);
   assert.equal(out.unlistedInsurer, false);
@@ -235,7 +236,7 @@ test("una respuesta de cobertura repartida en dos mensajes", () => {
 
 test("una obra social desconocida en el turno de cobertura queda marcada, sin su nombre", () => {
   const out = run([msg("bot", "¿Cuál es tu obra social?"), msg("customer", "Cobertura Fantasma")]);
-  assert.equal(out.messages[1].text.text, "[COBERTURA]");
+  assert.equal(T(out.messages[1].text), "[COBERTURA]");
   assert.equal(out.coverage, "obra_social");
   assert.equal(out.unlistedInsurer, true);
   assert.deepEqual(out.insurerIds, []);
@@ -245,8 +246,8 @@ test("una obra social desconocida en el turno de cobertura queda marcada, sin su
 
 test("los nombres y alias de la lista se reemplazan, sin mirar mayúsculas ni acentos", () => {
   const out = run([msg("customer", "¿trabajan con salud inventáda? tengo SALINV"), msg("customer", "o con Mutual  de Prueba")]);
-  assert.equal(out.messages[0].text.text, "¿trabajan con [OBRA SOCIAL]? tengo [OBRA SOCIAL]");
-  assert.equal(out.messages[1].text.text, "o con [OBRA SOCIAL]");
+  assert.equal(T(out.messages[0].text), "¿trabajan con [OBRA SOCIAL]? tengo [OBRA SOCIAL]");
+  assert.equal(T(out.messages[1].text), "o con [OBRA SOCIAL]");
   assert.deepEqual(out.insurerIds, ["os-1", "os-2"]);
   assert.equal(out.unlistedInsurer, false);
 });
@@ -257,7 +258,7 @@ test("un alias adentro de otra palabra no cuenta", () => {
 
 test("lo que sigue a obra social, prepaga o afiliado a se reemplaza aunque no esté en la lista", () => {
   const out = run([msg("customer", "tengo obra social Cobertura Fantasma y quiero ibuprofeno")]);
-  assert.equal(out.messages[0].text.text, "tengo obra social [OBRA SOCIAL] y quiero ibuprofeno");
+  assert.equal(T(out.messages[0].text), "tengo obra social [OBRA SOCIAL] y quiero ibuprofeno");
   assert.equal(out.unlistedInsurer, true);
   assert.equal(one("mi prepaga es Otra Fantasma."), "mi prepaga es [OBRA SOCIAL].");
   assert.equal(one("soy afiliada a Fantasma Salud, ¿la toman?"), "soy afiliada a [OBRA SOCIAL], ¿la toman?");
@@ -265,8 +266,8 @@ test("lo que sigue a obra social, prepaga o afiliado a se reemplaza aunque no es
 
 test("preguntar por obras sociales en general no inventa una desconocida", () => {
   const out = run([msg("customer", "¿trabajan con obra social?"), msg("customer", "tengo obra social y quiero saber el horario")]);
-  assert.equal(out.messages[0].text.text, "¿trabajan con obra social?");
-  assert.equal(out.messages[1].text.text, "tengo obra social y quiero saber el horario");
+  assert.equal(T(out.messages[0].text), "¿trabajan con obra social?");
+  assert.equal(T(out.messages[1].text), "tengo obra social y quiero saber el horario");
   assert.equal(out.unlistedInsurer, false);
 });
 
@@ -295,7 +296,7 @@ test("solo el filtro produce el texto que acepta el modelo", () => {
   assert.equal(isSafeText(out.messages[0].text), true);
   assert.equal(isSafeText({ text: "hola" }), false);
   assert.equal(isSafeText("hola"), false);
-  // @ts-expect-error Un objeto con la misma forma no es un SafeText: no compila.
+  // @ts-expect-error Un objeto cualquiera no es un SafeText: no compila.
   const forged: SafeText = { text: "hola" };
   // @ts-expect-error Un texto suelto tampoco.
   const raw: SafeText = "hola";
@@ -306,9 +307,12 @@ test("el texto filtrado no deja un constructor ni un prototipo para fabricar otr
   const real = run([msg("customer", "hola")]).messages[0].text;
   const Reachable = Object.getPrototypeOf(real).constructor as new (text: string) => unknown;
   assert.throws(() => new Reachable("texto sin filtrar"), /solo sale del filtro/);
-  // @ts-expect-error Una copia con otro texto no es un SafeText: no compila.
-  const edited: SafeText = { ...real, text: "texto editado" };
-  assert.equal(isSafeText(edited), false);
+  // Una copia armada con un rodeo compila, pero no se puede leer.
+  const copy: SafeText = Object.assign({}, real, { text: "texto editado" });
+  assert.equal(isSafeText(copy), false);
+  assert.throws(() => readSafeText(copy), /no salió del filtro/);
+  assert.equal("text" in real, false);
+  assert.equal(JSON.stringify(real), "{}");
   assert.equal(isSafeText(Object.create(real as object)), false);
   assert.equal(isSafeText({ ...real }), false);
   assert.equal(Object.isFrozen(real), true);
@@ -316,7 +320,7 @@ test("el texto filtrado no deja un constructor ni un prototipo para fabricar otr
 
 test("las marcas que escribe el cliente no se confunden con las del filtro", () => {
   const out = run([msg("customer", " [DNI] hola")]);
-  assert.equal(out.messages[0].text.text, " [DNI] hola");
+  assert.equal(T(out.messages[0].text), " [DNI] hola");
   assert.equal(out.counts.DNI, 0);
 });
 
@@ -353,11 +357,11 @@ test("ningún dato inventado sobrevive en una conversación completa", () => {
 
 test("un mensaje más largo que el tope no se corta: se reemplaza entero", () => {
   const out = run([msg("customer", "a".repeat(20_000))]);
-  assert.equal(out.messages[0].text.text, "[TEXTO DEMASIADO LARGO]");
+  assert.equal(T(out.messages[0].text), "[TEXTO DEMASIADO LARGO]");
   assert.equal(out.counts.TEXTO_LARGO, 1);
   // Cortarlo dejaría el principio de un número que entero se habría reemplazado.
   const edge = run([msg("customer", "Recordatorio de prueba. ".repeat(340).slice(0, 7997) + "00000000")]);
-  assert.equal(edge.messages[0].text.text, "[TEXTO DEMASIADO LARGO]");
+  assert.equal(T(edge.messages[0].text), "[TEXTO DEMASIADO LARGO]");
   assert.equal(filterKnowledgeText("a".repeat(8_001), config).ok, false);
 });
 
@@ -371,12 +375,12 @@ test("un texto largo sin arroba no traba el filtro", () => {
 
 test("pedir un dato sin signo de pregunta ni verbo abre el turno igual", () => {
   const out = run([msg("bot", "Número de afiliado"), msg("customer", "ZX-42")]);
-  assert.equal(out.messages[1].text.text, "[DATO PERSONAL]");
+  assert.equal(T(out.messages[1].text), "[DATO PERSONAL]");
 });
 
 test("cualquier pregunta que nombre la cobertura abre un turno de cobertura", () => {
   const out = run([msg("bot", "¿Tenés obra social?"), msg("customer", "Mutual de la Nube")]);
-  assert.equal(out.messages[1].text.text, "[COBERTURA]");
+  assert.equal(T(out.messages[1].text), "[COBERTURA]");
   assert.equal(out.coverage, "obra_social");
   assert.equal(out.unlistedInsurer, true);
 });
@@ -389,7 +393,7 @@ test("en el turno de cobertura una negación manda sobre un nombre, y no saber n
   const unsure = run([msg("bot", q), msg("customer", "No sé")]);
   assert.equal(unsure.coverage, null);
   assert.equal(unsure.unlistedInsurer, false);
-  assert.equal(unsure.messages[1].text.text, "[COBERTURA]");
+  assert.equal(T(unsure.messages[1].text), "[COBERTURA]");
 });
 
 test("un número con guiones seguido de una unidad no es una concentración", () => {
@@ -435,7 +439,7 @@ test("entre dos días no es entre dos calles", () => {
 
 test("segunda revisión: cobertura, direcciones, correos, credenciales y nombres", () => {
   const cov = run([msg("bot", "¿Tenés cobertura?"), msg("customer", "Mutual Brumazul")]);
-  assert.equal(cov.messages[1].text.text, "[COBERTURA]");
+  assert.equal(T(cov.messages[1].text), "[COBERTURA]");
   assert.equal(run([msg("bot", "¿Tenés obra social?"), msg("customer", "No")]).coverage, "particular");
   const has = run([msg("bot", "¿Cuál es tu obra social?"), msg("customer", "No tengo la credencial a mano, tengo Salud Inventada")]);
   assert.equal(has.coverage, "obra_social");
@@ -460,15 +464,72 @@ test("segunda revisión: cobertura, direcciones, correos, credenciales y nombres
   assert.equal(one("Hola Brumacol", { ...config, contactNames: ["Brumaçol"] }), "Hola [NOMBRE]");
 });
 
+test("tercera revisión", () => {
+  // Un número atrás de una credencial con letras pegadas.
+  assert.equal(one("credencial ZX123456B9 / 00000000"), "credencial [AFILIADO] / [NÚMERO]");
+  assert.equal(one("Mi credencial es nro. ZX-42"), "Mi credencial es nro. [AFILIADO]");
+  assert.equal(one('Mi credencial es "ZX-42"'), 'Mi credencial es "[AFILIADO]"');
+  assert.equal(one("Mi obra social: «Mutual Nebuluna»"), "Mi obra social: «[OBRA SOCIAL]»");
+  assert.equal(one("Lunoria+ficha.com.ar@example.invalid"), "[CORREO]");
+  assert.equal(one("correo nube@nébula.invalid"), "correo [CORREO]");
+  assert.equal(one("Retirar entre Brumazul y 7 de Neblina"), "Retirar [DIRECCIÓN]");
+  assert.equal(one("Av. Nebuluna 742B"), "[DIRECCIÓN]");
+  assert.equal(one("D.N.I. 234567 mg"), "D.N.I. [DNI] mg");
+  assert.equal(/\d/.test(one("dato 12" + " ".repeat(40) + "3456")), false);
+  assert.equal(one("Me llamo: Lunoria Brumazul"), "Me llamo: [NOMBRE]");
+  assert.equal(one("me llamo Lunoria del Valle de la Bruma Celeste"), "me llamo [NOMBRE]");
+  assert.equal(one("tengo obra social Zu Brumalia", { ...config, contactNames: ["Zu"] }), "tengo obra social [OBRA SOCIAL]");
+
+  const a = run([msg("bot", "Indicá tu obra social"), msg("customer", "Mutual Nube")]);
+  assert.equal(T(a.messages[1].text), "[COBERTURA]");
+  assert.equal(a.coverage, "obra_social");
+  const b = run([msg("bot", "¿Cómo te llamás?"), msg("customer", "Lunoria Brumazul")]);
+  assert.equal(T(b.messages[1].text), "[DATO PERSONAL]");
+
+  const q = "¿Tenés obra social?";
+  const none = run([msg("bot", q), msg("customer", "No tengo Salud Inventada ni otra obra social")]);
+  assert.equal(none.coverage, "particular");
+  assert.deepEqual(none.insurerIds, []);
+  const corrected = run([msg("bot", q), msg("customer", "Sí".padEnd(8000)), msg("customer", "Me corrijo, pago particular")]);
+  assert.equal(corrected.coverage, "particular");
+});
+
 test("el conocimiento pasa por las mismas reglas que un mensaje", () => {
   for (const [t, kind] of [
-    ["credencial ZX-42", "AFILIADO"], ["Consultar con Persona", "NOMBRE"], ["tengo prepaga Mutual Nebuluna", "OBRA_SOCIAL"],
+    ["credencial ZX-42", "AFILIADO"], ["tengo prepaga Mutual Nebuluna", "OBRA_SOCIAL"],
     ["Descuento con Salud Inventada", "OBRA_SOCIAL"], ["A nombre de Tercero Inventado", "NOMBRE"],
   ] as const) {
     const r = filterKnowledgeText(t, config);
     assert.equal(r.ok, false, t);
     if (!r.ok) assert.deepEqual(r.kinds, [kind], t);
   }
+  // El nombre del contacto es de una conversación: no decide sobre un texto que es de todos.
+  assert.equal(filterKnowledgeText("Crema Persona 50 g", config).ok, true);
+});
+
+test("una promoción cuyas condiciones nombran una obra social se sigue pudiendo ofrecer: solo se ocultan las condiciones", () => {
+  const r = filterKnowledgeEntry(
+    { producto: "Crema Inventada 50 g", oferta: "2x1", condiciones: "Solo para afiliados de Salud Inventada. Tope de 2 unidades." },
+    ["condiciones"], config);
+  assert.equal(r.ok, true);
+  if (r.ok) {
+    assert.equal(r.fields.producto && T(r.fields.producto), "Crema Inventada 50 g");
+    assert.equal(r.fields.oferta && T(r.fields.oferta), "2x1");
+    assert.equal(r.fields.condiciones, null);
+    assert.deepEqual(r.hidden, ["condiciones"]);
+  }
+});
+
+test("una promoción sin condiciones, o con condiciones limpias, pasa entera", () => {
+  const a = filterKnowledgeEntry({ producto: "Crema Inventada 50 g", oferta: "30% en la segunda unidad", condiciones: null }, ["condiciones"], config);
+  assert.equal(a.ok && a.hidden.length === 0 && a.fields.condiciones === null, true);
+  const b = filterKnowledgeEntry({ producto: "Crema Inventada 50 g", oferta: "2x1", condiciones: "Tope de 2 unidades por compra" }, ["condiciones"], config);
+  assert.equal(b.ok && b.fields.condiciones !== null && T(b.fields.condiciones) === "Tope de 2 unidades por compra", true);
+});
+
+test("un dato personal en un campo necesario descarta la entrada, sin decir qué decía", () => {
+  const r = filterKnowledgeEntry({ producto: "Crema Inventada 50 g", oferta: "Consultar al 1155550000", condiciones: null }, ["condiciones"], config);
+  assert.deepEqual(r, { ok: false, field: "oferta", kinds: ["TELEFONO"] });
 });
 
 test("un error de configuración no lleva el nombre del contacto", () => {
@@ -483,7 +544,7 @@ test("un texto del conocimiento sin datos pasa tal cual", () => {
   const r = filterKnowledgeText("20% de descuento en dermocosmética los martes. Tope de 2 unidades.", config);
   assert.equal(r.ok, true);
   if (r.ok) {
-    assert.equal(r.text.text, "20% de descuento en dermocosmética los martes. Tope de 2 unidades.");
+    assert.equal(T(r.text), "20% de descuento en dermocosmética los martes. Tope de 2 unidades.");
     assert.equal(isSafeText(r.text), true);
   }
 });
