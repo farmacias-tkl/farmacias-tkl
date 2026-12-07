@@ -111,6 +111,12 @@ export interface KnowledgeInsurer {
 /** Una entrada elegida por el código, todavía sin filtrar. */
 export interface RawEntry {
   key: string;
+  /**
+   * La parte de la clave que escribió una persona (el identificador de una promoción); vacía si
+   * la clave la armó entera el código con ids y huellas. Es lo que se revisa antes de usar la
+   * entrada. Sin el campo se revisa la clave entera.
+   */
+  typedKey?: string;
   fields: Readonly<Record<string, string | null>>;
   /** Campos que se pueden ocultar sin perder la entrada (las condiciones de una promoción). */
   optional: readonly string[];

@@ -201,6 +201,8 @@ test("reglas: clasifica por palabras, siempre igual", async () => {
   const cases: [string, string | null, string][] = [
     ["¿A qué hora cierran hoy?", "horarios", "consulta"], ["¿Tienen alguna promo?", "promociones", "consulta"], ["¿cómo retiro el pedido?", "retiro", "consulta"],
     ["¿aceptan tarjeta?", "medios_de_pago", "consulta"], ["Quiero un ibuprofeno", null, "pedido"], ["Hola", null, "saludo"], ["asdf", null, "otro"],
+    // Una marca del filtro ("[DIRECCIÓN]") no es una palabra del cliente: no decide el tema.
+    ["Vivo en Calle Falsa 1234, piso 2. ¿A qué hora cierran hoy?", null, "otro"],
   ];
   for (const [text, topic, intent] of cases) {
     const a = await model.classify({ messages: safeMessages(text), topics: TOPICS });

@@ -380,6 +380,25 @@ export type WorkbookImport =
 
 const MAX_ISSUES = 200;
 
+/**
+ * Las sucursales que trae una planilla, tal como están en su hoja de direcciones. Es para el
+ * simulador, que no tiene la base: al importar de verdad las sucursales salen de la base, y una
+ * planilla con una sucursal que no existe se rechaza.
+ */
+export function workbookBranches(file: Uint8Array): TemplateBranch[] | null {
+  const read = readWorkbook(file);
+  const sheet = read.ok ? read.sheets.get("sucursales") : undefined;
+  if (!sheet) return null;
+  const idAt = sheet.col.get(BRANCH[0]), nameAt = sheet.col.get(BRANCH[1]);
+  if (idAt === undefined || nameAt === undefined) return null;
+  const branches: TemplateBranch[] = [];
+  for (const row of sheet.rows.slice(1)) {
+    const id = row[idAt], name = row[nameAt];
+    if (typeof id === "string" && id.trim() !== "" && typeof name === "string" && name.trim() !== "") branches.push({ id: id.trim(), name: name.trim() });
+  }
+  return branches;
+}
+
 export function importWorkbook(file: Uint8Array, input: { branches: TemplateBranch[]; today: string }): WorkbookImport {
   const read = readWorkbook(file);
   if (!read.ok) return { ok: false, issues: read.issues.slice(0, MAX_ISSUES), totalIssues: read.issues.length };

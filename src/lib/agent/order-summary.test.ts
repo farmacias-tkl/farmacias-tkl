@@ -575,7 +575,12 @@ test("el resumen y sus fragmentos no llegan a ningún registro: ni a la consola,
   // La lista de quiénes tocan el resumen es cerrada. Un archivo nuevo que lo use hace fallar esta
   // prueba aunque no escriba nada él mismo: puede pasarle el resumen a otro que sí. Antes de
   // agregarlo acá hay que revisar a mano adónde lo manda.
-  assert.deepEqual(touching.map((f) => path.relative(root, f).split(path.sep).join("/")).sort(), ["lib/agent/core/order-summary.ts"]);
+  assert.deepEqual(touching.map((f) => path.relative(root, f).split(path.sep).join("/")).sort(), [
+    "lib/agent/core/order-summary.ts",
+    // El motor del simulador: devuelve el resumen a quien lo llama y no escribe nada. El script
+    // de la terminal (scripts/agente-simulador.ts) sí lo muestra, en la pantalla de quien lo corre.
+    "lib/agent/sim/runner.ts",
+  ]);
   const offenders = touching.filter((f) => logs.test(fs.readFileSync(f, "utf8"))).map((f) => path.relative(root, f));
   assert.deepEqual(offenders, []);
 });

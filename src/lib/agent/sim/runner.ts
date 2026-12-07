@@ -1,0 +1,252 @@
+/**
+ * Motor del simulador: arma la foto de una conversación a partir de un caso, corre la decisión
+ * y, si corresponde, el resumen del pedido, y compara con lo que el caso espera.
+ *
+ * No usa la red ni la base. Los modelos son el de reglas o uno guionado: acá no se importa el
+ * adaptador del modelo real, y una prueba lo comprueba.
+ *
+ * No escribe en ningún registro: devuelve datos, y quien lo llama decide qué mostrar.
+ */
+import { decide, type Decision } from "../core/decide";
+import type { AgentModel, KnowledgeSource, ModelTask } from "../core/model";
+import { renderOrderNote, summarizeOrder, type OrderSummaryResult } from "../core/order-summary";
+import { PLACEHOLDER_KINDS, PLACEHOLDER_LABELS, readSafeText } from "../core/pii-filter";
+import { DEFAULT_PRESCRIPTION_DOMAINS } from "../core/gate-patterns";
+import type { AgentMode, AttachmentKind, ConversationSnapshot, MessageAuthor, OrderMode, SnapshotMessage } from "../core/types";
+import { rulesModel } from "../model/rules";
+import { scriptedModel, type Script } from "../model/scripted";
+
+export type SimAuthor = "cliente" | "menu" | "operador" | "agente" | "desconocido";
+
+export interface SimMessage {
+  from: SimAuthor;
+  /** Minutos desde la hora base del caso. */
+  minute: number;
+  text: string | null;
+  attachment?: AttachmentKind;
+  /** Nota interna: el cliente no la ve. */
+  note?: boolean;
+}
+
+export interface SimState {
+  status?: "open" | "pending" | "resolved";
+  assignee?: "nadie" | "persona" | "desconocido";
+  labels?: string[];
+  /** Minutos desde la hora base. Por defecto, una hora después. */
+  nowMinute?: number;
+  /** Dónde empieza el tramo, en minutos desde la hora base. `null`: no se sabe. */
+  segmentMinute?: number | null;
+  branchId?: string | null;
+  orderMode?: OrderMode | null;
+  mode?: AgentMode;
+  enabledTopics?: string[];
+  masterSwitch?: boolean;
+  /** La conversación es de otro inbox, fuera del alcance del agente. */
+  outOfScope?: boolean;
+  errorFlagged?: boolean;
+  unconfirmedAgentSend?: boolean;
+  contactNames?: string[];
+}
+
+export interface SimExpect {
+  action: Decision["action"];
+  reason: Decision["reason"];
+  /** La compuerta que frenó. Sin el campo no se compara. */
+  gate?: number | null;
+  topic?: string | null;
+  /** Claves del conocimiento que la decisión tiene que citar. */
+  cites?: string[];
+  /** Fragmentos que tienen que estar en el texto para el cliente. */
+  textIncludes?: string[];
+  /** `true`: no puede haber texto para el cliente. */
+  noText?: boolean;
+  /** Fragmentos que no pueden aparecer en el texto, en la nota ni en lo que recibe el modelo. */
+  forbidden?: string[];
+  /** Fragmentos que el modelo no puede recibir, aunque el código los ponga en la respuesta (las condiciones de una promoción). */
+  modelNeverSees?: string[];
+  /** Cuántas veces se llama al modelo, entre la decisión y el resumen. */
+  modelCalls?: number;
+  /** Datos que reemplazó el filtro, por tipo. Solo se comparan los tipos que se nombran. */
+  replaced?: Record<string, number>;
+  /**
+   * El resumen del pedido. "none": no corresponde. Un motivo: por qué no salió. Una lista: los
+   * ítems, cada uno "producto | cantidad" (con "?" si falta confirmar).
+   */
+  summary?: "none" | { reason: string } | { items: string[]; noteIncludes?: string[]; needsHuman?: boolean };
+}
+
+export interface SimCase {
+  name: string;
+  /** De qué grupo es, para leer la lista. */
+  group: string;
+  /** Qué conocimiento usa, por nombre (cases.ts). */
+  knowledge?: string;
+  /** La hora base del caso (minuto 0), en ISO. Sin esto, la del conjunto. */
+  base?: string;
+  state?: SimState;
+  messages: SimMessage[];
+  /** Un modelo guionado. Sin esto, el modelo por reglas. */
+  script?: Script;
+  expect: SimExpect;
+}
+
+export interface SimKnowledge {
+  source: KnowledgeSource | null;
+  branchNames: Readonly<Record<string, string>>;
+}
+
+export interface SimOptions {
+  /** La hora base: el minuto 0 de los mensajes. */
+  base: Date;
+  /** El modelo, si no es el del caso. */
+  model?: AgentModel;
+}
+
+export interface ModelCall { task: ModelTask; received: string[] }
+
+export interface SimResult {
+  decision: Decision;
+  /** `null` si la decisión no deja armar el resumen. */
+  summary: OrderSummaryResult | null;
+  note: string | null;
+  /** Lo que recibió el modelo en cada llamada: ya pasó por el filtro. */
+  modelCalls: ModelCall[];
+}
+
+const AUTHOR: Record<SimAuthor, MessageAuthor> = { cliente: "customer", menu: "bot", operador: "operator", agente: "agent", desconocido: "unknown" };
+const SCOPE = { provider: "simulador", accountId: "cuenta-1", inboxId: "inbox-1", channel: "whatsapp" };
+export const DEFAULT_TOPICS = ["horarios", "promociones", "obras_sociales", "envios", "retiro", "servicios", "tienda_online", "medios_de_pago"];
+
+export function buildSnapshot(messages: readonly SimMessage[], state: SimState, base: Date): ConversationSnapshot {
+  const at = (minute: number) => new Date(base.getTime() + minute * 60_000);
+  const list: SnapshotMessage[] = messages.map((m, i) => ({
+    id: `m${i + 1}`, author: AUTHOR[m.from], isInternalNote: m.note === true, at: at(m.minute), text: m.text, attachment: m.attachment ?? null,
+  }));
+  const segment = state.segmentMinute === undefined ? -600 : state.segmentMinute;
+  return {
+    ref: { ...SCOPE, inboxId: state.outOfScope ? "otro-inbox" : SCOPE.inboxId, conversationId: "conv-simulada" },
+    status: state.status ?? "open",
+    assignee: state.assignee === "persona" ? { kind: "human", id: "op-simulado" } : state.assignee === "desconocido" ? ({ kind: "unknown" } as never) : { kind: "none" },
+    labels: state.labels ?? [],
+    messages: list,
+    triggerMessageId: list[list.length - 1]?.id ?? "no-existe",
+    now: at(state.nowMinute ?? 60),
+    segmentStartAt: segment === null ? null : at(segment),
+    pending: { unconfirmedAgentSend: state.unconfirmedAgentSend === true, errorFlagged: state.errorFlagged === true },
+    masterSwitch: state.masterSwitch ?? true,
+    config: { mode: state.mode ?? "reply", enabledTopics: state.enabledTopics ?? DEFAULT_TOPICS, scopes: [SCOPE], prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS },
+    branchId: state.branchId === undefined ? null : state.branchId,
+    orderMode: state.orderMode ?? null,
+    contactNames: state.contactNames ?? [],
+  };
+}
+
+/** Envuelve un modelo para anotar qué recibió en cada llamada. */
+function recording(model: AgentModel, calls: ModelCall[]): AgentModel {
+  const texts = (input: { messages?: readonly { text: unknown }[]; text?: unknown; entries?: readonly { key: string; fields: Readonly<Record<string, unknown>> }[] }) => [
+    ...(input.messages ?? []).map((m) => readSafeText(m.text as never)),
+    ...(input.text === undefined ? [] : [readSafeText(input.text as never)]),
+    ...(input.entries ?? []).flatMap((e) => Object.values(e.fields).map((f) => readSafeText(f as never))),
+  ];
+  const wrap = <I extends object, O>(task: ModelTask, fn: (input: I) => Promise<O>) => (input: I) => {
+    calls.push({ task, received: texts(input as never) });
+    return fn(input);
+  };
+  return {
+    classify: wrap("classify", (i: Parameters<AgentModel["classify"]>[0]) => model.classify(i)),
+    draft: wrap("draft", (i: Parameters<AgentModel["draft"]>[0]) => model.draft(i)),
+    verify: wrap("verify", (i: Parameters<AgentModel["verify"]>[0]) => model.verify(i)),
+    extract: wrap("extract", (i: Parameters<AgentModel["extract"]>[0]) => model.extract(i)),
+  };
+}
+
+export async function simulate(
+  input: { messages: readonly SimMessage[]; state?: SimState; script?: Script }, knowledge: SimKnowledge, options: SimOptions,
+): Promise<SimResult> {
+  const snapshot = buildSnapshot(input.messages, input.state ?? {}, options.base);
+  const modelCalls: ModelCall[] = [];
+  const model = recording(options.model ?? (input.script ? scriptedModel(input.script) : rulesModel()), modelCalls);
+  const deps = { model, knowledge: knowledge.source, branchNames: knowledge.branchNames };
+  const decision = await decide(snapshot, deps);
+  // El resumen se arma cuando la decisión lo deja, como va a hacer quien ejecute las decisiones.
+  const summary = decision.orderSummaryAllowed ? await summarizeOrder(snapshot, deps) : null;
+  const note = summary?.ok && knowledge.source ? renderOrderNote(summary.summary, { knowledge: knowledge.source, branchNames: knowledge.branchNames }) : null;
+  return { decision, summary, note, modelCalls };
+}
+
+const show = (field: { status: string; value?: unknown }) => (field.status === "ok" ? String(field.value) : "?");
+
+/** Los ítems del resumen como los escribe un caso: "producto | cantidad". */
+export function summaryItems(result: OrderSummaryResult): string[] {
+  return result.ok ? result.summary.items.map((i) => `${show(i.product)} | ${show(i.quantity)}`) : [];
+}
+
+/** En qué se aparta el resultado de lo que el caso espera. Lista vacía: coincide. */
+export function compare(expect: SimExpect, result: SimResult): string[] {
+  const { decision, summary, note, modelCalls } = result;
+  const diffs: string[] = [];
+  const same = (what: string, got: unknown, wanted: unknown) => {
+    if (JSON.stringify(got) !== JSON.stringify(wanted)) diffs.push(`${what}: se esperaba ${JSON.stringify(wanted)} y salió ${JSON.stringify(got)}`);
+  };
+  same("decisión", decision.action, expect.action);
+  same("motivo", decision.reason, expect.reason);
+  if ("gate" in expect) same("compuerta", decision.gate, expect.gate);
+  if ("topic" in expect) same("tema", decision.topic, expect.topic);
+  for (const key of expect.cites ?? []) if (!decision.usedKeys.includes(key)) diffs.push(`no cita ${key}`);
+  for (const piece of expect.textIncludes ?? []) if (!(decision.text ?? "").includes(piece)) diffs.push(`el texto no dice "${piece}"`);
+  if (expect.noText && decision.text !== null) diffs.push("hay un texto para el cliente y no tenía que haberlo");
+  if (expect.modelCalls !== undefined) same("llamadas al modelo", modelCalls.length, expect.modelCalls);
+  for (const [kind, count] of Object.entries(expect.replaced ?? {})) same(`reemplazos ${kind}`, (decision.replaced as Record<string, number> | null)?.[kind] ?? 0, count);
+
+  const seen = [decision.text ?? "", note ?? "", ...modelCalls.flatMap((c) => c.received)].join("\n").toLowerCase();
+  for (const piece of expect.forbidden ?? []) if (seen.includes(piece.toLowerCase())) diffs.push(`aparece "${piece}", que no podía aparecer`);
+
+  const received = modelCalls.flatMap((c) => c.received).join(" | ").toLowerCase();
+  for (const piece of expect.modelNeverSees ?? []) if (received.includes(piece.toLowerCase())) diffs.push(`el modelo recibió "${piece}"`);
+
+  if (expect.summary === "none") {
+    if (summary !== null && summary.ok) diffs.push("salió un resumen de pedido y no correspondía");
+  } else if (expect.summary && "reason" in expect.summary) {
+    same("resumen", summary === null ? "sin permiso" : summary.ok ? "ok" : summary.reason, expect.summary.reason);
+  } else if (expect.summary) {
+    if (summary === null || !summary.ok) diffs.push(`no salió el resumen de pedido (${summary === null ? "la decisión no lo deja" : summary.reason})`);
+    else {
+      same("ítems del resumen", summaryItems(summary), expect.summary.items);
+      if (expect.summary.needsHuman !== undefined) same("resumen para revisar", summary.summary.needsHuman, expect.summary.needsHuman);
+      for (const piece of expect.summary.noteIncludes ?? []) if (!(note ?? "").includes(piece)) diffs.push(`la nota no dice "${piece}"`);
+    }
+  }
+  return diffs;
+}
+
+export interface FormatOptions {
+  /** Mostrar lo que recibió el modelo. En una sesión libre puede traer un nombre o una dirección que el filtro no vio. */
+  showModelInput: boolean;
+}
+
+/** El resultado, en líneas para la terminal. No incluye el texto del cliente salvo que se pida lo que recibió el modelo. */
+export function formatResult(result: SimResult, options: FormatOptions): string[] {
+  const { decision, summary, note, modelCalls } = result;
+  const lines = [
+    `decisión:   ${decision.action}${decision.needsHuman ? " (pasa a una persona)" : ""}`,
+    `motivo:     ${decision.reason}`,
+    `compuerta:  ${decision.gate ?? "ninguna"}`,
+    `tema:       ${decision.topic ?? "—"}${decision.intent ? ` (${decision.intent})` : ""}`,
+    `texto:      ${decision.text ?? "—"}`,
+    `secciones:  ${decision.usedKeys.length > 0 ? decision.usedKeys.join(", ") : "—"}`,
+  ];
+  const replaced = decision.replaced;
+  const counts = replaced === null ? null : PLACEHOLDER_KINDS.filter((k) => replaced[k] > 0).map((k) => `${PLACEHOLDER_LABELS[k]} ${replaced[k]}`);
+  lines.push(`filtro:     ${counts === null ? "no corrió" : counts.length > 0 ? counts.join(", ") : "no reemplazó nada"}`);
+  if (decision.leakCodes.length > 0) lines.push(`control:    frenó por ${decision.leakCodes.join(", ")}`);
+  lines.push(`modelo:     ${modelCalls.length > 0 ? modelCalls.map((c) => c.task).join(", ") : "sin llamadas"}`);
+  if (summary === null) lines.push("resumen:    no corresponde");
+  else if (!summary.ok) lines.push(`resumen:    no salió (${summary.reason})`);
+  else lines.push("resumen:", ...(note ?? "").split("\n").map((l) => `  ${l}`));
+  if (options.showModelInput) {
+    lines.push("lo que recibió el modelo:");
+    if (modelCalls.length === 0) lines.push("  nada");
+    for (const call of modelCalls) lines.push(`  ${call.task}:`, ...call.received.map((t) => `    ${t}`));
+  }
+  return lines;
+}

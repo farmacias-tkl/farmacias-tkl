@@ -45,7 +45,8 @@ export function rulesModel(): AgentModel {
   return {
     async classify({ messages }) {
       const last = [...messages].reverse().find((m) => m.author === "cliente");
-      const text = last ? readSafeText(last.text) : "";
+      // Las marcas del filtro ("[DIRECCIÓN]") no son palabras del cliente: no deciden el tema.
+      const text = last ? readSafeText(last.text).replace(/\[[^\]]*\]/g, " ") : "";
       const topic = TOPIC_WORDS.find(([, rx]) => rx.test(text))?.[0] ?? null;
       const intent: Intent = topic !== null && /\?|^\s*(?:hacen|tienen|aceptan|trabajan|abren|cierran)/iu.test(text) ? "consulta"
         : ORDER.test(text) ? "pedido" : GREETING.test(text) ? "saludo" : topic !== null ? "consulta" : "otro";

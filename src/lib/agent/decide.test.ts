@@ -745,6 +745,25 @@ test("ninguna decisión lleva el texto del cliente", async () => {
   }
 });
 
+test("una clave que arma el código no se descarta por parecer un dato: una huella o un id de sucursal con cinco cifras seguidas", async () => {
+  // La huella de "Tarjeta de débito" trae cinco cifras seguidas. Lo encontró el simulador.
+  const pay = await run([c(0, "¿Aceptan tarjeta de débito?")], {
+    classify: { value: { topic: "medios_de_pago", intent: "consulta", clear: true } },
+    draft: { value: { text: "Sí, aceptamos tarjeta de débito.", citations: ["e1"] } }, verify: SUPPORTED,
+  }, { config: { ...CONFIG, enabledTopics: ["medios_de_pago"] } });
+  assert.equal(short(pay.decision), "reply:ANSWERED");
+  // Un id de sucursal como los de la base, con cifras seguidas.
+  const realId = "cm4x00012345abcde";
+  const content = JSON.parse(JSON.stringify(sampleContent()).split(BRANCH_A).join(realId)) as ReturnType<typeof sampleContent>;
+  const hours = await run(QUESTION(), HAPPY, { branchId: realId }, knowledgeSource(content, 7));
+  assert.deepEqual([short(hours.decision), hours.decision.usedKeys], ["reply:ANSWERED", [`horarios/${realId}/2`]]);
+  // El id de una promoción lo escribe una persona: ese sí se sigue mirando.
+  const promo = sampleContent();
+  promo.promociones[0].id = "1145678901";
+  const offer = await run([c(0, "¿Tienen alguna promo de crema?")], { classify: { value: { topic: "promociones", intent: "consulta", clear: true } }, draft: { value: { text: "", citations: ["e1"] } } }, {}, knowledgeSource(promo, 7));
+  assert.ok(!JSON.stringify(offer.decision).includes("1145678901"));
+});
+
 test("un pedido escrito suelto deja armar el resumen, responda lo que responda el agente", async () => {
   const classify = { classify: { value: { topic: "horarios", intent: "pedido", clear: true } } } as Script;
   for (const text of ["Quiero un ibuprofeno", "Hola, necesito paracetamol"]) {

@@ -82,11 +82,11 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
     if (calendar.isHoliday(dayISO)) {
       const row = content.feriados.find((f) => f.fecha === dayISO && f.branchId === branchId);
       if (!row) return { ok: false, reason: "HOLIDAY_WITHOUT_ROW" };
-      return { ok: true, entry: { key: entryKey("feriados", row), fields: { fecha: `${label}, feriado`, franjas: rangesText(row.franjas) }, optional: [] } };
+      return { ok: true, entry: { key: entryKey("feriados", row), typedKey: "", fields: { fecha: `${label}, feriado`, franjas: rangesText(row.franjas) }, optional: [] } };
     }
     const row = content.horarios.find((h) => h.branchId === branchId && h.dia === dia);
     if (!row) return { ok: false, reason: "NO_ENTRY" };
-    return { ok: true, entry: { key: entryKey("horarios", row), fields: { dia: label, franjas: rangesText(row.franjas) }, optional: [] } };
+    return { ok: true, entry: { key: entryKey("horarios", row), typedKey: "", fields: { dia: label, franjas: rangesText(row.franjas) }, optional: [] } };
   }
 
   const label = (i: number, name: string) => (i === 0 ? `hoy, ${name}` : i === 1 ? `mañana, ${name}` : `el ${name} que viene`);
@@ -102,7 +102,7 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
       // Hoy tiene que estar. De un día siguiente sin dato va una entrada que lo dice: si el modelo
       // la cita, la consulta es sobre ese día y el núcleo deriva. No se manda en su lugar la fila de otro día.
       if (i === 0) return r;
-      entries.push({ key: `sin-dato/${branchId}/${dayISO}`, fields: { dia: label(i, name), franjas: "sin dato" }, optional: [], noData: true });
+      entries.push({ key: `sin-dato/${branchId}/${dayISO}`, typedKey: "", fields: { dia: label(i, name), franjas: "sin dato" }, optional: [], noData: true });
     }
     return { ok: true, entries, writtenByCode: false };
   }
@@ -112,10 +112,10 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
     if (!branch) return { ok: false, reason: "NO_ENTRY" };
     if (!branch.tienePromociones) {
       if (branch.texto === null) return { ok: false, reason: "NO_ENTRY" };
-      return { ok: true, writtenByCode: true, entries: [{ key: entryKey("promocionesPorSucursal", branch), fields: { texto: branch.texto }, optional: [] }] };
+      return { ok: true, writtenByCode: true, entries: [{ key: entryKey("promocionesPorSucursal", branch), typedKey: "", fields: { texto: branch.texto }, optional: [] }] };
     }
     const entries = activePromotions(content, at).map((p): RawEntry => ({
-      key: entryKey("promociones", p),
+      key: entryKey("promociones", p), typedKey: p.id,
       fields: { producto: p.producto, oferta: p.oferta, canal: p.canal, condiciones: p.condiciones },
       // Si las condiciones nombran una obra social no llegan al modelo, pero la promoción se puede elegir igual.
       optional: ["condiciones"],
@@ -134,7 +134,7 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
       case "servicios":
         if (branch === null) return { ok: false, reason: "NO_BRANCH" };
         return drafted(content.servicios.filter((r) => r.branchId === branch).map((r) => ({
-          key: entryKey("servicios", r),
+          key: entryKey("servicios", r), typedKey: "",
           fields: { servicio: r.servicio, disponible: r.disponible ? "sí" : "no", diasHorarios: r.diasHorarios, condiciones: r.condiciones },
           optional: [],
         })));
@@ -144,17 +144,17 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
         if (branch === null && content.retiro.some((r) => r.branchId !== "todas")) return { ok: false, reason: "NO_BRANCH" };
         const own = branch === null ? [] : content.retiro.filter((r) => r.branchId === branch);
         const rows = own.length > 0 ? own : content.retiro.filter((r) => r.branchId === "todas");
-        return drafted(rows.map((r) => ({ key: entryKey("retiro", r), fields: { texto: r.texto }, optional: [] })));
+        return drafted(rows.map((r) => ({ key: entryKey("retiro", r), typedKey: "", fields: { texto: r.texto }, optional: [] })));
       }
       case "envios":
-        return drafted(content.envios.filter((r) => r.regla === "informacion_general").map((r) => ({ key: entryKey("envios", r), fields: { texto: r.texto }, optional: [] })));
+        return drafted(content.envios.filter((r) => r.regla === "informacion_general").map((r) => ({ key: entryKey("envios", r), typedKey: "", fields: { texto: r.texto }, optional: [] })));
       case "tienda_online":
         // La dirección del sitio es un link: la inserta el código, no va al modelo.
         // REQUISITO DE LA ETAPA 2 (Daniel, 07/12): insertar el link por código. Sin eso, este tema no se habilita.
-        return drafted(content.tiendaOnline.filter((r) => r.texto !== null).map((r) => ({ key: entryKey("tiendaOnline", r), fields: { texto: r.texto }, optional: [] })));
+        return drafted(content.tiendaOnline.filter((r) => r.texto !== null).map((r) => ({ key: entryKey("tiendaOnline", r), typedKey: "", fields: { texto: r.texto }, optional: [] })));
       case "medios_de_pago":
         return drafted(content.mediosDePago.map((r) => ({
-          key: entryKey("mediosDePago", r),
+          key: entryKey("mediosDePago", r), typedKey: "",
           fields: { medio: r.medio, valeEn: r.valeEn.map((v) => VALE_EN[v]).join(", "), condiciones: r.condiciones },
           optional: [],
         })));

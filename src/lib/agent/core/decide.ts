@@ -338,7 +338,8 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   const approved = new Map<string, string>();
   for (const raw of selected.entries) {
     // La clave queda en la decisión: si quien cargó le puso algo con forma de dato, la entrada no se usa.
-    if (leakCodes(raw.key).some((code) => code !== "LABELED_NUMBER")) continue;
+    // Se mira solo lo que escribió una persona: una huella o un id de sucursal traen cifras seguidas sin ser un dato.
+    if (leakCodes(raw.typedKey ?? raw.key).some((code) => code !== "LABELED_NUMBER")) continue;
     const fields: Record<string, SafeText> = {};
     let dropped = false;
     for (const [name, value] of Object.entries(raw.fields)) {

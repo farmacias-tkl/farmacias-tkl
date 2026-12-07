@@ -8,7 +8,7 @@ import * as XLSX from "xlsx";
 import { BRANCH_A, sampleContent } from "./fixture";
 import { contentHash } from "./schema";
 import { buildSiafProposal } from "./obras-sociales-proposal";
-import { SHEETS, SIAF_REST_SHEET, buildTemplateWorkbook, formatIssue, importWorkbook, monthBounds, upcomingHolidays, type WorkbookImport } from "./workbook";
+import { SHEETS, SIAF_REST_SHEET, buildTemplateWorkbook, formatIssue, importWorkbook, monthBounds, upcomingHolidays, workbookBranches, type WorkbookImport } from "./workbook";
 import { XLSX_LIMITS, openXlsxSafely } from "./xlsx-safe";
 
 let passed = 0;
@@ -34,6 +34,19 @@ function expectIssue(t: Tables, sheet: string, row: number | null, column: strin
   assert.deepEqual({ sheet: r.issues[0].sheet, row: r.issues[0].row, column: r.issues[0].column }, { sheet, row, column });
   return formatIssue(r.issues[0]);
 }
+
+test("las sucursales de una planilla se leen de su hoja de direcciones (para el simulador)", () => {
+  const byId = (list: { id: string; name: string }[]) => [...list].sort((x, y) => x.id.localeCompare(y.id));
+  assert.deepEqual(byId(workbookBranches(buildTemplateWorkbook(INPUT))!), byId(BRANCHES.map((b) => ({ id: b.id, name: b.name }))));
+  // Una fila sin id o sin nombre no cuenta, y sin la hoja no hay respuesta.
+  const t = filled();
+  t.Direcciones[1][1] = "";
+  assert.equal(workbookBranches(build(t))!.length, BRANCHES.length - 1);
+  const none = filled();
+  delete none.Direcciones;
+  assert.equal(workbookBranches(build(none)), null);
+  assert.equal(workbookBranches(new Uint8Array([1, 2, 3])), null);
+});
 
 test("la planilla modelo trae todas las hojas, los encabezados y las filas armadas", () => {
   const t = templateTables();
