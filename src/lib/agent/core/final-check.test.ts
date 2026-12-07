@@ -52,7 +52,7 @@ test("los códigos salen en orden fijo y sin repetir", () => {
 
 test("una marca del filtro no cuenta, aunque lleve una palabra de la lista o le siga un número", () => {
   for (const t of [
-    "mi dni es [DNI]", "mi dni es [DNI] y quiero 2 cajas", "credencial [AFILIADO] / [NÚMERO]", "mandalo a [DIRECCIÓN] piso [DIRECCIÓN]", "[TELÉFONO] 500 mg",
+    "mi dni es [DNI]", "mi dni es [DNI] y quiero 2 cajas", "[DNI], quiero 2 cajas", "credencial [AFILIADO] / [NÚMERO]", "mandalo a [DIRECCIÓN] piso [DIRECCIÓN]", "[TELÉFONO] 500 mg",
     "[RECETA DIGITAL: qbitos.com]", "[RECETA DIGITAL: consultoriodigital.osde.com.ar] 2 cajas", "[CORREO] [LINK] [NOMBRE] [OBRA SOCIAL] [COBERTURA] [DATO PERSONAL]",
     "[TEXTO DEMASIADO LARGO]",
   ]) assert.deepEqual(leakCodes(t), [], t);
@@ -73,7 +73,18 @@ test("la revisión: pegado, con abreviatura, con otro guion, con espacios, con c
   assert.deepEqual(leakCodes("[RECETA DIGITAL: 12345]"), ["DIGITS"]);
 });
 
-test("una pregunta o un renglón nuevo cortan: la cantidad de después no es del DNI", () => {
+test("la segunda revisión: renglón nuevo, carácter invisible antes de la palabra, marca a mano, más relleno", () => {
+  for (const t of [
+    "piso:\n3", "Mi\u200BD.N.I. 42", "[DNI] 42", "[RECETA DIGITAL: dni42]", "Mi DNI es el número [DNI]: 42",
+    "D.N.I." + " ".repeat(13) + "4271", "DNI núm. 42", "credencial AB.42",
+  ]) assert.deepEqual(leakCodes(t), ["LABELED_NUMBER"], t);
+});
+
+test("la lista de códigos no se puede cambiar", () => {
+  assert.equal(Object.isFrozen(LEAK_CODES), true);
+});
+
+test("una pregunta corta: la cantidad de después no es del DNI", () => {
   assert.deepEqual(leakCodes("[CORREO]. ¿Necesito DNI? 2 cajas, gracias."), []);
   assert.deepEqual(leakCodes("¿Hace falta credencial?\n2 cajas"), []);
 });

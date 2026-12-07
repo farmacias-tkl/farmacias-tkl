@@ -22,7 +22,7 @@
  */
 import { PLACEHOLDER_LABELS, readSafeText, type SafeText } from "./pii-filter";
 
-export const LEAK_CODES = ["DIGITS", "AT_SIGN", "LABELED_NUMBER"] as const;
+export const LEAK_CODES = Object.freeze(["DIGITS", "AT_SIGN", "LABELED_NUMBER"] as const);
 export type LeakCode = (typeof LEAK_CODES)[number];
 
 export type FinalCheckResult = { ok: true } | { ok: false; codes: LeakCode[] };
@@ -44,15 +44,15 @@ const DIGITS = /\p{Nd}{5,}/u;
 const INVISIBLE = /[\p{Cf}\p{M}]/gu;
 /** La arroba común y sus variantes de ancho completo y pequeña. */
 const AT_SIGN = /[@＠﹫]/u;
-/** Lo que separa dos palabras sin terminar la frase: una pregunta o un renglón nuevo cortan. */
-const GAP = "[^\\p{L}\\p{Nd}?!\\n]{0,12}";
+/** Lo que separa dos palabras sin terminar la frase. Solo una pregunta o una exclamación cortan: un renglón nuevo no. */
+const GAP = "[^\\p{L}\\p{Nd}?!]{0,40}";
 const LABELED_NUMBER = new RegExp(
   // La palabra puede ir pegada al número ("DNI42").
   "(?<![\\p{L}\\p{Nd}])(?:d\\.?n\\.?i|afiliad[oa]|credencial|calle|piso|depto|dpto|departamento)(?![\\p{L}])" +
-  // En el medio, hasta tres palabras de relleno ("es", "la", "nro", "n.º", una marca del filtro)...
-  `(?:${GAP}(?:es|la|el|nro|n[uú]mero|no?|o|marca)(?![\\p{L}\\p{Nd}])){0,3}` +
-  // ...y después una sola palabra que lleve un dígito, con cualquier guion.
-  `${GAP}[\\p{L}\\p{Nd}\\p{Pd}/]{0,20}?\\p{Nd}`, "iu");
+  // En el medio, hasta seis palabras de relleno ("es", "el", "número", "siguiente", "n.º", una marca del filtro)...
+  `(?:${GAP}(?:es|la|el|mi|nro|n[uú]m|n[uú]mero|no?|o|siguiente|marca)(?![\\p{L}\\p{Nd}])){0,6}` +
+  // ...y después una sola palabra que lleve un dígito, con cualquier guion o punto.
+  `${GAP}[\\p{L}\\p{Nd}\\p{Pd}/.]{0,20}?\\p{Nd}`, "iu");
 
 /** Qué formas de dato tiene un texto. Para las pruebas y para el control; no devuelve el texto. */
 export function leakCodes(text: string): LeakCode[] {
@@ -61,7 +61,14 @@ export function leakCodes(text: string): LeakCode[] {
   const found: LeakCode[] = [];
   if (DIGITS.test(visible)) found.push("DIGITS");
   if (AT_SIGN.test(text) || AT_SIGN.test(visible)) found.push("AT_SIGN");
-  if (LABELED_NUMBER.test(visible.replace(PLACEHOLDER, STAND_IN))) found.push("LABELED_NUMBER");
+  // El número rotulado se busca de tres maneras, y alcanza con una: con las marcas del filtro
+  // cambiadas por una palabra; con el texto tal cual, por si la marca la escribió una persona
+  // ("[DNI] 42"); y con un espacio donde había un carácter que no se ve, por si separaba la
+  // palabra de la anterior.
+  const spaced = text.normalize("NFKC").replace(INVISIBLE, " ");
+  if ([visible.replace(PLACEHOLDER, STAND_IN), visible, spaced.replace(PLACEHOLDER, STAND_IN), spaced].some((t) => LABELED_NUMBER.test(t))) {
+    found.push("LABELED_NUMBER");
+  }
   return found;
 }
 
