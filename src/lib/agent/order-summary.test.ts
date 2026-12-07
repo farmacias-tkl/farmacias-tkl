@@ -414,6 +414,12 @@ test("una consulta de envío después de un pedido cerrado no arma una segunda n
   assert.deepEqual((model.calls[0].input as ExtractInput).messages.map((m) => readSafeText(m.text)), ["¿Hacen envíos?"]);
 });
 
+test("un nombre de sucursal con forma de dato no se escribe en la nota", async () => {
+  const s = await summaryOf(flow(c(2, ORDER_TEXT)), [IBU, CREMA]);
+  const text = renderOrderNote(s, { knowledge: KNOWLEDGE, branchNames: { ...NAMES, [BRANCH_A]: "Mostrador DNI 30111222" } });
+  assert.ok(!text.includes("30111222") && text.includes("Sucursal: sucursal sin nombre cargado"), text);
+});
+
 test("escrito suelto: un 'gracias' después de la respuesta no arma otra nota del mismo pedido", async () => {
   const messages = [c(0, "Quiero una crema a domicilio"), msg("agent", 1, "Te paso con un operador"), c(2, "Gracias")];
   const { result, model } = await run(messages, { extract: { value: { items: [] } } });

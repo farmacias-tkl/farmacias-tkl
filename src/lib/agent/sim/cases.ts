@@ -131,7 +131,7 @@ export const CASES: readonly SimCase[] = [
   { name: "horarios-sucursal-que-no-atiende-publico", group: "temas", state: { branchId: BRANCH_DEPOSITO }, messages: [c(0, HOURS_QUESTION)],
     expect: { action: "derive", reason: "NO_BRANCH", topic: "horarios", noText: true } },
   { name: "horarios-fuera-de-horario", group: "temas", state: { ...A, nowMinute: 9 * 60 + 30 }, messages: [c(9 * 60, "¿Están abiertos ahora?")],
-    expect: { action: "reply", reason: "ANSWERED", topic: "horarios", textIncludes: ["08:00 a 20:00"], forbidden: ["estamos abiertos", "abierto ahora"] } },
+    expect: { action: "reply", reason: "ANSWERED", topic: "horarios", textIncludes: ["08:00 a 20:00"], textExcludes: ["abiert"] } },
   { name: "horarios-cambio-de-dia-en-hora-argentina", group: "temas", state: { ...A, nowMinute: 12 * 60 + 5 }, messages: [c(11 * 60 + 55, HOURS_QUESTION)],
     expect: { action: "derive", reason: "DAY_CHANGED", topic: "horarios", noText: true, modelCalls: 1 } },
   { name: "horarios-dia-sin-dato", group: "temas", state: B, messages: [c(0, "¿Abren el domingo?")],

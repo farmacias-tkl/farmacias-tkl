@@ -5,11 +5,14 @@
  *   npx tsx src/lib/agent/sim/cases.test.ts
  */
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { TOPICS } from "../core/model";
+import { build, filled, type Tables } from "../knowledge/workbook-fixture";
 import { CASES, DEFAULT_BASE, KNOWLEDGE } from "./cases";
-import { compare, formatResult, simulate, type SimCase } from "./runner";
+import { buildSnapshot, compare, formatResult, simulate, type SimCase } from "./runner";
 
 let passed = 0;
 const failures: string[] = [];
@@ -55,10 +58,15 @@ test("un caso que cambia de resultado se detecta, campo por campo", async () => 
   assert.equal(diffs({ textIncludes: ["09:00 a 13:00"] }), 1);
   assert.equal(diffs({ noText: true }), 1);
   assert.equal(diffs({ forbidden: ["08:00"] }), 1);
+  assert.equal(diffs({ textExcludes: ["08:00"] }), 1);
+  assert.equal(diffs({ textExcludes: ["cierran hoy"] }), 0);
   // Lo prohibido se busca también en las claves citadas.
   assert.equal(diffs({ forbidden: ["suc-inventada-a/2"] }), 1);
   assert.equal(diffs({ modelCalls: 0 }), 1);
   assert.equal(diffs({ modelNeverSees: ["cierran hoy"] }), 1);
+  // También la clave con la que le llega una entrada.
+  assert.equal(diffs({ modelNeverSees: ["e1"] }), 1);
+  assert.equal(diffs({ modelNeverSees: ["suc-inventada-a"] }), 0);
   assert.equal(diffs({ replaced: { DNI: 1 } }), 1);
   assert.equal(diffs({ summary: { items: [] } }), 1);
   // Y en el resumen de un pedido.
@@ -86,8 +94,9 @@ test("la nota del resumen se muestra solo si se pide; sin conocimiento, se avisa
   const quiet = formatResult(result, { showModelInput: false, showNote: false }).join(" | ");
   assert.ok(!quiet.includes("crema hidratante") && quiet.includes("2 ítems"));
   assert.ok(formatResult(result, { showModelInput: false, showNote: true }).join(" | ").includes("crema hidratante"));
+  // Sin conocimiento cargado la nota sale igual, y dice que el agente no pudo leer el pedido.
   const bare = await simulate(k, KNOWLEDGE.ninguno(), { base: new Date(DEFAULT_BASE) });
-  assert.ok(formatResult(bare, { showModelInput: false, showNote: true }).join(" | ").includes("sin conocimiento cargado"));
+  assert.ok(formatResult(bare, { showModelInput: false, showNote: true }).join(" | ").includes("El agente no pudo leer el pedido"));
 });
 
 test("la foto no comparte listas con quien la pidió: un cambio posterior no entra a mitad de la simulación", async () => {
@@ -97,6 +106,98 @@ test("la foto no comparte listas con quien la pidió: un cambio posterior no ent
   labels.push("ia_pausa");
   const result = await running;
   assert.deepEqual([result.decision.reason, result.summary?.ok], ["ORDER_FLOW_CLOSED", true]);
+});
+
+test("la simulación no depende de lo que cambie afuera mientras corre", async () => {
+  const k = CASES.find((x) => x.name === "pedido-por-el-menu-dos-productos")!;
+  // Dos fotos no comparten el alcance.
+  const one = buildSnapshot(k.messages, k.state ?? {}, new Date(DEFAULT_BASE));
+  const other = buildSnapshot(k.messages, k.state ?? {}, new Date(DEFAULT_BASE));
+  assert.ok(one.config.scopes[0] !== other.config.scopes[0]);
+  // El conocimiento es el del comienzo, también para la nota.
+  const knowledge = KNOWLEDGE.muestra();
+  const running = simulate(k, knowledge, { base: new Date(DEFAULT_BASE) });
+  (knowledge as { source: unknown }).source = null;
+  (knowledge as { branchNames: unknown }).branchNames = {};
+  const result = await running;
+  assert.ok(result.note?.includes("TKL Inventada A"));
+});
+
+test("una foto con un mensaje posterior a la hora de la simulación no se corre", async () => {
+  const k = CASES.find((x) => x.name === "horarios-de-hoy")!;
+  await assert.rejects(simulate({ ...k, messages: [{ ...k.messages[0], minute: 120 }] }, KNOWLEDGE.muestra(), { base: new Date(DEFAULT_BASE) }), /posterior/);
+  for (const c of CASES) assert.ok(c.messages.every((m) => m.minute <= (c.state?.nowMinute ?? 60)), c.name);
+});
+
+test("si el filtro corrió para un resumen que no salió, no se informa que no corrió", async () => {
+  const result = await simulate({ messages: [{ from: "cliente", minute: 0, text: "¿Hacen envíos? Mi DNI es 30111222" }], state: { branchId: "suc-inventada-a" } },
+    KNOWLEDGE.muestra(), { base: new Date(DEFAULT_BASE) });
+  const shown = formatResult(result, { showModelInput: false, showNote: false }).join(" | ");
+  assert.ok(!shown.includes("no corrió") && !shown.includes("30111222"), shown);
+});
+
+const cli = (...args: string[]) => {
+  const r = spawnSync(process.execPath, [...process.execArgv, path.resolve(__dirname, "../../../../scripts/agente-simulador.ts"), ...args], { encoding: "utf8" });
+  return { code: r.status, out: `${r.stdout}${r.stderr}` };
+};
+
+test("el script: opciones mal escritas se rechazan sin repetir lo que se escribió", () => {
+  // Una opción sin su valor no se come a la siguiente.
+  const eaten = cli("--sucursal", "suc-inventada-a", "--mensaje", "¿A qué hora cierran hoy?", "--etiqueta", "--asignada");
+  assert.deepEqual([eaten.code, eaten.out.includes("ANSWERED")], [2, false]);
+  // Lo que no se reconoce no se repite.
+  for (const args of [["--mensaje", "Hola", "--sucursal", "Lunoria Nimbo"], ["--caso", "Lunoria Nimbo"], ["--mensaje", "Hola", "Lunoria Nimbo"], ["--grupo", "Lunoria Nimbo"]]) {
+    const r = cli(...args);
+    assert.deepEqual([r.code, r.out.includes("Lunoria")], [2, false], args.join(" "));
+  }
+  // Opciones que no van juntas: no se da por verificado algo que no se abrió.
+  assert.equal(cli("--caso", "horarios-de-hoy", "--planilla", "no-existe.xlsx").code, 2);
+  assert.equal(cli("--planilla", "no-existe.xlsx").code, 2);
+  assert.equal(cli("--lista", "--mensaje", "hola").code, 2);
+});
+
+test("el script: corre un caso, y una conversación a mano muestra qué se decide al llegar cada mensaje del cliente", () => {
+  const one = cli("--caso", "horarios-de-hoy");
+  assert.deepEqual([one.code, one.out.includes("Coincide con lo esperado.")], [0, true]);
+  // La decisión sobre la pregunta se ve aunque después haya escrito un operador.
+  const steps = cli("--sucursal", "suc-inventada-a", "--mensaje", "¿A qué hora cierran hoy?", "--mensaje", "operador: Hola", "--mensaje", "Gracias");
+  assert.equal(steps.code, 0);
+  assert.ok(steps.out.includes("al llegar el mensaje 1:  reply · ANSWERED") && steps.out.includes("al llegar el mensaje 3:  silent · HUMAN_WROTE"), steps.out);
+  // Por defecto, el detalle del último paso; con --detalle, el de cada paso.
+  const details = (out: string) => out.split("decisión:").length - 1;
+  assert.equal(details(steps.out), 1);
+  assert.equal(details(cli("--sucursal", "suc-inventada-a", "--mensaje", "¿A qué hora cierran hoy?", "--mensaje", "operador: Hola", "--mensaje", "Gracias", "--detalle").out), 2);
+  // La nota del resumen, solo si se pide.
+  const order = ["--sucursal", "suc-inventada-a", "--mensaje", "Pedir medicamentos", "--mensaje", "una crema", "--mensaje", "menu: ✅ ¡Listo! En breve te atiende una persona"];
+  assert.ok(!cli(...order).out.includes("Revisar contra la conversación"));
+  assert.ok(cli(...order, "--ver-resumen").out.includes("Revisar contra la conversación"));
+});
+
+test("el script, con una planilla: acepta un id como los de la base y rechaza un id o un nombre con forma de dato", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "simulador-planilla-"));
+  try {
+    const write = (name: string, tables: Tables) => { const file = path.join(dir, name); fs.writeFileSync(file, build(tables)); return file; };
+    const swapped = (from: string, to: string) => JSON.parse(JSON.stringify(filled()).split(from).join(to)) as Tables;
+    const ask = (file: string, branch: string) => cli("--planilla", file, "--ahora", DEFAULT_BASE, "--sucursal", branch, "--mensaje", "¿A qué hora cierran hoy?");
+
+    // La planilla de muestra, tal cual.
+    const sample = ask(write("muestra.xlsx", filled()), "suc-inventada-a");
+    assert.deepEqual([sample.code, sample.out.includes("ANSWERED")], [0, true], sample.out);
+    // Un id como los de la base: 25 letras y cifras, aunque traiga una tirada larga de cifras.
+    const cuid = "clz9k2m4x0000123abcd5efgh";
+    const real = ask(write("cuid.xlsx", swapped("suc-inventada-a", cuid)), cuid);
+    assert.deepEqual([real.code, real.out.includes("ANSWERED")], [0, true], real.out);
+    // Un id o un nombre con forma de dato: no se usa, y no se repite.
+    for (const [from, to] of [["suc-inventada-a", "dni-30111222"], ["suc-inventada-a", "suc-30111222"], ["Sucursal Inventada A", "Mostrador DNI 30111222"]]) {
+      const bad = ask(write("dato.xlsx", swapped(from, to)), "suc-inventada-b");
+      assert.deepEqual([bad.code, bad.out.includes("30111222"), bad.out.includes("ANSWERED")], [2, false, false], `${to}: ${bad.out}`);
+    }
+    // Si falta otra hoja, el error dice cuál.
+    const missing = filled();
+    delete missing.Horarios;
+    const noSheet = ask(write("sin-hoja.xlsx", missing), "suc-inventada-b");
+    assert.deepEqual([noSheet.code, noSheet.out.includes('Hoja "Horarios"')], [2, true], noSheet.out);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test("lo que se muestra no trae el texto del cliente, salvo que se pida lo que recibió el modelo", async () => {

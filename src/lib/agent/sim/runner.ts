@@ -60,7 +60,9 @@ export interface SimExpect {
   textIncludes?: string[];
   /** `true`: no puede haber texto para el cliente. */
   noText?: boolean;
-  /** Fragmentos que no pueden aparecer en el texto, en la nota ni en lo que recibe el modelo. */
+  /** Fragmentos que no pueden estar en el texto para el cliente. */
+  textExcludes?: string[];
+  /** Fragmentos que no pueden aparecer en el texto, en la nota, en las claves citadas ni en lo que recibe el modelo. */
   forbidden?: string[];
   /** Fragmentos que el modelo no puede recibir, aunque el código los ponga en la respuesta (las condiciones de una promoción). */
   modelNeverSees?: string[];
@@ -133,7 +135,7 @@ export function buildSnapshot(messages: readonly SimMessage[], state: SimState, 
     segmentStartAt: segment === null ? null : at(segment),
     pending: { unconfirmedAgentSend: state.unconfirmedAgentSend === true, errorFlagged: state.errorFlagged === true },
     masterSwitch: state.masterSwitch ?? true,
-    config: { mode: state.mode ?? "reply", enabledTopics: [...(state.enabledTopics ?? DEFAULT_TOPICS)], scopes: [SCOPE], prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS },
+    config: { mode: state.mode ?? "reply", enabledTopics: [...(state.enabledTopics ?? DEFAULT_TOPICS)], scopes: [{ ...SCOPE }], prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS },
     branchId: state.branchId === undefined ? null : state.branchId,
     orderMode: state.orderMode ?? null,
     contactNames: [...(state.contactNames ?? [])],
@@ -145,7 +147,8 @@ function recording(model: AgentModel, calls: ModelCall[]): AgentModel {
   const texts = (input: { messages?: readonly { text: unknown }[]; text?: unknown; entries?: readonly { key: string; fields: Readonly<Record<string, unknown>> }[] }) => [
     ...(input.messages ?? []).map((m) => readSafeText(m.text as never)),
     ...(input.text === undefined ? [] : [readSafeText(input.text as never)]),
-    ...(input.entries ?? []).flatMap((e) => Object.values(e.fields).map((f) => readSafeText(f as never))),
+    // De una entrada le llegan la clave (un número de orden) y los campos.
+    ...(input.entries ?? []).flatMap((e) => [e.key, ...Object.values(e.fields).map((f) => readSafeText(f as never))]),
   ];
   const wrap = <I extends object, O>(task: ModelTask, fn: (input: I) => Promise<O>) => (input: I) => {
     calls.push({ task, received: texts(input as never) });
@@ -163,14 +166,19 @@ export async function simulate(
   input: { messages: readonly SimMessage[]; state?: SimState; script?: Script }, knowledge: SimKnowledge, options: SimOptions,
 ): Promise<SimResult> {
   const snapshot = buildSnapshot(input.messages, input.state ?? {}, options.base);
+  // Una foto no trae mensajes del futuro: un caso así pasaría por el motivo equivocado.
+  if (snapshot.messages.some((m) => m.at > snapshot.now)) throw new Error("un mensaje es posterior a la hora de la simulación");
+  // El conocimiento es el de este momento, para la decisión, el resumen y la nota.
+  const source = knowledge.source;
+  const branchNames = { ...knowledge.branchNames };
   const modelCalls: ModelCall[] = [];
   // Solo el modelo guionado o el de reglas: acá no entra ningún otro.
   const model = recording(input.script ? scriptedModel(input.script) : rulesModel(), modelCalls);
-  const deps = { model, knowledge: knowledge.source, branchNames: knowledge.branchNames };
+  const deps = { model, knowledge: source, branchNames };
   const decision = await decide(snapshot, deps);
   // El resumen se arma cuando la decisión lo deja, como va a hacer quien ejecute las decisiones.
   const summary = decision.orderSummaryAllowed ? await summarizeOrder(snapshot, deps) : null;
-  const note = summary?.ok && knowledge.source ? renderOrderNote(summary.summary, { knowledge: knowledge.source, branchNames: knowledge.branchNames }) : null;
+  const note = summary?.ok ? renderOrderNote(summary.summary, { knowledge: source, branchNames }) : null;
   return { decision, summary, note, modelCalls };
 }
 
@@ -199,6 +207,7 @@ export function compare(expect: SimExpect, result: SimResult): string[] {
   if ("topic" in expect) same("tema", decision.topic, expect.topic);
   for (const key of expect.cites ?? []) if (!decision.usedKeys.includes(key)) diffs.push(`no cita ${key}`);
   for (const piece of expect.textIncludes ?? []) if (!(decision.text ?? "").includes(piece)) diffs.push(`el texto no dice "${piece}"`);
+  for (const piece of expect.textExcludes ?? []) if ((decision.text ?? "").toLowerCase().includes(piece.toLowerCase())) diffs.push(`el texto dice "${piece}"`);
   if (expect.noText && decision.text !== null) diffs.push("hay un texto para el cliente y no tenía que haberlo");
   if (expect.modelCalls !== undefined) same("llamadas al modelo", modelCalls.length, expect.modelCalls);
   const replaced = replacedCounts(result) as Record<string, number> | null;
@@ -245,7 +254,9 @@ export function formatResult(result: SimResult, options: FormatOptions): string[
   ];
   const replaced = replacedCounts(result);
   const counts = replaced === null ? null : PLACEHOLDER_KINDS.filter((k) => replaced[k] > 0).map((k) => `${PLACEHOLDER_LABELS[k]} ${replaced[k]}`);
-  lines.push(`filtro:     ${counts === null ? "no corrió" : counts.length > 0 ? counts.join(", ") : "no reemplazó nada"}`);
+  // Un resumen que no salió no informa cuánto reemplazó el filtro, pero el filtro pudo haber corrido.
+  const ranForSummary = summary !== null && !summary.ok && summary.reason !== "NOT_DUE" && summary.reason !== "INVALID_SNAPSHOT";
+  lines.push(`filtro:     ${counts === null ? (ranForSummary ? "corrió para el resumen (sin conteo)" : "no corrió") : counts.length > 0 ? counts.join(", ") : "no reemplazó nada"}`);
   if (decision.leakCodes.length > 0) lines.push(`control:    frenó por ${decision.leakCodes.join(", ")}`);
   lines.push(`modelo:     ${modelCalls.length > 0 ? modelCalls.map((c) => c.task).join(", ") : "sin llamadas"}`);
   if (summary === null) lines.push("resumen:    no corresponde");
@@ -254,8 +265,7 @@ export function formatResult(result: SimResult, options: FormatOptions): string[
     const s = summary.summary;
     const facts = [`${s.items.length} ítems`, ...(s.unverifiedItems > 0 ? [`${s.unverifiedItems} sin comprobar`] : []), ...(s.needsHuman ? ["marcado para una persona"] : [])];
     lines.push(`resumen:    salió (${facts.join(", ")})`);
-    if (options.showNote && note === null) lines.push("  la nota no se pudo escribir: sin conocimiento cargado");
-    else if (options.showNote) lines.push(...(note ?? "").split(/\r?\n/).map((l) => `  ${l}`));
+    if (options.showNote) lines.push(...(note ?? "").split(/\r?\n/).map((l) => `  ${l}`));
   }
   if (options.showModelInput) {
     lines.push("lo que recibió el modelo:");

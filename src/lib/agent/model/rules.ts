@@ -32,7 +32,9 @@ const ORDER = word("quiero|necesito|me mand[aá]s|pedir|encargar");
 const GREETING = /^\s*(?:hola|buen(?:as|os)?(?:\s+(?:d[ií]as|tardes|noches))?|gracias)[\s.!,]*$/iu;
 
 const KEPT_MARKS: readonly string[] = [PLACEHOLDER_LABELS.OBRA_SOCIAL, PLACEHOLDER_LABELS.COBERTURA];
-const OTHER_MARKS = new RegExp(`\\[(?:${Object.values(PLACEHOLDER_LABELS).filter((l) => !KEPT_MARKS.includes(l)).join("|")})[^\\]]*\\]`, "g");
+/** Las marcas exactas del filtro. Unos corchetes que escribió el cliente no son una marca. */
+const OTHER_MARKS = new RegExp(
+  `\\[(?:${Object.values(PLACEHOLDER_LABELS).filter((l) => !KEPT_MARKS.includes(l)).join("|")}|${PLACEHOLDER_LABELS.RECETA_DIGITAL}: [a-z0-9.-]{1,80})\\]`, "g");
 
 const usage = (task: ModelTask): ModelUsage => ({ task, model: RULES_MODEL_NAME, inputTokens: 0, outputTokens: 0, ms: 0 });
 const ok = <T>(task: ModelTask, value: T): ModelResult<T> => ({ ok: true, value, usage: usage(task) });

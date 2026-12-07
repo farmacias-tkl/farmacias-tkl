@@ -36,6 +36,7 @@ import { FAILURE_REASON, cleanUsage, conversationKey, lastCustomerMessageId, seg
 import { finalCheck, type LeakCode } from "./final-check";
 import { HOME_DELIVERY_OPTION, PICKUP_OPTION, prescriptionLinkRegex } from "./gate-patterns";
 import { closedOrderRound, runGates } from "./gates";
+import { isPlainName } from "./insurer-reply";
 import type { AgentModel, ExtractOutput, KnowledgeSource, ModelMessage, ModelResult, ModelUsage } from "./model";
 import {
   DEFAULT_PII_FILTER_CONFIG, PLACEHOLDER_LABELS, filterConversation, readSafeText, type CoverageState, type PiiCounts, type PiiFilterConfig,
@@ -401,7 +402,8 @@ export function renderOrderNote(summary: OrderSummary, deps: { knowledge: Knowle
   const plain = (f: Field<string>) => field(f, (v) => v);
   const branch = (id: string) => {
     const name = deps.branchNames && Object.hasOwn(deps.branchNames, id) ? String(deps.branchNames[id]).trim().replace(/^tkl\s+/i, "") : "";
-    return name === "" ? "sucursal sin nombre cargado" : `TKL ${name}`;
+    // Como en la compuerta 15: un nombre cargado con forma de dato no se escribe.
+    return name === "" || !isPlainName(name) ? "sucursal sin nombre cargado" : `TKL ${name}`;
   };
   const lines = ["Resumen del pedido, armado por el agente. Revisar contra la conversación.", `Modalidad: ${field(summary.mode, (m) => MODE_TEXT[m])}`];
 

@@ -23,7 +23,8 @@
  *
  *   # Una conversación escrita a mano. Cada --mensaje es un mensaje del cliente; con
  *   # "menu:", "agente:" u "operador:" adelante, es de ese autor. Muestra qué se decide al
- *   # llegar cada mensaje del cliente, y el detalle del último.
+ *   # llegar cada mensaje del cliente (y al final, si lo último lo escribió otro), y el
+ *   # detalle del último paso. Con --detalle, el detalle de cada paso.
  *   npx tsx scripts/agente-simulador.ts --sucursal suc-inventada-a --mensaje "¿A qué hora cierran hoy?"
  *
  *   # Lo mismo, con la conversación en un archivo de texto: un mensaje por renglón.
@@ -42,6 +43,7 @@
  *   --asignada               la conversación está asignada a una persona
  *   --ahora <fecha ISO>      la hora de la simulación
  *   --planilla <archivo>     usar una planilla local (en un disco de esta PC) en vez del conocimiento inventado
+ *   --detalle                mostrar el detalle de cada paso, no solo el del último
  *   --ver-resumen            mostrar la nota del resumen del pedido
  *   --ver-texto-modelo       mostrar lo que recibió el modelo
  *
@@ -52,9 +54,15 @@
  * Sobre --planilla: la planilla tiene datos reales del negocio (no de clientes) y se lee en
  * esta PC. Las sucursales se toman de su hoja de direcciones, sin compararlas con la base: si a
  * la planilla le falta una sucursal, el simulador no se entera, y "en todas nuestras
- * sucursales" quiere decir "en todas las de la planilla".
+ * sucursales" quiere decir "en todas las de la planilla". Una ruta de red escrita como tal se
+ * rechaza; una unidad de red con letra (Z:) no se distingue de un disco, así que no la uses.
+ *
+ * Termina con 0 si todo salió bien, 1 si algún caso fijo cambió de resultado, 2 si las opciones
+ * están mal o el simulador falló, y 3 si no pudo escribir la salida.
  */
 import fs from "node:fs";
+import { leakCodes } from "../src/lib/agent/core/final-check";
+import { isPlainName } from "../src/lib/agent/core/insurer-reply";
 import { arDayISO } from "../src/lib/agent/knowledge/schema";
 import { knowledgeSource } from "../src/lib/agent/knowledge/source";
 import { formatIssue, importWorkbook, workbookBranches } from "../src/lib/agent/knowledge/workbook";
@@ -64,13 +72,13 @@ import {
 } from "../src/lib/agent/sim/runner";
 
 const out = (line = "") => process.stdout.write(`${line}\n`);
-// Si quien lee la salida corta antes (un "| head"), no es un error.
-process.stdout.on("error", (e: NodeJS.ErrnoException) => { if (e.code === "EPIPE") process.exit(0); });
+// Si quien lee la salida corta antes (un "| head"), no es un error. Cualquier otra falla al escribir, sí.
+process.stdout.on("error", (e: NodeJS.ErrnoException) => { process.exit(e.code === "EPIPE" ? 0 : 3); });
 
 class UsageError extends Error {}
 
 interface Args { flags: Set<string>; values: Map<string, string[]> }
-const FLAGS = ["lista", "asignada", "ver-texto-modelo", "ver-resumen", "ayuda"];
+const FLAGS = ["lista", "asignada", "detalle", "ver-texto-modelo", "ver-resumen", "ayuda"];
 const OPTIONS = ["caso", "grupo", "mensaje", "archivo", "sucursal", "modalidad", "modo", "temas", "etiqueta", "ahora", "planilla"];
 
 function parseArgs(argv: string[]): Args {
@@ -84,7 +92,8 @@ function parseArgs(argv: string[]): Args {
     if (FLAGS.includes(name)) { flags.add(name); continue; }
     if (!OPTIONS.includes(name)) throw new UsageError(`hay una opción desconocida en la posición ${i + 1}`);
     const value = argv[++i];
-    if (value === undefined) throw new UsageError(`a ${arg} le falta un valor`);
+    // Un valor que empieza con "--" es la opción siguiente: a esta le falta el suyo.
+    if (value === undefined || value.startsWith("--")) throw new UsageError(`a ${arg} le falta un valor`);
     values.set(name, [...(values.get(name) ?? []), value]);
   }
   return { flags, values };
@@ -115,7 +124,7 @@ async function runAll(cases: readonly SimCase[]): Promise<number> {
 
 async function runOne(name: string): Promise<number> {
   const k = CASES.find((x) => x.name === name);
-  if (!k) throw new UsageError(`no hay un caso "${name}". Usá --lista para verlos.`);
+  if (!k) throw new UsageError("no hay un caso con ese nombre. Usá --lista para verlos.");
   out(`caso:       ${k.name} (${k.group})`);
   out(`modelo:     ${k.script ? "guionado" : "por reglas"}`);
   out("mensajes:");
@@ -130,8 +139,16 @@ async function runOne(name: string): Promise<number> {
   return diffs.length;
 }
 
-/** Un id de sucursal como los de la base: empieza con una letra y no es un número suelto. */
+/**
+ * Un id de sucursal. Acá no está la base para decir cuáles existen, y el id termina en las
+ * claves que se muestran. Vale el de la base (un cuid: 25 letras y cifras mezcladas, que puede
+ * traer cifras seguidas) y uno escrito a mano sin forma de dato: ni un número suelto, ni un
+ * rótulo ("dni-…"), ni cinco cifras seguidas.
+ */
+const CUID = /^c[a-z0-9]{24}$/;
 const BRANCH_ID = /^[a-z][a-z0-9_-]{5,60}$/i;
+const looksLikeBranchId = (id: string) =>
+  /[a-z].*[a-z].*[a-z]/i.test(id) && (CUID.test(id) || (BRANCH_ID.test(id) && leakCodes(id.replace(/[-_]/g, " ")).length === 0));
 
 /** Una ruta de esta PC: una ruta de red haría una lectura por la red. */
 function localPath(file: string, what: string): string {
@@ -146,16 +163,18 @@ function loadWorkbook(file: string, now: Date): SimKnowledge {
     throw new UsageError("no se pudo leer la planilla");
   }
   const branches = workbookBranches(bytes);
-  if (!branches || branches.length === 0) throw new UsageError("la planilla no tiene la hoja de direcciones con las sucursales");
-  // Acá no está la base para decir qué sucursales existen. Un id que no parece un id (un número
-  // suelto, por ejemplo) no se usa: terminaría en las claves que se muestran.
-  if (branches.some((b) => !BRANCH_ID.test(b.id) || !/[a-z].*[a-z].*[a-z]/i.test(b.id))) {
-    throw new UsageError("la planilla tiene un id de sucursal que no parece un id de la base");
+  const rejected = (r: ReturnType<typeof importWorkbook>) => (r.ok ? null
+    : new UsageError([`la planilla tiene ${r.totalIssues} errores:`, ...r.issues.slice(0, 20).map((i) => `  ${formatIssue(i)}`)].join("\n")));
+  if (!branches || branches.length === 0) {
+    // Si el libro no se pudo leer, el motivo lo dice el importador (qué hoja falta, por ejemplo).
+    throw rejected(importWorkbook(bytes, { branches: [], today: arDayISO(now) })) ?? new UsageError("la planilla no tiene sucursales en la hoja de direcciones");
   }
+  if (branches.some((b) => !looksLikeBranchId(b.id))) throw new UsageError("la planilla tiene un id de sucursal que no parece un id de la base");
+  // El nombre de una sucursal se escribe en las respuestas y en la nota: tiene que ser solo un nombre.
+  if (branches.some((b) => !isPlainName(b.name))) throw new UsageError("la planilla tiene un nombre de sucursal que no es solo un nombre (trae números o signos)");
   const imported = importWorkbook(bytes, { branches, today: arDayISO(now) });
-  if (!imported.ok) {
-    throw new UsageError([`la planilla tiene ${imported.totalIssues} errores:`, ...imported.issues.slice(0, 20).map((i) => `  ${formatIssue(i)}`)].join("\n"));
-  }
+  const failure = rejected(imported);
+  if (failure || !imported.ok) throw failure ?? new UsageError("la planilla no se pudo importar");
   return { source: knowledgeSource(imported.content, 0), branchNames: Object.fromEntries(branches.map((b) => [b.id, b.name])) };
 }
 
@@ -196,7 +215,7 @@ async function runFree(args: Args): Promise<number> {
   if (!["off", "suggest", "reply", "extended"].includes(modo)) throw new UsageError("--modo es off, suggest, reply o extended");
   const sucursal = one(args, "sucursal");
   if (sucursal !== undefined && !Object.hasOwn(knowledge.branchNames, sucursal)) {
-    throw new UsageError(`no hay una sucursal "${sucursal}". Las que hay: ${Object.keys(knowledge.branchNames).join(", ")}`);
+    throw new UsageError(`no hay una sucursal con ese id. Las que hay: ${Object.keys(knowledge.branchNames).join(", ")}`);
   }
   const temas = one(args, "temas");
   const state: SimState = {
@@ -214,17 +233,23 @@ async function runFree(args: Args): Promise<number> {
   out(`sucursal:     ${sucursal ?? "sin definir"}   modalidad: ${modalidad ?? "sin definir"}   modo: ${modo}`);
   out("modelo:       por reglas (no es el modelo real)");
   out();
-  // Qué se decide después de cada mensaje del cliente, con la conversación hasta ahí: el mensaje
-  // y lo que le hayan contestado el menú, el agente o un operador antes del mensaje siguiente.
+  // Qué se decide al llegar cada mensaje del cliente, con la conversación hasta ese mensaje. Y
+  // al final, si lo último lo escribió el menú, el agente o un operador (el cierre del menú).
   const steps: number[] = [];
-  messages.forEach((m, i) => { if (i === messages.length - 1 || messages[i + 1].from === "cliente") steps.push(i); });
-  let result = null;
+  messages.forEach((m, i) => { if (m.from === "cliente" || i === messages.length - 1) steps.push(i); });
+  const format = { showModelInput: args.flags.has("ver-texto-modelo"), showNote: args.flags.has("ver-resumen") };
+  const everyStep = args.flags.has("detalle");
   for (const last of steps) {
-    result = await simulate({ messages: messages.slice(0, last + 1), state: { ...state, nowMinute: messages[last].minute + 1 } }, knowledge, { base });
-    if (steps.length > 1) out(`hasta el mensaje ${last + 1}:  ${result.decision.action} · ${result.decision.reason}${result.summary?.ok ? " · con resumen de pedido" : ""}`);
+    const result = await simulate({ messages: messages.slice(0, last + 1), state: { ...state, nowMinute: messages[last].minute + 1 } }, knowledge, { base });
+    const isLast = last === steps[steps.length - 1];
+    if (steps.length > 1) {
+      out(`${messages[last].from === "cliente" ? "al llegar el" : "después del"} mensaje ${last + 1}:  ${result.decision.action} · ${result.decision.reason}${result.summary?.ok ? " · con resumen de pedido" : ""}`);
+    }
+    if (everyStep || isLast) {
+      if (steps.length > 1 && !everyStep) out("\ndetalle del último paso:");
+      for (const line of formatResult(result, format)) out(everyStep && steps.length > 1 ? `  ${line}` : line);
+    }
   }
-  if (steps.length > 1) out(`\ndetalle, con la conversación completa:`);
-  for (const line of formatResult(result!, { showModelInput: args.flags.has("ver-texto-modelo"), showNote: args.flags.has("ver-resumen") })) out(line);
   return 0;
 }
 
@@ -237,6 +262,16 @@ function help() {
 async function main(): Promise<number> {
   const args = parseArgs(process.argv.slice(2));
   if (args.flags.has("ayuda")) { help(); return 0; }
+  // Cada forma de uso con sus opciones: una opción que no se va a usar no se ignora en silencio.
+  const free = args.values.has("mensaje") || args.values.has("archivo");
+  const given = [...args.flags, ...args.values.keys()];
+  const only = (allowed: string[], what: string) => {
+    if (given.some((name) => !allowed.includes(name))) throw new UsageError(`${what} no lleva otras opciones`);
+  };
+  if (args.flags.has("lista")) only(["lista"], "--lista");
+  else if (args.values.has("caso")) only(["caso"], "--caso");
+  else if (!free) only(["grupo"], "sin --mensaje ni --archivo, el simulador corre los casos fijos y eso");
+  else if (args.values.has("grupo")) throw new UsageError("--grupo no va con una conversación a mano");
   if (args.flags.has("lista")) {
     for (const k of CASES) out(`${k.group.padEnd(16)} ${k.name}`);
     out(`\n${CASES.length} casos`);
@@ -244,10 +279,10 @@ async function main(): Promise<number> {
   }
   const caso = one(args, "caso");
   if (caso !== undefined) return runOne(caso);
-  if (args.values.has("mensaje") || args.values.has("archivo")) return runFree(args);
+  if (free) return runFree(args);
   const grupo = one(args, "grupo");
   const cases = grupo === undefined ? CASES : CASES.filter((k) => k.group === grupo);
-  if (cases.length === 0) throw new UsageError(`no hay casos del grupo "${grupo}". Grupos: ${[...new Set(CASES.map((k) => k.group))].join(", ")}`);
+  if (cases.length === 0) throw new UsageError(`no hay casos de ese grupo. Grupos: ${[...new Set(CASES.map((k) => k.group))].join(", ")}`);
   return runAll(cases);
 }
 
