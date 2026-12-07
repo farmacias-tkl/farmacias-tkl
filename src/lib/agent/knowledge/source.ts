@@ -1,0 +1,162 @@
+/**
+ * El conocimiento confirmado, como lo consume el núcleo del agente (core/model.ts).
+ *
+ * El código elige qué se le manda al modelo: las entradas de ese tema, para esa sucursal y esa
+ * fecha. Solo salen campos con destino "modelo" (schema.ts, FIELD_DESTINATIONS), ya pasados a
+ * texto. Ante un dato que falta no se inventa nada: se devuelve el motivo y el agente deriva.
+ *
+ *   - Sucursal desconocida o que no atiende público ........ NO_BRANCH
+ *   - Sin fila para esa sucursal y ese día ................. NO_ENTRY
+ *   - Fecha de un año sin calendario de feriados ........... OUT_OF_CALENDAR
+ *   - Feriado sin fila para esa sucursal ................... HOLIDAY_WITHOUT_ROW
+ *
+ * PURO: recibe el contenido y el calendario; no lee la base.
+ */
+import { AR_HOLIDAYS_2026 } from "../../holidays/ar-2026";
+import { AR_HOLIDAYS_2027 } from "../../holidays/ar-2027";
+import type { InsurerAtBranch, KnowledgeInsurer, KnowledgeSource, RawEntry, SelectResult, Topic } from "../core/model";
+import { promotionOfferText } from "./offer-text";
+import { activePromotions, arDayISO, entryKey, type DayRanges, type KnowledgeContent } from "./schema";
+
+/** Qué días son feriado, y para qué años se sabe. Un año sin lista NO es un año sin feriados. */
+export interface HolidayCalendar {
+  hasYear(year: number): boolean;
+  isHoliday(dayISO: string): boolean;
+}
+
+const NATIONAL = [...AR_HOLIDAYS_2026, ...AR_HOLIDAYS_2027].map((h) => h.date);
+export const NATIONAL_CALENDAR: HolidayCalendar = {
+  hasYear: (year) => NATIONAL.some((d) => Number(d.slice(0, 4)) === year),
+  isHoliday: (dayISO) => NATIONAL.includes(dayISO),
+};
+
+/** Cuántos días, contando hoy, se le mandan al modelo en una consulta de horarios. */
+export const HOURS_DAYS_AHEAD = 7;
+
+const DAY_NAMES = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"] as const;
+const VALE_EN: Record<KnowledgeContent["mediosDePago"][number]["valeEn"][number], string> = {
+  sucursal: "en sucursal", envio: "con envío", tienda_online: "en la tienda online",
+};
+
+const rangesText = (ranges: DayRanges) => (ranges.length === 0 ? "cerrado" : ranges.map((r) => `de ${r.from} a ${r.to}`).join(" y "));
+const addDays = (dayISO: string, n: number) => new Date(Date.parse(`${dayISO}T00:00:00.000Z`) + n * 86_400_000).toISOString().slice(0, 10);
+/** 1 = lunes … 7 = domingo. */
+const weekday = (dayISO: string) => ((new Date(`${dayISO}T00:00:00.000Z`).getUTCDay() + 6) % 7) + 1;
+
+type HoursDay = { ok: true; entry: RawEntry } | { ok: false; reason: "NO_ENTRY" | "OUT_OF_CALENDAR" | "HOLIDAY_WITHOUT_ROW" };
+
+export function knowledgeSource(content: KnowledgeContent, version: number, calendar: HolidayCalendar = NATIONAL_CALENDAR): KnowledgeSource {
+  const publicBranch = (branchId: string | null) =>
+    branchId !== null && content.sucursales.some((s) => s.branchId === branchId && s.atiendePublico) ? branchId : null;
+
+  const insurers: KnowledgeInsurer[] = content.obrasSociales.map((o) => ({
+    id: o.id,
+    status: o.estado,
+    names: [
+      o.nombre,
+      ...content.obrasSocialesAlias.filter((a) => a.obraSocialId === o.id).map((a) => a.alias),
+      ...content.obrasSocialesSiaf.filter((a) => a.obraSocialId === o.id).map((a) => a.nombreSiaf),
+    ],
+  }));
+
+  /** Lo cargado a mano manda sobre lo que sale de las ventas. Sin fila: sin dato. */
+  function insurerAtBranch(insurerId: string, branchId: string): InsurerAtBranch {
+    if (publicBranch(branchId) === null) return "sin_dato";
+    const manual = content.obrasSocialesManual.filter((r) => r.branchId === branchId && r.obraSocialId === insurerId);
+    const rows = manual.length > 0 ? manual : content.obrasSocialesSiaf.filter((r) => r.branchId === branchId && r.obraSocialId === insurerId);
+    if (rows.length === 0) return "sin_dato";
+    return rows.every((r) => r.seTrabaja) ? "se_trabaja" : rows.some((r) => r.seTrabaja) ? "sin_dato" : "no_se_trabaja";
+  }
+
+  /** El horario de una sucursal en un día concreto: la fila del feriado si es feriado, la del día de la semana si no. */
+  function hoursOn(branchId: string, dayISO: string, label: string): HoursDay {
+    if (!calendar.hasYear(Number(dayISO.slice(0, 4)))) return { ok: false, reason: "OUT_OF_CALENDAR" };
+    const dia = weekday(dayISO);
+    if (calendar.isHoliday(dayISO)) {
+      const row = content.feriados.find((f) => f.fecha === dayISO && f.branchId === branchId);
+      if (!row) return { ok: false, reason: "HOLIDAY_WITHOUT_ROW" };
+      return { ok: true, entry: { key: entryKey("feriados", row), fields: { fecha: `${label}, feriado`, franjas: rangesText(row.franjas) }, optional: [] } };
+    }
+    const row = content.horarios.find((h) => h.branchId === branchId && h.dia === dia);
+    if (!row) return { ok: false, reason: "NO_ENTRY" };
+    return { ok: true, entry: { key: entryKey("horarios", row), fields: { dia: label, franjas: rangesText(row.franjas) }, optional: [] } };
+  }
+
+  function hours(branchId: string, at: Date): SelectResult {
+    const today = arDayISO(at);
+    const entries: RawEntry[] = [];
+    for (let i = 0; i < HOURS_DAYS_AHEAD; i++) {
+      const dayISO = addDays(today, i);
+      const name = DAY_NAMES[weekday(dayISO) - 1];
+      const r = hoursOn(branchId, dayISO, i === 0 ? `hoy, ${name}` : i === 1 ? `mañana, ${name}` : `el ${name} que viene`);
+      // Hoy tiene que estar. De un día siguiente sin dato no se manda nada: el modelo no lo puede afirmar.
+      if (r.ok) entries.push(r.entry);
+      else if (i === 0) return r;
+    }
+    return { ok: true, entries, writtenByCode: false };
+  }
+
+  function promotions(branchId: string, at: Date): SelectResult {
+    const branch = content.promocionesPorSucursal.find((p) => p.branchId === branchId);
+    if (!branch) return { ok: false, reason: "NO_ENTRY" };
+    if (!branch.tienePromociones) {
+      if (branch.texto === null) return { ok: false, reason: "NO_ENTRY" };
+      return { ok: true, writtenByCode: true, entries: [{ key: entryKey("promocionesPorSucursal", branch), fields: { texto: branch.texto }, optional: [] }] };
+    }
+    const entries = activePromotions(content, at).map((p): RawEntry => ({
+      key: entryKey("promociones", p),
+      fields: { producto: p.producto, oferta: p.oferta, canal: p.canal, condiciones: p.condiciones },
+      // Si las condiciones nombran una obra social no llegan al modelo, pero la promoción se puede elegir igual.
+      optional: ["condiciones"],
+    }));
+    return entries.length === 0 ? { ok: false, reason: "NO_ENTRY" } : { ok: true, entries, writtenByCode: true };
+  }
+
+  function select(topic: Topic, branchId: string | null, at: Date): SelectResult {
+    const branch = publicBranch(branchId);
+    const drafted = (entries: RawEntry[]): SelectResult => (entries.length === 0 ? { ok: false, reason: "NO_ENTRY" } : { ok: true, entries, writtenByCode: false });
+    switch (topic) {
+      case "horarios":
+        return branch === null ? { ok: false, reason: "NO_BRANCH" } : hours(branch, at);
+      case "promociones":
+        return branch === null ? { ok: false, reason: "NO_BRANCH" } : promotions(branch, at);
+      case "servicios":
+        if (branch === null) return { ok: false, reason: "NO_BRANCH" };
+        return drafted(content.servicios.filter((r) => r.branchId === branch).map((r) => ({
+          key: entryKey("servicios", r),
+          fields: { servicio: r.servicio, disponible: r.disponible ? "sí" : "no", diasHorarios: r.diasHorarios, condiciones: r.condiciones },
+          optional: [],
+        })));
+      case "retiro": {
+        // La fila de la sucursal, y si no la hay, la general. Sin sucursal, solo la general.
+        const own = branch === null ? [] : content.retiro.filter((r) => r.branchId === branch);
+        const rows = own.length > 0 ? own : content.retiro.filter((r) => r.branchId === "todas");
+        return drafted(rows.map((r) => ({ key: entryKey("retiro", r), fields: { texto: r.texto }, optional: [] })));
+      }
+      case "envios":
+        return drafted(content.envios.filter((r) => r.regla === "informacion_general").map((r) => ({ key: entryKey("envios", r), fields: { texto: r.texto }, optional: [] })));
+      case "tienda_online":
+        // La dirección del sitio es un link: la inserta el código, no va al modelo.
+        return drafted(content.tiendaOnline.filter((r) => r.texto !== null).map((r) => ({ key: entryKey("tiendaOnline", r), fields: { texto: r.texto }, optional: [] })));
+      case "medios_de_pago":
+        return drafted(content.mediosDePago.map((r) => ({
+          key: entryKey("mediosDePago", r),
+          fields: { medio: r.medio, valeEn: r.valeEn.map((v) => VALE_EN[v]).join(", "), condiciones: r.condiciones },
+          optional: [],
+        })));
+      // La dirección de un local la inserta el código y la respuesta sobre una obra social la arma el código.
+      case "sucursales":
+      case "obras_sociales":
+        return { ok: false, reason: "TOPIC_NOT_DRAFTED" };
+    }
+  }
+
+  function approvedText(key: string, at: Date): string | null {
+    const promotion = activePromotions(content, at).find((p) => entryKey("promociones", p) === key);
+    if (promotion) return promotionOfferText(promotion);
+    const branch = content.promocionesPorSucursal.find((p) => entryKey("promocionesPorSucursal", p) === key);
+    return branch && !branch.tienePromociones ? branch.texto : null;
+  }
+
+  return { version, insurers, insurerAtBranch, select, approvedText };
+}

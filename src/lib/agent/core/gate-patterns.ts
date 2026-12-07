@@ -105,6 +105,30 @@ export const URGENT_REGEX = "urgente|si no (me )?llaman|a otro lado|otra farmaci
 /** Insistencia: después del cierre del menú, 2 mensajes o más separados por MÁS de 10 minutos, sin respuesta. */
 export const INSISTING = { minMessages: 2, minMinutesApart: 10 } as const;
 
+/**
+ * Compuerta 14: una consulta de envío cuya respuesta depende del recorrido (cuánto sale, si
+ * llegan, cuándo llega). Lista aprobada por Daniel el 07/12. No incluye la opción "A mi
+ * domicilio" del menú, que es un botón, ni el envío que no llegó, que ya deriva por reclamo.
+ */
+export const SHIPPING_QUERY_PATTERNS = {
+  COSTO: [
+    "cu[aá]nto (sale|cuesta|cobran|est[aá]|es)[^|]{0,30}(env[ií]o|delivery|cadete|moto)",
+    "(costo|precio|valor) del? (env[ií]o|delivery)",
+    "env[ií]o[^|]{0,20}(gratis|sin cargo|bonificado)",
+  ],
+  ALCANCE: [
+    "(hacen|tienen|hay|realizan) (env[ií]os?|delivery|reparto)",
+    "(llegan|env[ií]an|mandan|llevan|reparten|entregan) (a|hasta|en|por)\\M",
+    "zona de (env[ií]o|entrega|reparto|cobertura)",
+    "a domicilio",
+  ],
+  PLAZO: [
+    "(cu[aá]ndo|a qu[eé] hora|en cu[aá]nto)[^|]{0,30}(llega|llegar[ií]a|lo traen|lo mandan|lo env[ií]an|entregan)",
+    "cu[aá]nto (tarda|demora)[^|]{0,30}(env[ií]o|pedido|delivery|llegar)",
+    "(llega|lo traen|lo mandan) (hoy|ma[nñ]ana|en el d[ií]a)",
+  ],
+} as const satisfies Record<string, readonly string[]>;
+
 // ── Textos fijos del menú ────────────────────────────────────────────────────────────
 
 /** Con esto empieza el mensaje con el que el menú pasa la conversación a una persona. */

@@ -230,8 +230,46 @@ test("13 · los dominios de receta salen de la configuración", () => {
   assert.equal(short(runGates(snap([c(0, "https://sitio-inventado.example/")], { config: { ...CONFIG, prescriptionDomains: [] } }))), "pass");
 });
 
+// ── 14 ───────────────────────────────────────────────────────────────────────────────
+
+const SHIPPING = { action: "derive", gate: 14, reason: "SHIPPING_QUERY", orderSummaryAllowed: true } as const;
+
+test("14 · una consulta de envío que depende del recorrido deriva la respuesta", () => {
+  for (const t of [
+    "¿cuánto sale el envío?", "Cuanto cobran el delivery a mi zona", "el costo del envío cuál es", "¿el envío es gratis?",
+    "¿hacen envíos?", "¿Llegan a Villa Inventada?", "¿cuál es la zona de reparto?", "¿mandan a domicilio?",
+    "¿cuándo llega?", "a qué hora lo traen", "¿en cuánto llega?", "¿llega hoy?",
+  ]) assert.deepEqual(runGates(snap([c(0, t)])), SHIPPING, t);
+});
+
+test("14 · lo que no es una consulta de envío pasa", () => {
+  for (const t of ["¿a qué hora cierran?", "A mi domicilio", "¿cuánto sale el ibuprofeno?", "¿tienen stock?", "llego en 10 minutos"]) {
+    assert.deepEqual(runGates(snap([c(0, t)])), { action: "pass" }, t);
+  }
+});
+
+test("14 · 'quiero X a domicilio' frena la respuesta, pero no el resumen interno del pedido", () => {
+  // Escrito suelto: se deriva la respuesta al cliente y el resultado dice que el resumen se puede armar.
+  const loose = runGates(snap([c(0, "Quiero un ibuprofeno 600 a domicilio")]));
+  assert.deepEqual(loose, SHIPPING);
+  assert.equal(loose.action === "derive" && loose.gate === 14 && loose.orderSummaryAllowed, true);
+  // Por el menú: el pedido que cerró su recorrido tiene su resumen, diga lo que diga sobre el envío.
+  const closing = msg("bot", 3, CLOSING);
+  const menu = runGates(snap([c(0, "Pedir medicamentos"), c(1, "Quiero un ibuprofeno 600 a domicilio, ¿cuánto sale el envío?"), closing]));
+  assert.deepEqual(menu, { action: "order_summary", gate: 11, reason: "ORDER_FLOW_CLOSED", closingMessageId: closing.id });
+});
+
+test("14 · una consulta de envío ya contestada por una persona o por el agente no vuelve a frenar", () => {
+  const answered = [c(0, "¿hacen envíos?"), msg("agent", 1, "Te derivo con un operador."), c(2, "¿y a qué hora cierran?")];
+  assert.deepEqual(runGates(snap(answered)), { action: "pass" });
+});
+
+test("14 · un reclamo de envío deriva por reclamo, antes", () => {
+  assert.equal(short(runGates(snap([c(0, "¿cuándo llega? sigo esperando el pedido")]))), "derive:9:CLAIM");
+});
+
 test("el orden: la primera compuerta que da positivo corta", () => {
-  assert.deepEqual(GATE_ORDER, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+  assert.deepEqual(GATE_ORDER, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
   // Todo a la vez: gana la 1. Sacando una por una, gana la siguiente.
   const messages = [c(0, "Me cobraron de más, es urgente", { attachment: "image" }), msg("unknown", 1, "x"), msg("operator", 2, "https://mpago.la/x"), msg("bot", 3, "menú")];
   const all: Partial<ConversationSnapshot> = {

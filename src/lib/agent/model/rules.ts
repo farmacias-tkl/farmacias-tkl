@@ -1,0 +1,62 @@
+/**
+ * Modelo por reglas, para el simulador sin clave. Determinista y sin red.
+ *
+ * Clasifica por palabras sobre el último mensaje del cliente, redacta copiando el texto de la
+ * primera entrada y da por respaldado un texto que es copia de una entrada. No pretende
+ * entender: sirve para recorrer el camino completo sin un modelo de verdad.
+ */
+import type {
+  AgentModel, ClassifyOutput, DraftOutput, Intent, ModelEntry, ModelResult, ModelTask, ModelUsage, Topic, VerifyOutput,
+} from "../core/model";
+import { readSafeText } from "../core/pii-filter";
+
+export const RULES_MODEL_NAME = "reglas";
+
+const L = "\\p{L}";
+const word = (source: string) => new RegExp(`(?<![${L}])(?:${source})`, "iu");
+
+/** En orden: la primera que coincide gana. */
+const TOPIC_WORDS: [Topic, RegExp][] = [
+  ["promociones", word("promo|oferta|descuento|2x1")],
+  ["obras_sociales", word("obra social|prepaga|cobertura|trabajan con")],
+  ["envios", word("env[ií]o|delivery|domicilio")],
+  ["retiro", word("retir")],
+  ["medios_de_pago", word("pag[oa]|tarjeta|efectivo|transferencia|d[eé]bito|cr[eé]dito")],
+  ["tienda_online", word("tienda online|p[aá]gina|sitio|web")],
+  ["servicios", word("presi[oó]n|vacuna|inyecci|servicio")],
+  ["horarios", word("horario|abren|abierto|cierran|a qu[eé] hora|atienden")],
+  ["sucursales", word("direcci[oó]n|d[oó]nde (?:est[aá]n|queda)|sucursal")],
+];
+const ORDER = word("quiero|necesito|me mand[aá]s|pedir|encargar");
+const GREETING = /^\s*(?:hola|buen(?:as|os)?(?:\s+(?:d[ií]as|tardes|noches))?|gracias)[\s.!,]*$/iu;
+
+const usage = (task: ModelTask): ModelUsage => ({ task, model: RULES_MODEL_NAME, inputTokens: 0, outputTokens: 0, ms: 0 });
+const ok = <T>(task: ModelTask, value: T): ModelResult<T> => ({ ok: true, value, usage: usage(task) });
+
+const sentence = (s: string) => (/[.!?]$/.test(s) ? s : `${s}.`);
+/** El texto de una entrada: su campo `texto` si lo tiene; si no, sus campos, uno por oración. */
+function entryText(entry: ModelEntry): string {
+  if (entry.fields.texto) return readSafeText(entry.fields.texto);
+  return Object.values(entry.fields).map((f) => sentence(readSafeText(f))).join(" ");
+}
+
+export function rulesModel(): AgentModel {
+  return {
+    async classify({ messages }) {
+      const last = [...messages].reverse().find((m) => m.author === "cliente");
+      const text = last ? readSafeText(last.text) : "";
+      const topic = TOPIC_WORDS.find(([, rx]) => rx.test(text))?.[0] ?? null;
+      const intent: Intent = topic !== null && /\?|^\s*(?:hacen|tienen|aceptan|trabajan|abren|cierran)/iu.test(text) ? "consulta"
+        : ORDER.test(text) ? "pedido" : GREETING.test(text) ? "saludo" : topic !== null ? "consulta" : "otro";
+      return ok<ClassifyOutput>("classify", { topic, intent, clear: topic !== null });
+    },
+    async draft({ entries }) {
+      const first = entries[0];
+      return ok<DraftOutput>("draft", first ? { text: entryText(first), citations: [first.key] } : { text: "", citations: [] });
+    },
+    async verify({ text, entries }) {
+      const said = readSafeText(text);
+      return ok<VerifyOutput>("verify", { supported: entries.some((e) => entryText(e) === said) });
+    },
+  };
+}

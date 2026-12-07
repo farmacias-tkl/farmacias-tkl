@@ -57,6 +57,13 @@ export interface ConversationSnapshot {
     /** Un operador marcó como error una respuesta del agente en esta conversación. */
     errorFlagged: boolean;
   };
+  /**
+   * La sucursal de la conversación, ya resuelta por quien arma la foto (sale de la etiqueta de
+   * sucursal). Sin ella no se responde nada que dependa de una sucursal: se deriva.
+   */
+  branchId?: string | null;
+  /** El nombre del contacto según el canal. Solo lo usa el filtro, para reemplazarlo. */
+  contactNames?: readonly string[];
   /** El interruptor general (variable de entorno). Aparte del modo, que está en la configuración. */
   masterSwitch: boolean;
   config: AgentConfig;

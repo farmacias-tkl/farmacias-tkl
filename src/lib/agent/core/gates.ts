@@ -19,9 +19,14 @@
  *  11  el menú está activo .................................. callar; o resumen del pedido
  *  12  ventana de 24 horas cerrada .......................... derivar
  *  13  receta: link de una plataforma o adjunto ............. derivar
+ *  14  consulta de envío que depende del recorrido .......... derivar la respuesta al cliente
  *
- * Las compuertas 14 (consulta de envío) y 15 (obra social que no está en la lista) necesitan el
- * tema de la consulta y el conocimiento: van con la clasificación.
+ * La 14 frena solo la respuesta visible. "Quiero X a domicilio" es un pedido normal: su resumen
+ * interno para el operador se arma igual. Por eso su resultado lo dice (`orderSummaryAllowed`),
+ * y por eso va después de la 11: un pedido que cerró su recorrido por el menú ya salió por ahí.
+ *
+ * La compuerta 15 (obra social que no está en la lista) necesita el conocimiento y el filtro:
+ * está en decide.ts, también antes de cualquier llamada al modelo.
  *
  * Una foto mal armada no se interpreta: se calla y se marca para una persona. Eso se mira
  * después de la compuerta 4: las cuatro primeras no leen los mensajes.
@@ -34,11 +39,12 @@
 import { scopeKey } from "../channel/types";
 import {
   MENU_LEAVE_ORDER_OPTIONS, MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION, PAUSE_LABEL, PAYMENT_LINK_REGEX, prescriptionLinkRegex, prescriptionMentionRegex,
+  SHIPPING_QUERY_PATTERNS,
 } from "./gate-patterns";
 import { claimSignals, compiled, hasClaim, isInsisting, isMenuClosing, isUrgent, type ClaimSignals } from "./text-rules";
 import type { ConversationSnapshot, SnapshotMessage } from "./types";
 
-export const GATE_ORDER = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] as const;
+export const GATE_ORDER = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14] as const;
 export type GateNumber = (typeof GATE_ORDER)[number];
 
 /** Horas de la ventana de atención de WhatsApp. Es una regla de Meta: no se configura. */
@@ -57,10 +63,14 @@ export type GateOutcome =
   | { action: "silent"; gate: GateNumber | 0; reason: SilentReason; needsHuman: boolean }
   | { action: "derive"; gate: 9; reason: "CLAIM"; claim: ClaimSignals }
   | { action: "derive"; gate: GateNumber; reason: DeriveReason }
+  /** Se deriva la respuesta al cliente. El resumen interno de un pedido no se frena. */
+  | { action: "derive"; gate: 14; reason: "SHIPPING_QUERY"; orderSummaryAllowed: true }
   /** No se le responde al cliente; se arma el resumen del pedido en una nota interna, atada al mensaje de cierre. */
   | { action: "order_summary"; gate: 11; reason: "ORDER_FLOW_CLOSED"; closingMessageId: string };
 
 const silent = (gate: GateNumber | 0, reason: SilentReason, needsHuman = false): GateOutcome => ({ action: "silent", gate, reason, needsHuman });
+
+const SHIPPING_REGEXES = () => Object.values(SHIPPING_QUERY_PATTERNS).flat().map(compiled);
 
 const normalizeLabel = (label: string) => label.trim().toLowerCase();
 
@@ -174,6 +184,12 @@ export function runGates(s: ConversationSnapshot): GateOutcome {
   const prescription = prescriptionRegex(s.config.prescriptionDomains);
   if (customer.some((m) => m.text !== null && prescription.some((rx) => rx.test(m.text as string)))) return { action: "derive", gate: 13, reason: "PRESCRIPTION_LINK" };
   if (customer.some((m) => m.attachment !== null)) return { action: "derive", gate: 13, reason: "ATTACHMENT" };
+  // 14. Lo que el cliente escribió y nadie contestó todavía: después del último mensaje público
+  // de un operador o del agente.
+  const lastReply = lastIndex(s.messages, (m) => (m.author === "operator" || m.author === "agent") && !m.isInternalNote);
+  const shipping = SHIPPING_REGEXES();
+  const asksShipping = s.messages.slice(lastReply + 1).some((m) => m.author === "customer" && m.text !== null && shipping.some((rx) => rx.test(m.text as string)));
+  if (asksShipping) return { action: "derive", gate: 14, reason: "SHIPPING_QUERY", orderSummaryAllowed: true };
 
   return { action: "pass" };
 }
