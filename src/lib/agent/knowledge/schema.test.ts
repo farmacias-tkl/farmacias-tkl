@@ -145,6 +145,10 @@ test("envíos: solo la información general lleva texto; las demás reglas, un v
     assert.ok(errorsOf(change((c) => { rule("sucursales_de_despacho")(c).valor = valor; })).some((e) => e.startsWith("envios.")), valor);
   }
   assert.ok(errorsOf(change((c) => { rule("sucursales_de_despacho")(c).texto = "Texto inventado"; })).some((e) => e.startsWith("envios.")));
+  // Diez ids largos entran en el campo: lo que se rechaza es que no estén cargados, no el largo.
+  const long = Array.from({ length: 10 }, (_, i) => `c${"x".repeat(23)}${i}`);
+  const tooLong = errorsOf(change((c) => { rule("sucursales_de_despacho")(c).valor = long.join(", "); }));
+  assert.ok(tooLong.length > 0 && tooLong.every((e) => e.includes("no está en la sección de sucursales")), tooLong.join(" | "));
 });
 
 test("tienda online: la dirección del sitio va en 'url' y no admite texto; los demás temas, al revés", () => {

@@ -48,7 +48,10 @@ function snap(messages: SnapshotMessage[], o: Partial<ConversationSnapshot> = {}
 
 const KNOWLEDGE = knowledgeSource(sampleContent(), 7);
 /** Nombres inventados; uno ya trae "TKL" adelante, para ver que no se repite. */
-const NAMES = { [BRANCH_A]: "Inventada A", [BRANCH_B]: "TKL Inventada B", [BRANCH_C]: "Inventada C" };
+const ALL_NAMES: Record<string, string> = { [BRANCH_A]: "Inventada A", [BRANCH_B]: "TKL Inventada B", [BRANCH_C]: "Inventada C", [BRANCH_DEPOSITO]: "Depósito" };
+const NAMES = { [BRANCH_A]: ALL_NAMES[BRANCH_A], [BRANCH_B]: ALL_NAMES[BRANCH_B] };
+/** Quien llama pasa los nombres de las sucursales que existen: acá, las del conocimiento de la prueba. */
+const namesFor = (knowledge: KnowledgeSource | null) => Object.fromEntries(Object.entries(ALL_NAMES).filter(([id]) => knowledge?.allBranchIds.includes(id)));
 const PICKUP = { orderMode: "pickup" } as const;
 const DELIVERY = { orderMode: "delivery" } as const;
 const CLASSIFY_INSURER = { value: { topic: "obras_sociales", intent: "consulta", clear: true } };
@@ -62,7 +65,7 @@ const QUESTION = () => [c(0, "Hola, ¿a qué hora cierran hoy?")];
 
 async function run(messages: SnapshotMessage[], script: Script, o: Partial<ConversationSnapshot> = {}, knowledge: KnowledgeSource | null = KNOWLEDGE) {
   const model = scriptedModel(script);
-  const decision = await decide(snap(messages, o), { model, knowledge, branchNames: NAMES });
+  const decision = await decide(snap(messages, o), { model, knowledge, branchNames: namesFor(knowledge) });
   return { decision, model, tasks: model.calls.map((call) => call.task) };
 }
 const short = (d: Decision) => `${d.action}:${d.reason}`;
@@ -185,6 +188,41 @@ test("15 · consulta sin pedido: se miran todas las sucursales y se responde cu�
   assert.equal((await run(ASK_ALFA(), { classify: CLASSIFY_INSURER }, {}, knowledgeSource(gap, 7))).decision.text, "Sí, trabajamos con Obra Social Alfa en TKL Inventada A.");
 });
 
+test("15 · 'todas' se dice solo si el conocimiento tiene todas las sucursales que existen", async () => {
+  // Existe una sucursal C que quedó sin cargar en la planilla: no está comprobada.
+  const d = await decide(snap(ASK_ALFA()), { model: scriptedModel({ classify: CLASSIFY_INSURER }), knowledge: KNOWLEDGE, branchNames: { ...NAMES, [BRANCH_C]: "Inventada C" } });
+  assert.equal(d.text, "Sí, trabajamos con Obra Social Alfa en TKL Inventada A y TKL Inventada B.");
+});
+
+test("15 · un pedido escrito suelto antes de la consulta no es una 'consulta sin pedido': deriva", async () => {
+  const messages = [c(0, "Quiero una crema"), msg("agent", 1, "Te paso con un operador"), c(2, "Para ese pedido, ¿aceptan Obra Social Alfa?")];
+  const { decision: d, tasks } = await run(messages, { classify: CLASSIFY_INSURER });
+  assert.deepEqual([short(d), d.text, tasks.length], ["derive:INSURER_MODE_UNKNOWN", null, 0]);
+});
+
+test("15 · un nombre cargado que no es solo un nombre no sale en la respuesta: deriva", async () => {
+  for (const name of ["Centro (11-4567-8901)", "Centro 11 4567 8901", "Centro. No atendemos Beta", "Centro\nLlamar ya", ""]) {
+    const d = await decide(snap(ASK_ALFA(), PICKUP), { model: scriptedModel({}), knowledge: KNOWLEDGE, branchNames: { ...NAMES, [BRANCH_A]: name } });
+    assert.deepEqual([short(d), d.text], ["derive:INSURER_NO_DATA", null], name);
+  }
+  const content = sampleContent();
+  content.obrasSociales[0].nombre = "Obra Social Alfa. No trabajamos con Beta";
+  const denial = await run([c(0, "¿Trabajan con Alfa Salud?")], {}, PICKUP, knowledgeSource(content, 7));
+  assert.deepEqual([short(denial.decision), denial.decision.text], ["derive:INSURER_NO_DATA", null]);
+  // Un nombre con número de local sí es un nombre.
+  const ok = await decide(snap(ASK_ALFA(), PICKUP), { model: scriptedModel({ classify: CLASSIFY_INSURER }), knowledge: KNOWLEDGE, branchNames: { ...NAMES, [BRANCH_A]: "Av. 9 de Julio" } });
+  assert.equal(ok.text, "Sí, en TKL Av. 9 de Julio trabajamos con Obra Social Alfa. Un operador te confirma la cobertura de tu receta.");
+  assert.deepEqual(ok.usedBranchNames, { [BRANCH_A]: "Av. 9 de Julio" });
+});
+
+test("15 · el aviso de revisión lleva texto solo si el modo deja responder ese tema", async () => {
+  const ask = () => [c(0, "¿Trabajan con la obra social Mutual de la Nube?")];
+  for (const config of [{ ...CONFIG, mode: "suggest" as const }, { ...CONFIG, enabledTopics: ["horarios"] }]) {
+    const { decision: d } = await run(ask(), {}, { config });
+    assert.deepEqual([short(d), d.template, d.text], ["derive:INSURER_NOT_LISTED", "INSURER_UNDER_REVIEW", null]);
+  }
+});
+
 test("15 · consulta sin pedido: si ninguna la trabaja, o el modelo no dice que es una consulta, deriva", async () => {
   const none = sampleContent();
   none.obrasSocialesSiaf = none.obrasSocialesSiaf.filter((r) => r.obraSocialId !== "os-alfa");
@@ -198,6 +236,7 @@ test("15 · consulta sin pedido: si ninguna la trabaja, o el modelo no dice que 
   const three = sampleContent();
   three.sucursales.push({ branchId: BRANCH_C, atiendePublico: true, direccion: null, localidad: null, referencia: null });
   three.promocionesPorSucursal.push({ branchId: BRANCH_C, tienePromociones: true, texto: null });
+  three.obrasSocialesManual = [{ branchId: BRANCH_C, obraSocialId: "os-alfa", seTrabaja: false }];
   const noName = await decide(snap(ASK_ALFA()), { model: scriptedModel({}), knowledge: knowledgeSource(three, 7), branchNames: { [BRANCH_A]: "Inventada A" } });
   assert.equal(short(noName), "derive:INSURER_NO_DATA");
 });

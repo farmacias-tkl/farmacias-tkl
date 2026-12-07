@@ -217,6 +217,28 @@ test("si cambia la modalidad del pedido, se decide de nuevo", async () => {
   assert.equal(check(decision, snap(messages, pickup)), "keep:UNCHANGED");
   assert.equal(check(decision, snap(messages, { orderMode: "delivery" })), "recalculate:ORDER_MODE_CHANGED");
   assert.equal(check(decision, snap(messages)), "recalculate:ORDER_MODE_CHANGED");
+  // Si la sucursal cambió de nombre, el texto ya no vale.
+  const r = (branchNames: Record<string, string>) => { const v = revalidate(decision, snap(messages, pickup), { knowledge: KNOWLEDGE, branchNames }); return `${v.action}:${v.reason}`; };
+  assert.equal(r({ [BRANCH_A]: "Inventada A" }), "keep:UNCHANGED");
+  assert.equal(r({ [BRANCH_A]: "Otro Nombre" }), "recalculate:BRANCH_NAME_CHANGED");
+  assert.equal(r({}), "recalculate:BRANCH_NAME_CHANGED");
+});
+
+test("una modalidad que no es ninguna de las dos se lee igual al decidir y al revalidar", async () => {
+  const messages = [msg("customer", 0, "¿A qué hora cierran hoy?")];
+  const odd = { orderMode: "otra" as never };
+  const decision = await decide(snap(messages, odd), { model: scriptedModel(HOURS), knowledge: KNOWLEDGE });
+  assert.equal(check(decision, snap(messages, odd)), "keep:UNCHANGED");
+});
+
+test("el aviso de obra social fuera de la lista se descarta si el modo deja de permitir la respuesta", async () => {
+  const messages = [msg("customer", 0, "¿Trabajan con la obra social Mutual de la Nube?")];
+  const config = { ...CONFIG, enabledTopics: [...CONFIG.enabledTopics, "obras_sociales"] };
+  const decision = await decide(snap(messages, { config }), { model: scriptedModel({}), knowledge: KNOWLEDGE });
+  assert.ok(decision.action === "derive" && decision.text !== null);
+  assert.equal(check(decision, snap(messages, { config })), "keep:UNCHANGED");
+  assert.equal(check(decision, snap(messages, { config: { ...config, mode: "suggest" } })), "discard:MODE_NO_LONGER_ALLOWS");
+  assert.equal(check(decision, snap(messages, { config: { ...config, enabledTopics: [] } })), "discard:MODE_NO_LONGER_ALLOWS");
 });
 
 test("la revalidación no devuelve texto", async () => {

@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { DEFAULT_PRESCRIPTION_DOMAINS } from "./core/gate-patterns";
 import type { ExtractInput, ExtractedItem } from "./core/model";
-import { MAX_ITEMS, PENDING_TEXT, renderOrderNote, summarizeOrder, type Field, type OrderSummary } from "./core/order-summary";
+import { MAX_ITEMS, MAX_MESSAGES, PENDING_TEXT, renderOrderNote, summarizeOrder, type Field, type OrderSummary } from "./core/order-summary";
 import { readSafeText } from "./core/pii-filter";
 import type { AgentConfig, ConversationSnapshot, MessageAuthor, SnapshotMessage } from "./core/types";
 import { BRANCH_A, BRANCH_B, sampleContent } from "./knowledge/fixture";
@@ -49,7 +49,7 @@ const ORDER_TEXT = "Hola, quiero dos ibuprofeno 600 comprimidos y una crema hidr
 /** El recorrido del menú con un pedido, hasta el cierre. */
 const flow = (...middle: SnapshotMessage[]) => [c(0, "Pedir medicamentos"), bot(1, "¿Qué necesitás?"), ...middle, bot(50, CLOSING)];
 const item = (o: Partial<ExtractedItem>): ExtractedItem =>
-  ({ message: 2, span: "", product: null, presentation: null, concentration: null, quantity: null, kind: "item", target: null, ...o });
+  ({ message: 2, span: "", product: null, presentation: null, concentration: null, quantity: null, kind: "item", ...o });
 const IBU = item({ span: "dos ibuprofeno 600 comprimidos", product: "ibuprofeno", presentation: "comprimidos", concentration: "600", quantity: "dos" });
 const CREMA = item({ span: "una crema hidratante", product: "crema hidratante", quantity: "una" });
 
@@ -112,33 +112,84 @@ test("un fragmento que no está tal cual queda en 'falta confirmar'; un tramo qu
 
 // ── Negación y corrección ───────────────────────────────────────────────────────────
 
-test("una negación no borra el ítem: queda marcado para confirmar", async () => {
+test("una negación no borra el ítem: queda marcado para confirmar, y a cuál se refiere lo ata el código por el producto", async () => {
   const messages = flow(c(2, ORDER_TEXT), c(3, "no, mejor la crema no"));
-  const s = await summaryOf(messages, [IBU, CREMA, item({ message: 3, span: "no, mejor la crema no", kind: "cancellation", target: 2 })]);
-  assert.deepEqual(s.items.map((i) => i.note), [null, "POSSIBLY_CANCELLED"]);
+  const cancel = (o: Partial<ExtractedItem>) => item({ message: 3, span: "no, mejor la crema no", kind: "cancellation", ...o });
+  // "la crema" por "crema hidratante": alcanza para marcar.
+  const s = await summaryOf(messages, [IBU, CREMA, cancel({ product: "crema" })]);
+  assert.deepEqual([s.items.map((i) => i.note), s.cancellationSeen], [[null, "POSSIBLY_CANCELLED"], false]);
   assert.ok(note(s).includes(`puede haberlo cancelado: ${PENDING_TEXT}`));
-  // Sin un ítem al que atarla, o atada a uno que no existe: queda el aviso general.
-  for (const target of [null, 7, 0, 3]) {
-    const loose = await summaryOf(messages, [IBU, CREMA, item({ message: 3, span: "no, mejor la crema no", kind: "cancellation", target })]);
-    assert.deepEqual([loose.items.map((i) => i.note), loose.cancellationSeen], [[null, null], true], String(target));
-  }
+  // Sin producto y con dos ítems no se sabe cuál: queda el aviso general y no se marca ninguno.
+  const loose = await summaryOf(messages, [IBU, CREMA, cancel({})]);
+  assert.deepEqual([loose.items.map((i) => i.note), loose.cancellationSeen], [[null, null], true]);
+  assert.ok(note(loose).includes("dio algo de baja y no se pudo saber qué"));
+  // Sin producto y con un solo ítem, es ese.
+  const single = await summaryOf(messages, [CREMA, cancel({})]);
+  assert.deepEqual(single.items.map((i) => i.note), ["POSSIBLY_CANCELLED"]);
+  // Una cancelación que está antes que el ítem no lo marca.
+  const before = await summaryOf(flow(c(2, "el jabón no"), c(3, "quiero un jabón")), [item({ message: 3, span: "un jabón", product: "jabón" }), item({ message: 2, span: "el jabón no", product: "jabón", kind: "cancellation" })]);
+  assert.deepEqual([before.items.map((i) => i.note), before.cancellationSeen], [[null], true]);
 });
 
 test("una corrección vale solo si es del mismo producto; ante la duda se muestran los dos valores", async () => {
   const messages = flow(c(2, ORDER_TEXT), c(3, "perdón, que sean tres ibuprofeno"), c(4, "mejor cuatro"));
+  const fix3 = item({ message: 2, span: "tres ibuprofeno", product: "ibuprofeno", quantity: "tres", kind: "correction" });
   // Mismo producto, en un mensaje posterior: vale.
-  const same = await summaryOf(messages, [IBU, item({ message: 3, span: "tres ibuprofeno", product: "ibuprofeno", quantity: "tres", kind: "correction", target: 1 })]);
+  const same = await summaryOf(messages, [IBU, { ...fix3, message: 3 }]);
   assert.deepEqual(same.items.map(row), [["ibuprofeno", "comprimidos", "600", "tres", "CORRECTED"]]);
-  // Sin producto no se puede atar por código: los dos valores y "falta confirmar".
-  const untied = await summaryOf(messages, [IBU, item({ message: 4, span: "mejor cuatro", quantity: "cuatro", kind: "correction", target: 1 })]);
+  // Sin producto y con un solo ítem: los dos valores y "falta confirmar".
+  const untied = await summaryOf(messages, [IBU, item({ message: 4, span: "mejor cuatro", quantity: "cuatro", kind: "correction" })]);
   assert.deepEqual(row(untied.items[0]), ["ibuprofeno", "comprimidos", "600", "?dos|cuatro", "POSSIBLE_CORRECTION"]);
   assert.ok(note(untied).includes(`cantidad: ${PENDING_TEXT} (dijo: dos / cuatro)`));
+  // Sin producto y con dos ítems: no se sabe de cuál. No se toca ninguno y queda el aviso.
+  const two = await summaryOf(messages, [IBU, CREMA, item({ message: 4, span: "mejor cuatro", quantity: "cuatro", kind: "correction" })]);
+  assert.deepEqual([two.items.map((i) => [show(i.quantity), i.note]), two.correctionSeen], [[["dos", null], ["una", null]], true]);
+  assert.ok(note(two).includes("corrigió algo y no se pudo saber qué"));
   // Un segundo producto no es una corrección del primero: quedan los dos.
-  const other = await summaryOf(flow(c(2, ORDER_TEXT), c(3, "mejor tres paracetamol")), [IBU, item({ message: 3, span: "tres paracetamol", product: "paracetamol", quantity: "tres", kind: "correction", target: 1 })]);
-  assert.deepEqual(other.items.map(row), [["ibuprofeno", "comprimidos", "600", "dos", "POSSIBLE_CORRECTION"], ["paracetamol", "?", "?", "tres", "POSSIBLE_CORRECTION"]]);
-  // Una "corrección" que está antes que lo que corrige no vale.
-  const before = await summaryOf(messages, [item({ message: 3, span: "tres ibuprofeno", product: "ibuprofeno", quantity: "tres" }), { ...IBU, kind: "correction", target: 1 }]);
-  assert.deepEqual(before.items.map((i) => [show(i.quantity), i.note]), [["tres", "POSSIBLE_CORRECTION"], ["dos", "POSSIBLE_CORRECTION"]]);
+  const other = await summaryOf(flow(c(2, ORDER_TEXT), c(3, "mejor tres paracetamol")), [IBU, item({ message: 3, span: "tres paracetamol", product: "paracetamol", quantity: "tres", kind: "correction" })]);
+  assert.deepEqual(other.items.map(row), [["ibuprofeno", "comprimidos", "600", "dos", null], ["paracetamol", "?", "?", "tres", "POSSIBLE_CORRECTION"]]);
+  // Una "corrección" que está antes que lo que corrige no pisa nada.
+  const before = await summaryOf(messages, [item({ message: 3, span: "tres ibuprofeno", product: "ibuprofeno", quantity: "tres" }), { ...IBU, kind: "correction" }]);
+  assert.deepEqual(before.items.map((i) => [show(i.quantity), i.note]), [["tres", null], ["dos", "POSSIBLE_CORRECTION"]]);
+});
+
+test("con dos ítems del mismo producto, una corrección no elige cuál: quedan los tres para confirmar", async () => {
+  const messages = flow(c(2, "un ibuprofeno 400 y tres ibuprofeno 600"), c(3, "mejor dos ibuprofeno"));
+  const s = await summaryOf(messages, [
+    item({ span: "un ibuprofeno 400", product: "ibuprofeno", concentration: "400", quantity: "un" }),
+    item({ span: "tres ibuprofeno 600", product: "ibuprofeno", concentration: "600", quantity: "tres" }),
+    item({ message: 3, span: "dos ibuprofeno", product: "ibuprofeno", quantity: "dos", kind: "correction" }),
+  ]);
+  assert.deepEqual(s.items.map((i) => [show(i.concentration), show(i.quantity), i.note]), [["400", "un", "POSSIBLE_CORRECTION"], ["600", "tres", "POSSIBLE_CORRECTION"], ["?", "dos", "POSSIBLE_CORRECTION"]]);
+});
+
+test("de dos correcciones gana la última de la conversación, no la última de la lista del modelo", async () => {
+  const messages = flow(c(2, "una crema"), c(3, "mejor dos crema"), c(4, "mejor tres crema"));
+  const base = item({ span: "una crema", product: "crema", quantity: "una" });
+  const to2 = item({ message: 3, span: "dos crema", product: "crema", quantity: "dos", kind: "correction" });
+  const to3 = item({ message: 4, span: "tres crema", product: "crema", quantity: "tres", kind: "correction" });
+  for (const items of [[base, to2, to3], [base, to3, to2], [to3, to2, base]]) {
+    assert.deepEqual((await summaryOf(messages, items)).items.map(row), [["crema", "?", "?", "tres", "CORRECTED"]]);
+  }
+});
+
+test("un fragmento que corta un número o una palabra no vale: '60 mg' dentro de '160 mg' queda en falta confirmar", async () => {
+  const s = await summaryOf(flow(c(2, "quiero ibuprofeno 160 mg y amoxicilina 2,5 ml")), [
+    item({ span: "ibuprofeno 160 mg", product: "ibuprofeno", concentration: "60 mg" }),
+    item({ span: "amoxicilina 2,5 ml", product: "amoxicilina", concentration: "5 ml" }),
+  ]);
+  assert.deepEqual(s.items.map((i) => show(i.concentration)), ["?", "?"]);
+  const whole = await summaryOf(flow(c(2, "quiero ibuprofeno 160 mg y amoxicilina 2,5 ml")), [
+    item({ span: "ibuprofeno 160 mg", product: "ibuprofeno", concentration: "160 mg" }),
+    item({ span: "amoxicilina 2,5 ml", product: "amoxicilina", concentration: "2,5 ml" }),
+  ]);
+  assert.deepEqual(whole.items.map((i) => show(i.concentration)), ["160 mg", "2,5 ml"]);
+  // El producto tampoco puede ser un pedazo de palabra, ni el tramo empezar en el medio de una.
+  const cut = await summaryOf(flow(c(2, "quiero ibuprofeno 160 mg")), [item({ span: "ibuprofeno 160 mg", product: "profeno" }), item({ span: "buprofeno 160", product: "buprofeno" })]);
+  assert.deepEqual([cut.items.length, cut.unverifiedItems], [0, 2]);
+  // Un valor que aparece dos veces en el tramo: no se sabe cuál es.
+  const twice = await summaryOf(flow(c(2, "quiero 2 cajas de 2 mg de clonazepam")), [item({ span: "2 cajas de 2 mg de clonazepam", product: "clonazepam", quantity: "2", concentration: "2 mg" })]);
+  assert.deepEqual([show(twice.items[0].quantity), show(twice.items[0].concentration)], ["?", "2 mg"]);
 });
 
 // ── Lo que copia el código ───────────────────────────────────────────────────────────
@@ -151,6 +202,12 @@ test("si el cliente nombró dos sucursales, el resumen muestra las dos", async (
   // Nombró una sola, distinta de la que trae la conversación: también son dos.
   const one = await summaryOf(flow(c(2, ORDER_TEXT), c(3, "Inventada B")), [IBU]);
   assert.deepEqual(one.branchIds, [BRANCH_A, BRANCH_B]);
+  // Sin sucursal en la conversación, una que solo nombró el cliente queda para confirmar.
+  const onlyNamed = await summaryOf(flow(c(2, ORDER_TEXT), c(3, "Inventada B")), [IBU], { branchId: null });
+  assert.ok(note(onlyNamed).includes(`Sucursal: TKL Inventada B (la nombró el cliente: ${PENDING_TEXT})`));
+  // Un mensaje con una dirección no nombra una sucursal: "inventada a" ahí es parte de su domicilio.
+  const address = await summaryOf(flow(c(2, ORDER_TEXT), c(3, "mandalo a Av. Siempreviva 742, barrio inventada a")), [IBU], { branchId: null });
+  assert.deepEqual(address.branchIds, []);
   // Sin sucursal en ningún lado.
   const none = await summaryOf(flow(c(2, ORDER_TEXT)), [IBU], { branchId: null });
   assert.ok(note(none).includes(`Sucursal: ${PENDING_TEXT}`));
@@ -179,6 +236,10 @@ test("la cobertura la resuelve el código con la respuesta a la pregunta del men
   const priv = await summaryOf(flow(c(2, ORDER_TEXT), bot(3, "¿Tenés cobertura médica o lo abonás particular?"), c(4, "Particular")), [IBU]);
   assert.deepEqual(priv.coverage, { status: "ok", value: "particular" });
   assert.ok(note(await summaryOf(flow(c(2, ORDER_TEXT)), [IBU])).includes(`Cobertura: ${PENDING_TEXT}`));
+  // Una obra social que solo mencionó no es su cobertura.
+  const mentioned = await summaryOf(flow(c(2, "antes usaba Alfa Salud, quiero una crema"), bot(3, "¿Tenés cobertura médica o lo abonás particular?"), c(4, "Particular")), []);
+  assert.deepEqual([mentioned.coverage, mentioned.insurerIds], [{ status: "ok", value: "particular" }, []]);
+  assert.ok(note(mentioned).includes("Cobertura: particular\n"));
 });
 
 test("un adjunto sin identificar queda como 'adjunto recibido'", async () => {
@@ -277,6 +338,56 @@ test("la nota la escribe el código y dice que hay que revisarla", async () => {
   const text = note(s);
   assert.ok(text.startsWith("Resumen del pedido, armado por el agente. Revisar contra la conversación."));
   assert.equal(text, note(s));
+});
+
+// ── Segunda vuelta: lo que encontró la revisión ────────────────────────────────────────
+
+test("una pregunta de identificación anterior a esta vuelta sigue tapando su respuesta", async () => {
+  // El menú pidió la credencial antes de la reapertura; el cliente la contesta en el tramo nuevo.
+  const messages = [bot(-700, "Número de credencial"), c(0, "ZXB7"), c(1, "Quiero una crema a domicilio")];
+  const { model, result } = await run(messages, { extract: { value: { items: [item({ message: 2, span: "una crema", product: "crema", quantity: "una" })] } } });
+  // El turno sigue abierto hasta que el menú vuelva a hablar: se tapan los dos mensajes, y no hay ítem que comprobar.
+  const sent = (model.calls[0].input as ExtractInput).messages.map((m) => readSafeText(m.text));
+  assert.deepEqual(sent, ["[DATO PERSONAL]", "[DATO PERSONAL]"]);
+  assert.deepEqual(result, { ok: false, reason: "NO_ORDER" });
+});
+
+test("sin conocimiento cargado no se llama al modelo: el filtro no reconocería las obras sociales", async () => {
+  const model = scriptedModel({});
+  const menu = await summarizeOrder(snap(flow(c(2, "Quiero una crema con Alfa Salud"), c(3, "Retiro en sucursal"))), { model, knowledge: null, branchNames: NAMES });
+  assert.ok(menu.ok);
+  assert.deepEqual([menu.summary.extraction, menu.summary.needsHuman, menu.summary.items.length, menu.summary.mode.status, model.calls.length], ["KNOWLEDGE_NOT_LOADED", true, 0, "ok", 0]);
+  const loose = await summarizeOrder(snap([c(0, "Quiero una crema con Alfa Salud a domicilio")]), { model, knowledge: null, branchNames: NAMES });
+  assert.deepEqual([loose, model.calls.length], [{ ok: false, reason: "KNOWLEDGE_NOT_LOADED" }, 0]);
+});
+
+test("una consulta de envío después de un pedido cerrado no arma una segunda nota de ese pedido", async () => {
+  const messages = [c(0, "Pedir medicamentos"), c(1, "una crema"), bot(2, CLOSING), c(3, "¿Hacen envíos?")];
+  const { result, model } = await run(messages, { extract: { value: { items: [] } } });
+  assert.deepEqual(result, { ok: false, reason: "NO_ORDER" });
+  assert.deepEqual((model.calls[0].input as ExtractInput).messages.map((m) => readSafeText(m.text)), ["¿Hacen envíos?"]);
+});
+
+test("en un pedido escrito suelto, si el control final frena, el resultado lo dice con su código", async () => {
+  const { result, model } = await run([c(0, "Quiero crema a domicilio, código 12345")], {});
+  assert.deepEqual([result, model.calls.length], [{ ok: false, reason: "FINAL_CHECK", leakCodes: ["DIGITS"] }, 0]);
+});
+
+test("una vuelta más larga que lo que se le manda al modelo queda marcada: puede faltar un producto", async () => {
+  const many = Array.from({ length: MAX_MESSAGES }, (_, i) => c(3 + i / 10, `sigo escribiendo ${i}`));
+  const messages = [c(0, "Pedir medicamentos"), c(2, "una crema"), ...many, bot(50, CLOSING)];
+  const { summary: s, model } = await run(messages, { extract: { value: { items: [] } } });
+  assert.equal((model.calls[0].input as ExtractInput).messages.length, MAX_MESSAGES);
+  assert.deepEqual([s!.truncated, s!.needsHuman], [true, true]);
+  assert.ok(note(s!).includes("leyó solo los últimos mensajes"));
+  assert.equal((await summaryOf(flow(c(2, ORDER_TEXT)), [IBU])).truncated, false);
+});
+
+test("un link de receta electrónica queda anotado con su plataforma, sin el link", async () => {
+  const s = await summaryOf(flow(c(2, "quiero lo de esta receta https://app.receto.com.ar/r/abc")), []);
+  assert.deepEqual(s.prescriptionProviders.length, 1);
+  const text = note(s);
+  assert.ok(/Receta electrónica: .*receto/i.test(text) && !text.includes("/r/abc"), text);
 });
 
 Promise.all(pending).then(() => {

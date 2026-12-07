@@ -135,7 +135,8 @@ const rowSchemas = {
    */
   envios: z.object({
     regla: z.enum(ENVIO_RULES),
-    valor: shortText.nullable(),
+    // Más largo que un texto corto: una lista de ids de sucursales entra entera.
+    valor: z.string().refine(isCleanText).pipe(z.string().trim().min(1).max(700)).nullable(),
     texto: longText.nullable(),
   }).strict().superRefine((r, ctx) => {
     const fail = (path: string) => ctx.addIssue({ code: "custom", path: [path] });

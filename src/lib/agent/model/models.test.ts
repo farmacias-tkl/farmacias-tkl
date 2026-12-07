@@ -89,7 +89,7 @@ test("redactar y verificar: mandan las entradas con su clave; verificar no manda
 });
 
 test("extraer el pedido: manda solo los mensajes, y una respuesta fuera del esquema no da un valor", async () => {
-  const items = [{ message: 1, span: "dos ibuprofeno", product: "ibuprofeno", presentation: null, concentration: null, quantity: "dos", kind: "item", target: null }];
+  const items = [{ message: 1, span: "dos ibuprofeno", product: "ibuprofeno", presentation: null, concentration: null, quantity: "dos", kind: "item" }];
   const { client, requests } = fakeClient(() => response({ items }));
   const r = await anthropicModel({ client }).extract({ messages: safeMessages("quiero dos ibuprofeno") });
   assert.deepEqual(r.ok && r.value, { items });

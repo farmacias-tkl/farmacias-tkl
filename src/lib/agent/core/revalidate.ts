@@ -26,7 +26,7 @@ export type RevalidationReason =
   // Derivar.
   | "WINDOW_CLOSED"
   // Recalcular.
-  | "NEW_CUSTOMER_MESSAGE" | "GATE_CHANGED" | "SEGMENT_CHANGED" | "BRANCH_CHANGED" | "ORDER_MODE_CHANGED" | "KNOWLEDGE_VERSION_CHANGED" | "METRICS_CONFIG_CHANGED" | "CITED_DATA_EXPIRED"
+  | "NEW_CUSTOMER_MESSAGE" | "GATE_CHANGED" | "SEGMENT_CHANGED" | "BRANCH_CHANGED" | "BRANCH_NAME_CHANGED" | "ORDER_MODE_CHANGED" | "KNOWLEDGE_VERSION_CHANGED" | "METRICS_CONFIG_CHANGED" | "CITED_DATA_EXPIRED"
   | "KNOWLEDGE_NOT_LOADED";
 
 export interface Revalidation {
@@ -34,7 +34,7 @@ export interface Revalidation {
   reason: RevalidationReason;
 }
 
-export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { knowledge: KnowledgeSource | null }): Revalidation {
+export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { knowledge: KnowledgeSource | null; branchNames?: Readonly<Record<string, string>> }): Revalidation {
   // 1. Los frenos, con las mismas compuertas que al decidir.
   if (conversationKey(s) !== decision.conversationKey) return { action: "discard", reason: "OTHER_CONVERSATION" };
   const gate = runGates(s);
@@ -52,6 +52,10 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
     const disabled = decision.topicEnabled === true && decision.topic !== null && !s.config.enabledTopics.includes(decision.topic);
     if (allowed === null || disabled || (decision.action === "reply" && allowed !== "reply")) return { action: "discard", reason: "MODE_NO_LONGER_ALLOWS" };
   }
+  // Una derivación que lleva un aviso para el cliente (obra social fuera de la lista): el aviso también necesita permiso.
+  if (decision.action === "derive" && decision.text !== null && decision.topic !== null && effectiveAction(s.config.mode, decision.topic, s.config.enabledTopics) !== "reply") {
+    return { action: "discard", reason: "MODE_NO_LONGER_ALLOWS" };
+  }
   // Una reapertura sin mensaje: es otro tramo.
   if (segmentMs(s) !== decision.segmentStartAt) return { action: "recalculate", reason: "SEGMENT_CHANGED" };
 
@@ -66,7 +70,13 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
 
   // 4. Con qué se decidió.
   if ((s.branchId ?? null) !== decision.branchId) return { action: "recalculate", reason: "BRANCH_CHANGED" };
-  if ((s.orderMode ?? null) !== decision.orderMode) return { action: "recalculate", reason: "ORDER_MODE_CHANGED" };
+  // Leída igual que al decidir: un valor que no es ninguna de las dos modalidades es "no se sabe".
+  const orderMode = s.orderMode === "pickup" || s.orderMode === "delivery" ? s.orderMode : null;
+  if (orderMode !== decision.orderMode) return { action: "recalculate", reason: "ORDER_MODE_CHANGED" };
+  const names = deps.branchNames;
+  if (names && Object.entries(decision.usedBranchNames).some(([id, name]) => !Object.hasOwn(names, id) || names[id] !== name)) {
+    return { action: "recalculate", reason: "BRANCH_NAME_CHANGED" };
+  }
   if ((deps.knowledge?.version ?? null) !== decision.knowledgeVersion) return { action: "recalculate", reason: "KNOWLEDGE_VERSION_CHANGED" };
   if ((s.metricsConfigVersion ?? null) !== decision.metricsConfigVersion) return { action: "recalculate", reason: "METRICS_CONFIG_CHANGED" };
 

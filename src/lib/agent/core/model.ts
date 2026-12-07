@@ -72,7 +72,8 @@ export interface ExtractInput { messages: readonly ModelMessage[] }
  * (`span`), y qué fragmento exacto del tramo es cada campo. El código comprueba todo eso.
  *
  * `kind`: un ítem nuevo, una corrección de un ítem anterior o una cancelación ("no, mejor no").
- * `target`: a qué ítem anterior de esta misma lista se refiere (su posición, desde 1).
+ * A qué ítem se refiere una corrección o una cancelación NO lo dice el modelo: lo ata el código,
+ * por el producto que nombra.
  */
 export interface ExtractedItem {
   message: number;
@@ -82,7 +83,6 @@ export interface ExtractedItem {
   concentration: string | null;
   quantity: string | null;
   kind: string;
-  target: number | null;
 }
 export interface ExtractOutput { items: ExtractedItem[] }
 
@@ -152,6 +152,8 @@ export interface KnowledgeSource {
   insurerDisplayName(insurerId: string): string | null;
   /** Las sucursales que atienden público y la trabajan. */
   branchesAccepting(insurerId: string): string[];
+  /** Todas las sucursales cargadas, atiendan público o no. */
+  allBranchIds: readonly string[];
   /** Todas las sucursales que atienden público. */
   publicBranchIds: readonly string[];
   /** Las sucursales de las que salen los envíos (dato de la planilla). Vacío si no está cargado. */

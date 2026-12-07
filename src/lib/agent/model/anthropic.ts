@@ -87,7 +87,7 @@ export const SYSTEM_PROMPTS: Record<ModelTask, string> = {
     "No escribas ni corrijas ningún valor: copiá fragmentos EXACTOS del mensaje, letra por letra. " +
     "Por cada ítem: message es el número del mensaje; span es un solo tramo continuo de ese mensaje que contiene el producto y sus datos, y nada de otro producto; " +
     "product, presentation (comprimidos, jarabe, crema), concentration (600 mg) y quantity son fragmentos exactos que están dentro del span, o null si el cliente no lo dijo. " +
-    "kind es item para un producto nuevo, correction si cambia un ítem anterior y cancellation si lo da de baja; en esos dos casos target es la posición (desde 1) del ítem anterior en tu lista. " +
+    "kind es item para un producto nuevo, correction si cambia un ítem anterior y cancellation si lo da de baja; en esos dos casos product es el producto tal como lo nombra ese mensaje, o null si no lo nombra. " +
     "Si no hay ningún producto, devolvé la lista vacía. No interpretes recetas ni adjuntos. " + DATA_NOTE,
 };
 
@@ -99,7 +99,7 @@ const SCHEMAS = {
   extract: z.object({
     items: z.array(z.object({
       message: z.number(), span: z.string(), product: z.string().nullable(), presentation: z.string().nullable(), concentration: z.string().nullable(),
-      quantity: z.string().nullable(), kind: z.enum(["item", "correction", "cancellation"]), target: z.number().nullable(),
+      quantity: z.string().nullable(), kind: z.enum(["item", "correction", "cancellation"]),
     })),
   }),
 } as const;

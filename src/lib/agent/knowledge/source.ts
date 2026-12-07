@@ -207,5 +207,7 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
 
   const publicBranchIds = content.sucursales.filter((s) => s.atiendePublico).map((s) => s.branchId).sort();
 
-  return { version, insurers, insurerAtBranch, insurerDisplayName, branchesAccepting, publicBranchIds, dispatchBranchIds: dispatch, select, approvedText, stillHolds };
+  const allBranchIds = content.sucursales.map((s) => s.branchId).sort();
+
+  return { version, insurers, insurerAtBranch, insurerDisplayName, branchesAccepting, allBranchIds, publicBranchIds, dispatchBranchIds: dispatch, select, approvedText, stillHolds };
 }

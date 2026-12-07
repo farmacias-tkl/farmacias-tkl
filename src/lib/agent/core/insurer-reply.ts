@@ -55,23 +55,34 @@ export const insurerTexts = {
   allBranches: (insurer: string) => `Sí, trabajamos con ${insurer} en todas nuestras sucursales.`,
 };
 
+/**
+ * Un nombre que el código va a poner en una respuesta. Lo cargó una persona: tiene que ser un
+ * nombre y nada más. Sin signos raros, con pocos dígitos y sin la palabra "no".
+ */
+export function isPlainName(name: string): boolean {
+  return /^[\p{L}\p{Nd} .'’-]{1,60}$/u.test(name.trim()) && (name.match(/\p{Nd}/gu)?.length ?? 0) <= 4 && !/(?<!\p{L})no(?!\p{L})/iu.test(name);
+}
+
 export interface InsurerContext {
   knowledge: KnowledgeSource;
   mode: InsurerMode | null;
   /** La sucursal de retiro. */
   branchId: string | null;
-  /** Nombre de cada sucursal, por su id. Lo pasa quien llama: el conocimiento no lo tiene. */
+  /**
+   * Nombre de cada sucursal, por su id. Lo pasa quien llama, con TODAS las sucursales activas:
+   * el conocimiento no tiene los nombres, y puede no tener una sucursal que quedó sin cargar.
+   */
   branchNames: Readonly<Record<string, string>>;
 }
 
 export function insurerOutcome(insurerId: string, c: InsurerContext): InsurerOutcome {
   const insurer = c.knowledge.insurers.find((i) => i.id === insurerId);
   const name = c.knowledge.insurerDisplayName(insurerId);
-  if (!insurer || !name) return { ok: false, reason: "INSURER_NO_DATA" };
+  if (!insurer || !name || !isPlainName(name)) return { ok: false, reason: "INSURER_NO_DATA" };
   // La suspendida manda sobre cualquier sucursal.
   if (insurer.status !== "se_trabaja") return { ok: false, reason: "INSURER_NOT_ACCEPTED" };
   if (c.mode === null) return { ok: false, reason: "INSURER_MODE_UNKNOWN" };
-  const branchName = (id: string) => (Object.hasOwn(c.branchNames, id) && c.branchNames[id].trim() !== "" ? c.branchNames[id] : null);
+  const branchName = (id: string) => (Object.hasOwn(c.branchNames, id) && isPlainName(String(c.branchNames[id])) ? c.branchNames[id] : null);
 
   if (c.mode === "inquiry") {
     const all = c.knowledge.publicBranchIds;
@@ -79,7 +90,10 @@ export function insurerOutcome(insurerId: string, c: InsurerContext): InsurerOut
     const states = all.map((id) => c.knowledge.insurerAtBranch(insurerId, id));
     const accepting = all.filter((_, i) => states[i] === "se_trabaja");
     if (accepting.length === 0) return { ok: false, reason: states.every((state) => state === "no_se_trabaja") ? "INSURER_NOT_ACCEPTED" : "INSURER_NO_DATA" };
-    if (accepting.length === all.length) return { ok: true, template: "INSURER_ACCEPTED_CHAIN", text: insurerTexts.allBranches(name), branchIds: accepting };
+    // "Todas" se dice solo si el conocimiento tiene todas las sucursales que conoce quien llama:
+    // una que quedó sin cargar en la planilla no está comprobada.
+    const complete = Object.keys(c.branchNames).every((id) => c.knowledge.allBranchIds.includes(id));
+    if (complete && accepting.length === all.length) return { ok: true, template: "INSURER_ACCEPTED_CHAIN", text: insurerTexts.allBranches(name), branchIds: accepting };
     const names = accepting.map(branchName);
     if (names.some((n) => n === null)) return { ok: false, reason: "INSURER_NO_DATA" };
     return { ok: true, template: "INSURER_ACCEPTED_CHAIN", text: insurerTexts.someBranches(names as string[], name), branchIds: accepting };
