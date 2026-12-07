@@ -25,6 +25,9 @@ export const MAX_REPLY_CHARS = 600;
 const L = "\\p{L}";
 const word = (source: string) => new RegExp(`(?<![${L}])(?:${source})(?![${L}])`, "iu");
 
+/** Decir que una obra social no se trabaja. Tampoco lo dice un texto que arma el código. */
+export const INSURER_DENIAL = word("no (?:la |lo |las |los )?(?:trabajamos|aceptamos|atendemos)|no se trabaja|no tenemos convenio");
+
 const PATTERNS: [PostRule, RegExp][] = [
   // Una marca del filtro ("[DNI]") copiada a la respuesta.
   ["PLACEHOLDER", /\[[\p{Lu} ]{3,}/u],

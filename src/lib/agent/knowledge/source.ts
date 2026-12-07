@@ -99,9 +99,9 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
       const name = DAY_NAMES[weekday(dayISO) - 1];
       const r = hoursOn(branchId, dayISO, label(i, name));
       if (r.ok) { entries.push(r.entry); continue; }
-      // Hoy y mañana tienen que estar. De un día siguiente sin dato va una entrada que lo dice: si
-      // el modelo la cita, la consulta es sobre ese día y el núcleo deriva. No se manda en su lugar la fila de otro día.
-      if (i <= 1) return r;
+      // Hoy tiene que estar. De un día siguiente sin dato va una entrada que lo dice: si el modelo
+      // la cita, la consulta es sobre ese día y el núcleo deriva. No se manda en su lugar la fila de otro día.
+      if (i === 0) return r;
       entries.push({ key: `sin-dato/${branchId}/${dayISO}`, fields: { dia: label(i, name), franjas: "sin dato" }, optional: [], noData: true });
     }
     return { ok: true, entries, writtenByCode: false };
@@ -186,6 +186,10 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
       if (arDayISO(decidedAt) !== arDayISO(now)) return false;
       const row = section === "horarios" ? content.horarios.find((r) => entryKey("horarios", r) === key) : content.feriados.find((r) => entryKey("feriados", r) === key);
       if (!row) return false;
+      // Una fila de otro día (la de mañana) no cambia con el reloj de hoy.
+      const today = arDayISO(now);
+      const isToday = "fecha" in row ? row.fecha === today : row.dia === weekday(today) && !calendar.isHoliday(today);
+      if (!isToday) return true;
       // Pasó una apertura o un cierre: lo que se dijo abierto puede estar cerrado, y al revés.
       const from = minuteOfDay(decidedAt), to = minuteOfDay(now);
       return !row.franjas.some((r) => [toMinutes(r.from), toMinutes(r.to)].some((edge) => from < edge && edge <= to));

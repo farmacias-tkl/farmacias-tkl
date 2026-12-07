@@ -33,7 +33,8 @@ import {
   DEFAULT_PII_FILTER_CONFIG, filterConversation, filterKnowledgeText, type FilteredMessage, type PiiCounts, type PiiFilterConfig,
   type SafeText,
 } from "./pii-filter";
-import { checkDraft, MAX_REPLY_CHARS, type PostRule } from "./post-rules";
+import { joinKey } from "../channel/types";
+import { checkDraft, INSURER_DENIAL, MAX_REPLY_CHARS, type PostRule } from "./post-rules";
 import type { ClaimSignals } from "./text-rules";
 import type { AgentMode, ConversationSnapshot } from "./types";
 
@@ -84,6 +85,11 @@ export interface Decision {
   leakCodes: LeakCode[];
   /** Con qué se decidió, para poder revalidar (revalidate.ts). */
   branchId: string | null;
+  /** De qué conversación y de qué tramo es. La clave es de identificadores, no de texto. */
+  conversationKey: string;
+  segmentStartAt: number | null;
+  /** Si el tema estaba habilitado para responder cuando se decidió. */
+  topicEnabled: boolean | null;
   metricsConfigVersion: number | null;
   decidedAt: Date;
   /** El último mensaje público del cliente que se tuvo en cuenta. */
@@ -133,14 +139,22 @@ const arDay = (at: Date) => new Date(at.getTime() - 3 * 60 * 60 * 1000).toISOStr
 function cleanUsage(u: ModelUsage | null | undefined, task: ModelUsage["task"]): ModelUsage | null {
   if (!u || typeof u !== "object") return null;
   const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0);
-  return { task, model: typeof u.model === "string" ? u.model.slice(0, 80) : "", inputTokens: n(u.inputTokens), outputTokens: n(u.outputTokens), ms: n(u.ms) };
+  return { task, model: typeof u.model === "string" && /^[A-Za-z0-9._-]{1,80}$/.test(u.model) ? u.model : "", inputTokens: n(u.inputTokens), outputTokens: n(u.outputTokens), ms: n(u.ms) };
 }
 
 const normalizeWord = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
-/** Si el texto trae alguna palabra del nombre del contacto (de tres letras o más). */
+/** Si el texto trae alguna palabra del nombre del contacto (de dos letras o más). */
 function mentionsContact(text: string, contactNames: readonly string[]): boolean {
   const words = new Set(normalizeWord(text).split(/[^\p{L}]+/u));
-  return contactNames.some((name) => normalizeWord(name).split(/[^\p{L}]+/u).some((w) => w.length >= 3 && words.has(w)));
+  return contactNames.some((name) => normalizeWord(name).split(/[^\p{L}]+/u).some((w) => w.length >= 2 && words.has(w)));
+}
+
+export function conversationKey(s: ConversationSnapshot): string {
+  const r = s.ref;
+  return joinKey([r.provider, r.accountId, r.inboxId, r.channel, r.conversationId].map((p) => String(p)));
+}
+export function segmentMs(s: ConversationSnapshot): number | null {
+  return s.segmentStartAt instanceof Date && !Number.isNaN(s.segmentStartAt.getTime()) ? s.segmentStartAt.getTime() : null;
 }
 
 export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise<Decision> {
@@ -155,7 +169,7 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
     action: "silent", reason: "MODE_OFF", gate: null, needsHuman: false, topic: null, intent: null, text: null, template: null, orderSummary: null,
     orderSummaryAllowed: false, claim: null, usedKeys: [], knowledgeVersion: knowledgeOrNull?.version ?? null,
     verification: { failedRule: null, secondReading: "not_run" }, modelUsage: [], replaced: null, leakCodes: [],
-    branchId, metricsConfigVersion: s.metricsConfigVersion ?? null, decidedAt: now, lastCustomerMessageId: lastCustomerMessageId(s),
+    branchId, conversationKey: conversationKey(s), segmentStartAt: segmentMs(s), topicEnabled: null, metricsConfigVersion: s.metricsConfigVersion ?? null, decidedAt: now, lastCustomerMessageId: lastCustomerMessageId(s),
   };
   const derive = (reason: DecisionReason, extra: Partial<Decision> = {}): Decision => ({ ...base, action: "derive", reason, needsHuman: true, ...extra });
 
@@ -186,12 +200,26 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   try { filtered = filterConversation(s.messages, filterConfig); } catch { return invalid; }
   base.replaced = filtered.counts;
 
+  // De acá en adelante no se vuelve a leer la foto: lo que hace falta después de una llamada al
+  // modelo se copia ahora.
+  const mode = s.config.mode;
+  const enabledTopics = [...s.config.enabledTopics];
+  const publicMessages = s.messages.filter((m) => !m.isInternalNote).map((m) => ({ ...m, at: new Date(m.at) }));
+  const lastReply = lastIndex(publicMessages, (m) => m.author === "operator" || m.author === "agent" || m.author === "bot");
+  const unanswered = publicMessages.slice(lastReply + 1).filter((m) => m.author === "customer");
+  let asked;
+  try { asked = filterConversation(unanswered, filterConfig); } catch { return invalid; }
+
   // 3. Compuerta 15. Sin conocimiento no hay lista: no se puede decir ni que está ni que no está.
   if (filtered.unlistedInsurer && !knowledgeOrNull) return derive("INSURER_NO_DATA", { gate: 15, topic: "obras_sociales" });
   if (filtered.unlistedInsurer) return derive("INSURER_NOT_LISTED", { gate: 15, topic: "obras_sociales", template: "INSURER_UNDER_REVIEW" });
-  if (filtered.insurerIds.length > 0) {
+  // Las que nombró en toda la conversación y las del mensaje sin contestar, mirado solo: una
+  // respuesta a una pregunta del menú se reemplaza entera y no deja ver qué obra social nombra.
+  const namedInsurers = [...new Set([...filtered.insurerIds, ...asked.insurerIds])];
+  if (asked.unlistedInsurer) return derive("INSURER_NOT_LISTED", { gate: 15, topic: "obras_sociales", template: "INSURER_UNDER_REVIEW" });
+  if (namedInsurers.length > 0) {
     if (!knowledgeOrNull || branchId === null) return derive("INSURER_NO_DATA", { gate: 15, topic: "obras_sociales" });
-    for (const id of filtered.insurerIds) {
+    for (const id of namedInsurers) {
       const insurer = knowledgeOrNull.insurers.find((i) => i.id === id);
       const here = knowledgeOrNull.insurerAtBranch(id, branchId);
       if (!insurer || here === "sin_dato") return derive("INSURER_NO_DATA", { gate: 15, topic: "obras_sociales" });
@@ -205,8 +233,10 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   // 4. Lo que se manda: los últimos mensajes públicos del tramo. Control final antes de la primera llamada.
   const start = s.segmentStartAt;
   const inSegment = filtered.messages.filter((m) => start === null || m.at >= start).slice(-MAX_MODEL_MESSAGES);
-  const messages: ModelMessage[] = inSegment.map((m, i) => ({ n: i + 1, author: AUTHOR[m.author], text: m.text }));
-  const check = finalCheck(messages.map((m) => m.text));
+  const sent: ModelMessage[] = inSegment.map((m, i) => ({ n: i + 1, author: AUTHOR[m.author], text: m.text }));
+  /** Una copia por llamada: lo que un modelo le haga a lo que recibió no llega a la llamada siguiente. */
+  const messages = () => sent.map((m) => ({ ...m }));
+  const check = finalCheck(sent.map((m) => m.text));
   if (!check.ok) return { ...base, action: "silent", reason: "FINAL_CHECK", needsHuman: true, leakCodes: check.codes };
 
   const usage: ModelUsage[] = [];
@@ -218,39 +248,34 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
     const u = cleanUsage(r.usage, task);
     if (u) usage.push(u);
     if (r.ok) return { ok: true, value: r.value };
-    return { ok: false, failure: r.failure in FAILURE_REASON ? r.failure : "error" };
+    return { ok: false, failure: Object.hasOwn(FAILURE_REASON, r.failure) ? r.failure : "error" };
   };
 
   // 5. Clasificar.
-  const classified = await call("classify", () => deps.model.classify({ messages, topics: TOPICS }));
+  const classified = await call("classify", () => deps.model.classify({ messages: messages(), topics: TOPICS }));
   if (!classified.ok) return derive(FAILURE_REASON[classified.failure], { modelUsage: usage });
   const c = classified.value;
   const intent = (INTENTS as readonly string[]).includes(c?.intent) ? (c.intent as Intent) : null;
   const topic = c?.topic === null ? null : (TOPICS as readonly string[]).includes(c?.topic as string) ? (c.topic as Topic) : undefined;
   if (intent === null || topic === undefined || typeof c.clear !== "boolean") return derive("MODEL_INVALID_OUTPUT", { modelUsage: usage });
-  const known = { topic, intent, modelUsage: usage };
+  const known = { topic, intent, modelUsage: usage, topicEnabled: topic === null ? null : enabledTopics.includes(topic) };
   if (!c.clear || topic === null) return derive("NO_CLEAR_TOPIC", known);
   if (intent !== "consulta") return derive("INTENT_NOT_HANDLED", known);
 
-  const action = effectiveAction(s.config.mode, topic, s.config.enabledTopics);
+  const action = effectiveAction(mode, topic, enabledTopics);
   if (action === null) return { ...base, ...known, action: "silent", reason: "MODE_OFF", gate: 1 };
 
   // Obras sociales: responde el código, y solo si lo que está sin contestar es UN mensaje del
   // cliente que nombra UNA obra social de la lista. Una nombrada antes no respalda la de ahora.
+  // La que se confirma es la misma cuyo estado y sucursal comprobó la compuerta 15, antes de clasificar.
   if (topic === "obras_sociales") {
-    const lastReply = lastIndex(s.messages, (m) => (m.author === "operator" || m.author === "agent" || m.author === "bot") && !m.isInternalNote);
-    const unanswered = s.messages.slice(lastReply + 1).filter((m) => m.author === "customer" && !m.isInternalNote);
-    if (unanswered.length !== 1) return derive("TOPIC_NOT_DRAFTED", known);
-    let asked;
-    try { asked = filterConversation(unanswered, filterConfig); } catch { return invalid; }
-    if (asked.unlistedInsurer || asked.insurerIds.length !== 1) return derive("TOPIC_NOT_DRAFTED", known);
+    if (unanswered.length !== 1 || asked.insurerIds.length !== 1) return derive("TOPIC_NOT_DRAFTED", known);
     return { ...base, ...known, action, reason: "INSURER_ACCEPTED", template: "INSURER_ACCEPTED" };
   }
 
   // 6. El conocimiento de ese tema, para esa sucursal y esa fecha.
   // "Hoy" es el día en que escribió el cliente: si ya es otro día, no se sabe a cuál se refiere.
-  const lastCustomer = [...s.messages].reverse().find((m) => m.author === "customer" && !m.isInternalNote);
-  if (topic === "horarios" && lastCustomer && arDay(lastCustomer.at) !== arDay(now)) return derive("DAY_CHANGED", known);
+  if (topic === "horarios" && unanswered.some((m) => arDay(m.at) !== arDay(now))) return derive("DAY_CHANGED", known);
   const selected = knowledge.select(topic, branchId, now);
   if (!selected.ok) return derive(selected.reason, known);
   if (selected.entries.length === 0) return derive("NO_ENTRY", known);
@@ -258,20 +283,32 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   const entries: ModelEntry[] = [];
   const realKey = new Map<string, string>();
   const noData = new Set<string>();
+  const approved = new Map<string, string>();
   for (const raw of selected.entries) {
+    // La clave queda en la decisión: si quien cargó le puso algo con forma de dato, la entrada no se usa.
+    if (leakCodes(raw.key).some((code) => code !== "LABELED_NUMBER")) continue;
     const fields: Record<string, SafeText> = {};
     let dropped = false;
     for (const [name, value] of Object.entries(raw.fields)) {
       if (value === null) continue;
       const r = filterKnowledgeText(value, filterConfig);
+      // Un campo `optional` (las condiciones de una promoción) nunca va al modelo: se mira y nada
+      // más. Puede nombrar una obra social; con cualquier otro dato, la entrada no se ofrece.
+      if (raw.optional.includes(name)) {
+        delete fields[name];
+        if (!r.ok && !r.kinds.every((kind) => kind === "OBRA_SOCIAL")) { dropped = true; break; }
+        continue;
+      }
       if (r.ok) { fields[name] = r.text; continue; }
-      // Un campo opcional se oculta solo si lo único que tiene es el nombre de una obra social
-      // (las condiciones de una promoción). Con cualquier otro dato, la entrada no se ofrece.
-      if (raw.optional.includes(name) && r.kinds.every((kind) => kind === "OBRA_SOCIAL")) continue;
-      if (raw.optional.includes(name)) { dropped = true; break; }
       return derive("KNOWLEDGE_ENTRY_REJECTED", known);
     }
     if (dropped) continue;
+    // El texto aprobado se lee ahora, antes de llamar al modelo, y se le aplica lo que a todo texto que sale.
+    if (selected.writtenByCode) {
+      const text = knowledge.approvedText(raw.key, now);
+      if (text === null || leakCodes(text).length > 0 || mentionsContact(text, contactNames) || INSURER_DENIAL.test(text)) continue;
+      approved.set(raw.key, text);
+    }
     const alias = `e${entries.length + 1}`;
     realKey.set(alias, raw.key);
     if (raw.noData) noData.add(alias);
@@ -283,7 +320,7 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   const sentKeys = entries.map((e) => e.key);
 
   // 7. Redactar, y las reglas sobre el texto.
-  const drafted = await call("draft", () => deps.model.draft({ messages, topic, entries }));
+  const drafted = await call("draft", () => deps.model.draft({ messages: messages(), topic, entries: entries.map((e) => ({ ...e, fields: { ...e.fields } })) }));
   if (!drafted.ok) return derive(FAILURE_REASON[drafted.failure], known);
   const rejected = (failedRule: PostRule, extra: Partial<Decision> = {}) => derive("DRAFT_REJECTED", { ...known, verification: { failedRule, secondReading: "not_run" }, ...extra });
   // Se copia lo que devolvió el modelo: si después lo cambia, la decisión no cambia con él.
@@ -302,28 +339,29 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
     if (chosen.some((key) => !sentKeys.includes(key))) return rejected("UNKNOWN_CITATION");
     if (chosen.length > MAX_CODE_ENTRIES) return rejected("TOO_LONG");
     const keys = chosen.map((key) => realKey.get(key) as string);
-    const texts = keys.map((key) => knowledge.approvedText(key, now));
-    if (texts.some((t) => t === null)) return derive("NO_ENTRY", known);
-    const text = texts.join("\n\n");
-    // El texto aprobado va entero o no va. Lo carga una persona: se le mira la forma de dato igual.
+    // El texto aprobado va entero o no va.
+    const text = keys.map((key) => approved.get(key) as string).join("\n\n");
     if (text.length > MAX_REPLY_CHARS) return rejected("TOO_LONG");
-    const shapes = leakCodes(text);
-    if (shapes.length > 0) return rejected("PERSONAL_DATA_SHAPE", { leakCodes: shapes });
     return { ...base, ...known, action, reason: "ANSWERED_BY_CODE", text, usedKeys: keys };
   }
 
   const rule = checkDraft(draft, sentKeys);
-  if (rule !== null) return rejected(rule, { leakCodes: rule === "PERSONAL_DATA_SHAPE" ? leakCodes(draft.text) : [] });
+  // Algo con forma de dato en lo que iría a la segunda lectura: es el control final. Callar y marcar.
+  const leaked = (codes: LeakCode[]): Decision => ({
+    ...base, ...known, action: "silent", reason: "FINAL_CHECK", needsHuman: true, leakCodes: codes, verification: { failedRule: "PERSONAL_DATA_SHAPE", secondReading: "not_run" },
+  });
+  if (rule === "PERSONAL_DATA_SHAPE") return leaked(leakCodes(draft.text));
+  if (rule !== null) return rejected(rule);
   if (mentionsContact(draft.text, contactNames)) return rejected("PERSONAL_DATA_SHAPE");
   // El texto vuelve a entrar al modelo para la segunda lectura: pasa por el filtro y por el control final, como todo lo que sale.
   const safeDraft = filterKnowledgeText(draft.text, filterConfig);
   if (!safeDraft.ok) return rejected("PERSONAL_DATA_SHAPE");
   const cited = entries.filter((e) => draft.citations.includes(e.key));
   const verifyCheck = finalCheck([safeDraft.text, ...cited.flatMap((e) => Object.values(e.fields))]);
-  if (!verifyCheck.ok) return rejected("PERSONAL_DATA_SHAPE", { leakCodes: verifyCheck.codes });
+  if (!verifyCheck.ok) return leaked(verifyCheck.codes);
 
   // 8. Segunda lectura: solo el texto y las entradas citadas.
-  const verified = await call("verify", () => deps.model.verify({ text: safeDraft.text, entries: cited }));
+  const verified = await call("verify", () => deps.model.verify({ text: safeDraft.text, entries: cited.map((e) => ({ ...e, fields: { ...e.fields } })) }));
   if (!verified.ok) return derive(FAILURE_REASON[verified.failure], { ...known, verification: { failedRule: null, secondReading: "failed" } });
   if (verified.value?.supported !== true) return derive("NOT_SUPPORTED", { ...known, verification: { failedRule: null, secondReading: "unsupported" } });
 

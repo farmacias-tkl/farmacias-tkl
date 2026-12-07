@@ -62,8 +62,10 @@ test("feriados: con fila se usa la del feriado; sin fila, hoy deriva y un día s
   content.feriados = [];
   const bare = knowledgeSource(content, 3);
   assert.equal(keys(bare.select("horarios", BRANCH_A, christmas)), "HOLIDAY_WITHOUT_ROW");
-  // El 24, Navidad es "mañana": hoy y mañana tienen que estar, así que deriva.
-  assert.equal(keys(bare.select("horarios", BRANCH_A, new Date("2026-12-24T15:00:00.000Z"))), "HOLIDAY_WITHOUT_ROW");
+  // El 24, Navidad es "mañana": "¿abren hoy?" se puede contestar, y mañana va como "sin dato".
+  const eve = bare.select("horarios", BRANCH_A, new Date("2026-12-24T15:00:00.000Z"));
+  assert.ok(eve.ok);
+  assert.deepEqual([eve.entries[0].fields.dia, eve.entries[1].key, eve.entries[1].noData], ["hoy, jueves", `sin-dato/${BRANCH_A}/2026-12-25`, true]);
   // El 22, Navidad está a tres días: va "sin dato", y no se manda en su lugar la fila del viernes.
   const before = bare.select("horarios", BRANCH_A, new Date("2026-12-22T15:00:00.000Z"));
   assert.ok(before.ok && !before.entries.some((e) => e.key === `horarios/${BRANCH_A}/5`));
@@ -77,8 +79,8 @@ test("feriados: un año sin calendario no es un año sin feriados", () => {
   const only2026: HolidayCalendar = { hasYear: (y) => y === 2026, isHoliday: () => false };
   const r = knowledgeSource(sampleContent(), 3, only2026).select("horarios", BRANCH_A, new Date("2026-12-29T15:00:00.000Z"));
   assert.ok(r.ok && r.entries.filter((e) => !e.noData).length === 3 && r.entries.filter((e) => e.noData).length === 4);
-  // El 30, "mañana" es el 31 y está; el 31, "mañana" es de un año sin calendario: deriva.
-  assert.equal(keys(knowledgeSource(sampleContent(), 3, only2026).select("horarios", BRANCH_A, new Date("2026-12-31T15:00:00.000Z"))), "OUT_OF_CALENDAR");
+  // El 1/1 de un año sin calendario, hoy no se puede resolver: deriva.
+  assert.equal(keys(knowledgeSource(sampleContent(), 3, only2026).select("horarios", BRANCH_A, new Date("2027-01-01T15:00:00.000Z"))), "OUT_OF_CALENDAR");
   // Un feriado de 2027 todavía no tiene fecha fijada: ni el día de ley ni los de alrededor se dan por ciertos.
   for (const day of ["2027-11-19", "2027-11-20", "2027-11-22"]) {
     assert.equal(keys(source.select("horarios", BRANCH_A, new Date(`${day}T15:00:00.000Z`))), "OUT_OF_CALENDAR", day);
@@ -90,6 +92,7 @@ test("promociones: solo las vigentes, sin fechas ni código de barras, con las c
   const r = source.select("promociones", BRANCH_A, TUESDAY);
   assert.ok(r.ok && r.writtenByCode);
   assert.deepEqual(keys(r), ["promociones/2026-12-a", "promociones/2026-12-b"]);
+  // Las condiciones figuran para que el núcleo las mire; el núcleo no las manda al modelo (decide.test.ts).
   assert.deepEqual(Object.keys(r.entries[0].fields).sort(), ["canal", "condiciones", "oferta", "producto"]);
   assert.deepEqual(r.entries[0].optional, ["condiciones"]);
   assert.equal(keys(source.select("promociones", BRANCH_A, new Date("2027-01-05T15:00:00.000Z"))), "NO_ENTRY");

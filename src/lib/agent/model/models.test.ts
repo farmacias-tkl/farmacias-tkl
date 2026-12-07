@@ -116,6 +116,13 @@ test("un texto que no salió del filtro no se puede mandar", async () => {
   assert.equal(requests.length, 0);
 });
 
+test("el control final corre también en el adaptador: un texto con forma de dato no llega al cliente", async () => {
+  const { client, requests } = fakeClient(() => response({ supported: true }));
+  const r = await anthropicModel({ client }).verify({ text: safe("Código 12345."), entries: [] });
+  assert.deepEqual(r, { ok: false, failure: "error", usage: null });
+  assert.equal(requests.length, 0);
+});
+
 test("el modelo y el esfuerzo de cada tarea se pueden cambiar", async () => {
   const { client, requests } = fakeClient(() => response({ supported: false }));
   await anthropicModel({ client, tasks: { verify: { model: "modelo-de-prueba", effort: "medium", maxTokens: 500 } } }).verify({ text: safe("Hola."), entries: [] });

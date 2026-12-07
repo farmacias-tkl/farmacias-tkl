@@ -18,7 +18,8 @@ import {
   INTENTS, TOPICS, type AgentModel, type ClassifyOutput, type DraftOutput, type ModelEntry, type ModelMessage, type ModelResult, type ModelTask,
   type VerifyOutput,
 } from "../core/model";
-import { readSafeText } from "../core/pii-filter";
+import { finalCheck } from "../core/final-check";
+import { readSafeText, type SafeText } from "../core/pii-filter";
 
 /** Lo que este archivo usa del cliente del SDK. El cliente real y el falso de las pruebas tienen esta forma. */
 export interface ParseClient {
@@ -93,10 +94,15 @@ const messagesData = (messages: readonly ModelMessage[]) => messages.map((m) => 
 const entriesData = (entries: readonly ModelEntry[]) =>
   entries.map((e) => ({ clave: e.key, campos: Object.fromEntries(Object.entries(e.fields).map(([name, value]) => [name, readSafeText(value)])) }));
 
+const entryTexts = (entries: readonly ModelEntry[]) => entries.flatMap((e) => Object.values(e.fields));
+
 export function anthropicModel(config: AnthropicModelConfig): AgentModel {
   const now = config.now ?? (() => Date.now());
 
-  async function run<T>(task: ModelTask, data: unknown): Promise<ModelResult<T>> {
+  async function run<T>(task: ModelTask, texts: SafeText[], build: () => unknown): Promise<ModelResult<T>> {
+    // El control final corre también acá, sobre lo que este pedido lleva: si algo tiene forma de dato, no sale.
+    if (!finalCheck(texts).ok) return { ok: false, failure: "error", usage: null };
+    const data = build();
     const settings = { ...DEFAULT_TASKS[task], ...config.tasks?.[task] };
     const schema = SCHEMAS[task];
     const started = now();
@@ -126,8 +132,9 @@ export function anthropicModel(config: AnthropicModelConfig): AgentModel {
   }
 
   return {
-    classify: ({ messages, topics }) => run<ClassifyOutput>("classify", { temas: topics, mensajes: messagesData(messages) }),
-    draft: ({ messages, topic, entries }) => run<DraftOutput>("draft", { tema: topic, mensajes: messagesData(messages), entradas: entriesData(entries) }),
-    verify: ({ text, entries }) => run<VerifyOutput>("verify", { texto: readSafeText(text), entradas: entriesData(entries) }),
+    classify: ({ messages, topics }) => run<ClassifyOutput>("classify", messages.map((m) => m.text), () => ({ temas: topics, mensajes: messagesData(messages) })),
+    draft: ({ messages, topic, entries }) =>
+      run<DraftOutput>("draft", [...messages.map((m) => m.text), ...entryTexts(entries)], () => ({ tema: topic, mensajes: messagesData(messages), entradas: entriesData(entries) })),
+    verify: ({ text, entries }) => run<VerifyOutput>("verify", [text, ...entryTexts(entries)], () => ({ texto: readSafeText(text), entradas: entriesData(entries) })),
   };
 }

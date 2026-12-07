@@ -13,7 +13,7 @@
  *
  * PURO.
  */
-import { effectiveAction, lastCustomerMessageId, type Decision } from "./decide";
+import { conversationKey, effectiveAction, lastCustomerMessageId, segmentMs, type Decision } from "./decide";
 import { runGates, type SilentReason } from "./gates";
 import type { KnowledgeSource } from "./model";
 import type { ConversationSnapshot } from "./types";
@@ -22,11 +22,11 @@ export type RevalidationReason =
   | "UNCHANGED"
   // Frenos: descartar.
   | SilentReason
-  | "MODE_NO_LONGER_ALLOWS"
+  | "MODE_NO_LONGER_ALLOWS" | "OTHER_CONVERSATION"
   // Derivar.
   | "WINDOW_CLOSED"
   // Recalcular.
-  | "NEW_CUSTOMER_MESSAGE" | "GATE_CHANGED" | "BRANCH_CHANGED" | "KNOWLEDGE_VERSION_CHANGED" | "METRICS_CONFIG_CHANGED" | "CITED_DATA_EXPIRED"
+  | "NEW_CUSTOMER_MESSAGE" | "GATE_CHANGED" | "SEGMENT_CHANGED" | "BRANCH_CHANGED" | "KNOWLEDGE_VERSION_CHANGED" | "METRICS_CONFIG_CHANGED" | "CITED_DATA_EXPIRED"
   | "KNOWLEDGE_NOT_LOADED";
 
 export interface Revalidation {
@@ -36,9 +36,24 @@ export interface Revalidation {
 
 export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { knowledge: KnowledgeSource | null }): Revalidation {
   // 1. Los frenos, con las mismas compuertas que al decidir.
+  if (conversationKey(s) !== decision.conversationKey) return { action: "discard", reason: "OTHER_CONVERSATION" };
   const gate = runGates(s);
-  if (gate.action === "silent") return { action: "discard", reason: gate.reason };
-  if (gate.action === "derive" && gate.reason === "WINDOW_CLOSED") return { action: "derive", reason: "WINDOW_CLOSED" };
+  if (gate.action === "silent") {
+    // La misma decisión de callar (con su marca para una persona, si la tenía) se mantiene: no hay nada que descartar.
+    const same = decision.action === "silent" && decision.gate === gate.gate && decision.reason === gate.reason;
+    return same ? { action: "keep", reason: "UNCHANGED" } : { action: "discard", reason: gate.reason };
+  }
+  if (gate.action === "derive" && gate.reason === "WINDOW_CLOSED") {
+    return decision.action === "derive" && decision.reason === "WINDOW_CLOSED" ? { action: "keep", reason: "UNCHANGED" } : { action: "derive", reason: "WINDOW_CLOSED" };
+  }
+  // El modo y los temas también son frenos: van antes que el mensaje nuevo.
+  if (decision.action === "reply" || decision.action === "suggest") {
+    const allowed = decision.topic === null ? null : effectiveAction(s.config.mode, decision.topic, s.config.enabledTopics);
+    const disabled = decision.topicEnabled === true && decision.topic !== null && !s.config.enabledTopics.includes(decision.topic);
+    if (allowed === null || disabled || (decision.action === "reply" && allowed !== "reply")) return { action: "discard", reason: "MODE_NO_LONGER_ALLOWS" };
+  }
+  // Una reapertura sin mensaje: es otro tramo.
+  if (segmentMs(s) !== decision.segmentStartAt) return { action: "recalculate", reason: "SEGMENT_CHANGED" };
 
   // 2. Otro mensaje del cliente: se decide de nuevo con todo el contexto.
   if (lastCustomerMessageId(s) !== decision.lastCustomerMessageId) return { action: "recalculate", reason: "NEW_CUSTOMER_MESSAGE" };
@@ -59,8 +74,5 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
   // 5. Una respuesta lista: lo que cita tiene que seguir valiendo, y el modo la tiene que permitir.
   if (!deps.knowledge) return { action: "recalculate", reason: "KNOWLEDGE_NOT_LOADED" };
   if (!deps.knowledge.stillHolds(decision.usedKeys, decision.decidedAt, s.now)) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
-  const allowed = decision.topic === null ? null : effectiveAction(s.config.mode, decision.topic, s.config.enabledTopics);
-  // Una respuesta pública lista y el modo pasó a "solo sugerir", o el tema se deshabilitó: esa acción se descarta.
-  if (allowed === null || (decision.action === "reply" && allowed !== "reply")) return { action: "discard", reason: "MODE_NO_LONGER_ALLOWS" };
   return { action: "keep", reason: "UNCHANGED" };
 }
