@@ -1,0 +1,160 @@
+/**
+ * Compuertas en código del agente: lo que se decide ANTES de cualquier llamada al modelo.
+ *
+ * Corren en orden y la primera que da positivo corta. Las que derivan por reclamo o urgencia
+ * van antes de la del menú: un pedido que termina su recorrido después de un reclamo se deriva,
+ * sin resumen y sin ninguna llamada al modelo.
+ *
+ *   1  interruptor general o modo apagados ................. callar
+ *   2  fuera de la cuenta, el inbox o el canal autorizados . callar
+ *   3  etiqueta de pausa .................................... callar
+ *   4  conversación resuelta ................................ callar
+ *   5  remitente o asignado desconocido ..................... callar y marcar para una persona
+ *   6  un operador marcó un error del agente ................ callar
+ *   7  una persona asignada, o un operador escribió en
+ *      público después del último mensaje del agente ........ callar
+ *   8  link de pago, o un envío del agente sin confirmar .... callar
+ *   9  reclamo, con la regla amplia, en cualquier mensaje ... derivar
+ *  10  cliente urgente o insistiendo ........................ derivar
+ *  11  el menú está activo .................................. callar; o resumen del pedido
+ *  12  ventana de 24 horas cerrada .......................... derivar
+ *  13  receta: link de una plataforma o adjunto ............. derivar
+ *
+ * Las compuertas 14 (consulta de envío) y 15 (obra social que no está en la lista) necesitan el
+ * tema de la consulta y el conocimiento: van con la clasificación.
+ *
+ * Una foto mal armada no se interpreta: se calla y se marca para una persona.
+ *
+ * Qué hace el agente con cada resultado (una nota, una etiqueta, nada) depende del modo y se
+ * resuelve después, con los permisos efectivos. Acá solo se decide.
+ *
+ * PURO. La salida lleva códigos de listas cerradas e identificadores de mensajes, nunca texto.
+ */
+import { scopeKey } from "../channel/types";
+import { MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION, PAYMENT_LINK_REGEX, prescriptionLinkRegex } from "./gate-patterns";
+import { claimSignals, compiled, hasClaim, isInsisting, isMenuClosing, isUrgent, type ClaimSignals } from "./text-rules";
+import type { ConversationSnapshot, SnapshotMessage } from "./types";
+
+export const GATE_ORDER = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] as const;
+export type GateNumber = (typeof GATE_ORDER)[number];
+
+/** Horas de la ventana de atención de WhatsApp. Es una regla de Meta: no se configura. */
+export const WINDOW_HOURS = 24;
+
+export type SilentReason =
+  | "INVALID_SNAPSHOT" | "MASTER_SWITCH_OFF" | "MODE_OFF" | "OUT_OF_SCOPE" | "PAUSED" | "RESOLVED" | "UNKNOWN_PARTY"
+  | "ERROR_FLAGGED" | "HUMAN_ASSIGNED" | "HUMAN_WROTE" | "PAYMENT_LINK" | "UNCONFIRMED_SEND" | "MENU_ACTIVE" | "NO_CUSTOMER_MESSAGE";
+
+export type DeriveReason = "URGENT" | "INSISTING" | "WINDOW_CLOSED" | "PRESCRIPTION_LINK" | "ATTACHMENT";
+
+export type GateOutcome =
+  /** Ninguna compuerta frenó: sigue la clasificación. */
+  | { action: "pass" }
+  /** El agente no hace nada. `needsHuman`: además hay que avisarle a una persona. La compuerta 0 es la foto mal armada. */
+  | { action: "silent"; gate: GateNumber | 0; reason: SilentReason; needsHuman: boolean }
+  | { action: "derive"; gate: 9; reason: "CLAIM"; claim: ClaimSignals }
+  | { action: "derive"; gate: GateNumber; reason: DeriveReason }
+  /** No se le responde al cliente; se arma el resumen del pedido en una nota interna, atada al mensaje de cierre. */
+  | { action: "order_summary"; gate: 11; reason: "ORDER_FLOW_CLOSED"; closingMessageId: string };
+
+const silent = (gate: GateNumber | 0, reason: SilentReason, needsHuman = false): GateOutcome => ({ action: "silent", gate, reason, needsHuman });
+
+const normalizeLabel = (label: string) => label.trim().toLowerCase();
+
+/** La expresión de los links de receta de esta configuración; `null` si no hay dominios cargados. */
+function prescriptionRegex(domains: readonly string[]): RegExp | null {
+  return domains.length === 0 ? null : compiled(prescriptionLinkRegex(domains));
+}
+
+/** Lo mínimo para poder leer la foto: mensajes en orden, sin repetir, con horas válidas. */
+function isValid(s: ConversationSnapshot): boolean {
+  if (Number.isNaN(s.now.getTime())) return false;
+  if (s.segmentStartAt !== null && Number.isNaN(s.segmentStartAt.getTime())) return false;
+  const ids = new Set<string>();
+  let previous = -Infinity;
+  for (const m of s.messages) {
+    const t = m.at.getTime();
+    if (Number.isNaN(t) || t < previous || ids.has(m.id)) return false;
+    previous = t;
+    ids.add(m.id);
+  }
+  if (!ids.has(s.triggerMessageId)) return false;
+  // Una configuración con un dominio de receta que no se sabe traducir.
+  try { prescriptionRegex(s.config.prescriptionDomains); } catch { return false; }
+  return true;
+}
+
+const lastIndex = (messages: readonly SnapshotMessage[], test: (m: SnapshotMessage) => boolean): number => {
+  for (let i = messages.length - 1; i >= 0; i--) if (test(messages[i])) return i;
+  return -1;
+};
+
+/** Compuerta 11. El menú tiene la palabra: la conversación está pendiente, o el bot escribió después del cliente. */
+function menuGate(s: ConversationSnapshot): GateOutcome | null {
+  const lastBot = lastIndex(s.messages, (m) => m.author === "bot");
+  const lastCustomer = lastIndex(s.messages, (m) => m.author === "customer");
+  const botSpokeLast = lastBot !== -1 && lastBot > lastCustomer;
+  if (s.status !== "pending" && !botSpokeLast) return null;
+  // La excepción: ese mensaje del bot es el de cierre y el cliente entró por el recorrido de
+  // pedido en este mismo tramo. El mismo cierre en el camino "Asesor" no genera resumen.
+  if (botSpokeLast && s.segmentStartAt !== null) {
+    const closing = s.messages[lastBot];
+    const start = s.segmentStartAt;
+    if (isMenuClosing(closing) && closing.at >= start) {
+      const orderFlow = s.messages.slice(0, lastBot).some((m) => m.at >= start && m.text !== null && (
+        (m.author === "customer" && m.text === MENU_ORDER_OPTION) || (m.author === "bot" && m.text.includes(MENU_ORDER_FLOW_FRAGMENT))));
+      if (orderFlow) return { action: "order_summary", gate: 11, reason: "ORDER_FLOW_CLOSED", closingMessageId: closing.id };
+    }
+  }
+  return silent(11, "MENU_ACTIVE");
+}
+
+export function runGates(s: ConversationSnapshot): GateOutcome {
+  // 1
+  if (!s.masterSwitch) return silent(1, "MASTER_SWITCH_OFF");
+  if (s.config.mode === "off") return silent(1, "MODE_OFF");
+
+  if (!isValid(s)) return silent(0, "INVALID_SNAPSHOT", true);
+
+  // 2
+  const here = scopeKey(s.ref);
+  if (!s.config.scopes.some((scope) => scopeKey(scope) === here)) return silent(2, "OUT_OF_SCOPE");
+  // 3
+  const pause = normalizeLabel(s.config.pauseLabel);
+  if (pause !== "" && s.labels.some((l) => normalizeLabel(l) === pause)) return silent(3, "PAUSED");
+  // 4
+  if (s.status === "resolved") return silent(4, "RESOLVED");
+  // 5
+  if (s.assignee.kind === "unknown" || s.messages.some((m) => m.author === "unknown")) return silent(5, "UNKNOWN_PARTY", true);
+  // 6
+  if (s.pending.errorFlagged) return silent(6, "ERROR_FLAGGED");
+  // 7
+  if (s.assignee.kind === "human") return silent(7, "HUMAN_ASSIGNED");
+  const lastAgent = lastIndex(s.messages, (m) => m.author === "agent");
+  const lastOperatorPublic = lastIndex(s.messages, (m) => m.author === "operator" && !m.isInternalNote);
+  if (lastOperatorPublic > lastAgent) return silent(7, "HUMAN_WROTE");
+  // 8
+  const payment = compiled(PAYMENT_LINK_REGEX);
+  if (s.messages.some((m) => m.text !== null && payment.test(m.text))) return silent(8, "PAYMENT_LINK");
+  if (s.pending.unconfirmedAgentSend) return silent(8, "UNCONFIRMED_SEND");
+  // 9
+  const claim = claimSignals(s.messages);
+  if (hasClaim(claim)) return { action: "derive", gate: 9, reason: "CLAIM", claim };
+  // 10
+  if (isUrgent(s.messages)) return { action: "derive", gate: 10, reason: "URGENT" };
+  if (isInsisting(s.messages)) return { action: "derive", gate: 10, reason: "INSISTING" };
+  // 11
+  const menu = menuGate(s);
+  if (menu) return menu;
+  // 12
+  const customer = s.messages.filter((m) => m.author === "customer");
+  if (customer.length === 0) return silent(12, "NO_CUSTOMER_MESSAGE");
+  const lastCustomerAt = Math.max(...customer.map((m) => m.at.getTime()));
+  if (s.now.getTime() - lastCustomerAt >= WINDOW_HOURS * 3_600_000) return { action: "derive", gate: 12, reason: "WINDOW_CLOSED" };
+  // 13
+  const prescription = prescriptionRegex(s.config.prescriptionDomains);
+  if (prescription && customer.some((m) => m.text !== null && prescription.test(m.text))) return { action: "derive", gate: 13, reason: "PRESCRIPTION_LINK" };
+  if (customer.some((m) => m.attachment !== null)) return { action: "derive", gate: 13, reason: "ATTACHMENT" };
+
+  return { action: "pass" };
+}

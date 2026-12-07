@@ -1,0 +1,64 @@
+/**
+ * Lo que recibe el núcleo del agente: una FOTO de la conversación, no un acceso a la base.
+ *
+ * El núcleo no conoce al proveedor ni a la base. Quien lo llama arma la foto; el núcleo decide.
+ * Este archivo trae lo que usan las compuertas. El conocimiento, el modelo y la salida completa
+ * se agregan con los commits que los usan.
+ */
+import type { ChannelAssignee, ChannelConversationStatus, ChannelScope, ConversationRef } from "../channel/types";
+
+export type MessageAuthor = "customer" | "bot" | "operator" | "agent" | "unknown";
+
+export type AttachmentKind = "image" | "file" | "audio" | "video" | "other";
+
+export interface SnapshotMessage {
+  id: string;
+  author: MessageAuthor;
+  /** Nota interna entre operadores: el cliente no la ve. */
+  isInternalNote: boolean;
+  at: Date;
+  /** `null` si el mensaje no trae texto (solo un adjunto). */
+  text: string | null;
+  attachment: AttachmentKind | null;
+}
+
+/** Apagado, solo sugerir, responder temas habilitados, ampliado (plan, 2.4). */
+export type AgentMode = "off" | "suggest" | "reply" | "extended";
+
+export interface AgentConfig {
+  mode: AgentMode;
+  enabledTopics: readonly string[];
+  /** Dónde puede actuar el agente: proveedor, cuenta, inbox y canal. */
+  scopes: readonly ChannelScope[];
+  /** Etiqueta con la que un operador frena al agente en una conversación. */
+  pauseLabel: string;
+  /** Dominios de las plataformas de receta, como fragmentos de expresión (gate-patterns.ts). */
+  prescriptionDomains: readonly string[];
+}
+
+export interface ConversationSnapshot {
+  ref: ConversationRef;
+  status: ChannelConversationStatus;
+  assignee: ChannelAssignee;
+  labels: readonly string[];
+  /** En orden, del más viejo al más nuevo. */
+  messages: readonly SnapshotMessage[];
+  /** El mensaje que disparó el trabajo. */
+  triggerMessageId: string;
+  now: Date;
+  /**
+   * Dónde empieza el tramo actual: la última reapertura, o el inicio de la conversación. Una
+   * reapertura es un cambio de estado y puede no dejar ningún mensaje, así que no se deduce de
+   * los mensajes. `null` si quien arma la foto no lo sabe: entonces no hay resumen de pedido.
+   */
+  segmentStartAt: Date | null;
+  pending: {
+    /** Hay un envío del agente que no se sabe si salió. */
+    unconfirmedAgentSend: boolean;
+    /** Un operador marcó como error una respuesta del agente en esta conversación. */
+    errorFlagged: boolean;
+  };
+  /** El interruptor general (variable de entorno). Aparte del modo, que está en la configuración. */
+  masterSwitch: boolean;
+  config: AgentConfig;
+}
