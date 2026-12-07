@@ -1,0 +1,175 @@
+/**
+ * El conocimiento como lo consume el núcleo: qué se elige para cada tema, sucursal y fecha.
+ * PURO. Conocimiento inventado.
+ *
+ *   npx tsx src/lib/agent/knowledge/source.test.ts
+ */
+import assert from "node:assert/strict";
+import { TOPICS } from "../core/model";
+import { BRANCH_A, BRANCH_B, BRANCH_DEPOSITO, sampleContent } from "./fixture";
+import { PRICE_DISCLAIMER } from "./offer-text";
+import { FIELD_DESTINATIONS, type SectionName } from "./schema";
+import { knowledgeSource, NATIONAL_CALENDAR, type HolidayCalendar } from "./source";
+
+let passed = 0;
+const failures: string[] = [];
+function test(name: string, fn: () => void) {
+  try { fn(); passed++; console.log(`  ✓ ${name}`); }
+  catch (e) { failures.push(name); console.error(`  ✗ ${name}: ${e instanceof Error ? e.message : String(e)}`); }
+}
+
+// Martes 15/12/2026 al mediodía de Argentina.
+const TUESDAY = new Date("2026-12-15T15:00:00.000Z");
+const source = knowledgeSource(sampleContent(), 3);
+const keys = (r: ReturnType<typeof source.select>) => (r.ok ? r.entries.map((e) => e.key) : r.reason);
+
+test("horarios: siete días desde hoy, cada uno con su fila, solo de esa sucursal", () => {
+  const r = source.select("horarios", BRANCH_A, TUESDAY);
+  assert.ok(r.ok && !r.writtenByCode);
+  assert.deepEqual(keys(r), [2, 3, 4, 5, 6, 7, 1].map((d) => `horarios/${BRANCH_A}/${d}`));
+  assert.deepEqual(r.entries.map((e) => e.fields.dia), [
+    "hoy, martes", "mañana, miércoles", "el jueves que viene", "el viernes que viene", "el sábado que viene", "el domingo que viene", "el lunes que viene",
+  ]);
+  assert.deepEqual(r.entries.map((e) => e.fields.franjas).slice(4, 6), ["de 09:00 a 13:00", "cerrado"]);
+  // La sucursal B no tiene fila del domingo: ese día va marcado "sin dato", no con la fila de otro día.
+  const b = source.select("horarios", BRANCH_B, TUESDAY);
+  assert.ok(b.ok);
+  assert.deepEqual(b.entries.map((e) => e.key)[5], `sin-dato/${BRANCH_B}/2026-12-20`);
+  assert.deepEqual([b.entries[5].noData, b.entries[5].fields.franjas, b.entries[5].fields.dia], [true, "sin dato", "el domingo que viene"]);
+  assert.equal(b.entries.filter((e) => e.noData).length, 1);
+});
+
+test("horarios: el día cambia con la hora de Argentina, no con la de UTC", () => {
+  // 02:00 UTC del miércoles todavía es martes a la noche en Argentina.
+  const r = source.select("horarios", BRANCH_A, new Date("2026-12-16T02:00:00.000Z"));
+  assert.equal(r.ok && r.entries[0].fields.dia, "hoy, martes");
+  const next = source.select("horarios", BRANCH_A, new Date("2026-12-16T03:00:00.000Z"));
+  assert.equal(next.ok && next.entries[0].fields.dia, "hoy, miércoles");
+});
+
+test("horarios: hoy sin fila deriva; sucursal desconocida o que no atiende público también", () => {
+  // Domingo 20/12: la sucursal B no tiene fila.
+  assert.equal(keys(source.select("horarios", BRANCH_B, new Date("2026-12-20T15:00:00.000Z"))), "NO_ENTRY");
+  for (const branch of [null, BRANCH_DEPOSITO, "no-existe"]) assert.equal(keys(source.select("horarios", branch, TUESDAY)), "NO_BRANCH");
+});
+
+test("feriados: con fila se usa la del feriado; sin fila, hoy deriva y un día siguiente no se manda", () => {
+  const christmas = new Date("2026-12-25T15:00:00.000Z");
+  const a = source.select("horarios", BRANCH_A, christmas);
+  assert.ok(a.ok);
+  assert.deepEqual([a.entries[0].key, a.entries[0].fields.fecha, a.entries[0].fields.franjas], [`feriados/2026-12-25/${BRANCH_A}`, "hoy, viernes, feriado", "cerrado"]);
+  const content = sampleContent();
+  content.feriados = [];
+  const bare = knowledgeSource(content, 3);
+  assert.equal(keys(bare.select("horarios", BRANCH_A, christmas)), "HOLIDAY_WITHOUT_ROW");
+  // El 24, Navidad es "mañana": "¿abren hoy?" se puede contestar, y mañana va como "sin dato".
+  const eve = bare.select("horarios", BRANCH_A, new Date("2026-12-24T15:00:00.000Z"));
+  assert.ok(eve.ok);
+  assert.deepEqual([eve.entries[0].fields.dia, eve.entries[1].key, eve.entries[1].noData], ["hoy, jueves", `sin-dato/${BRANCH_A}/2026-12-25`, true]);
+  // El 22, Navidad está a tres días: va "sin dato", y no se manda en su lugar la fila del viernes.
+  const before = bare.select("horarios", BRANCH_A, new Date("2026-12-22T15:00:00.000Z"));
+  assert.ok(before.ok && !before.entries.some((e) => e.key === `horarios/${BRANCH_A}/5`));
+  assert.deepEqual(before.entries.filter((e) => e.noData).map((e) => e.key), [`sin-dato/${BRANCH_A}/2026-12-25`]);
+});
+
+test("feriados: un año sin calendario no es un año sin feriados", () => {
+  assert.equal(keys(source.select("horarios", BRANCH_A, new Date("2028-03-01T15:00:00.000Z"))), "OUT_OF_CALENDAR");
+  assert.deepEqual([NATIONAL_CALENDAR.hasYear(2026), NATIONAL_CALENDAR.hasYear(2027), NATIONAL_CALENDAR.hasYear(2028)], [true, true, false]);
+  // Fin de año: los días de 2027 entran; con un calendario que termina en 2026, no.
+  const only2026: HolidayCalendar = { hasYear: (y) => y === 2026, isHoliday: () => false };
+  const r = knowledgeSource(sampleContent(), 3, only2026).select("horarios", BRANCH_A, new Date("2026-12-29T15:00:00.000Z"));
+  assert.ok(r.ok && r.entries.filter((e) => !e.noData).length === 3 && r.entries.filter((e) => e.noData).length === 4);
+  // El 1/1 de un año sin calendario, hoy no se puede resolver: deriva.
+  assert.equal(keys(knowledgeSource(sampleContent(), 3, only2026).select("horarios", BRANCH_A, new Date("2027-01-01T15:00:00.000Z"))), "OUT_OF_CALENDAR");
+  // Un feriado de 2027 todavía no tiene fecha fijada: ni el día de ley ni los de alrededor se dan por ciertos.
+  for (const day of ["2027-11-19", "2027-11-20", "2027-11-22"]) {
+    assert.equal(keys(source.select("horarios", BRANCH_A, new Date(`${day}T15:00:00.000Z`))), "OUT_OF_CALENDAR", day);
+  }
+  assert.ok(source.select("horarios", BRANCH_A, new Date("2027-11-10T15:00:00.000Z")).ok);
+});
+
+test("promociones: solo las vigentes, sin fechas ni código de barras, con las condiciones como campo opcional", () => {
+  const r = source.select("promociones", BRANCH_A, TUESDAY);
+  assert.ok(r.ok && r.writtenByCode);
+  assert.deepEqual(keys(r), ["promociones/2026-12-a", "promociones/2026-12-b"]);
+  // Las condiciones figuran para que el núcleo las mire; el núcleo no las manda al modelo (decide.test.ts).
+  assert.deepEqual(Object.keys(r.entries[0].fields).sort(), ["canal", "condiciones", "oferta", "producto"]);
+  assert.deepEqual(r.entries[0].optional, ["condiciones"]);
+  assert.equal(keys(source.select("promociones", BRANCH_A, new Date("2027-01-05T15:00:00.000Z"))), "NO_ENTRY");
+  assert.equal(keys(source.select("promociones", null, TUESDAY)), "NO_BRANCH");
+});
+
+test("promociones: una sucursal sin las de la cadena da su texto aprobado; sin definir, deriva", () => {
+  const key = `promocionesPorSucursal/${BRANCH_B}`;
+  assert.deepEqual(keys(source.select("promociones", BRANCH_B, TUESDAY)), [key]);
+  assert.equal(source.approvedText(key, TUESDAY), "Esta sucursal no tiene las promociones de la cadena. Podés retirar en otra.");
+  const content = sampleContent();
+  content.promocionesPorSucursal = [];
+  assert.equal(keys(knowledgeSource(content, 3).select("promociones", BRANCH_A, TUESDAY)), "NO_ENTRY");
+});
+
+test("el texto aprobado de una oferta va entero y con la aclaración del precio; vencida, no hay texto", () => {
+  const text = source.approvedText("promociones/2026-12-b", TUESDAY);
+  assert.ok(text !== null && text.includes("Shampoo Inventado 400 ml: 30%") && text.includes("Hasta 2 unidades") && text.endsWith(PRICE_DISCLAIMER));
+  assert.equal(source.approvedText("promociones/2026-12-b", new Date("2026-12-21T15:00:00.000Z")), null);
+  assert.equal(source.approvedText("no-existe", TUESDAY), null);
+  assert.equal(source.approvedText(`promocionesPorSucursal/${BRANCH_A}`, TUESDAY), null);
+});
+
+test("los demás temas: lo de la sucursal, o lo general", () => {
+  assert.deepEqual(keys(source.select("retiro", null, TUESDAY)), ["retiro/todas"]);
+  assert.deepEqual(keys(source.select("retiro", BRANCH_A, TUESDAY)), ["retiro/todas"]);
+  assert.deepEqual(keys(source.select("envios", null, TUESDAY)), ["envios/informacion_general"]);
+  assert.deepEqual(keys(source.select("tienda_online", null, TUESDAY)), ["tiendaOnline/como_se_paga"]);
+  assert.equal(keys(source.select("servicios", null, TUESDAY)), "NO_BRANCH");
+  assert.equal(keys(source.select("servicios", BRANCH_B, TUESDAY)), "NO_ENTRY");
+  const services = source.select("servicios", BRANCH_A, TUESDAY);
+  assert.ok(services.ok && services.entries.length === 1 && services.entries[0].fields.disponible === "sí");
+  const pay = source.select("medios_de_pago", null, TUESDAY);
+  assert.ok(pay.ok && pay.entries[0].fields.valeEn === "en sucursal, con envío");
+  assert.equal(keys(source.select("sucursales", BRANCH_A, TUESDAY)), "TOPIC_NOT_DRAFTED");
+  assert.equal(keys(source.select("atencion_por_chat", BRANCH_A, TUESDAY)), "TOPIC_NOT_DRAFTED");
+  // Si una sucursal tiene su propia forma de retiro, sin saber la sucursal no se da la general.
+  const content = sampleContent();
+  content.retiro.push({ branchId: BRANCH_A, texto: "Se retira por la ventanilla lateral." });
+  const own = knowledgeSource(content, 3);
+  assert.equal(keys(own.select("retiro", null, TUESDAY)), "NO_BRANCH");
+  assert.deepEqual(keys(own.select("retiro", BRANCH_A, TUESDAY)), [`retiro/${BRANCH_A}`]);
+  assert.deepEqual(keys(own.select("retiro", BRANCH_B, TUESDAY)), ["retiro/todas"]);
+  assert.equal(keys(source.select("obras_sociales", BRANCH_A, TUESDAY)), "TOPIC_NOT_DRAFTED");
+});
+
+test("al modelo solo van campos con destino 'modelo'", () => {
+  const sections: Record<string, SectionName> = {
+    horarios: "horarios", feriados: "feriados", promociones: "promociones", promocionesPorSucursal: "promocionesPorSucursal", retiro: "retiro",
+    envios: "envios", tiendaOnline: "tiendaOnline", servicios: "servicios", mediosDePago: "mediosDePago",
+  };
+  const christmas = new Date("2026-12-25T15:00:00.000Z");
+  for (const topic of TOPICS) for (const branch of [BRANCH_A, BRANCH_B, null]) for (const at of [TUESDAY, christmas]) {
+    const r = source.select(topic, branch, at);
+    if (!r.ok) continue;
+    for (const entry of r.entries) {
+      if (entry.noData) continue;
+      const section = sections[entry.key.split("/")[0]];
+      assert.ok(section, entry.key);
+      const destinations = FIELD_DESTINATIONS[section] as Record<string, string>;
+      for (const field of Object.keys(entry.fields)) assert.equal(destinations[field], "modelo", `${entry.key}.${field}`);
+    }
+  }
+});
+
+test("obras sociales: nombres y alias para el filtro, y qué sabe cada sucursal", () => {
+  const alfa = source.insurers.find((i) => i.id === "os-alfa");
+  assert.deepEqual(alfa?.names, ["Obra Social Alfa", "Alfa Salud", "O.S. ALFA", "ALFA OBRA SOCIAL"]);
+  assert.deepEqual(source.insurers.map((i) => i.status), ["se_trabaja", "suspendida"]);
+  assert.equal(source.insurerAtBranch("os-alfa", BRANCH_A), "se_trabaja");
+  // Lo cargado a mano manda sobre las ventas; sin fila, sin dato; una sucursal que no atiende público, sin dato.
+  assert.equal(source.insurerAtBranch("os-beta", BRANCH_B), "no_se_trabaja");
+  assert.equal(source.insurerAtBranch("os-beta", BRANCH_A), "se_trabaja");
+  assert.equal(source.insurerAtBranch("os-inexistente", BRANCH_A), "sin_dato");
+  assert.equal(source.insurerAtBranch("os-alfa", BRANCH_DEPOSITO), "sin_dato");
+  assert.equal(source.version, 3);
+});
+
+console.log(`\nsource: ${passed} ok, ${failures.length} fail`);
+if (failures.length) process.exit(1);

@@ -1,0 +1,364 @@
+/**
+ * Compuertas en código del agente. PURO. Conversaciones inventadas.
+ *
+ *   npx tsx src/lib/agent/core/gates.test.ts
+ */
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { DEFAULT_PRESCRIPTION_DOMAINS } from "./gate-patterns";
+import { GATE_ORDER, runGates, type GateOutcome } from "./gates";
+import type { AgentConfig, ConversationSnapshot, MessageAuthor, SnapshotMessage } from "./types";
+
+let passed = 0;
+const failures: string[] = [];
+function test(name: string, fn: () => void) {
+  try { fn(); passed++; console.log(`  ✓ ${name}`); }
+  catch (e) { failures.push(name); console.error(`  ✗ ${name}: ${e instanceof Error ? e.message : String(e)}`); }
+}
+
+const T0 = new Date("2026-11-10T15:00:00.000Z").getTime();
+const at = (minute: number) => new Date(T0 + minute * 60_000);
+let seq = 0;
+const msg = (author: MessageAuthor, minute: number, text: string | null, extra: Partial<SnapshotMessage> = {}): SnapshotMessage =>
+  ({ id: `m${++seq}`, author, isInternalNote: false, at: at(minute), text, attachment: null, ...extra });
+const c = (minute: number, text: string | null, extra: Partial<SnapshotMessage> = {}) => msg("customer", minute, text, extra);
+
+const SCOPE = { provider: "prueba", accountId: "cuenta-1", inboxId: "inbox-1", channel: "whatsapp" };
+const CONFIG: AgentConfig = { mode: "reply", enabledTopics: ["horarios"], scopes: [SCOPE], prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS };
+const CLOSING = "✅ ¡Listo! En breve te atiende una persona";
+
+function snap(messages: SnapshotMessage[], o: Partial<ConversationSnapshot> = {}): ConversationSnapshot {
+  return {
+    ref: { ...SCOPE, conversationId: "conv-1" }, status: "open", assignee: { kind: "none" }, labels: [],
+    messages, triggerMessageId: messages[messages.length - 1]?.id ?? "no-existe", now: at(60), segmentStartAt: at(-600),
+    pending: { unconfirmedAgentSend: false, errorFlagged: false }, masterSwitch: true, config: CONFIG, ...o,
+  };
+}
+const short = (o: GateOutcome) => (o.action === "pass" ? "pass" : `${o.action}:${o.gate}:${o.reason}`);
+
+const QUESTION = [c(0, "Hola, ¿a qué hora cierran hoy?")];
+
+test("una consulta común en una conversación abierta pasa todas las compuertas", () => {
+  assert.deepEqual(runGates(snap(QUESTION)), { action: "pass" });
+});
+
+test("1 · interruptor general apagado, o modo apagado: callar", () => {
+  assert.equal(short(runGates(snap(QUESTION, { masterSwitch: false }))), "silent:1:MASTER_SWITCH_OFF");
+  assert.equal(short(runGates(snap(QUESTION, { config: { ...CONFIG, mode: "off" } }))), "silent:1:MODE_OFF");
+});
+
+test("2 · fuera de la cuenta, el inbox o el canal autorizados: callar", () => {
+  for (const change of [{ accountId: "cuenta-2" }, { inboxId: "inbox-9" }, { channel: "telegram" }, { provider: "otro" }]) {
+    assert.equal(short(runGates(snap(QUESTION, { ref: { ...SCOPE, conversationId: "conv-1", ...change } }))), "silent:2:OUT_OF_SCOPE");
+  }
+  assert.equal(short(runGates(snap(QUESTION, { config: { ...CONFIG, scopes: [] } }))), "silent:2:OUT_OF_SCOPE");
+});
+
+test("3 · etiqueta de pausa: callar", () => {
+  assert.equal(short(runGates(snap(QUESTION, { labels: ["tkl_centro", "ia_pausa"] }))), "silent:3:PAUSED");
+  assert.equal(short(runGates(snap(QUESTION, { labels: [" IA_Pausa "] }))), "silent:3:PAUSED");
+  assert.equal(short(runGates(snap(QUESTION, { labels: ["ia_pausado"] }))), "pass");
+  // La etiqueta es fija: ninguna configuración la puede desactivar.
+  assert.equal("pauseLabel" in CONFIG, false);
+});
+
+test("4 · conversación resuelta: callar", () => {
+  assert.equal(short(runGates(snap(QUESTION, { status: "resolved" }))), "silent:4:RESOLVED");
+});
+
+test("5 · remitente o asignado desconocido: callar y marcar para una persona", () => {
+  const byAuthor = runGates(snap([c(0, "Hola"), msg("unknown", 1, "texto"), c(2, "¿Están?")]));
+  assert.deepEqual(byAuthor, { action: "silent", gate: 5, reason: "UNKNOWN_PARTY", needsHuman: true });
+  assert.deepEqual(runGates(snap(QUESTION, { assignee: { kind: "unknown" } })), { action: "silent", gate: 5, reason: "UNKNOWN_PARTY", needsHuman: true });
+});
+
+test("6 · un operador marcó un error del agente: callar", () => {
+  assert.equal(short(runGates(snap(QUESTION, { pending: { unconfirmedAgentSend: false, errorFlagged: true } }))), "silent:6:ERROR_FLAGGED");
+});
+
+test("7 · una persona asignada: callar. Un bot o el agente asignados no frenan", () => {
+  assert.equal(short(runGates(snap(QUESTION, { assignee: { kind: "human", id: "op-1" } }))), "silent:7:HUMAN_ASSIGNED");
+  assert.equal(short(runGates(snap(QUESTION, { assignee: { kind: "bot", id: "bot-1" } }))), "pass");
+  assert.equal(short(runGates(snap(QUESTION, { assignee: { kind: "agent" } }))), "pass");
+});
+
+test("7 · un operador escribió en público después del último mensaje del agente: callar", () => {
+  assert.equal(short(runGates(snap([c(0, "Hola"), msg("operator", 1, "Buenas"), c(2, "¿A qué hora cierran?")]))), "silent:7:HUMAN_WROTE");
+  assert.equal(short(runGates(snap([c(0, "Hola"), msg("agent", 1, "Buenas"), msg("operator", 2, "Sigo yo"), c(3, "¿A qué hora cierran?")]))), "silent:7:HUMAN_WROTE");
+  // El agente escribió después del operador: ese mensaje del operador ya no frena.
+  assert.equal(short(runGates(snap([c(0, "Hola"), msg("operator", 1, "Buenas"), msg("agent", 2, "Te ayudo"), c(3, "¿A qué hora cierran?")]))), "pass");
+});
+
+test("7 · una nota interna del agente no levanta el freno de un operador que escribió", () => {
+  const messages = [c(0, "Hola"), msg("operator", 1, "Buenas"), msg("agent", 2, "sugerencia para el operador", { isInternalNote: true }), c(3, "¿A qué hora cierran?")];
+  assert.equal(short(runGates(snap(messages))), "silent:7:HUMAN_WROTE");
+});
+
+test("7 · una nota interna de un operador no cuenta", () => {
+  assert.equal(short(runGates(snap([c(0, "Hola"), msg("operator", 1, "nota para el equipo", { isInternalNote: true }), c(2, "¿A qué hora cierran?")]))), "pass");
+});
+
+test("8 · link de pago en la conversación: callar", () => {
+  assert.equal(short(runGates(snap([c(0, "Quiero comprar"), msg("agent", 1, "Dale"), msg("bot", 2, "Pagá acá: https://mpago.la/abc123"), c(3, "¿A qué hora cierran?")]))), "silent:8:PAYMENT_LINK");
+  assert.equal(short(runGates(snap([c(0, "Me pasaron esto www.mercadopago.com.ar/checkout y no sé qué hacer")]))), "silent:8:PAYMENT_LINK");
+  assert.equal(short(runGates(snap([c(0, "¿Aceptan mercado pago?")]))), "pass");
+});
+
+test("8 · un envío del agente sin confirmar: callar", () => {
+  assert.equal(short(runGates(snap(QUESTION, { pending: { unconfirmedAgentSend: true, errorFlagged: false } }))), "silent:8:UNCONFIRMED_SEND");
+});
+
+test("9 · reclamo en cualquier mensaje del cliente: derivar, con los motivos como códigos", () => {
+  const o = runGates(snap([c(0, "Me cobraron de más"), msg("agent", 1, "Te paso con una persona"), c(2, "¿A qué hora cierran?")]));
+  assert.deepEqual(o, { action: "derive", gate: 9, reason: "CLAIM", claim: { board: ["PRECIO"], legacy: ["PRECIO_SUELTO"] } });
+  // La regla vieja de palabras sueltas también deriva.
+  const loose = runGates(snap([c(0, "¿Cuánto tarda el envío?")]));
+  assert.deepEqual(loose, { action: "derive", gate: 9, reason: "CLAIM", claim: { board: [], legacy: ["DEMORA_SUELTA"] } });
+});
+
+test("9 · el reclamo de dos mensajes (envío a domicilio y \"no me llegó nada\") deriva", () => {
+  const o = runGates(snap([c(0, "A mi domicilio"), msg("bot", 1, CLOSING), c(200, "no me llegó nada")], { now: at(201) }));
+  assert.equal(short(o), "derive:9:CLAIM");
+});
+
+test("10 · cliente urgente o insistiendo: derivar", () => {
+  assert.equal(short(runGates(snap([c(0, "Hola, es urgente")]))), "derive:10:URGENT");
+  assert.equal(short(runGates(snap([c(0, "Hola"), msg("bot", 1, CLOSING), c(2, "Hola?"), c(20, "¿Me leen?")]))), "derive:10:INSISTING");
+  // Un cierre nuevo del menú por otro pedido no es insistir: tiene su resumen. Sin ese cierre, sigue derivando.
+  const again = [c(-40, "Pedir medicamentos"), c(-39, "un jarabe"), msg("bot", -38, CLOSING), c(0, "Volver al menú"), c(1, "Pedir medicamentos"), c(20, "una crema")];
+  assert.equal(short(runGates(snap(again))), "derive:10:INSISTING");
+  assert.equal(short(runGates(snap([...again, msg("bot", 21, CLOSING)]))), "order_summary:11:ORDER_FLOW_CLOSED");
+  // La urgencia y el reclamo siguen frenando ese segundo pedido.
+  assert.equal(short(runGates(snap([...again, c(20.5, "es urgente"), msg("bot", 21, CLOSING)]))), "derive:10:URGENT");
+  assert.equal(short(runGates(snap([...again, c(20.5, "quiero hacer un reclamo, me cobraron de más"), msg("bot", 21, CLOSING)]))), "derive:9:CLAIM");
+  // Un cierre por "Asesor" no es un pedido: insistir sigue derivando.
+  assert.equal(short(runGates(snap([c(-40, "Hola"), msg("bot", -38, CLOSING), c(0, "Hola?"), c(1, "Asesor"), c(20, "¿me leen?"), msg("bot", 21, CLOSING)]))), "derive:10:INSISTING");
+});
+
+test("11 · el menú está activo: no se le responde al cliente", () => {
+  assert.equal(short(runGates(snap(QUESTION, { status: "pending" }))), "silent:11:MENU_ACTIVE");
+  assert.equal(short(runGates(snap([c(0, "Hola"), msg("bot", 1, "Elegí una opción")]))), "silent:11:MENU_ACTIVE");
+  // El cliente escribió después del bot: el menú ya no tiene la palabra.
+  assert.equal(short(runGates(snap([c(0, "Hola"), msg("bot", 1, "Elegí una opción"), c(2, "¿A qué hora cierran?")]))), "pass");
+});
+
+test("11 · el cierre del menú después del recorrido de pedido, en este tramo: resumen en nota interna", () => {
+  const closing = msg("bot", 5, CLOSING);
+  const byOption = runGates(snap([c(0, "Hola"), msg("bot", 1, "Elegí una opción"), c(2, "Pedir medicamentos"), msg("bot", 3, "¿Qué necesitás?"), c(4, "Un ibuprofeno"), closing]));
+  assert.deepEqual(byOption, { action: "order_summary", gate: 11, reason: "ORDER_FLOW_CLOSED", closingMessageId: closing.id });
+  const closing2 = msg("bot", 5, CLOSING);
+  const byQuestion = runGates(snap([c(0, "Hola"), msg("bot", 1, "¿Tenés cobertura médica o lo abonás particular?"), c(2, "Particular"), closing2]));
+  assert.equal(short(byQuestion), "order_summary:11:ORDER_FLOW_CLOSED");
+});
+
+test("11 · el mismo cierre en el camino \"Asesor\" no genera resumen", () => {
+  assert.equal(short(runGates(snap([c(0, "Hola"), msg("bot", 1, "Elegí una opción"), c(2, "Asesor"), msg("bot", 3, CLOSING)]))), "silent:11:MENU_ACTIVE");
+});
+
+test("11 · pedido, cierre, reapertura, \"Asesor\", cierre: el pedido del tramo anterior no cuenta", () => {
+  const messages = [c(0, "Pedir medicamentos"), msg("bot", 1, "¿Tenés cobertura médica o lo abonás particular?"), c(2, "Particular"), msg("bot", 3, CLOSING),
+    c(300, "Hola de nuevo"), msg("bot", 301, "Elegí una opción"), c(302, "Asesor"), msg("bot", 303, CLOSING)];
+  assert.equal(short(runGates(snap(messages, { segmentStartAt: at(299), now: at(304) }))), "silent:11:MENU_ACTIVE");
+  // Sin reapertura (el tramo empieza antes del pedido) tampoco: el menú empezó de nuevo después
+  // del primer cierre, y el pedido es de la vuelta anterior.
+  assert.equal(short(runGates(snap(messages, { segmentStartAt: at(-1), now: at(304) }))), "silent:11:MENU_ACTIVE");
+  // Con un pedido también en la segunda vuelta, el resumen es de ese cierre.
+  const again = [...messages.slice(0, 6), c(302, "Pedir medicamentos"), msg("bot", 303, CLOSING)];
+  assert.equal(short(runGates(snap(again, { segmentStartAt: at(-1), now: at(304) }))), "order_summary:11:ORDER_FLOW_CLOSED");
+});
+
+test("11 · el cliente vuelve al menú sin que haya un cierre en el medio: el pedido abandonado no cuenta", () => {
+  for (const option of ["Volver al menú", "Asesor", "Tienda online", "Suc. y Horarios"]) {
+    const messages = [c(0, "Pedir medicamentos"), msg("bot", 1, "¿Qué necesitás?"), c(2, option), msg("bot", 3, "Elegí una opción"), c(4, "Asesor"), msg("bot", 5, CLOSING)];
+    assert.equal(short(runGates(snap(messages))), "silent:11:MENU_ACTIVE", option);
+  }
+  // Si después vuelve a entrar por el pedido, sí.
+  const back = [c(0, "Pedir medicamentos"), c(2, "Volver al menú"), msg("bot", 3, "Elegí una opción"), c(4, "Pedir medicamentos"), c(5, "Un ibuprofeno"), msg("bot", 6, CLOSING)];
+  assert.equal(short(runGates(snap(back))), "order_summary:11:ORDER_FLOW_CLOSED");
+});
+
+test("11 · un cierre repetido es del mismo pedido: hay resumen, atado al PRIMER cierre de los dos", () => {
+  const first = msg("bot", 3, CLOSING), second = msg("bot", 4, CLOSING);
+  const base = [c(0, "Pedir medicamentos"), c(1, "Un ibuprofeno")];
+  const one = runGates(snap([...base, first]));
+  const two = runGates(snap([...base, first, second]));
+  assert.deepEqual(one, { action: "order_summary", gate: 11, reason: "ORDER_FLOW_CLOSED", closingMessageId: first.id });
+  assert.deepEqual(two, one);
+});
+
+test("11 · una nota interna que empieza como el cierre no es un cierre", () => {
+  const note = msg("bot", 2, CLOSING, { isInternalNote: true });
+  const closing = msg("bot", 3, CLOSING);
+  const o = runGates(snap([c(0, "Pedir medicamentos"), c(1, "Un ibuprofeno"), note, closing]));
+  assert.deepEqual(o, { action: "order_summary", gate: 11, reason: "ORDER_FLOW_CLOSED", closingMessageId: closing.id });
+  // Y tampoco es el menú hablando: con solo la nota, el menú no tiene la palabra.
+  assert.equal(short(runGates(snap([c(0, "Pedir medicamentos"), c(1, "Un ibuprofeno"), note]))), "pass");
+});
+
+test("11 · una reapertura sin ningún mensaje de bienvenida antes del cierre nuevo", () => {
+  const messages = [c(0, "Pedir medicamentos"), msg("bot", 1, CLOSING), c(300, "Hola"), msg("bot", 301, CLOSING)];
+  assert.equal(short(runGates(snap(messages, { segmentStartAt: at(299), now: at(302) }))), "silent:11:MENU_ACTIVE");
+});
+
+test("11 · sin saber dónde empieza el tramo no hay resumen", () => {
+  const messages = [c(0, "Pedir medicamentos"), msg("bot", 1, CLOSING)];
+  assert.equal(short(runGates(snap(messages, { segmentStartAt: null }))), "silent:11:MENU_ACTIVE");
+});
+
+test("un pedido que termina su recorrido después de un reclamo se deriva, sin resumen", () => {
+  const messages = [c(0, "Esto es una vergüenza"), msg("bot", 1, "Elegí una opción"), c(2, "Pedir medicamentos"), c(3, "Un ibuprofeno"), msg("bot", 4, CLOSING)];
+  assert.equal(short(runGates(snap(messages))), "derive:9:CLAIM");
+});
+
+test("12 · ventana de 24 horas cerrada: derivar. A las 24 horas justas ya está cerrada", () => {
+  assert.equal(short(runGates(snap(QUESTION, { now: at(24 * 60) }))), "derive:12:WINDOW_CLOSED");
+  assert.equal(short(runGates(snap(QUESTION, { now: at(24 * 60 - 1) }))), "pass");
+});
+
+test("12 · sin ningún mensaje del cliente no hay a quién responder: callar", () => {
+  assert.equal(short(runGates(snap([msg("agent", 0, "Hola")]))), "silent:12:NO_CUSTOMER_MESSAGE");
+});
+
+test("13 · receta: link de una plataforma o adjunto del cliente: derivar", () => {
+  assert.equal(short(runGates(snap([c(0, "Te paso la receta https://app.receto.com.ar/r/abc")]))), "derive:13:PRESCRIPTION_LINK");
+  assert.equal(short(runGates(snap([c(0, null, { attachment: "image" })]))), "derive:13:ATTACHMENT");
+  // El dominio nombrado sin "https://" también deriva: es el lado conservador.
+  assert.equal(short(runGates(snap([c(0, "Entrá a www.pami.org.ar/receta-electronica")]))), "derive:13:PRESCRIPTION_LINK");
+  assert.equal(short(runGates(snap([c(0, "Mirá https://sitio-inventado.example/receto.com.ar")]))), "derive:13:PRESCRIPTION_LINK");
+  assert.equal(short(runGates(snap([c(0, "Mirá https://sitio-inventado.example/otra-cosa")]))), "pass");
+  // Un adjunto del operador no es una receta del cliente.
+  assert.equal(short(runGates(snap([c(0, "Hola"), msg("agent", 1, "Hola", { attachment: "image" }), c(2, "¿A qué hora cierran?")]))), "pass");
+});
+
+test("13 · los dominios de receta salen de la configuración", () => {
+  const config = { ...CONFIG, prescriptionDomains: ["recetas-inventadas\\.example"] };
+  assert.equal(short(runGates(snap([c(0, "https://www.recetas-inventadas.example/r/1")], { config }))), "derive:13:PRESCRIPTION_LINK");
+  assert.equal(short(runGates(snap([c(0, "https://app.receto.com.ar/r/abc")], { config }))), "pass");
+  // Sin ningún dominio cargado no se arma una expresión que tome cualquier link.
+  assert.equal(short(runGates(snap([c(0, "https://sitio-inventado.example/")], { config: { ...CONFIG, prescriptionDomains: [] } }))), "pass");
+});
+
+// ── 14 ───────────────────────────────────────────────────────────────────────────────
+
+const SHIPPING = { action: "derive", gate: 14, reason: "SHIPPING_QUERY", orderSummaryAllowed: true } as const;
+
+test("14 · una consulta de envío que depende del recorrido deriva la respuesta", () => {
+  for (const t of [
+    "¿cuánto sale el envío?", "Cuanto cobran el delivery a mi zona", "el costo del envío cuál es", "¿el envío es gratis?",
+    "¿hacen envíos?", "¿Llegan a Villa Inventada?", "¿cuál es la zona de reparto?", "¿mandan a domicilio?",
+    "¿cuándo llega?", "a qué hora lo traen", "¿en cuánto llega?", "¿llega hoy?",
+  ]) assert.deepEqual(runGates(snap([c(0, t)])), SHIPPING, t);
+});
+
+test("14 · lo que no es una consulta de envío pasa", () => {
+  for (const t of ["¿a qué hora cierran?", "A mi domicilio", "¿cuánto sale el ibuprofeno?", "¿tienen stock?", "llego en 10 minutos"]) {
+    assert.deepEqual(runGates(snap([c(0, t)])), { action: "pass" }, t);
+  }
+});
+
+test("14 · 'quiero X a domicilio' frena la respuesta, pero no el resumen interno del pedido", () => {
+  // Escrito suelto: se deriva la respuesta al cliente y el resultado dice que el resumen se puede armar.
+  const loose = runGates(snap([c(0, "Quiero un ibuprofeno 600 a domicilio")]));
+  assert.deepEqual(loose, SHIPPING);
+  assert.equal(loose.action === "derive" && loose.gate === 14 && loose.orderSummaryAllowed, true);
+  // Por el menú: el pedido que cerró su recorrido tiene su resumen, diga lo que diga sobre el envío.
+  const closing = msg("bot", 3, CLOSING);
+  const menu = runGates(snap([c(0, "Pedir medicamentos"), c(1, "Quiero un ibuprofeno 600 a domicilio, ¿cuánto sale el envío?"), closing]));
+  assert.deepEqual(menu, { action: "order_summary", gate: 11, reason: "ORDER_FLOW_CLOSED", closingMessageId: closing.id });
+});
+
+test("14 · una consulta de envío sigue frenando en todo el tramo; en un tramo nuevo, no", () => {
+  const answered = [c(0, "¿Llegan a mi zona?"), msg("agent", 1, "Lo reviso."), c(2, "¿Y el envío?")];
+  assert.deepEqual(runGates(snap(answered)), SHIPPING);
+  assert.deepEqual(runGates(snap(answered, { segmentStartAt: at(2) })), { action: "pass" });
+});
+
+test("14 · un reclamo de envío deriva por reclamo, antes", () => {
+  assert.equal(short(runGates(snap([c(0, "¿cuándo llega? sigo esperando el pedido")]))), "derive:9:CLAIM");
+});
+
+test("el orden: la primera compuerta que da positivo corta", () => {
+  assert.deepEqual(GATE_ORDER, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+  // Todo a la vez: gana la 1. Sacando una por una, gana la siguiente.
+  const messages = [c(0, "Me cobraron de más, es urgente", { attachment: "image" }), msg("unknown", 1, "x"), msg("operator", 2, "https://mpago.la/x"), msg("bot", 3, "menú")];
+  const all: Partial<ConversationSnapshot> = {
+    masterSwitch: false, ref: { ...SCOPE, inboxId: "otro", conversationId: "conv-1" }, labels: ["ia_pausa"], status: "resolved",
+    pending: { unconfirmedAgentSend: true, errorFlagged: true }, assignee: { kind: "human", id: "op" }, now: at(3000),
+  };
+  assert.equal(runGates(snap(messages, all)).action === "pass" ? 0 : (runGates(snap(messages, all)) as { gate: number }).gate, 1);
+  const steps: Array<[Partial<ConversationSnapshot>, number]> = [
+    [{ masterSwitch: true }, 2], [{ ref: { ...SCOPE, conversationId: "conv-1" } }, 3], [{ labels: [] }, 4], [{ status: "open" }, 5],
+  ];
+  let current = { ...all };
+  for (const [fix, expected] of steps) {
+    current = { ...current, ...fix };
+    const o = runGates(snap(messages, current));
+    assert.equal(o.action === "pass" ? 0 : o.gate, expected);
+  }
+  const known = messages.filter((m) => m.author !== "unknown");
+  assert.equal((runGates(snap(known, current)) as { gate: number }).gate, 6);
+  current = { ...current, pending: { unconfirmedAgentSend: true, errorFlagged: false } };
+  assert.equal((runGates(snap(known, current)) as { gate: number }).gate, 7);
+  current = { ...current, assignee: { kind: "none" } };
+  assert.equal(short(runGates(snap(known, current))), "silent:7:HUMAN_WROTE");
+  const noOperator = [known[0], msg("bot", 2, "https://mpago.la/x"), msg("bot", 3, "menú")];
+  assert.equal(short(runGates(snap(noOperator, current))), "silent:8:PAYMENT_LINK");
+  const noLink = [known[0], msg("bot", 3, "menú")];
+  assert.equal(short(runGates(snap(noLink, current))), "silent:8:UNCONFIRMED_SEND");
+  current = { ...current, pending: { unconfirmedAgentSend: false, errorFlagged: false } };
+  assert.equal(short(runGates(snap(noLink, current))), "derive:9:CLAIM");
+  const urgentOnly = [c(0, "Es urgente", { attachment: "image" }), msg("bot", 3, "menú")];
+  assert.equal(short(runGates(snap(urgentOnly, current))), "derive:10:URGENT");
+  const calm = [c(0, "Hola", { attachment: "image" }), msg("bot", 3, "menú")];
+  assert.equal(short(runGates(snap(calm, current))), "silent:11:MENU_ACTIVE");
+  assert.equal(short(runGates(snap([calm[0]], current))), "derive:12:WINDOW_CLOSED");
+  assert.equal(short(runGates(snap([calm[0]], { ...current, now: at(10) }))), "derive:13:ATTACHMENT");
+});
+
+test("una foto mal armada no se interpreta: callar y marcar para una persona", () => {
+  const disordered = [c(5, "Hola"), c(0, "¿A qué hora cierran?")];
+  assert.deepEqual(runGates(snap(disordered)), { action: "silent", gate: 0, reason: "INVALID_SNAPSHOT", needsHuman: true });
+  assert.equal(short(runGates(snap(QUESTION, { triggerMessageId: "no-existe" }))), "silent:0:INVALID_SNAPSHOT");
+  assert.equal(short(runGates(snap([c(0, "Hola"), { ...c(1, "x"), at: new Date(NaN) }]))), "silent:0:INVALID_SNAPSHOT");
+  assert.equal(short(runGates(snap(QUESTION, { now: new Date(NaN) }))), "silent:0:INVALID_SNAPSHOT");
+  const dup = c(0, "Hola");
+  assert.equal(short(runGates(snap([dup, { ...dup }]))), "silent:0:INVALID_SNAPSHOT");
+  // Las compuertas 1 a 4 no leen los mensajes: ganan, y no se marca nada para una persona.
+  assert.equal(short(runGates(snap(disordered, { masterSwitch: false }))), "silent:1:MASTER_SWITCH_OFF");
+  assert.deepEqual(runGates(snap(disordered, { ref: { ...SCOPE, inboxId: "otro", conversationId: "conv-1" } })), { action: "silent", gate: 2, reason: "OUT_OF_SCOPE", needsHuman: false });
+  assert.equal(short(runGates(snap(disordered, { labels: ["ia_pausa"] }))), "silent:3:PAUSED");
+  assert.equal(short(runGates(snap(disordered, { status: "resolved" }))), "silent:4:RESOLVED");
+});
+
+test("la salida no lleva texto del cliente, en ninguno de sus resultados", () => {
+  const name = "Fulano Inventado";
+  const seen = new Set<string>();
+  const outcomes = [
+    runGates(snap([c(0, `Hola, soy ${name}`)])),
+    runGates(snap([c(0, `Me cobraron de más, soy ${name}`)])),
+    runGates(snap([c(0, `Es urgente, soy ${name}`)])),
+    runGates(snap([c(0, `Soy ${name}`)], { status: "pending" })),
+    runGates(snap([c(0, `Soy ${name}`), c(1, "Pedir medicamentos"), msg("bot", 2, CLOSING)])),
+    runGates(snap([c(0, `Soy ${name}`, { attachment: "image" })])),
+    runGates(snap([c(0, `Soy ${name} https://app.receto.com.ar/r/abc`)])),
+    runGates(snap([c(0, `Soy ${name}`), msg("unknown", 1, name)])),
+    runGates(snap([c(0, `Soy ${name} https://mpago.la/x`)])),
+  ];
+  for (const o of outcomes) { seen.add(o.action); assert.equal(JSON.stringify(o).includes("Fulano"), false); }
+  assert.deepEqual([...seen].sort(), ["derive", "order_summary", "pass", "silent"]);
+});
+
+test("el núcleo no importa nada del Call Center ni de la base", () => {
+  const dir = path.join("src", "lib", "agent", "core");
+  const sources = fs.readdirSync(dir).filter((f) => f.endsWith(".ts") && !/\.(test|smoke)\.ts$/.test(f));
+  assert.ok(sources.length >= 4);
+  for (const f of sources) {
+    const text = fs.readFileSync(path.join(dir, f), "utf8");
+    const imports = [...text.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1]);
+    for (const i of imports) assert.ok(/^\.\/|^\.\.\/channel\//.test(i), `${f} importa ${i}`);
+  }
+});
+
+console.log(`\ngates: ${passed} ok, ${failures.length} fail`);
+if (failures.length) process.exit(1);

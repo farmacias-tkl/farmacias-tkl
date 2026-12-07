@@ -46,6 +46,7 @@ export function sampleContent(): KnowledgeContent {
     envios: [
       { regla: "informacion_general", valor: null, texto: "Hacemos envíos a domicilio. El costo lo confirma el operador." },
       { regla: "punto_de_salida", valor: BRANCH_A, texto: null },
+      { regla: "sucursales_de_despacho", valor: `${BRANCH_A}, ${BRANCH_B}`, texto: null },
       { regla: "tarifa1_limite_km", valor: "3", texto: null },
       { regla: "tarifa1_importe", valor: "1000", texto: null },
     ],

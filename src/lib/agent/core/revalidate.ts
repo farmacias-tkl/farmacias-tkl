@@ -1,0 +1,95 @@
+/**
+ * Revalidación: entre que el agente decide y que la decisión se ejecuta pasa tiempo, y la
+ * conversación puede haber cambiado. Recibe la decisión y una foto NUEVA, y dice qué hacer con
+ * ella (plan 3.2.2). No habla con el canal: releer la conversación es de quien la llama.
+ *
+ *   keep         nada cambió: se ejecuta tal cual.
+ *   recalculate  hay que decidir de nuevo con la foto nueva.
+ *   discard      la decisión no se ejecuta.
+ *   derive       se cerró la ventana: pasa a una persona.
+ *
+ * Si coinciden un freno y un mensaje nuevo, manda el freno: se descarta. Por eso las compuertas
+ * se miran primero, con el mismo código que al decidir.
+ *
+ * PURO.
+ */
+import { conversationKey, effectiveAction, lastCustomerMessageId, looseOrderSummaryAllowed, segmentMs, type Decision } from "./decide";
+import { runGates, type SilentReason } from "./gates";
+import type { KnowledgeSource } from "./model";
+import type { ConversationSnapshot } from "./types";
+
+export type RevalidationReason =
+  | "UNCHANGED"
+  // Frenos: descartar.
+  | SilentReason
+  | "MODE_NO_LONGER_ALLOWS" | "OTHER_CONVERSATION"
+  // Derivar.
+  | "WINDOW_CLOSED"
+  // Recalcular.
+  | "NEW_CUSTOMER_MESSAGE" | "GATE_CHANGED" | "SEGMENT_CHANGED" | "BRANCH_CHANGED" | "BRANCH_NAME_CHANGED" | "ORDER_MODE_CHANGED" | "ORDER_SUMMARY_CHANGED" | "KNOWLEDGE_VERSION_CHANGED" | "METRICS_CONFIG_CHANGED" | "CITED_DATA_EXPIRED"
+  | "KNOWLEDGE_NOT_LOADED";
+
+export interface Revalidation {
+  action: "keep" | "recalculate" | "discard" | "derive";
+  reason: RevalidationReason;
+}
+
+export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { knowledge: KnowledgeSource | null; branchNames?: Readonly<Record<string, string>> }): Revalidation {
+  // 1. Los frenos, con las mismas compuertas que al decidir.
+  if (conversationKey(s) !== decision.conversationKey) return { action: "discard", reason: "OTHER_CONVERSATION" };
+  const gate = runGates(s);
+  if (gate.action === "silent") {
+    // La misma decisión de callar (con su marca para una persona, si la tenía) se mantiene: no hay nada que descartar.
+    const same = decision.action === "silent" && decision.gate === gate.gate && decision.reason === gate.reason;
+    return same ? { action: "keep", reason: "UNCHANGED" } : { action: "discard", reason: gate.reason };
+  }
+  if (gate.action === "derive" && gate.reason === "WINDOW_CLOSED") {
+    return decision.action === "derive" && decision.reason === "WINDOW_CLOSED" ? { action: "keep", reason: "UNCHANGED" } : { action: "derive", reason: "WINDOW_CLOSED" };
+  }
+  // El modo y los temas también son frenos: van antes que el mensaje nuevo.
+  if (decision.action === "reply" || decision.action === "suggest") {
+    const allowed = decision.topic === null ? null : effectiveAction(s.config.mode, decision.topic, s.config.enabledTopics);
+    const disabled = decision.topicEnabled === true && decision.topic !== null && !s.config.enabledTopics.includes(decision.topic);
+    if (allowed === null || disabled || (decision.action === "reply" && allowed !== "reply")) return { action: "discard", reason: "MODE_NO_LONGER_ALLOWS" };
+  }
+  // Una derivación que lleva un aviso para el cliente (obra social fuera de la lista): el aviso también necesita permiso.
+  // No se descarta: el pase a una persona sigue haciendo falta. Se decide de nuevo y sale sin el aviso.
+  if (decision.action === "derive" && decision.text !== null && decision.topic !== null && effectiveAction(s.config.mode, decision.topic, s.config.enabledTopics) !== "reply") {
+    return { action: "recalculate", reason: "MODE_NO_LONGER_ALLOWS" };
+  }
+  // Una reapertura sin mensaje: es otro tramo.
+  if (segmentMs(s) !== decision.segmentStartAt) return { action: "recalculate", reason: "SEGMENT_CHANGED" };
+
+  // 2. Otro mensaje del cliente: se decide de nuevo con todo el contexto.
+  if (lastCustomerMessageId(s) !== decision.lastCustomerMessageId) return { action: "recalculate", reason: "NEW_CUSTOMER_MESSAGE" };
+
+  // 3. Con los mismos mensajes, una compuerta que ahora da otra cosa (pasó el tiempo: "insistiendo").
+  const sameGate = gate.action === "pass" ? decision.gate === null || decision.gate === 15
+    : gate.action === "order_summary" ? decision.reason === "ORDER_FLOW_CLOSED" && decision.orderSummary?.closingMessageId === gate.closingMessageId
+    : decision.gate === gate.gate && decision.reason === gate.reason;
+  if (!sameGate) return { action: "recalculate", reason: "GATE_CHANGED" };
+
+  // El permiso para armar el resumen de un pedido suelto se vence si alguien ya lo contestó.
+  if (gate.action === "pass" && decision.orderSummaryAllowed !== looseOrderSummaryAllowed(s)) return { action: "recalculate", reason: "ORDER_SUMMARY_CHANGED" };
+
+  // 4. Con qué se decidió.
+  if ((s.branchId ?? null) !== decision.branchId) return { action: "recalculate", reason: "BRANCH_CHANGED" };
+  // Leída igual que al decidir: un valor que no es ninguna de las dos modalidades es "no se sabe".
+  const orderMode = s.orderMode === "pickup" || s.orderMode === "delivery" ? s.orderMode : null;
+  if (orderMode !== decision.orderMode) return { action: "recalculate", reason: "ORDER_MODE_CHANGED" };
+  // Una respuesta que nombra sucursales, o que dice "todas", no se puede mantener sin la lista de hoy.
+  const names = deps.branchNames;
+  const used = Object.entries(decision.usedBranchNames);
+  if ((used.length > 0 || decision.branchSet !== null) && !names) return { action: "recalculate", reason: "BRANCH_NAME_CHANGED" };
+  if (names && used.some(([id, name]) => !Object.hasOwn(names, id) || names[id] !== name)) return { action: "recalculate", reason: "BRANCH_NAME_CHANGED" };
+  if (names && decision.branchSet !== null && Object.keys(names).sort().join("|") !== decision.branchSet) return { action: "recalculate", reason: "BRANCH_NAME_CHANGED" };
+  if ((deps.knowledge?.version ?? null) !== decision.knowledgeVersion) return { action: "recalculate", reason: "KNOWLEDGE_VERSION_CHANGED" };
+  if ((s.metricsConfigVersion ?? null) !== decision.metricsConfigVersion) return { action: "recalculate", reason: "METRICS_CONFIG_CHANGED" };
+
+  if (decision.action !== "reply" && decision.action !== "suggest") return { action: "keep", reason: "UNCHANGED" };
+
+  // 5. Una respuesta lista: lo que cita tiene que seguir valiendo, y el modo la tiene que permitir.
+  if (!deps.knowledge) return { action: "recalculate", reason: "KNOWLEDGE_NOT_LOADED" };
+  if (!deps.knowledge.stillHolds(decision.usedKeys, decision.decidedAt, s.now)) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
+  return { action: "keep", reason: "UNCHANGED" };
+}

@@ -8,7 +8,7 @@ import * as XLSX from "xlsx";
 import { BRANCH_A, sampleContent } from "./fixture";
 import { contentHash } from "./schema";
 import { buildSiafProposal } from "./obras-sociales-proposal";
-import { SHEETS, SIAF_REST_SHEET, buildTemplateWorkbook, formatIssue, importWorkbook, monthBounds, upcomingHolidays, type WorkbookImport } from "./workbook";
+import { SHEETS, SIAF_REST_SHEET, buildTemplateWorkbook, formatIssue, importWorkbook, monthBounds, upcomingHolidays, workbookBranches, type WorkbookImport } from "./workbook";
 import { XLSX_LIMITS, openXlsxSafely } from "./xlsx-safe";
 
 let passed = 0;
@@ -35,6 +35,19 @@ function expectIssue(t: Tables, sheet: string, row: number | null, column: strin
   return formatIssue(r.issues[0]);
 }
 
+test("las sucursales de una planilla se leen de su hoja de direcciones (para el simulador)", () => {
+  const byId = (list: { id: string; name: string }[]) => [...list].sort((x, y) => x.id.localeCompare(y.id));
+  assert.deepEqual(byId(workbookBranches(buildTemplateWorkbook(INPUT))!), byId(BRANCHES.map((b) => ({ id: b.id, name: b.name }))));
+  // Una fila sin id o sin nombre no cuenta, y sin la hoja no hay respuesta.
+  const t = filled();
+  t.Direcciones[1][1] = "";
+  assert.equal(workbookBranches(build(t))!.length, BRANCHES.length - 1);
+  const none = filled();
+  delete none.Direcciones;
+  assert.equal(workbookBranches(build(none)), null);
+  assert.equal(workbookBranches(new Uint8Array([1, 2, 3])), null);
+});
+
 test("la planilla modelo trae todas las hojas, los encabezados y las filas armadas", () => {
   const t = templateTables();
   for (const def of SHEETS) assert.deepEqual(t[def.name][0], [...def.columns, ...(def.info ?? [])], def.name);
@@ -43,7 +56,7 @@ test("la planilla modelo trae todas las hojas, los encabezados y las filas armad
   assert.equal(t["Feriados"].length, 1 + 3 * upcomingHolidays(TODAY).length);
   assert.ok(upcomingHolidays(TODAY).some((h) => h.date === "2026-12-25"));
   assert.equal(upcomingHolidays(TODAY).some((h) => h.date < TODAY), false);
-  assert.equal(t["Envíos"].length, 1 + 7);
+  assert.equal(t["Envíos"].length, 1 + 8);
   assert.equal(t["Tienda online"].length, 1 + 4);
 });
 

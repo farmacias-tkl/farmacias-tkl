@@ -1,0 +1,175 @@
+/**
+ * El modelo y el conocimiento, como los ve el núcleo: dos interfaces que se pasan desde afuera.
+ *
+ * El núcleo no importa el SDK ni el esquema del conocimiento. Todo texto que entra a una tarea
+ * del modelo es un `SafeText`: lo que no pasó por el filtro no compila y no se puede leer.
+ *
+ * Tareas: clasificar, redactar, verificar y extraer el pedido (para el resumen interno).
+ *
+ * PURO.
+ */
+import type { SafeText } from "./pii-filter";
+
+// ── Listas cerradas ──────────────────────────────────────────────────────────────────
+
+export const TOPICS = [
+  "horarios", "sucursales", "obras_sociales", "envios", "retiro", "servicios", "tienda_online", "medios_de_pago", "promociones",
+  // El horario del chat y de la toma de pedidos no es el del local, y todavía no tiene fuente: se clasifica aparte y deriva.
+  "atencion_por_chat",
+] as const;
+export type Topic = (typeof TOPICS)[number];
+
+export const INTENTS = ["consulta", "pedido", "saludo", "otro"] as const;
+export type Intent = (typeof INTENTS)[number];
+
+// ── El modelo ────────────────────────────────────────────────────────────────────────
+
+export type ModelTask = "classify" | "draft" | "verify" | "extract";
+
+export interface ModelMessage {
+  /** Número de orden dentro del pedido, desde 1. No es el identificador del mensaje. */
+  n: number;
+  author: "cliente" | "menu" | "operador" | "agente";
+  text: SafeText;
+}
+
+/** Una entrada del conocimiento tal como le llega al modelo: su clave y los campos que puede ver. */
+export interface ModelEntry {
+  key: string;
+  fields: Readonly<Record<string, SafeText>>;
+}
+
+export interface ModelUsage {
+  task: ModelTask;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  ms: number;
+}
+
+/** Por qué una tarea no dio un resultado. Nunca lleva el texto de la respuesta. */
+export type ModelFailure = "refusal" | "invalid_output" | "error";
+
+export type ModelResult<T> =
+  | { ok: true; value: T; usage: ModelUsage }
+  | { ok: false; failure: ModelFailure; usage: ModelUsage | null };
+
+export interface ClassifyInput { messages: readonly ModelMessage[]; topics: readonly Topic[] }
+export interface ClassifyOutput { topic: string | null; intent: string; clear: boolean }
+
+export interface DraftInput { messages: readonly ModelMessage[]; topic: Topic; entries: readonly ModelEntry[] }
+/** `citations`: las claves de las entradas que respaldan lo que dice el texto. */
+export interface DraftOutput { text: string; citations: string[] }
+
+export interface VerifyInput { text: SafeText; entries: readonly ModelEntry[] }
+export interface VerifyOutput { supported: boolean }
+
+/** Solo los mensajes del cliente de la vuelta del pedido. */
+export interface ExtractInput { messages: readonly ModelMessage[] }
+/**
+ * Un ítem del pedido. El modelo no escribe ningún valor: dice en qué mensaje está (`message`, el
+ * número `n`), cuál es el tramo continuo de ese mensaje que contiene el producto y sus datos
+ * (`span`), y qué fragmento exacto del tramo es cada campo. El código comprueba todo eso.
+ *
+ * `kind`: un ítem nuevo, una corrección de un ítem anterior o una cancelación ("no, mejor no").
+ * A qué ítem se refiere una corrección o una cancelación NO lo dice el modelo: lo ata el código,
+ * por el producto que nombra.
+ */
+export interface ExtractedItem {
+  message: number;
+  span: string;
+  product: string | null;
+  presentation: string | null;
+  concentration: string | null;
+  quantity: string | null;
+  kind: string;
+}
+export interface ExtractOutput { items: ExtractedItem[] }
+
+/**
+ * Lo que devuelve el modelo NO es de confianza: el núcleo valida el tema y la intención contra
+ * las listas, las citas contra las claves que mandó, y el texto contra sus reglas.
+ */
+export interface AgentModel {
+  classify(input: ClassifyInput): Promise<ModelResult<ClassifyOutput>>;
+  draft(input: DraftInput): Promise<ModelResult<DraftOutput>>;
+  verify(input: VerifyInput): Promise<ModelResult<VerifyOutput>>;
+  extract(input: ExtractInput): Promise<ModelResult<ExtractOutput>>;
+}
+
+// ── El conocimiento ──────────────────────────────────────────────────────────────────
+
+export type InsurerStatus = "se_trabaja" | "suspendida" | "no_se_trabaja";
+
+export interface KnowledgeInsurer {
+  id: string;
+  /** Nombre y alias: los usa el filtro para reconocerla. */
+  names: readonly string[];
+  status: InsurerStatus;
+}
+
+/** Una entrada elegida por el código, todavía sin filtrar. */
+export interface RawEntry {
+  key: string;
+  /**
+   * La parte de la clave que escribió una persona (el identificador de una promoción); vacía si
+   * la clave la armó entera el código con ids y huellas. Es lo que se revisa antes de usar la
+   * entrada. Sin el campo se revisa la clave entera.
+   */
+  typedKey?: string;
+  fields: Readonly<Record<string, string | null>>;
+  /** Campos que se pueden ocultar sin perder la entrada (las condiciones de una promoción). */
+  optional: readonly string[];
+  /** La entrada dice que de eso NO hay dato (un feriado sin fila). Si el modelo la cita, se deriva. */
+  noData?: boolean;
+}
+
+export type SelectFailure =
+  /** El tema depende de la sucursal y no se sabe cuál es, o no atiende público. */
+  | "NO_BRANCH"
+  /** No hay nada cargado de ese tema para esa sucursal. */
+  | "NO_ENTRY"
+  /** La fecha cae en un año sin calendario de feriados cargado. */
+  | "OUT_OF_CALENDAR"
+  /** Es feriado y la sucursal no tiene su fila. */
+  | "HOLIDAY_WITHOUT_ROW"
+  /** El tema no lo redacta el modelo: lo resuelve el código o una persona. */
+  | "TOPIC_NOT_DRAFTED";
+
+/**
+ * `writtenByCode`: el texto de la respuesta no lo redacta el modelo. El modelo solo elige, por
+ * su clave, qué entradas van (una promoción), y el texto sale de `approvedText`.
+ */
+export type SelectResult = { ok: true; entries: RawEntry[]; writtenByCode: boolean } | { ok: false; reason: SelectFailure };
+
+/** Lo que sabe una sucursal de una obra social. `sin_dato`: no hay fila para ese par. */
+export type InsurerAtBranch = "se_trabaja" | "no_se_trabaja" | "sin_dato";
+
+/**
+ * El conocimiento vigente, visto desde el núcleo. Lo arma quien llama, con el documento
+ * confirmado (knowledge/source.ts). El código elige qué entradas se mandan: las de ese tema,
+ * para esa sucursal y esa fecha.
+ */
+export interface KnowledgeSource {
+  version: number;
+  insurers: readonly KnowledgeInsurer[];
+  insurerAtBranch(insurerId: string, branchId: string): InsurerAtBranch;
+  /** El nombre que se le dice al cliente. */
+  insurerDisplayName(insurerId: string): string | null;
+  /** Las sucursales que atienden público y la trabajan. */
+  branchesAccepting(insurerId: string): string[];
+  /** Todas las sucursales cargadas, atiendan público o no. */
+  allBranchIds: readonly string[];
+  /** Todas las sucursales que atienden público. */
+  publicBranchIds: readonly string[];
+  /** Las sucursales de las que salen los envíos (dato de la planilla). Vacío si no está cargado. */
+  dispatchBranchIds: readonly string[];
+  select(topic: Topic, branchId: string | null, at: Date): SelectResult;
+  /**
+   * Si lo que decían esas entradas cuando se decidió sigue valiendo ahora: la promoción no
+   * venció, es el mismo día y no pasó la hora de apertura ni la de cierre de un horario citado.
+   */
+  stillHolds(keys: readonly string[], decidedAt: Date, now: Date): boolean;
+  /** El texto aprobado entero de una entrada que escribe el código (una oferta, con su aclaración del precio). */
+  approvedText(key: string, at: Date): string | null;
+}

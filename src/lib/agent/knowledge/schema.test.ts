@@ -7,11 +7,11 @@
 import assert from "node:assert/strict";
 import {
   FIELD_DESTINATIONS, KNOWLEDGE_SCHEMA_VERSION, SECTION_NAMES,
-  activePromotions, arDayISO, branchCoverage, buildDocument, contentHash, contentOf, diffContent, entryKey,
+  activePromotions, arDayISO, branchCoverage, dispatchBranchIds, buildDocument, contentHash, contentOf, diffContent, entryKey,
   fieldsWithDestination, normalizeName, parseKnowledgeContent, parseKnowledgeDocument, weekHoursOf,
   type KnowledgeContent,
 } from "./schema";
-import { BRANCH_A, BRANCH_B, sampleContent } from "./fixture";
+import { BRANCH_A, BRANCH_B, BRANCH_DEPOSITO, sampleContent } from "./fixture";
 
 let passed = 0;
 const failures: string[] = [];
@@ -138,6 +138,17 @@ test("envíos: solo la información general lleva texto; las demás reglas, un v
   assert.ok(errorsOf(change((c) => { rule("informacion_general")(c).valor = "1000"; })).length > 0);
   assert.ok(errorsOf(change((c) => { rule("informacion_general")(c).texto = null; })).length > 0);
   assert.ok(errorsOf(change((c) => { rule("punto_de_salida")(c).valor = "suc-que-no-esta"; })).some((e) => e.includes("sucursal")));
+  // Sucursales de despacho: ids de sucursales cargadas que atienden público, sin repetir.
+  assert.deepEqual(dispatchBranchIds(sampleContent()), [BRANCH_A, BRANCH_B]);
+  assert.deepEqual(dispatchBranchIds(change((c) => { c.envios = c.envios.filter((e) => e.regla !== "sucursales_de_despacho"); })), []);
+  for (const valor of ["suc-que-no-esta", `${BRANCH_A}, ${BRANCH_A}`, `${BRANCH_A}; ${BRANCH_B}`, BRANCH_DEPOSITO]) {
+    assert.ok(errorsOf(change((c) => { rule("sucursales_de_despacho")(c).valor = valor; })).some((e) => e.startsWith("envios.")), valor);
+  }
+  assert.ok(errorsOf(change((c) => { rule("sucursales_de_despacho")(c).texto = "Texto inventado"; })).some((e) => e.startsWith("envios.")));
+  // Diez ids largos entran en el campo: lo que se rechaza es que no estén cargados, no el largo.
+  const long = Array.from({ length: 10 }, (_, i) => `c${"x".repeat(23)}${i}`);
+  const tooLong = errorsOf(change((c) => { rule("sucursales_de_despacho")(c).valor = long.join(", "); }));
+  assert.ok(tooLong.length > 0 && tooLong.every((e) => e.includes("no está en la sección de sucursales")), tooLong.join(" | "));
 });
 
 test("tienda online: la dirección del sitio va en 'url' y no admite texto; los demás temas, al revés", () => {
