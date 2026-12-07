@@ -30,7 +30,11 @@ function captured(nodeEnv: string, fn: () => void): string {
   const out: string[] = [];
   console.error = (...args: unknown[]) => { out.push(args.map((a) => (a instanceof Error ? `${a.stack}` : String(a))).join(" ")); };
   (process.env as Record<string, string>).NODE_ENV = nodeEnv;
-  try { fn(); } finally { console.error = original; (process.env as Record<string, string | undefined>).NODE_ENV = before; }
+  try { fn(); } finally {
+    console.error = original;
+    if (before === undefined) delete (process.env as Record<string, string | undefined>).NODE_ENV;
+    else (process.env as Record<string, string>).NODE_ENV = before;
+  }
   return out.join("\n");
 }
 

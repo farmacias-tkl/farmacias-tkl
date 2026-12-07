@@ -208,9 +208,12 @@ export async function PATCH(
 
     return u;
   }).catch((err) => {
+    // No se relanza: Next imprimiría el error entero, y el mensaje de un error de Prisma trae
+    // los argumentos de la consulta (acá, las notas de la ausencia). La transacción ya se revirtió.
     console.error("[PATCH /api/absences/[id]] error en transacción:", safeErrorCode(err, "absences.patch"));
-    throw err;
+    return null;
   });
+  if (!updated) return NextResponse.json({ error: "Error interno" }, { status: 500 });
 
   return NextResponse.json({ data: updated });
 }

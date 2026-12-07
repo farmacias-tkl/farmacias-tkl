@@ -16,7 +16,8 @@ const CAUGHT = String.raw`(?:e|err|error|ex|exc|cause)`;
 const RAW_ERROR = new RegExp(
   String.raw`console\.(?:error|warn|log|info|debug)\((?:[^;]*[,(\s])?(?:${CAUGHT}(?:\.(?:message|stack))?|String\(${CAUGHT}\))\s*[,)]`,
 );
-const DEVELOPMENT_ONLY = /NODE_ENV\s*===\s*"development"/;
+/** La única forma aceptada de imprimirlo entero: en la misma línea, y solo en desarrollo. */
+const DEVELOPMENT_ONLY = /^\s*if \(process\.env\.NODE_ENV === "development"\) console\./;
 
 /** ¿La línea imprime un error entero? No cuentan los comentarios ni lo que pasa por safeErrorCode. */
 function printsRawError(line: string): boolean {
@@ -49,6 +50,7 @@ try {
   assert.equal(printsRawError(`console.error("algo", JSON.stringify({ code: safeErrorCode(e, "x") }));`), false);
   assert.equal(printsRawError(` * (`+"`console.error(e)`"+`): el mensaje trae los argumentos`), false);
   assert.equal(printsRawError(`if (process.env.NODE_ENV === "development") console.error("algo", e);`), false);
+  assert.equal(printsRawError(`console.error("algo", e); // NODE_ENV === "development"`), true);
   console.log("  ✓ la regla reconoce un error impreso entero y no el código seguro");
 } catch (e) { failed = true; console.error(`  ✗ la regla: ${e instanceof Error ? e.message : String(e)}`); }
 
