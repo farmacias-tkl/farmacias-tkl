@@ -10,7 +10,7 @@
 import { decide, type Decision } from "../core/decide";
 import type { AgentModel, KnowledgeSource, ModelTask } from "../core/model";
 import { renderOrderNote, summarizeOrder, type OrderSummaryResult } from "../core/order-summary";
-import { PLACEHOLDER_KINDS, PLACEHOLDER_LABELS, readSafeText } from "../core/pii-filter";
+import { PLACEHOLDER_KINDS, PLACEHOLDER_LABELS, readSafeText, type PiiCounts } from "../core/pii-filter";
 import { DEFAULT_PRESCRIPTION_DOMAINS } from "../core/gate-patterns";
 import type { AgentMode, AttachmentKind, ConversationSnapshot, MessageAuthor, OrderMode, SnapshotMessage } from "../core/types";
 import { rulesModel } from "../model/rules";
@@ -98,8 +98,6 @@ export interface SimKnowledge {
 export interface SimOptions {
   /** La hora base: el minuto 0 de los mensajes. */
   base: Date;
-  /** El modelo, si no es el del caso. */
-  model?: AgentModel;
 }
 
 export interface ModelCall { task: ModelTask; received: string[] }
@@ -127,17 +125,18 @@ export function buildSnapshot(messages: readonly SimMessage[], state: SimState, 
     ref: { ...SCOPE, inboxId: state.outOfScope ? "otro-inbox" : SCOPE.inboxId, conversationId: "conv-simulada" },
     status: state.status ?? "open",
     assignee: state.assignee === "persona" ? { kind: "human", id: "op-simulado" } : state.assignee === "desconocido" ? ({ kind: "unknown" } as never) : { kind: "none" },
-    labels: state.labels ?? [],
+    // Copias: quien pidió la simulación puede seguir tocando sus listas.
+    labels: [...(state.labels ?? [])],
     messages: list,
     triggerMessageId: list[list.length - 1]?.id ?? "no-existe",
     now: at(state.nowMinute ?? 60),
     segmentStartAt: segment === null ? null : at(segment),
     pending: { unconfirmedAgentSend: state.unconfirmedAgentSend === true, errorFlagged: state.errorFlagged === true },
     masterSwitch: state.masterSwitch ?? true,
-    config: { mode: state.mode ?? "reply", enabledTopics: state.enabledTopics ?? DEFAULT_TOPICS, scopes: [SCOPE], prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS },
+    config: { mode: state.mode ?? "reply", enabledTopics: [...(state.enabledTopics ?? DEFAULT_TOPICS)], scopes: [SCOPE], prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS },
     branchId: state.branchId === undefined ? null : state.branchId,
     orderMode: state.orderMode ?? null,
-    contactNames: state.contactNames ?? [],
+    contactNames: [...(state.contactNames ?? [])],
   };
 }
 
@@ -165,13 +164,19 @@ export async function simulate(
 ): Promise<SimResult> {
   const snapshot = buildSnapshot(input.messages, input.state ?? {}, options.base);
   const modelCalls: ModelCall[] = [];
-  const model = recording(options.model ?? (input.script ? scriptedModel(input.script) : rulesModel()), modelCalls);
+  // Solo el modelo guionado o el de reglas: acá no entra ningún otro.
+  const model = recording(input.script ? scriptedModel(input.script) : rulesModel(), modelCalls);
   const deps = { model, knowledge: knowledge.source, branchNames: knowledge.branchNames };
   const decision = await decide(snapshot, deps);
   // El resumen se arma cuando la decisión lo deja, como va a hacer quien ejecute las decisiones.
   const summary = decision.orderSummaryAllowed ? await summarizeOrder(snapshot, deps) : null;
   const note = summary?.ok && knowledge.source ? renderOrderNote(summary.summary, { knowledge: knowledge.source, branchNames: knowledge.branchNames }) : null;
   return { decision, summary, note, modelCalls };
+}
+
+/** Lo que reemplazó el filtro: el de la decisión, o el del resumen si la decisión no llegó a filtrar. */
+export function replacedCounts(result: SimResult): PiiCounts | null {
+  return result.decision.replaced ?? (result.summary?.ok ? result.summary.summary.replaced : null);
 }
 
 const show = (field: { status: string; value?: unknown }) => (field.status === "ok" ? String(field.value) : "?");
@@ -196,9 +201,10 @@ export function compare(expect: SimExpect, result: SimResult): string[] {
   for (const piece of expect.textIncludes ?? []) if (!(decision.text ?? "").includes(piece)) diffs.push(`el texto no dice "${piece}"`);
   if (expect.noText && decision.text !== null) diffs.push("hay un texto para el cliente y no tenía que haberlo");
   if (expect.modelCalls !== undefined) same("llamadas al modelo", modelCalls.length, expect.modelCalls);
-  for (const [kind, count] of Object.entries(expect.replaced ?? {})) same(`reemplazos ${kind}`, (decision.replaced as Record<string, number> | null)?.[kind] ?? 0, count);
+  const replaced = replacedCounts(result) as Record<string, number> | null;
+  for (const [kind, count] of Object.entries(expect.replaced ?? {})) same(`reemplazos ${kind}`, replaced?.[kind] ?? 0, count);
 
-  const seen = [decision.text ?? "", note ?? "", ...modelCalls.flatMap((c) => c.received)].join("\n").toLowerCase();
+  const seen = [decision.text ?? "", note ?? "", ...decision.usedKeys, ...modelCalls.flatMap((c) => c.received)].join(" | ").toLowerCase();
   for (const piece of expect.forbidden ?? []) if (seen.includes(piece.toLowerCase())) diffs.push(`aparece "${piece}", que no podía aparecer`);
 
   const received = modelCalls.flatMap((c) => c.received).join(" | ").toLowerCase();
@@ -222,9 +228,11 @@ export function compare(expect: SimExpect, result: SimResult): string[] {
 export interface FormatOptions {
   /** Mostrar lo que recibió el modelo. En una sesión libre puede traer un nombre o una dirección que el filtro no vio. */
   showModelInput: boolean;
+  /** Mostrar la nota del resumen del pedido: lleva fragmentos de lo que escribió el cliente. */
+  showNote: boolean;
 }
 
-/** El resultado, en líneas para la terminal. No incluye el texto del cliente salvo que se pida lo que recibió el modelo. */
+/** El resultado, en líneas para la terminal. No incluye el texto del cliente salvo que se pida la nota o lo que recibió el modelo. */
 export function formatResult(result: SimResult, options: FormatOptions): string[] {
   const { decision, summary, note, modelCalls } = result;
   const lines = [
@@ -235,14 +243,20 @@ export function formatResult(result: SimResult, options: FormatOptions): string[
     `texto:      ${decision.text ?? "—"}`,
     `secciones:  ${decision.usedKeys.length > 0 ? decision.usedKeys.join(", ") : "—"}`,
   ];
-  const replaced = decision.replaced;
+  const replaced = replacedCounts(result);
   const counts = replaced === null ? null : PLACEHOLDER_KINDS.filter((k) => replaced[k] > 0).map((k) => `${PLACEHOLDER_LABELS[k]} ${replaced[k]}`);
   lines.push(`filtro:     ${counts === null ? "no corrió" : counts.length > 0 ? counts.join(", ") : "no reemplazó nada"}`);
   if (decision.leakCodes.length > 0) lines.push(`control:    frenó por ${decision.leakCodes.join(", ")}`);
   lines.push(`modelo:     ${modelCalls.length > 0 ? modelCalls.map((c) => c.task).join(", ") : "sin llamadas"}`);
   if (summary === null) lines.push("resumen:    no corresponde");
   else if (!summary.ok) lines.push(`resumen:    no salió (${summary.reason})`);
-  else lines.push("resumen:", ...(note ?? "").split("\n").map((l) => `  ${l}`));
+  else {
+    const s = summary.summary;
+    const facts = [`${s.items.length} ítems`, ...(s.unverifiedItems > 0 ? [`${s.unverifiedItems} sin comprobar`] : []), ...(s.needsHuman ? ["marcado para una persona"] : [])];
+    lines.push(`resumen:    salió (${facts.join(", ")})`);
+    if (options.showNote && note === null) lines.push("  la nota no se pudo escribir: sin conocimiento cargado");
+    else if (options.showNote) lines.push(...(note ?? "").split(/\r?\n/).map((l) => `  ${l}`));
+  }
   if (options.showModelInput) {
     lines.push("lo que recibió el modelo:");
     if (modelCalls.length === 0) lines.push("  nada");

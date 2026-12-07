@@ -22,8 +22,16 @@
  *   npx tsx scripts/agente-simulador.ts --caso horarios-de-hoy
  *
  *   # Una conversación escrita a mano. Cada --mensaje es un mensaje del cliente; con
- *   # "menu:", "agente:" u "operador:" adelante, es de ese autor.
+ *   # "menu:", "agente:" u "operador:" adelante, es de ese autor. Muestra qué se decide al
+ *   # llegar cada mensaje del cliente, y el detalle del último.
  *   npx tsx scripts/agente-simulador.ts --sucursal suc-inventada-a --mensaje "¿A qué hora cierran hoy?"
+ *
+ *   # Lo mismo, con la conversación en un archivo de texto: un mensaje por renglón.
+ *   npx tsx scripts/agente-simulador.ts --sucursal suc-inventada-a --archivo conversacion.txt
+ *
+ * SOLO DATOS INVENTADOS. Lo que se escribe en --mensaje queda en el historial de la terminal y
+ * puede quedar en los registros de npm ANTES de que el filtro lo vea. El simulador no es para
+ * pegar conversaciones reales: eso es la prueba de fuga, que tiene su propio circuito.
  *
  * Opciones de la conversación a mano:
  *   --sucursal <id>          la sucursal de la conversación
@@ -33,14 +41,18 @@
  *   --etiqueta <nombre>      una etiqueta de la conversación (se puede repetir)
  *   --asignada               la conversación está asignada a una persona
  *   --ahora <fecha ISO>      la hora de la simulación
- *   --planilla <archivo>     usar una planilla local en vez del conocimiento inventado
+ *   --planilla <archivo>     usar una planilla local (en un disco de esta PC) en vez del conocimiento inventado
+ *   --ver-resumen            mostrar la nota del resumen del pedido
  *   --ver-texto-modelo       mostrar lo que recibió el modelo
  *
- * Sobre --ver-texto-modelo en una conversación a mano: el filtro puede dejar pasar un nombre o
- * una dirección. Por eso hay que pedirlo. No escribas datos reales de clientes.
+ * Sobre --ver-resumen y --ver-texto-modelo en una conversación a mano: la nota lleva fragmentos
+ * de lo que se escribió, y el filtro puede dejar pasar un nombre o una dirección. Por eso hay
+ * que pedirlos.
  *
  * Sobre --planilla: la planilla tiene datos reales del negocio (no de clientes) y se lee en
- * esta PC. Las sucursales se toman de su hoja de direcciones, sin compararlas con la base.
+ * esta PC. Las sucursales se toman de su hoja de direcciones, sin compararlas con la base: si a
+ * la planilla le falta una sucursal, el simulador no se entera, y "en todas nuestras
+ * sucursales" quiere decir "en todas las de la planilla".
  */
 import fs from "node:fs";
 import { arDayISO } from "../src/lib/agent/knowledge/schema";
@@ -52,22 +64,25 @@ import {
 } from "../src/lib/agent/sim/runner";
 
 const out = (line = "") => process.stdout.write(`${line}\n`);
+// Si quien lee la salida corta antes (un "| head"), no es un error.
+process.stdout.on("error", (e: NodeJS.ErrnoException) => { if (e.code === "EPIPE") process.exit(0); });
 
 class UsageError extends Error {}
 
 interface Args { flags: Set<string>; values: Map<string, string[]> }
-const FLAGS = ["lista", "asignada", "ver-texto-modelo", "ayuda"];
-const OPTIONS = ["caso", "grupo", "mensaje", "sucursal", "modalidad", "modo", "temas", "etiqueta", "ahora", "planilla"];
+const FLAGS = ["lista", "asignada", "ver-texto-modelo", "ver-resumen", "ayuda"];
+const OPTIONS = ["caso", "grupo", "mensaje", "archivo", "sucursal", "modalidad", "modo", "temas", "etiqueta", "ahora", "planilla"];
 
 function parseArgs(argv: string[]): Args {
   const flags = new Set<string>();
   const values = new Map<string, string[]>();
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (!arg.startsWith("--")) throw new UsageError(`no se entiende "${arg}"`);
+    // Lo que no se entiende no se repite en pantalla: puede ser un pedazo de un mensaje sin comillas.
+    if (!arg.startsWith("--")) throw new UsageError(`hay un argumento suelto en la posición ${i + 1}. ¿Faltan las comillas de un --mensaje?`);
     const name = arg.slice(2);
     if (FLAGS.includes(name)) { flags.add(name); continue; }
-    if (!OPTIONS.includes(name)) throw new UsageError(`opción desconocida: ${arg}`);
+    if (!OPTIONS.includes(name)) throw new UsageError(`hay una opción desconocida en la posición ${i + 1}`);
     const value = argv[++i];
     if (value === undefined) throw new UsageError(`a ${arg} le falta un valor`);
     values.set(name, [...(values.get(name) ?? []), value]);
@@ -107,7 +122,7 @@ async function runOne(name: string): Promise<number> {
   for (const m of k.messages) out(`  ${m.from}${m.note ? " (nota interna)" : ""}: ${m.text ?? "(sin texto)"}${m.attachment ? ` [adjunto: ${m.attachment}]` : ""}`);
   out();
   const result = await runCase(k);
-  for (const line of formatResult(result, { showModelInput: true })) out(line);
+  for (const line of formatResult(result, { showModelInput: true, showNote: true })) out(line);
   const diffs = compare(k.expect, result);
   out();
   out(diffs.length === 0 ? "Coincide con lo esperado." : "NO coincide con lo esperado:");
@@ -115,11 +130,28 @@ async function runOne(name: string): Promise<number> {
   return diffs.length;
 }
 
+/** Un id de sucursal como los de la base: empieza con una letra y no es un número suelto. */
+const BRANCH_ID = /^[a-z][a-z0-9_-]{5,60}$/i;
+
+/** Una ruta de esta PC: una ruta de red haría una lectura por la red. */
+function localPath(file: string, what: string): string {
+  if (/^[\\/]{2}/.test(file)) throw new UsageError(`${what} tiene que estar en un disco de esta PC, no en una carpeta de red`);
+  return file;
+}
+
 function loadWorkbook(file: string, now: Date): SimKnowledge {
   let bytes: Uint8Array;
-  try { bytes = fs.readFileSync(file); } catch { throw new UsageError(`no se pudo leer la planilla ${file}`); }
+  try { bytes = fs.readFileSync(localPath(file, "la planilla")); } catch (e) {
+    if (e instanceof UsageError) throw e;
+    throw new UsageError("no se pudo leer la planilla");
+  }
   const branches = workbookBranches(bytes);
   if (!branches || branches.length === 0) throw new UsageError("la planilla no tiene la hoja de direcciones con las sucursales");
+  // Acá no está la base para decir qué sucursales existen. Un id que no parece un id (un número
+  // suelto, por ejemplo) no se usa: terminaría en las claves que se muestran.
+  if (branches.some((b) => !BRANCH_ID.test(b.id) || !/[a-z].*[a-z].*[a-z]/i.test(b.id))) {
+    throw new UsageError("la planilla tiene un id de sucursal que no parece un id de la base");
+  }
   const imported = importWorkbook(bytes, { branches, today: arDayISO(now) });
   if (!imported.ok) {
     throw new UsageError([`la planilla tiene ${imported.totalIssues} errores:`, ...imported.issues.slice(0, 20).map((i) => `  ${formatIssue(i)}`)].join("\n"));
@@ -129,8 +161,21 @@ function loadWorkbook(file: string, now: Date): SimKnowledge {
 
 const AUTHORS: Record<string, SimAuthor> = { "menu:": "menu", "agente:": "agente", "operador:": "operador", "cliente:": "cliente" };
 
+function readConversation(file: string): string[] {
+  let text: string;
+  try { text = fs.readFileSync(localPath(file, "el archivo"), "utf8"); } catch (e) {
+    if (e instanceof UsageError) throw e;
+    throw new UsageError("no se pudo leer el archivo de la conversación");
+  }
+  return text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== "");
+}
+
 async function runFree(args: Args): Promise<number> {
-  const texts = args.values.get("mensaje") ?? [];
+  const archivo = one(args, "archivo");
+  if (archivo !== undefined && args.values.has("mensaje")) throw new UsageError("--archivo y --mensaje no van juntos");
+  const texts = archivo !== undefined ? readConversation(archivo) : args.values.get("mensaje") ?? [];
+  if (texts.length === 0) throw new UsageError("la conversación no tiene mensajes");
+  if (texts.length > 200) throw new UsageError("la conversación tiene más de 200 mensajes");
   const planilla = one(args, "planilla");
   const ahora = one(args, "ahora");
   // Con el conocimiento inventado la hora es la del conjunto de casos, para que el resultado se repita.
@@ -165,12 +210,21 @@ async function runFree(args: Args): Promise<number> {
     ...(temas !== undefined ? { enabledTopics: temas.split(",").map((t) => t.trim()).filter(Boolean) } : {}),
   };
 
-  out(`conocimiento: ${planilla !== undefined ? "la planilla indicada" : "inventado (el de las pruebas)"}`);
+  out(`conocimiento: ${planilla !== undefined ? "la planilla indicada (sus sucursales no se comparan con la base)" : "inventado (el de las pruebas)"}`);
   out(`sucursal:     ${sucursal ?? "sin definir"}   modalidad: ${modalidad ?? "sin definir"}   modo: ${modo}`);
   out("modelo:       por reglas (no es el modelo real)");
   out();
-  const result = await simulate({ messages, state }, knowledge, { base });
-  for (const line of formatResult(result, { showModelInput: args.flags.has("ver-texto-modelo") })) out(line);
+  // Qué se decide después de cada mensaje del cliente, con la conversación hasta ahí: el mensaje
+  // y lo que le hayan contestado el menú, el agente o un operador antes del mensaje siguiente.
+  const steps: number[] = [];
+  messages.forEach((m, i) => { if (i === messages.length - 1 || messages[i + 1].from === "cliente") steps.push(i); });
+  let result = null;
+  for (const last of steps) {
+    result = await simulate({ messages: messages.slice(0, last + 1), state: { ...state, nowMinute: messages[last].minute + 1 } }, knowledge, { base });
+    if (steps.length > 1) out(`hasta el mensaje ${last + 1}:  ${result.decision.action} · ${result.decision.reason}${result.summary?.ok ? " · con resumen de pedido" : ""}`);
+  }
+  if (steps.length > 1) out(`\ndetalle, con la conversación completa:`);
+  for (const line of formatResult(result!, { showModelInput: args.flags.has("ver-texto-modelo"), showNote: args.flags.has("ver-resumen") })) out(line);
   return 0;
 }
 
@@ -190,7 +244,7 @@ async function main(): Promise<number> {
   }
   const caso = one(args, "caso");
   if (caso !== undefined) return runOne(caso);
-  if (args.values.has("mensaje")) return runFree(args);
+  if (args.values.has("mensaje") || args.values.has("archivo")) return runFree(args);
   const grupo = one(args, "grupo");
   const cases = grupo === undefined ? CASES : CASES.filter((k) => k.group === grupo);
   if (cases.length === 0) throw new UsageError(`no hay casos del grupo "${grupo}". Grupos: ${[...new Set(CASES.map((k) => k.group))].join(", ")}`);

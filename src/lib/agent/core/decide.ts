@@ -339,7 +339,8 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   for (const raw of selected.entries) {
     // La clave queda en la decisión: si quien cargó le puso algo con forma de dato, la entrada no se usa.
     // Se mira solo lo que escribió una persona: una huella o un id de sucursal traen cifras seguidas sin ser un dato.
-    if (leakCodes(raw.typedKey ?? raw.key).some((code) => code !== "LABELED_NUMBER")) continue;
+    // En lo que escribió una persona no se perdona ninguna forma de dato ("afiliado-42").
+    if (raw.typedKey !== undefined ? leakCodes(raw.typedKey).length > 0 : leakCodes(raw.key).some((code) => code !== "LABELED_NUMBER")) continue;
     const fields: Record<string, SafeText> = {};
     let dropped = false;
     for (const [name, value] of Object.entries(raw.fields)) {

@@ -760,8 +760,12 @@ test("una clave que arma el código no se descarta por parecer un dato: una huel
   // El id de una promoción lo escribe una persona: ese sí se sigue mirando.
   const promo = sampleContent();
   promo.promociones[0].id = "1145678901";
-  const offer = await run([c(0, "¿Tienen alguna promo de crema?")], { classify: { value: { topic: "promociones", intent: "consulta", clear: true } }, draft: { value: { text: "", citations: ["e1"] } } }, {}, knowledgeSource(promo, 7));
+  const offer = await run([c(0, "¿Tienen alguna promo de crema?")], { classify: { value: { topic: "promociones", intent: "consulta", clear: true } }, draft: { value: { text: "", citations: ["e1", "e2"] } } }, {}, knowledgeSource(promo, 7));
   assert.ok(!JSON.stringify(offer.decision).includes("1145678901"));
+  // También un número corto con rótulo: en lo que escribió una persona no se perdona ninguna forma de dato.
+  promo.promociones[0].id = "afiliado-42";
+  const labeled = await run([c(0, "¿Tienen alguna promo de crema?")], { classify: { value: { topic: "promociones", intent: "consulta", clear: true } }, draft: { value: { text: "", citations: ["e1", "e2"] } } }, {}, knowledgeSource(promo, 7));
+  assert.ok(!JSON.stringify(labeled.decision).includes("afiliado-42"));
 });
 
 test("un pedido escrito suelto deja armar el resumen, responda lo que responda el agente", async () => {

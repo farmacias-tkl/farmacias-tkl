@@ -8,7 +8,7 @@
 import type {
   AgentModel, ClassifyOutput, DraftOutput, ExtractOutput, Intent, ModelEntry, ModelResult, ModelTask, ModelUsage, Topic, VerifyOutput,
 } from "../core/model";
-import { readSafeText } from "../core/pii-filter";
+import { PLACEHOLDER_LABELS, readSafeText } from "../core/pii-filter";
 
 export const RULES_MODEL_NAME = "reglas";
 
@@ -31,6 +31,9 @@ const TOPIC_WORDS: [Topic, RegExp][] = [
 const ORDER = word("quiero|necesito|me mand[aá]s|pedir|encargar");
 const GREETING = /^\s*(?:hola|buen(?:as|os)?(?:\s+(?:d[ií]as|tardes|noches))?|gracias)[\s.!,]*$/iu;
 
+const KEPT_MARKS: readonly string[] = [PLACEHOLDER_LABELS.OBRA_SOCIAL, PLACEHOLDER_LABELS.COBERTURA];
+const OTHER_MARKS = new RegExp(`\\[(?:${Object.values(PLACEHOLDER_LABELS).filter((l) => !KEPT_MARKS.includes(l)).join("|")})[^\\]]*\\]`, "g");
+
 const usage = (task: ModelTask): ModelUsage => ({ task, model: RULES_MODEL_NAME, inputTokens: 0, outputTokens: 0, ms: 0 });
 const ok = <T>(task: ModelTask, value: T): ModelResult<T> => ({ ok: true, value, usage: usage(task) });
 
@@ -46,7 +49,8 @@ export function rulesModel(): AgentModel {
     async classify({ messages }) {
       const last = [...messages].reverse().find((m) => m.author === "cliente");
       // Las marcas del filtro ("[DIRECCIÓN]") no son palabras del cliente: no deciden el tema.
-      const text = last ? readSafeText(last.text).replace(/\[[^\]]*\]/g, " ") : "";
+      // Las de obra social y cobertura sí se dejan: dicen de qué habla el mensaje.
+      const text = last ? readSafeText(last.text).replace(OTHER_MARKS, " ") : "";
       const topic = TOPIC_WORDS.find(([, rx]) => rx.test(text))?.[0] ?? null;
       const intent: Intent = topic !== null && /\?|^\s*(?:hacen|tienen|aceptan|trabajan|abren|cierran)/iu.test(text) ? "consulta"
         : ORDER.test(text) ? "pedido" : GREETING.test(text) ? "saludo" : topic !== null ? "consulta" : "otro";

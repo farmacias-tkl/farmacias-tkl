@@ -55,6 +55,8 @@ test("un caso que cambia de resultado se detecta, campo por campo", async () => 
   assert.equal(diffs({ textIncludes: ["09:00 a 13:00"] }), 1);
   assert.equal(diffs({ noText: true }), 1);
   assert.equal(diffs({ forbidden: ["08:00"] }), 1);
+  // Lo prohibido se busca también en las claves citadas.
+  assert.equal(diffs({ forbidden: ["suc-inventada-a/2"] }), 1);
   assert.equal(diffs({ modelCalls: 0 }), 1);
   assert.equal(diffs({ modelNeverSees: ["cierran hoy"] }), 1);
   assert.equal(diffs({ replaced: { DNI: 1 } }), 1);
@@ -69,12 +71,40 @@ test("un caso que cambia de resultado se detecta, campo por campo", async () => 
   assert.equal(compare({ ...order.expect, forbidden: ["crema hidratante"] }, summary).length, 1);
 });
 
+test("los datos que reemplazó el filtro se ven también cuando solo corrió el resumen", async () => {
+  const k = CASES.find((x) => x.name === "pedido-con-cobertura-contestada-en-el-menu")!;
+  const result = await runCase(k);
+  assert.equal(result.decision.replaced, null);
+  assert.ok(formatResult(result, { showModelInput: false, showNote: false }).join(" | ").includes("COBERTURA 1"));
+  assert.equal(compare({ ...k.expect, replaced: { COBERTURA: 1 } }, result).length, 0);
+  assert.equal(compare({ ...k.expect, replaced: { COBERTURA: 0 } }, result).length, 1);
+});
+
+test("la nota del resumen se muestra solo si se pide; sin conocimiento, se avisa que no se pudo escribir", async () => {
+  const k = CASES.find((x) => x.name === "pedido-por-el-menu-dos-productos")!;
+  const result = await runCase(k);
+  const quiet = formatResult(result, { showModelInput: false, showNote: false }).join(" | ");
+  assert.ok(!quiet.includes("crema hidratante") && quiet.includes("2 ítems"));
+  assert.ok(formatResult(result, { showModelInput: false, showNote: true }).join(" | ").includes("crema hidratante"));
+  const bare = await simulate(k, KNOWLEDGE.ninguno(), { base: new Date(DEFAULT_BASE) });
+  assert.ok(formatResult(bare, { showModelInput: false, showNote: true }).join(" | ").includes("sin conocimiento cargado"));
+});
+
+test("la foto no comparte listas con quien la pidió: un cambio posterior no entra a mitad de la simulación", async () => {
+  const k = CASES.find((x) => x.name === "pedido-por-el-menu-dos-productos")!;
+  const labels: string[] = [];
+  const running = simulate({ ...k, state: { ...k.state, labels } }, KNOWLEDGE.muestra(), { base: new Date(DEFAULT_BASE) });
+  labels.push("ia_pausa");
+  const result = await running;
+  assert.deepEqual([result.decision.reason, result.summary?.ok], ["ORDER_FLOW_CLOSED", true]);
+});
+
 test("lo que se muestra no trae el texto del cliente, salvo que se pida lo que recibió el modelo", async () => {
   const k = CASES.find((x) => x.name === "consulta-sin-tema-claro")!;
   const result = await runCase(k);
-  const quiet = formatResult(result, { showModelInput: false }).join("\n");
+  const quiet = formatResult(result, { showModelInput: false, showNote: false }).join(" | ");
   assert.ok(!quiet.includes("la tos") && quiet.includes("NO_CLEAR_TOPIC"));
-  assert.ok(formatResult(result, { showModelInput: true }).join("\n").includes("la tos"));
+  assert.ok(formatResult(result, { showModelInput: true, showNote: false }).join(" | ").includes("la tos"));
 });
 
 test("el simulador no usa la red ni el modelo real", async () => {
