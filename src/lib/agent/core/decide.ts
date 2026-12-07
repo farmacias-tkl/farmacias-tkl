@@ -37,7 +37,7 @@ import { joinKey } from "../channel/types";
 import { MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION } from "./gate-patterns";
 import { INSURER_UNDER_REVIEW_TEXT, insurerOutcome, type InsurerMode, type InsurerOutcome, type InsurerTemplate } from "./insurer-reply";
 import { checkDraft, INSURER_DENIAL, MAX_REPLY_CHARS, type PostRule } from "./post-rules";
-import type { ClaimSignals } from "./text-rules";
+import { asksForProduct, type ClaimSignals } from "./text-rules";
 import type { AgentMode, ConversationSnapshot, OrderMode } from "./types";
 
 export type DecisionAction = "reply" | "suggest" | "derive" | "silent";
@@ -203,6 +203,9 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
       orderSummaryAllowed: "orderSummaryAllowed" in gate && s.segmentStartAt !== null,
     });
   }
+
+  // Un pedido escrito suelto ("quiero un ibuprofeno") lleva resumen, responda lo que responda el agente.
+  if (s.segmentStartAt !== null && asksForProduct(s.messages)) base.orderSummaryAllowed = true;
 
   // 2. Filtro. Un error de configuración no deja pasar nada: se deriva.
   const filterConfig: PiiFilterConfig = {

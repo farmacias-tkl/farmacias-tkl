@@ -4,6 +4,8 @@
  *   npx tsx src/lib/agent/order-summary.test.ts
  */
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { DEFAULT_PRESCRIPTION_DOMAINS } from "./core/gate-patterns";
 import type { ExtractInput, ExtractedItem } from "./core/model";
 import { MAX_ITEMS, MAX_MESSAGES, PENDING_TEXT, renderOrderNote, summarizeOrder, type Field, type OrderSummary } from "./core/order-summary";
@@ -454,6 +456,100 @@ test("un link de receta electrónica queda anotado con su plataforma, sin el lin
   const fake = await run(flow(c(2, "una crema [RECETA DIGITAL: código 12345]")), {});
   assert.deepEqual([fake.summary!.prescriptionProviders, fake.summary!.extraction], [[], "FINAL_CHECK"]);
   assert.ok(!note(fake.summary!).includes("12345"));
+});
+
+// ── Decisiones de Daniel del 07/12 (tercera tanda) ───────────────────────────────────
+
+test("un pedido escrito suelto, sin envío, también lleva resumen", async () => {
+  const one = (text: string, span: string, product: string) => summaryOf([c(0, text)], [item({ message: 1, span, product })]);
+  for (const [text, span, product] of [
+    ["Quiero un ibuprofeno 600", "un ibuprofeno 600", "ibuprofeno"], ["Hola, necesito paracetamol", "paracetamol", "paracetamol"],
+    ["¿me mandás una crema hidratante?", "una crema hidratante", "crema hidratante"], ["quisiera pedir un jarabe", "un jarabe", "jarabe"],
+  ]) {
+    const s = await one(text, span, product);
+    assert.deepEqual([s.items.map((i) => show(i.product)), s.closingMessageId], [[product], null], text);
+  }
+  // Sin ningún producto comprobado no hay pedido.
+  assert.deepEqual((await run([c(0, "Quiero un ibuprofeno")], { extract: { value: { items: [] } } })).result, { ok: false, reason: "NO_ORDER" });
+});
+
+test("pedir otra cosa que un producto no arma un resumen, ni llama al modelo", async () => {
+  for (const text of ["¿A qué hora cierran hoy?", "Quiero saber el horario", "necesito hablar con alguien", "quiero consultar por una obra social", "Hola, buenas tardes", "necesito ayuda"]) {
+    const { result, model } = await run([c(0, text)], {});
+    assert.deepEqual([result, model.calls.length], [{ ok: false, reason: "NOT_DUE" }, 0], text);
+  }
+});
+
+test("un pedido suelto pasa por las mismas compuertas: con reclamo, urgencia o una persona atendiendo no hay resumen", async () => {
+  const none = async (messages: SnapshotMessage[], o: Partial<ConversationSnapshot> = {}) => {
+    const { result, model } = await run(messages, {}, o);
+    assert.deepEqual([result, model.calls.length], [{ ok: false, reason: "NOT_DUE" }, 0]);
+  };
+  await none([c(0, "Quiero un ibuprofeno, y quiero hacer un reclamo: me cobraron de más")]);
+  await none([c(0, "Quiero un ibuprofeno, es urgente")]);
+  await none([c(0, "Quiero un ibuprofeno")], { assignee: { kind: "human", id: "op-1" } });
+  await none([c(0, "Quiero un ibuprofeno"), msg("operator", 1, "Hola, ya te atiendo")]);
+  await none([c(0, "Quiero un ibuprofeno")], { masterSwitch: false });
+  // Ya contestado: un "gracias" posterior no arma otra nota.
+  await none([c(0, "Quiero un ibuprofeno"), msg("agent", 1, "Te paso con un operador"), c(2, "Gracias")]);
+});
+
+test("un segundo pedido por el menú tiene su propio resumen aunque pasen más de diez minutos del cierre anterior", async () => {
+  const first = [c(-40, "Pedir medicamentos"), c(-39, "un jarabe"), bot(-38, CLOSING)];
+  const second = [c(0, "Volver al menú"), c(1, "Pedir medicamentos"), bot(2, "¿Qué necesitás?"), c(20, "una crema"), bot(21, CLOSING)];
+  const { model, summary: s } = await run([...first, ...second], { extract: { value: { items: [item({ message: 2, span: "una crema", product: "crema", quantity: "una" })] } } });
+  assert.deepEqual(s!.items.map(row), [["crema", "?", "?", "una", null]]);
+  assert.equal(s!.closingMessageId, second[second.length - 1].id);
+  assert.ok(!(model.calls[0].input as ExtractInput).messages.some((m) => readSafeText(m.text).includes("jarabe")));
+  // Un reclamo o una urgencia en ese segundo pedido sí lo frenan.
+  for (const text of ["una crema, y es urgente", "una crema. Quiero hacer un reclamo"]) {
+    const stopped = await run([...first, c(0, "Volver al menú"), c(1, "Pedir medicamentos"), c(20, text), bot(21, CLOSING)], {});
+    assert.deepEqual([stopped.result, stopped.model.calls.length], [{ ok: false, reason: "NOT_DUE" }, 0], text);
+  }
+});
+
+test("el resumen y sus fragmentos no llegan a ningún registro: ni a la consola, ni a SyncLog, ni a AuditLog", async () => {
+  // Las otras pruebas corren a la vez y escriben su resultado: se espera a que terminen.
+  await Promise.all(pending.slice());
+  // 1. Al armarlo y al escribir la nota no se llama a la consola, salga bien o mal.
+  const methods = ["log", "info", "warn", "error", "debug", "trace", "dir", "table"] as const;
+  const original = methods.map((m) => console[m]);
+  const written: string[] = [];
+  methods.forEach((m) => { (console as unknown as Record<string, unknown>)[m] = (...args: unknown[]) => { written.push(`${m}: ${args.map(String).join(" ")}`); }; });
+  const out = process.stdout.write.bind(process.stdout), err = process.stderr.write.bind(process.stderr);
+  process.stdout.write = ((chunk: unknown) => { written.push(`stdout: ${String(chunk)}`); return true; }) as typeof process.stdout.write;
+  process.stderr.write = ((chunk: unknown) => { written.push(`stderr: ${String(chunk)}`); return true; }) as typeof process.stderr.write;
+  try {
+    const messages = flow(c(2, ORDER_TEXT), c(3, "Retiro en sucursal"));
+    for (const script of [{ extract: { value: { items: [IBU, CREMA] } } }, { extract: { throws: `falló con ${ORDER_TEXT}` } }, { extract: { value: { items: "no" } } }] as Script[]) {
+      const result = await summarizeOrder(snap(messages), { model: scriptedModel(script), knowledge: KNOWLEDGE, branchNames: NAMES });
+      if (result.ok) renderOrderNote(result.summary, { knowledge: KNOWLEDGE, branchNames: NAMES });
+    }
+    await summarizeOrder(snap([c(0, "Quiero un ibuprofeno, código 12345")]), { model: scriptedModel({}), knowledge: KNOWLEDGE, branchNames: NAMES });
+  } finally {
+    methods.forEach((m, i) => { (console as unknown as Record<string, unknown>)[m] = original[i]; });
+    process.stdout.write = out; process.stderr.write = err;
+  }
+  assert.deepEqual(written, []);
+
+  // 2. Ningún archivo del proyecto que toque el resumen escribe en un registro. Si mañana alguien
+  // lo conecta a la consola, a SyncLog o a AuditLog, esta prueba falla y hay que decidirlo a propósito.
+  const root = path.resolve(__dirname, "..", "..");
+  const files: string[] = [];
+  const walk = (dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/[.]tsx?$/.test(entry.name) && !/[.](test|smoke)[.]tsx?$/.test(entry.name)) files.push(full);
+    }
+  };
+  walk(root);
+  const touches = /order-summary|summarizeOrder|renderOrderNote|OrderSummary/;
+  const logs = /console[.]|syncLog|auditLog|SyncLog|AuditLog|logger[.]|process[.]std(out|err)/;
+  const touching = files.filter((f) => touches.test(fs.readFileSync(f, "utf8")));
+  assert.ok(touching.some((f) => f.endsWith("order-summary.ts")), "la búsqueda no encontró el propio archivo del resumen");
+  const offenders = touching.filter((f) => logs.test(fs.readFileSync(f, "utf8"))).map((f) => path.relative(root, f));
+  assert.deepEqual(offenders, []);
 });
 
 Promise.all(pending).then(() => {

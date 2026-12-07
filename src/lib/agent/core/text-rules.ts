@@ -19,7 +19,7 @@
  */
 import {
   BOARD_CLAIM_MOTIVES, BOARD_CLAIM_PATTERNS, HOME_DELIVERY_OPTION, INSISTING, LEGACY_CLAIM_MOTIVES, LEGACY_CLAIM_PATTERNS,
-  MENU_CLOSING_PREFIX, NOTHING_ARRIVED, URGENT_REGEX,
+  MENU_CLOSING_PREFIX, MENU_ORDER_OPTION, NOTHING_ARRIVED, URGENT_REGEX,
   type BoardClaimMotive, type LegacyClaimMotive, type MessagePattern,
 } from "./gate-patterns";
 import { pgToRegExp } from "./pg-regex";
@@ -91,6 +91,27 @@ export function isUrgent(messages: readonly SnapshotMessage[]): boolean {
 /** El mensaje con el que el menú pasa la conversación a una persona. */
 export const isMenuClosing = (m: SnapshotMessage): boolean =>
   m.author === "bot" && m.text !== null && m.text.startsWith(MENU_CLOSING_PREFIX);
+
+/**
+ * El cliente pide un producto escribiendo suelto, fuera del menú: "quiero / necesito / pedir /
+ * me mandás" seguido de algo que no es una consulta ("quiero saber", "necesito hablar con alguien").
+ * Solo abre la puerta al resumen: si de verdad hay un producto lo comprueba el resumen, tramo por tramo.
+ */
+const PRODUCT_REQUEST = new RegExp(
+  "(?<!\\p{L})(?:quiero|quisiera|necesito|necesitar[ií]a|pedir|pido|pedirte|pedirles|encargar|comprar|me mand[aá]s|mandame|m[aá]ndame|me env[ií]as|env[ií]ame)\\s+"
+  + "(?!(?:saber|hablar|consultar|consultarte|consultarles|preguntar|preguntarte|hacer|ayuda|informaci[oó]n|info|que|si|ver|conocer|averiguar|cancelar|devolver|reclamar|quejarme|comunicarme|contactar|contactarme"
+  + "|un turno|una consulta|una pregunta|un reclamo|una queja|un operador|una persona|un asesor|una asesora|el horario|los horarios|la direcci[oó]n|el tel[eé]fono|atenci[oó]n|disculpas|perd[oó]n)(?!\\p{L}))\\p{L}", "iu");
+
+export function asksForProduct(messages: readonly SnapshotMessage[]): boolean {
+  // Solo lo que está sin contestar: un pedido ya contestado tuvo su resumen.
+  const visible = messages.filter((m) => !m.isInternalNote);
+  let from = 0;
+  visible.forEach((m, i) => { if (m.author !== "customer") from = i + 1; });
+  const block = visible.slice(from);
+  // Si entró por "Pedir medicamentos", el pedido es del menú: su resumen sale cuando el menú cierra, una sola vez.
+  if (block.some((m) => m.text?.trim() === MENU_ORDER_OPTION)) return false;
+  return block.some((m) => m.text !== null && PRODUCT_REQUEST.test(m.text));
+}
 
 export function isInsisting(messages: readonly SnapshotMessage[]): boolean {
   // El primer cierre del menú de la conversación, como en la cola del tablero.

@@ -125,6 +125,15 @@ test("9 · el reclamo de dos mensajes (envío a domicilio y \"no me llegó nada\
 test("10 · cliente urgente o insistiendo: derivar", () => {
   assert.equal(short(runGates(snap([c(0, "Hola, es urgente")]))), "derive:10:URGENT");
   assert.equal(short(runGates(snap([c(0, "Hola"), msg("bot", 1, CLOSING), c(2, "Hola?"), c(20, "¿Me leen?")]))), "derive:10:INSISTING");
+  // Un cierre nuevo del menú por otro pedido no es insistir: tiene su resumen. Sin ese cierre, sigue derivando.
+  const again = [c(-40, "Pedir medicamentos"), c(-39, "un jarabe"), msg("bot", -38, CLOSING), c(0, "Volver al menú"), c(1, "Pedir medicamentos"), c(20, "una crema")];
+  assert.equal(short(runGates(snap(again))), "derive:10:INSISTING");
+  assert.equal(short(runGates(snap([...again, msg("bot", 21, CLOSING)]))), "order_summary:11:ORDER_FLOW_CLOSED");
+  // La urgencia y el reclamo siguen frenando ese segundo pedido.
+  assert.equal(short(runGates(snap([...again, c(20.5, "es urgente"), msg("bot", 21, CLOSING)]))), "derive:10:URGENT");
+  assert.equal(short(runGates(snap([...again, c(20.5, "quiero hacer un reclamo, me cobraron de más"), msg("bot", 21, CLOSING)]))), "derive:9:CLAIM");
+  // Un cierre por "Asesor" no es un pedido: insistir sigue derivando.
+  assert.equal(short(runGates(snap([c(-40, "Hola"), msg("bot", -38, CLOSING), c(0, "Hola?"), c(1, "Asesor"), c(20, "¿me leen?"), msg("bot", 21, CLOSING)]))), "derive:10:INSISTING");
 });
 
 test("11 · el menú está activo: no se le responde al cliente", () => {

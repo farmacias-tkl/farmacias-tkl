@@ -745,6 +745,19 @@ test("ninguna decisión lleva el texto del cliente", async () => {
   }
 });
 
+test("un pedido escrito suelto deja armar el resumen, responda lo que responda el agente", async () => {
+  const classify = { classify: { value: { topic: "otro", intent: "pedido", clear: true } } } as Script;
+  for (const text of ["Quiero un ibuprofeno", "Hola, necesito paracetamol"]) {
+    assert.equal((await run([c(0, text)], classify)).decision.orderSummaryAllowed, true, text);
+  }
+  for (const text of ["¿A qué hora cierran hoy?", "Quiero saber el horario", "necesito hablar con alguien"]) {
+    assert.equal((await run([c(0, text)], classify)).decision.orderSummaryAllowed, false, text);
+  }
+  // Sin tramo conocido, o con una persona atendiendo, no.
+  assert.equal((await run([c(0, "Quiero un ibuprofeno")], classify, { segmentStartAt: null })).decision.orderSummaryAllowed, false);
+  assert.equal((await run([c(0, "Quiero un ibuprofeno")], classify, { assignee: { kind: "human", id: "op-1" } })).decision.orderSummaryAllowed, false);
+});
+
 Promise.all(pending).then(() => {
   console.log(`\ndecide: ${passed} ok, ${failures.length} fail`);
   if (failures.length) process.exit(1);

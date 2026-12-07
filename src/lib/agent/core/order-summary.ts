@@ -40,7 +40,7 @@ import type { AgentModel, ExtractOutput, KnowledgeSource, ModelMessage, ModelRes
 import {
   DEFAULT_PII_FILTER_CONFIG, PLACEHOLDER_LABELS, filterConversation, readSafeText, type CoverageState, type PiiCounts, type PiiFilterConfig,
 } from "./pii-filter";
-import { compiled, isMenuClosing } from "./text-rules";
+import { asksForProduct, compiled, isMenuClosing } from "./text-rules";
 import type { ConversationSnapshot, OrderMode } from "./types";
 
 export const PENDING_TEXT = "falta confirmar";
@@ -185,7 +185,10 @@ export async function summarizeOrder(s: ConversationSnapshot, deps: OrderSummary
   if (start === null) return { ok: false, reason: "NOT_DUE" };
   const gate = runGates(s);
   const round = gate.action === "order_summary" ? closedOrderRound(s) : null;
-  const loose = gate.action === "derive" && gate.gate === 14 && "orderSummaryAllowed" in gate;
+  // Escrito suelto: una consulta de envío (compuerta 14), o un mensaje sin contestar que pide un
+  // producto y pasó todas las compuertas: sin reclamo, urgencia ni una persona atendiendo.
+  const loose = (gate.action === "derive" && gate.gate === 14 && "orderSummaryAllowed" in gate)
+    || (gate.action === "pass" && asksForProduct(s.messages));
   if (!round && !loose) return { ok: false, reason: "NOT_DUE" };
 
   // 2. Los mensajes de esta vuelta. De acá en adelante no se vuelve a leer la foto.
