@@ -2092,3 +2092,88 @@ model AgentKnowledgeVersion {
   createdByUserId    String
   createdAt          DateTime @default(now())
 }
+
+// ============================================================================
+// AGENTE IA — Prueba de fuga con conversaciones reales
+//
+// Una corrida toma una muestra de conversaciones, les pasa el filtro de datos
+// personales y el control final, y guarda el texto YA FILTRADO para que una
+// persona de Supervisión revise si quedó algún dato. Nada llama a un modelo.
+//
+// Sobre Conversation y ConversationMessage es de solo lectura: `conversationId`
+// va sin clave foránea, así estas tablas no atan ni modifican las existentes.
+//
+// `openSlot` vale "OPEN" mientras la corrida está en revisión y NULL cuando se
+// cierra o se descarta. Como es único, la base no deja que haya dos corridas
+// abiertas: la regla no depende del código.
+//
+// `messages` es una segunda copia de texto de clientes (sin los datos que el
+// filtro reconoció). Se vacía a los 30 días de cerrada la revisión, y enseguida
+// si la corrida se descarta; quedan las cantidades.
+//
+// Las marcas de "quedó un dato" (`flags`) llevan la posición del mensaje y el
+// tipo, de una lista cerrada. Nunca el dato: no hay texto libre.
+// ============================================================================
+
+model AgentLeakTestRun {
+  id                String    @id @default(cuid())
+  /// Número de corrida: 1, 2, 3…
+  number            Int       @unique
+  /// "OPEN" mientras está en revisión; NULL al cerrarla o descartarla.
+  openSlot          String?   @unique
+  /// REVIEW | CLOSED | DISCARDED (src/lib/agent/leak-test/review.ts).
+  status            String
+  /// Huella del código del filtro y del control con la que se hizo.
+  filterFingerprint String
+  /// Versión del conocimiento de la que salió la lista de obras sociales.
+  knowledgeVersion  Int
+  sampleRequested   Int
+  sampleSize        Int
+  /// Entre qué fechas se buscaron las conversaciones.
+  windowFrom        DateTime
+  windowTo          DateTime
+  startedByUserId   String
+  startedAt         DateTime  @default(now())
+  closedByUserId    String?
+  closedAt          DateTime?
+  /// Cuándo se vació el texto filtrado.
+  textPurgedAt      DateTime?
+
+  items             AgentLeakTestConversation[]
+}
+
+model AgentLeakTestConversation {
+  id                String           @id @default(cuid())
+  runId             String
+  run               AgentLeakTestRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  /// Orden dentro de la corrida: 1, 2, 3…
+  position          Int
+  /// La conversación original. Sin clave foránea.
+  conversationId    String
+  /// De qué grupo de la muestra salió (src/lib/agent/leak-test/sample.ts).
+  stratum           String
+  /// Texto filtrado de cada mensaje: [{ author, text, stopped }].
+  messages          Json
+  messageCount      Int
+  /// Cuántos mensajes frena el control final.
+  stoppedCount      Int
+  /// El filtro no se pudo armar para esta conversación.
+  filterFailed      Boolean          @default(false)
+  /// Cuántos datos reemplazó el filtro, por tipo, y cuántos mensajes no se incluyeron.
+  counts            Json
+  /// CLEAN | LEAK. NULL: sin revisar.
+  review            String?
+  /// [{ i, kind, author, stopped }]
+  flags             Json?
+  reviewedByUserId  String?
+  reviewedAt        DateTime?
+  /// CONFIRMED | REJECTED. Solo con review = LEAK.
+  confirmation      String?
+  confirmedFlags    Json?
+  confirmedByUserId String?
+  confirmedAt       DateTime?
+
+  @@unique([runId, position])
+  @@unique([runId, conversationId])
+  @@index([conversationId])
+}

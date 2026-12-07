@@ -1,0 +1,150 @@
+import Link from "next/link";
+import { notFound, redirect } from "next/navigation";
+import { auth } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { formatDateTimeAR } from "@/lib/dates/format";
+import { leakTestAccess, leakTestWritesAllowed } from "@/lib/agent/leak-test/access";
+import { RUN_VERDICT_TEXT, itemStateLabel } from "@/lib/agent/leak-test/display";
+import { LEAK_KINDS, LEAK_KIND_LABELS } from "@/lib/agent/leak-test/review";
+import { STRATA, STRATUM_LABELS, type Stratum } from "@/lib/agent/leak-test/sample";
+import { loadLeakTestRun, purgeExpiredLeakTestText, type LeakTestItemInfo } from "@/lib/agent/leak-test/service";
+import RunActions from "./RunActions";
+
+export const metadata = { title: "Call Center — Prueba de fuga" };
+export const dynamic = "force-dynamic";
+
+const ID = /^[a-z0-9]{10,40}$/;
+const FILTERS = { todas: "Todas", pendientes: "Sin revisar", confirmar: "A confirmar", dato: "Con dato" } as const;
+type Filter = keyof typeof FILTERS;
+
+const matches = (filter: Filter, item: LeakTestItemInfo): boolean => {
+  const s = item.state;
+  if (filter === "pendientes") return s.review === null;
+  if (filter === "confirmar") return s.review === "LEAK" && s.confirmation === null;
+  if (filter === "dato") return s.review === "LEAK" && s.confirmation === "CONFIRMED" && s.confirmedFlags.length > 0;
+  return true;
+};
+const stratumLabel = (value: string) => ((STRATA as readonly string[]).includes(value) ? STRATUM_LABELS[value as Stratum] : "—");
+
+// Una corrida de la prueba de fuga: cantidades y la lista de conversaciones. Acá no se muestra
+// texto de ninguna conversación. Supervisión, Administrador y Dirección.
+export default async function LeakTestRunPage({ params, searchParams }: { params: { runId: string }; searchParams: { ver?: string } }) {
+  const session = await auth();
+  const access = await leakTestAccess(prisma, session?.user?.id);
+  if (access.status === 401) redirect("/login");
+  if (access.status === 403) redirect("/sin-acceso");
+  if (!ID.test(params.runId)) notFound();
+
+  const now = new Date();
+  try { await purgeExpiredLeakTestText(prisma, now); }
+  catch (e) { console.error("[call-center/agent/leak-test/purge]", e instanceof Error ? e.name : "error"); }
+
+  const run = await loadLeakTestRun(prisma, params.runId);
+  if (!run) notFound();
+  const s = run.summary;
+  const filter: Filter = Object.hasOwn(FILTERS, searchParams.ver ?? "") ? (searchParams.ver as Filter) : "todas";
+  const items = run.items.filter((i) => matches(filter, i));
+  const base = `/call-center/agente/prueba-de-fuga/${run.id}`;
+  const firstPending = run.items.find((i) => i.state.review === null);
+  const canWrite = leakTestWritesAllowed({ VERCEL_ENV: process.env.VERCEL_ENV, DATABASE_URL: process.env.DATABASE_URL });
+  const kinds = LEAK_KINDS.filter((k) => s.byKind[k].reaching + s.byKind[k].stopped > 0);
+  const tone = run.verdict === "passed" ? "border-green-200 bg-green-50 text-green-900"
+    : run.verdict === "open" ? "border-gray-200 bg-white text-gray-800" : "border-amber-200 bg-amber-50 text-amber-900";
+
+  return (
+    <main className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
+      <Link href="/call-center/agente/prueba-de-fuga" className="text-xs text-gray-500 hover:text-gray-800">← Volver a la prueba de fuga</Link>
+      <h1 className="mt-3 text-xl font-bold text-gray-900">Corrida {run.number}</h1>
+      <p className="mt-1 text-xs text-gray-500">
+        Armada el {formatDateTimeAR(run.startedAt)} · conocimiento versión {run.knowledgeVersion} · filtro y control {run.filterFingerprint.slice(0, 12)}
+        {run.closedAt && ` · ${run.status === "DISCARDED" ? "descartada" : "cerrada"} el ${formatDateTimeAR(run.closedAt)}`}
+      </p>
+
+      <section className={`mt-4 rounded-lg border px-4 py-3 ${tone}`}>
+        <p className="text-sm font-semibold">{RUN_VERDICT_TEXT[run.verdict]}</p>
+        {run.status === "REVIEW" && !run.currentCode && (
+          <p className="mt-1 text-sm">El filtro o el control cambiaron después de armar esta corrida: ya no vale para la regla de paso. Descartala y armá otra.</p>
+        )}
+        {run.sampleSize < run.sampleRequested && (
+          <p className="mt-1 text-sm">La muestra tiene {run.sampleSize} conversaciones y se pedían {run.sampleRequested}.</p>
+        )}
+        {run.textPurgedAt
+          ? <p className="mt-1 text-xs">El texto filtrado de esta corrida ya se borró. Quedan las cantidades.</p>
+          : run.textExpiresAt && <p className="mt-1 text-xs">El texto filtrado se borra el {formatDateTimeAR(run.textExpiresAt)}.</p>}
+      </section>
+
+      <section className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {([["Conversaciones", s.conversations], ["Sin revisar", s.pending], ["Limpias", s.clean], ["A confirmar", s.awaitingConfirmation],
+          ["Con dato confirmado", s.confirmed], ["Con dato que llega al modelo", s.leaksReachingModel], ["Con dato solo en mensajes frenados", s.leaksStoppedOnly],
+          ["Marcadas y no confirmadas", s.rejected]] as const).map(([label, value]) => (
+          <div key={label} className="rounded-lg border border-gray-200 bg-white px-3 py-2">
+            <p className="text-xs text-gray-500">{label}</p>
+            <p className="text-lg font-semibold tabular-nums text-gray-900">{value}</p>
+          </div>
+        ))}
+      </section>
+      <p className="mt-3 text-xs text-gray-500">
+        Mensajes guardados: {s.messages}. El control final frena {s.stoppedMessages}; esos no llegan al modelo.
+        {s.fullyStopped > 0 && ` En ${s.fullyStopped} conversaciones frena todos los mensajes.`}
+        {s.filterFailed > 0 && ` En ${s.filterFailed} conversaciones el filtro no se pudo armar: el agente no le manda nada al modelo.`}
+      </p>
+      {kinds.length > 0 && (
+        <div className="mt-3 overflow-x-auto rounded-lg border border-gray-200 bg-white">
+          <table className="w-full text-left text-sm">
+            <thead className="border-b border-gray-200 text-xs text-gray-500">
+              <tr>{["Dato confirmado", "En mensajes que llegan al modelo", "En mensajes que frena el control"].map((h) => <th key={h} className="px-3 py-2 font-medium">{h}</th>)}</tr>
+            </thead>
+            <tbody>
+              {kinds.map((k) => (
+                <tr key={k} className="border-b border-gray-100 last:border-0 tabular-nums">
+                  <td className="px-3 py-1.5">{LEAK_KIND_LABELS[k]}</td><td className="px-3 py-1.5">{s.byKind[k].reaching}</td><td className="px-3 py-1.5">{s.byKind[k].stopped}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {run.status === "REVIEW" && (
+        <RunActions runId={run.id} readyToClose={s.readyToClose} canWrite={canWrite} nextHref={firstPending ? `${base}/${firstPending.position}` : null} />
+      )}
+
+      <section className="mt-8">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="mr-2 text-sm font-semibold text-gray-800">Conversaciones</h2>
+          {(Object.keys(FILTERS) as Filter[]).map((f) => (
+            <Link
+              key={f} href={f === "todas" ? base : `${base}?ver=${f}`}
+              className={`rounded-full border px-2.5 py-0.5 text-xs ${f === filter ? "border-[#1E2D5A] bg-[#1E2D5A] text-white" : "border-gray-300 text-gray-600 hover:bg-gray-50"}`}
+            >
+              {FILTERS[f]}
+            </Link>
+          ))}
+        </div>
+        {items.length === 0 ? (
+          <p className="mt-3 text-sm text-gray-500">Ninguna.</p>
+        ) : (
+          <div className="mt-3 overflow-x-auto rounded-lg border border-gray-200 bg-white">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-gray-200 text-xs text-gray-500">
+                <tr>{["N.º", "Grupo de la muestra", "Mensajes", "Frena el control", "Estado", ""].map((h, i) => <th key={i} className="px-3 py-2 font-medium">{h}</th>)}</tr>
+              </thead>
+              <tbody>
+                {items.map((i) => (
+                  <tr key={i.id} className="border-b border-gray-100 last:border-0 tabular-nums">
+                    <td className="px-3 py-1.5">{i.position}</td>
+                    <td className="px-3 py-1.5">{stratumLabel(i.stratum)}</td>
+                    <td className="px-3 py-1.5">{i.state.messageCount}</td>
+                    <td className="px-3 py-1.5">{i.state.filterFailed ? "El filtro no se armó" : i.state.stoppedCount}</td>
+                    <td className="px-3 py-1.5">{itemStateLabel(i.state)}</td>
+                    <td className="px-3 py-1.5 text-right"><Link href={`${base}/${i.position}`} className="font-medium text-[#1E2D5A] hover:underline">Abrir</Link></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    </main>
+  );
+}

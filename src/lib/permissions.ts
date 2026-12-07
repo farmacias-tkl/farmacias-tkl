@@ -142,6 +142,25 @@ export function canManageAgentKnowledge(u: { role: UserRole } | null | undefined
   return !!u && AGENT_KNOWLEDGE_ROLES.includes(u.role);
 }
 
+// ---------------------------------------------------------------------------
+// Prueba de fuga del agente IA (/call-center/agente/prueba-de-fuga y su API)
+//
+// Decisión de Dirección (07/12/2026): la revisa Supervisión. Supervisión, Administrador y
+// Dirección pueden armar una corrida, revisar, confirmar lo que marcó otra persona, cerrar y
+// descartar. La pantalla muestra texto de conversaciones de clientes, ya filtrado: RRHH y el
+// resto no entran, y el flag callCenterAccess no interviene.
+//
+// Las rutas no usan el rol de la sesión: vuelven a leer al usuario de la base en cada pedido
+// (src/lib/agent/leak-test/access.ts).
+// ---------------------------------------------------------------------------
+
+export const AGENT_LEAK_TEST_ROLES: readonly UserRole[] = ["OWNER", "ADMIN", "SUPERVISOR"];
+
+/** ¿Puede armar y revisar la prueba de fuga del agente? */
+export function canReviewAgentLeakTest(u: { role: UserRole } | null | undefined): boolean {
+  return !!u && AGENT_LEAK_TEST_ROLES.includes(u.role);
+}
+
 /** Ruta de entrada de la plataforma operativa: adonde lleva "Volver a la plataforma". */
 export const PLATFORM_HOME_ROUTE = "/dashboard";
 

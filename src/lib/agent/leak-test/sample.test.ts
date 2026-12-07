@@ -1,0 +1,78 @@
+/**
+ * Prueba de fuga: cómo se reparte la muestra. PURO. Datos inventados.
+ *
+ *   npx tsx src/lib/agent/leak-test/sample.test.ts
+ */
+import assert from "node:assert/strict";
+import { SAMPLE_QUOTAS, SAMPLE_SIZE, STRATA, pickSample, type Candidate } from "./sample";
+
+let passed = 0;
+const failures: string[] = [];
+function test(name: string, fn: () => void) {
+  try { fn(); passed++; console.log(`  ✓ ${name}`); }
+  catch (e) { failures.push(name); console.error(`  ✗ ${name}: ${e instanceof Error ? e.message : String(e)}`); }
+}
+
+const pad = (n: number) => String(n).padStart(5, "0");
+/** `n` conversaciones con esas marcas. El orden al azar es el del número. */
+const many = (prefix: string, n: number, flags: Partial<Candidate> = {}, from = 0): Candidate[] =>
+  Array.from({ length: n }, (_, i) => ({ id: `${prefix}-${pad(from + i)}`, order: `${pad(from + i)}-${prefix}`, menu: false, insurer: false, prescription: false, long: false, ...flags }));
+const count = (picked: { stratum: string }[]) => Object.fromEntries(STRATA.map((s) => [s, picked.filter((p) => p.stratum === s).length]));
+
+test("la muestra es de 200 y los cupos suman eso", () => {
+  assert.equal(SAMPLE_SIZE, 200);
+  assert.equal(STRATA.reduce((n, s) => n + SAMPLE_QUOTAS[s], 0), SAMPLE_SIZE);
+});
+
+test("con conversaciones de sobra, cada grupo se lleva su cupo", () => {
+  const picked = pickSample([
+    ...many("menu", 300, { menu: true }), ...many("os", 300, { insurer: true }), ...many("receta", 300, { prescription: true }),
+    ...many("largo", 300, { long: true }), ...many("resto", 300),
+  ]);
+  assert.deepEqual(count(picked), { menu: 50, obra_social: 40, receta: 40, largo: 20, azar: 50 });
+  assert.equal(new Set(picked.map((p) => p.id)).size, 200);
+});
+
+test("una conversación que entra en varios grupos sale una sola vez, en el primero", () => {
+  const picked = pickSample(many("todo", 10, { menu: true, insurer: true, prescription: true, long: true }));
+  assert.equal(picked.length, 10);
+  assert.deepEqual(count(picked), { menu: 10, obra_social: 0, receta: 0, largo: 0, azar: 0 });
+});
+
+test("lo que le falta a un grupo se completa al azar", () => {
+  const picked = pickSample([...many("largo", 5, { long: true }), ...many("resto", 500)]);
+  assert.deepEqual(count(picked), { menu: 0, obra_social: 0, receta: 0, largo: 5, azar: 195 });
+});
+
+test("el grupo al azar toma de todas las que quedan, tengan la marca que tengan", () => {
+  const picked = pickSample(many("menu", 300, { menu: true }));
+  assert.deepEqual(count(picked), { menu: 50, obra_social: 0, receta: 0, largo: 0, azar: 150 });
+});
+
+test("si no alcanzan las conversaciones, salen todas las que hay; sin ninguna, ninguna", () => {
+  assert.equal(pickSample(many("resto", 7)).length, 7);
+  assert.deepEqual(pickSample([]), []);
+});
+
+test("dentro de cada grupo se toman por el orden al azar que trae cada una, no por el orden de la lista", () => {
+  const candidates = [...many("menu", 100, { menu: true })].reverse();
+  const picked = pickSample(candidates, { menu: 3, obra_social: 0, receta: 0, largo: 0, azar: 0 });
+  assert.deepEqual(picked.map((p) => p.id), ["menu-00000", "menu-00001", "menu-00002"]);
+});
+
+test("la lista final va mezclada: sigue el orden al azar y no un grupo detrás de otro", () => {
+  const candidates = [...many("resto", 3, {}, 0), ...many("menu", 3, { menu: true }, 3), ...many("resto", 3, {}, 6)];
+  const picked = pickSample(candidates, { menu: 2, obra_social: 0, receta: 0, largo: 0, azar: 2 });
+  assert.deepEqual(picked, [
+    { id: "resto-00000", stratum: "azar" }, { id: "resto-00001", stratum: "azar" },
+    { id: "menu-00003", stratum: "menu" }, { id: "menu-00004", stratum: "menu" },
+  ]);
+});
+
+test("la misma lista da siempre la misma muestra", () => {
+  const candidates = [...many("menu", 80, { menu: true }), ...many("os", 80, { insurer: true }), ...many("resto", 200)];
+  assert.deepEqual(pickSample(candidates), pickSample([...candidates].reverse()));
+});
+
+console.log(`\nleak-test/sample: ${passed} ok, ${failures.length} fail`);
+if (failures.length) process.exit(1);

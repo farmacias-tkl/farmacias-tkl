@@ -1,7 +1,7 @@
 import Link from "next/link";
-import { BarChart3, BookOpen } from "lucide-react";
+import { BarChart3, BookOpen, ShieldCheck } from "lucide-react";
 import { auth } from "@/lib/auth";
-import { canManageAgentKnowledge, canViewCallCenterMetrics } from "@/lib/permissions";
+import { canManageAgentKnowledge, canReviewAgentLeakTest, canViewCallCenterMetrics } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { STATUS_META, STATUS_ORDER, parseStatus } from "@/lib/call-center/status-display";
 import { formatDateTimeAR } from "@/lib/dates/format";
@@ -37,6 +37,7 @@ export default async function CallCenterPage({
   const showMetricsLink = !!session?.user && canViewCallCenterMetrics(session.user);
   // Solo decide si se muestra el enlace: la página vuelve a leer al usuario de la base.
   const showKnowledgeLink = !!session?.user && canManageAgentKnowledge(session.user);
+  const showLeakTestLink = !!session?.user && canReviewAgentLeakTest(session.user);
 
   const status = parseStatus(searchParams.status);
   const { accounts } = await loadOperatorDirectory();
@@ -92,6 +93,15 @@ export default async function CallCenterPage({
           >
             <BookOpen className="w-3.5 h-3.5 shrink-0" />
             <span>Conocimiento del agente</span>
+          </Link>
+        )}
+        {showLeakTestLink && (
+          <Link
+            href="/call-center/agente/prueba-de-fuga"
+            className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-md border border-[#1E2D5A] px-3 text-xs font-semibold text-[#1E2D5A] hover:bg-[#1E2D5A] hover:text-white transition-colors"
+          >
+            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+            <span>Prueba de fuga</span>
           </Link>
         )}
       </div>
