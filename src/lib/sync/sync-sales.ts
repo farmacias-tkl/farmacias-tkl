@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { safeErrorCode } from "@/lib/call-center/safe-error";
 import { downloadSalesCSVs } from "@/lib/integrations/google-drive";
 import {
   parseSalesCSV,
@@ -67,7 +68,7 @@ export async function syncSales(): Promise<SyncSalesResult> {
       try {
         ventasRows = parseSalesCSV(set.ventas.csvContent);
       } catch (e) {
-        warnings.push(`[${set.sucursalName}] parse error ventas.csv: ${String(e)}`);
+        warnings.push(`[${set.sucursalName}] parse error ventas.csv: ${safeErrorCode(e, "sync_sales.parse_ventas")}`);
         continue;
       }
 
@@ -76,7 +77,7 @@ export async function syncSales(): Promise<SyncSalesResult> {
         try {
           vendedoresRows = parseSalesVendedoresCSV(set.vendedores.csvContent);
         } catch (e) {
-          warnings.push(`[${set.sucursalName}] parse error vendedores.csv: ${String(e)} — continuando sin detalle vendedores`);
+          warnings.push(`[${set.sucursalName}] parse error vendedores.csv: ${safeErrorCode(e, "sync_sales.parse_vendedores")} — continuando sin detalle vendedores`);
         }
       } else {
         warnings.push(`[${set.sucursalName}] falta vendedores.csv — continuando sin detalle vendedores`);
@@ -87,7 +88,7 @@ export async function syncSales(): Promise<SyncSalesResult> {
         try {
           ossocialRows = parseSalesOSSocialCSV(set.ossocial.csvContent);
         } catch (e) {
-          warnings.push(`[${set.sucursalName}] parse error ossocial.csv: ${String(e)} — continuando sin detalle OS`);
+          warnings.push(`[${set.sucursalName}] parse error ossocial.csv: ${safeErrorCode(e, "sync_sales.parse_ossocial")} — continuando sin detalle OS`);
         }
       } else {
         warnings.push(`[${set.sucursalName}] falta ossocial.csv — continuando sin detalle OS`);
@@ -197,7 +198,8 @@ export async function syncSales(): Promise<SyncSalesResult> {
 
     } catch (e) {
       // Una sucursal falla → siguen las demás
-      warnings.push(`[${set.sucursalName}] ERROR procesando: ${String(e)}`);
+      // Nunca el mensaje del error: el de una escritura trae el lote entero, con los vendedores.
+      warnings.push(`[${set.sucursalName}] ERROR procesando: ${safeErrorCode(e, "sync_sales.branch")}`);
       rowsSkipped++;
     }
   }
@@ -231,6 +233,6 @@ async function writeSyncLog(result: SyncSalesResult, syncDate: Date) {
       },
     });
   } catch (e) {
-    console.error("Error escribiendo sync_log (sales):", e);
+    console.error("Error escribiendo sync_log (sales):", safeErrorCode(e, "sync_sales.synclog"));
   }
 }

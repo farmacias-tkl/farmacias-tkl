@@ -44,7 +44,9 @@ jobs:
           HTTP_STATUS=$(echo "$RESPONSE" | tail -n1)
           BODY=$(echo "$RESPONSE" | head -n -1)
           echo "Status: $HTTP_STATUS"
-          echo "Response: $BODY"
+          # Este registro es público: de la respuesta se imprimen solo estados y cantidades,
+          # nunca el cuerpo, los mensajes ni los avisos. El detalle queda en SyncLog.
+          echo "$BODY" | jq -c '{ok, results: ((.results // {}) | map_values({status, rowsProcessed, rowsSkipped, avisos: ((.warnings // []) | length)}))}' 2>/dev/null             || echo "Respuesta sin el formato esperado"
           if [ "$HTTP_STATUS" != "200" ]; then
             echo "::error::Sync failed with status $HTTP_STATUS"
             exit 1

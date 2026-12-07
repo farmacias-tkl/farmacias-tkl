@@ -20,6 +20,7 @@
  */
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { safeErrorCode } from "@/lib/call-center/safe-error";
 import { parseArtDate, isFutureArtDate } from "@/lib/dates/executive";
 
 export const runtime = "nodejs";
@@ -89,7 +90,7 @@ export async function POST(request: NextRequest) {
     }).catch((e) => {
       // No abortamos si falla el log de auditoría — la operación principal
       // ya se hizo. Solo dejamos rastro en los logs de Vercel.
-      console.error("[reset-snapshot] No se pudo escribir SyncLog:", e);
+      console.error("[reset-snapshot] No se pudo escribir SyncLog:", safeErrorCode(e, "reset_snapshot.synclog"));
     });
 
     return NextResponse.json({
@@ -99,7 +100,7 @@ export async function POST(request: NextRequest) {
       date:    dateStr,
     });
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
+    const msg = safeErrorCode(e, "reset_snapshot.run");
     console.error("[reset-snapshot] Error:", msg);
     return NextResponse.json(
       { error: "Error al ejecutar operación", detail: msg },

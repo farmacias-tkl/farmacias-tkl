@@ -10,9 +10,10 @@
  * registra una línea armada solo con datos fijos — la operación, el tipo de error y el código
  * de Postgres —, nunca con texto del mensaje.
  *
- * Esto cubre lo que imprime Prisma. No cubre a quien atrapa el error y lo imprime entero
- * (`console.error(e)`): el mensaje del error sigue trayendo los argumentos. Tampoco la
- * variable DEBUG=prisma:*, que no tiene que estar puesta en producción.
+ * Además, fuera de desarrollo cada error que entrega el cliente ya viene sin argumentos
+ * (stripPrismaErrorArguments): quien lo atrapa y lo imprime entero, o Next cuando nadie lo
+ * atrapa, tampoco deja contenido. No cubre la variable DEBUG=prisma:*, que no tiene que estar
+ * puesta en producción.
  */
 import { Prisma, PrismaClient } from "@prisma/client";
 
@@ -67,8 +68,107 @@ export function buildPrismaClient(
   if (nodeEnv === "development") return new PrismaClient({ ...options, log: ["error", "warn"] });
   const client = new PrismaClient({ ...options, errorFormat: "minimal", log: [{ emit: "event", level: "error" }] });
   attachSafeErrorLog(client, write);
-  return client as unknown as PrismaClient;
+  return withArgumentFreeErrors(client as unknown as PrismaClient);
 }
+
+const PRISMA_CODE = /^P\d{4}$/;
+const IDENTIFIER = /^[A-Za-z0-9_]{1,64}$/;
+const SQLSTATE = /^[0-9A-Z]{5}$/;
+
+/** De los datos extra de un error de Prisma, solo los que no pueden traer contenido. */
+function safeMeta(meta: unknown): Record<string, unknown> | undefined {
+  if (!meta || typeof meta !== "object") return undefined;
+  const m = meta as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  if (typeof m.modelName === "string" && IDENTIFIER.test(m.modelName)) out.modelName = m.modelName;
+  if (typeof m.code === "string" && SQLSTATE.test(m.code)) out.code = m.code;
+  if (typeof m.target === "string" && IDENTIFIER.test(m.target)) out.target = m.target;
+  if (Array.isArray(m.target) && m.target.length <= 10 && m.target.every((t) => typeof t === "string" && IDENTIFIER.test(t))) out.target = [...m.target];
+  return out;
+}
+
+const STRIPPED = Symbol.for("tkl.prismaErrorStripped");
+/** Un lugar del código en una pila: "    at función (archivo:línea:columna)". */
+const FRAME = /^\s+at .*(:\d+:\d+\)?|\(native\)|<anonymous>\)?)$/;
+
+/**
+ * Le saca a un error de Prisma todo lo que puede traer contenido: el mensaje (argumentos de la
+ * consulta, o la fila que rechazó la base), la pila (que empieza con ese mensaje) y los datos
+ * extra. El error sigue siendo el mismo objeto, del mismo tipo, con su código (P2002…) y con
+ * los campos de una regla de unicidad: quien decide por `instanceof`, por `code` o por
+ * `meta.target` no nota la diferencia. Lo que no es un error de Prisma pasa sin tocar.
+ */
+export function stripPrismaErrorArguments<T>(e: T): T {
+  if (!(e instanceof Error) || typeof (e as { clientVersion?: unknown }).clientVersion !== "string") return e;
+  const err = e as Error & { code?: unknown; meta?: unknown; cause?: unknown; [STRIPPED]?: true };
+  // Ya se le sacó: hacerlo de nuevo leería el mensaje seguro como si fuera el original.
+  if (err[STRIPPED]) return e;
+  try {
+    const meta = safeMeta(err.meta);
+    let message = safePrismaErrorLine(err.message).replace(/^prisma:error /, "");
+    if (typeof err.code === "string" && PRISMA_CODE.test(err.code)) message += ` codigo=${err.code}`;
+    const target = meta?.target;
+    if (target !== undefined) message += ` campos=${Array.isArray(target) ? target.join(",") : target}`;
+    // De la pila quedan solo los lugares del código ("    at …"), que van al final.
+    const lines = (typeof err.stack === "string" ? err.stack : "").split("\n");
+    let first = lines.length;
+    while (first > 0 && FRAME.test(lines[first - 1])) first--;
+    const frames = lines.slice(first);
+    Object.defineProperty(err, "message", { value: message, writable: true, configurable: true, enumerable: false });
+    Object.defineProperty(err, "stack", { value: [`${err.name}: ${message}`, ...frames].join("\n"), writable: true, configurable: true, enumerable: false });
+    if ("meta" in err) err.meta = meta;
+    // La causa puede ser el error original, entero.
+    if ("cause" in err) delete err.cause;
+    Object.defineProperty(err, STRIPPED, { value: true, enumerable: false });
+  } catch {
+    // Un error que no se deja modificar: se entrega uno nuevo, sin nada del original.
+    throw new Error("prisma: error sin detalle");
+  }
+  return e;
+}
+
+/**
+ * El mismo cliente, pero cada consulta que falla entrega su error ya sin argumentos. Así un
+ * error que nadie atrapa (y que Next imprime entero) tampoco deja contenido en el registro.
+ *
+ * En el entorno "edge" del middleware Prisma es un sustituto que falla al tocarlo: ahí se
+ * devuelve tal cual, igual que en attachSafeErrorLog.
+ */
+export function withArgumentFreeErrors(client: PrismaClient, write: (line: string) => void = (line) => console.error(line)): PrismaClient {
+  if (process.env.NEXT_RUNTIME === "edge") return client;
+  let extended: PrismaClient;
+  try {
+    extended = client.$extends({
+      name: "errores-sin-argumentos",
+      query: {
+        async $allOperations({ args, query }) {
+          try { return await query(args); } catch (e) { throw stripPrismaErrorArguments(e); }
+        },
+      },
+    }) as unknown as PrismaClient;
+  } catch {
+    // El sustituto del middleware llega acá si no está marcado el entorno. En cualquier otro
+    // caso la aplicación sigue andando, pero que se sepa que quedó sin esta protección.
+    try { write("prisma:error no se pudo activar la entrega de errores sin argumentos"); } catch { /* nada */ }
+    return client;
+  }
+  // Lo que no pasa por una consulta: abrir o confirmar una transacción, conectar.
+  return new Proxy(extended, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target);
+      if (typeof value !== "function" || !OUTSIDE_QUERIES.has(prop as string)) return value;
+      return (...args: unknown[]) => {
+        let result: unknown;
+        try { result = (value as (...a: unknown[]) => unknown).apply(target, args); } catch (e) { throw stripPrismaErrorArguments(e); }
+        if (result && typeof (result as { then?: unknown }).then === "function") {
+          return (result as Promise<unknown>).then((v) => v, (e) => { throw stripPrismaErrorArguments(e); });
+        }
+        return result;
+      };
+    },
+  });
+}
+const OUTSIDE_QUERIES = new Set(["$transaction", "$connect", "$disconnect"]);
 
 /**
  * Engancha el registro seguro al aviso de error del cliente.

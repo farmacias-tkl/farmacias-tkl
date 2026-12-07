@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { safeErrorCode } from "./safe-error";
 
 /**
  * Error con status HTTP, pensado para lanzarse DENTRO de un `prisma.$transaction`
@@ -18,6 +19,9 @@ export function errorToResponse(e: unknown): NextResponse {
   if (e instanceof HttpError) {
     return NextResponse.json({ error: e.message }, { status: e.status });
   }
-  console.error("[call-center] error inesperado:", e);
+  // El mensaje de un error de Prisma trae los argumentos de la consulta: fuera de desarrollo
+  // se registra solo el código seguro (etapa, nombre, código y campo), nunca el error entero.
+  if (process.env.NODE_ENV === "development") console.error("[call-center] error inesperado:", e);
+  else console.error("[call-center] error inesperado:", safeErrorCode(e, "call_center.route"));
   return NextResponse.json({ error: "Error interno" }, { status: 500 });
 }

@@ -7,7 +7,8 @@ import assert from "node:assert/strict";
 import * as XLSX from "xlsx";
 import { BRANCH_A, sampleContent } from "./fixture";
 import { contentHash } from "./schema";
-import { SHEETS, buildTemplateWorkbook, formatIssue, importWorkbook, monthBounds, upcomingHolidays, type WorkbookImport } from "./workbook";
+import { buildSiafProposal } from "./obras-sociales-proposal";
+import { SHEETS, SIAF_REST_SHEET, buildTemplateWorkbook, formatIssue, importWorkbook, monthBounds, upcomingHolidays, type WorkbookImport } from "./workbook";
 import { XLSX_LIMITS, openXlsxSafely } from "./xlsx-safe";
 
 let passed = 0;
@@ -36,7 +37,7 @@ function expectIssue(t: Tables, sheet: string, row: number | null, column: strin
 
 test("la planilla modelo trae todas las hojas, los encabezados y las filas armadas", () => {
   const t = templateTables();
-  for (const def of SHEETS) assert.deepEqual(t[def.name][0], [...def.columns], def.name);
+  for (const def of SHEETS) assert.deepEqual(t[def.name][0], [...def.columns, ...(def.info ?? [])], def.name);
   assert.equal(t["Direcciones"].length, 1 + 3);
   assert.equal(t["Horarios"].length, 1 + 3 * 7);
   assert.equal(t["Feriados"].length, 1 + 3 * upcomingHolidays(TODAY).length);
@@ -52,6 +53,80 @@ test("la planilla modelo sin completar se importa vacía y avisa las sucursales 
   if (!r.ok) return;
   assert.equal(Object.values(r.content).every((rows) => rows.length === 0), true);
   assert.equal(r.counts.sucursalesSinMarcar, 3);
+});
+
+// Propuesta de obras sociales desde las ventas. Los datos son inventados.
+const SIAF_OS = (codigo: string, nombre: string, ventas_bruto = 1000, tickets = 100) => ({ codigo, nombre, ventas_bruto, tickets });
+const SIAF = () => buildSiafProposal([
+  { branchId: A["sucursal id"], day: "2026-11-20", obrasSociales: [SIAF_OS("001", "O.S. ALFA"), SIAF_OS("002", "BETA", 0, 90), SIAF_OS("090", "RARA", 1000, 1), { codigo: "077", nombre: "\"GAMA", ventas_bruto: 0, tickets: 5000 }] },
+  { branchId: A["sucursal id"], day: "2026-11-21", obrasSociales: [SIAF_OS("001", "O.S. ALFA")] },
+  { branchId: B["sucursal id"], day: "2026-11-20", obrasSociales: [SIAF_OS("014", "ALFA OBRA SOCIAL"), { nombre: "SIN CODIGO" }] },
+], BRANCHES);
+const proposalTables = (): Tables => {
+  const wb = XLSX.read(buildTemplateWorkbook({ ...INPUT, siaf: SIAF() }), { type: "buffer" });
+  return Object.fromEntries(wb.SheetNames.map((n) => [n, XLSX.utils.sheet_to_json<Cell[]>(wb.Sheets[n], { header: 1, defval: null, blankrows: true })]));
+};
+
+test("la planilla modelo trae la propuesta de obras sociales: primero las de más ventas, el resto aparte", () => {
+  const t = proposalTables();
+  const main = t["Obras sociales en SIAF"], rest = t[SIAF_REST_SHEET];
+  assert.deepEqual(rest[0], main[0]);
+  // Ordenadas por nombre: ALFA OBRA SOCIAL, BETA, GAMA (incompleto: el nombre queda para escribir), O.S. ALFA.
+  assert.deepEqual(main.slice(1), [
+    [B["sucursal id"], "Sucursal Inventada B", "014", "ALFA OBRA SOCIAL", null, "sí", 100, 1, "20/11/2026", "un solo día con venta"],
+    [A["sucursal id"], "Sucursal Inventada A", "002", "BETA", null, null, 90, 0, "20/11/2026", "sin ningún día con venta positiva"],
+    [A["sucursal id"], "Sucursal Inventada A", "077", null, null, null, null, 0, "20/11/2026", "nombre incompleto, empieza con \"GAMA\": escribir el nombre completo"],
+    [A["sucursal id"], "Sucursal Inventada A", "001", "O.S. ALFA", null, "sí", 200, 2, "21/11/2026", null],
+  ]);
+  assert.deepEqual(rest.slice(1).map((r) => r[2]), ["090"]);
+  assert.ok(t["Leeme"].some((r) => String(r[0]).includes("1 fila de ventas no tenía código o nombre")));
+});
+
+test("la propuesta sin tocar no importa ninguna fila, no frena la carga y no cuenta hojas ni columnas desconocidas", () => {
+  const r = importWorkbook(buildTemplateWorkbook({ ...INPUT, siaf: SIAF() }), INPUT);
+  assert.equal(r.ok, true, r.ok ? "" : r.issues.map(formatIssue).join(" | "));
+  if (!r.ok) return;
+  assert.equal(r.content.obrasSocialesSiaf.length, 0);
+  assert.equal(r.counts.siafSinDecidir, 4);
+  assert.deepEqual([r.counts.hojasDesconocidas, r.counts.columnasDesconocidas], [0, 0]);
+});
+
+test("una fila de la propuesta entra cuando se le escribe su obra social; la hoja del resto no se importa", () => {
+  const t = proposalTables();
+  set(t, "Direcciones", A, { "atiende público": "sí" });
+  set(t, "Promociones por sucursal", A, { "tiene promociones": "sí" });
+  set(t, "Direcciones", B, { "atiende público": "sí" });
+  set(t, "Promociones por sucursal", B, { "tiene promociones": "sí" });
+  add(t, "Obras sociales", { identificador: "os-alfa", nombre: "Alfa", estado: "se trabaja" });
+  set(t, "Obras sociales en SIAF", { "código siaf": "001" }, { "obra social": "os-alfa" });
+  set(t, "Obras sociales en SIAF", { "código siaf": "014" }, { "obra social": "os-alfa" });
+  set(t, SIAF_REST_SHEET, { "código siaf": "090" }, { "obra social": "os-alfa" });
+  const r = run(t);
+  assert.equal(r.ok, true, r.ok ? "" : r.issues.map(formatIssue).join(" | "));
+  if (!r.ok) return;
+  assert.deepEqual(r.content.obrasSocialesSiaf.map((x) => [x.codigoSiaf, x.nombreSiaf, x.obraSocialId, x.seTrabaja]), [
+    ["014", "ALFA OBRA SOCIAL", "os-alfa", true], ["001", "O.S. ALFA", "os-alfa", true],
+  ]);
+  assert.equal(r.counts.siafSinDecidir, 2);
+});
+
+test("una fila de la propuesta con obra social y sin \"se trabaja\" no se importa y se cuenta", () => {
+  const t = proposalTables();
+  set(t, "Direcciones", A, { "atiende público": "sí" });
+  set(t, "Promociones por sucursal", A, { "tiene promociones": "sí" });
+  add(t, "Obras sociales", { identificador: "os-beta", nombre: "Beta", estado: "se trabaja" });
+  set(t, "Obras sociales en SIAF", { "código siaf": "002" }, { "obra social": "os-beta" });
+  const r = run(t);
+  assert.equal(r.ok, true, r.ok ? "" : r.issues.map(formatIssue).join(" | "));
+  if (r.ok) assert.deepEqual([r.content.obrasSocialesSiaf.length, r.counts.siafSinDecidir], [0, 4]);
+});
+
+test("una fila de la propuesta que no se va a usar no frena la carga aunque su nombre no se pueda importar", () => {
+  const siaf = buildSiafProposal([{ branchId: A["sucursal id"], day: "2026-11-20", obrasSociales: [SIAF_OS("0/1", "ALFA 5550000000")] }], BRANCHES);
+  const file = buildTemplateWorkbook({ ...INPUT, siaf });
+  const r = importWorkbook(file, INPUT);
+  assert.equal(r.ok, true, r.ok ? "" : r.issues.map(formatIssue).join(" | "));
+  if (r.ok) assert.equal(r.counts.siafSinDecidir, 1);
 });
 
 test("la planilla completa da el mismo conocimiento que el de referencia", () => {

@@ -116,7 +116,14 @@ async function main() {
       const a = await call(POST_OLD, { source });
       const b = await call(POST_NEW, { source });
       assert.equal(a.status, 500);
-      assert.deepEqual(b, a);
+      // Mismo 500 y misma forma. Lo único que cambia: el mensaje del error ya no se copia a la
+      // respuesta (que el workflow imprime en el registro de GitHub Actions); va su código seguro.
+      assert.equal(b.status, 500);
+      assert.equal(JSON.stringify(a.body).includes("caíd"), true);
+      assert.equal(JSON.stringify(b.body).includes("caíd"), false);
+      assert.deepEqual(Object.keys(b.body), Object.keys(a.body));
+      assert.deepEqual(b.body.results.sales, { status: "ERROR", message: "sync_trigger.sales|Error||" });
+      if (source === "all") assert.deepEqual(b.body.errors, ["balances: sync_trigger.balances|Error||", "sales: sync_trigger.sales|Error||"]);
     }
     salesBehavior = async () => ({ status: "SUCCESS", message: "ok", rowsProcessed: 1 });
     balancesBehavior = async () => ({ status: "SUCCESS", message: "ok", rowsProcessed: 1 });
@@ -179,6 +186,7 @@ async function main() {
         assert.deepEqual([c.status, c.loadStatus, c.logWritten, c.complete], ["ERROR", "SUCCESS", false, true]);
         assert.match(c.message, /^No quedó registrada en SyncLog (.+). Resultado de la carga: Completa: 11 de 11 sucursales./);
         assert.ok(r.body.errors.some((e: string) => e.startsWith("coseguros: No quedó registrada en SyncLog")));
+        assert.equal(JSON.stringify(r.body).includes("Neon no responde"), false);
       } finally {
         syncLogBehavior = async (data) => { syncLogWrites.push(data); return data; };
       }
@@ -200,6 +208,7 @@ async function main() {
     assert.equal(r.status, 500);
     assert.equal(r.body.results.coseguros.status, "ERROR");
     assert.deepEqual(syncLogWrites.map((w) => [w.source, w.status]), [["SALES_COSEGUROS", "ERROR"]]);
+    assert.equal(JSON.stringify([r.body, syncLogWrites]).includes("Drive caído"), false);
   });
 
   fs.rmSync(tmp, { recursive: true, force: true });

@@ -1,6 +1,7 @@
 /**
  * GET /api/call-center/agent/knowledge/template — planilla modelo del conocimiento del agente,
- * con las sucursales activas y los feriados que vienen ya armados.
+ * con las sucursales activas, los feriados que vienen y la propuesta de obras sociales por
+ * sucursal desde las ventas de los últimos 90 días. Solo lee: no guarda nada.
  *
  * Supervisión, Administrador y Dirección; el usuario se vuelve a leer de la base.
  */

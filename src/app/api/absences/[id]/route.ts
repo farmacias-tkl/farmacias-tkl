@@ -13,6 +13,7 @@ import { prisma } from "@/lib/prisma";
 import { can, requireAuth } from "@/lib/permissions";
 import { z } from "zod";
 import { typeAllowsReasonDetail } from "@/lib/absences";
+import { safeErrorCode } from "@/lib/call-center/safe-error";
 import type { AbsenceStatus, AbsenceType } from "@prisma/client";
 
 const ABSENCE_STATUSES = [
@@ -207,9 +208,12 @@ export async function PATCH(
 
     return u;
   }).catch((err) => {
-    console.error("[PATCH /api/absences/[id]] error en transacción:", err);
-    throw err;
+    // No se relanza: Next imprimiría el error entero, y el mensaje de un error de Prisma trae
+    // los argumentos de la consulta (acá, las notas de la ausencia). La transacción ya se revirtió.
+    console.error("[PATCH /api/absences/[id]] error en transacción:", safeErrorCode(err, "absences.patch"));
+    return null;
   });
+  if (!updated) return NextResponse.json({ error: "Error interno" }, { status: 500 });
 
   return NextResponse.json({ data: updated });
 }

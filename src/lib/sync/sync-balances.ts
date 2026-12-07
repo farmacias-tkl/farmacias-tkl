@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { safeErrorCode } from "@/lib/call-center/safe-error";
 import { getBalancesFileBuffer } from "@/lib/integrations/google-drive";
 import { parseBalancesExcel, resolveBranchId, type BranchMapping } from "@/lib/integrations/excel-parser";
 import type { SyncStatus } from "@prisma/client";
@@ -77,7 +78,7 @@ export async function syncBalances(): Promise<SyncBalancesResult> {
   } catch (e) {
     const result: SyncBalancesResult = {
       status: "ERROR",
-      message: `Error parseando Excel: ${String(e)}`,
+      message: `Error parseando Excel: ${safeErrorCode(e, "sync_balances.parse")}`,
       rowsProcessed: 0, rowsSkipped: 0, warnings: [],
       durationMs: Date.now() - startTime, isStale, syncDate: today,
     };
@@ -132,7 +133,7 @@ export async function syncBalances(): Promise<SyncBalancesResult> {
       });
       rowsProcessed++;
     } catch (e) {
-      warnings.push(`Error guardando "${row.sucursal}/${row.banco}": ${String(e)}`);
+      warnings.push(`Error guardando "${row.sucursal}/${row.banco}": ${safeErrorCode(e, "sync_balances.row")}`);
       rowsSkipped++;
     }
   }
@@ -185,6 +186,6 @@ async function writeSyncLog(result: SyncBalancesResult, syncDate: Date) {
       },
     });
   } catch (e) {
-    console.error("Error escribiendo sync_log:", e);
+    console.error("Error escribiendo sync_log:", safeErrorCode(e, "sync_balances.synclog"));
   }
 }

@@ -17,6 +17,7 @@
  */
 import type { UserRole } from "@prisma/client";
 import { applyDefaultPermissionsForUser } from "./apply-default-permissions";
+import { safeErrorCode } from "@/lib/call-center/safe-error";
 
 /** Cliente mínimo que el helper necesita para cargar el actor. */
 type PrismaClientLike = {
@@ -107,7 +108,7 @@ export async function applyNewUserDefaults(
     return normalized;
   } catch (err) {
     // TOTAL: cualquier throw inesperado se normaliza; nunca se propaga al endpoint.
-    const message = err instanceof Error ? err.message : String(err);
-    return { ...base(), ok: false, warning: { message: `Error aplicando defaults: ${message}`, failed: 0 } };
+    // Nunca el mensaje del error: esta respuesta vuelve a quien dio de alta al usuario.
+    return { ...base(), ok: false, warning: { message: `Error aplicando defaults (${safeErrorCode(err, "new_user_defaults.apply")})`, failed: 0 } };
   }
 }
