@@ -94,11 +94,11 @@ export const PLACEHOLDER_KINDS = [
 export type PlaceholderKind = (typeof PLACEHOLDER_KINDS)[number];
 export type PiiCounts = Record<PlaceholderKind, number>;
 
-export const PLACEHOLDER_LABELS: Record<PlaceholderKind, string> = {
+export const PLACEHOLDER_LABELS: Readonly<Record<PlaceholderKind, string>> = Object.freeze({
   RECETA_DIGITAL: "RECETA DIGITAL", LINK: "LINK", CORREO: "CORREO", DNI: "DNI", AFILIADO: "AFILIADO", TELEFONO: "TELÉFONO", NUMERO: "NÚMERO",
   DIRECCION: "DIRECCIÓN", NOMBRE: "NOMBRE", DATO_PERSONAL: "DATO PERSONAL", COBERTURA: "COBERTURA", OBRA_SOCIAL: "OBRA SOCIAL",
   TEXTO_LARGO: "TEXTO DEMASIADO LARGO",
-};
+});
 
 const emptyCounts = (): PiiCounts => Object.fromEntries(PLACEHOLDER_KINDS.map((k) => [k, 0])) as PiiCounts;
 

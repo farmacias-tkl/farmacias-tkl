@@ -52,10 +52,30 @@ test("los códigos salen en orden fijo y sin repetir", () => {
 
 test("una marca del filtro no cuenta, aunque lleve una palabra de la lista o le siga un número", () => {
   for (const t of [
-    "mi dni es [DNI]", "afiliado [AFILIADO] 500 mg", "credencial [AFILIADO] / [NÚMERO]", "mandalo a [DIRECCIÓN] piso [DIRECCIÓN]", "[TELÉFONO] 500 mg",
+    "mi dni es [DNI]", "mi dni es [DNI] y quiero 2 cajas", "credencial [AFILIADO] / [NÚMERO]", "mandalo a [DIRECCIÓN] piso [DIRECCIÓN]", "[TELÉFONO] 500 mg",
     "[RECETA DIGITAL: qbitos.com]", "[RECETA DIGITAL: consultoriodigital.osde.com.ar] 2 cajas", "[CORREO] [LINK] [NOMBRE] [OBRA SOCIAL] [COBERTURA] [DATO PERSONAL]",
     "[TEXTO DEMASIADO LARGO]",
   ]) assert.deepEqual(leakCodes(t), [], t);
+});
+
+test("una marca del filtro no corta la relación entre la palabra y el número que sigue", () => {
+  assert.deepEqual(leakCodes("credencial es [AFILIADO] 4382"), ["LABELED_NUMBER"]);
+  // Frena de más con una dosis atrás de la marca: es el lado seguro.
+  assert.deepEqual(leakCodes("afiliado [AFILIADO] 500 mg"), ["LABELED_NUMBER"]);
+});
+
+test("la revisión: pegado, con abreviatura, con otro guion, con espacios, con caracteres que no se ven", () => {
+  for (const t of ["DNI42", "afiliado7", "calle12", "DNI n.º 4321", "credencial AB‑42", "D.N.I." + " ".repeat(6) + "4271", "dni es el 42", "credencial es la 4382"]) {
+    assert.deepEqual(leakCodes(t), ["LABELED_NUMBER"], t);
+  }
+  assert.deepEqual(leakCodes("código 12​345"), ["DIGITS"]);
+  assert.deepEqual(leakCodes("código 1️⃣2️⃣3️⃣4️⃣5️⃣"), ["DIGITS"]);
+  assert.deepEqual(leakCodes("[RECETA DIGITAL: 12345]"), ["DIGITS"]);
+});
+
+test("una pregunta o un renglón nuevo cortan: la cantidad de después no es del DNI", () => {
+  assert.deepEqual(leakCodes("[CORREO]. ¿Necesito DNI? 2 cajas, gracias."), []);
+  assert.deepEqual(leakCodes("¿Hace falta credencial?\n2 cajas"), []);
 });
 
 test("una marca escrita a mano con un dato adentro no esconde el dato", () => {
@@ -122,8 +142,8 @@ test("las fugas de las tres rondas que tienen forma de dato se frenan", () => {
     ["Mi credencial:ZX-42", ["LABELED_NUMBER"]],
     ["[LINK][CORREO]/ficha/Nubalia", []],
     // Ronda 3
-    ["credencial [AFILIADO] / 00000000", ["DIGITS"]],
-    ["Mi credencial es [AFILIADO]. ZX-42", []],
+    ["credencial [AFILIADO] / 00000000", ["DIGITS", "LABELED_NUMBER"]],
+    ["Mi credencial es [AFILIADO]. ZX-42", ["LABELED_NUMBER"]],
     ["Lunoria+[LINK][CORREO]", []],
     ["correo nube@nébula.invalid", ["AT_SIGN"]],
     ["D.N.I. 234567 mg", ["DIGITS", "LABELED_NUMBER"]],

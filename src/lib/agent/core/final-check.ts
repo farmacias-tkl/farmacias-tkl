@@ -9,8 +9,8 @@
  * Tres formas, a propósito pocas y gruesas:
  *   DIGITS          cinco dígitos seguidos o más;
  *   AT_SIGN         una arroba;
- *   LABELED_NUMBER  "DNI", "afiliado", "credencial", "calle", "piso" o "depto" y, enseguida,
- *                   algo con un dígito.
+ *   LABELED_NUMBER  "DNI", "afiliado", "credencial", "calle", "piso" o "depto" y, enseguida en
+ *                   la misma frase, algo con un dígito.
  *
  * Frena de más y está bien que así sea: una concentración de cinco cifras ("100000 UI"), que
  * el filtro conserva, acá se frena. No ve lo que no tiene forma: un nombre, una credencial
@@ -31,28 +31,37 @@ const escape = (s: string) => s.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&");
 
 /**
  * Las marcas que escribe el filtro, exactas. Se cambian por una palabra sin dígitos antes de
- * mirar: "[DNI]" no es un DNI, y "afiliado [AFILIADO] 500 mg" no es un afiliado seguido de un
- * número. Una marca escrita a mano con otra cosa adentro no coincide y se mira como texto.
+ * buscar un número rotulado: "[DNI]" no es un DNI. La marca no corta la búsqueda: en
+ * "credencial es [AFILIADO] 4382" el número sigue siendo de la credencial. Los dígitos y la
+ * arroba se buscan ANTES de cambiar nada, así una marca escrita a mano no esconde un dato.
  */
 const PLACEHOLDER = new RegExp(
   `\\[(?:${Object.values(PLACEHOLDER_LABELS).map(escape).join("|")}|${escape(PLACEHOLDER_LABELS.RECETA_DIGITAL)}: [a-z0-9.-]{1,80})\\]`, "gu");
 const STAND_IN = " marca ";
 
 const DIGITS = /\p{Nd}{5,}/u;
+/** Lo que no se ve y puede partir un número: caracteres de formato (ancho cero), marcas y selectores. */
+const INVISIBLE = /[\p{Cf}\p{M}]/gu;
 /** La arroba común y sus variantes de ancho completo y pequeña. */
 const AT_SIGN = /[@＠﹫]/u;
+/** Lo que separa dos palabras sin terminar la frase: una pregunta o un renglón nuevo cortan. */
+const GAP = "[^\\p{L}\\p{Nd}?!\\n]{0,12}";
 const LABELED_NUMBER = new RegExp(
-  "(?<![\\p{L}\\p{Nd}])(?:d\\.?n\\.?i|afiliad[oa]|credencial|calle|piso|depto|dpto|departamento)(?![\\p{L}\\p{Nd}])" +
-  // Hasta un "es", un "nro" o un "n°" en el medio, y después una sola palabra que lleve un dígito.
-  "[^\\p{L}\\p{Nd}]{0,5}(?:(?:es|nro|n[uú]mero|n)[^\\p{L}\\p{Nd}]{0,5})?[\\p{L}\\p{Nd}/-]{0,20}?\\p{Nd}", "iu");
+  // La palabra puede ir pegada al número ("DNI42").
+  "(?<![\\p{L}\\p{Nd}])(?:d\\.?n\\.?i|afiliad[oa]|credencial|calle|piso|depto|dpto|departamento)(?![\\p{L}])" +
+  // En el medio, hasta tres palabras de relleno ("es", "la", "nro", "n.º", una marca del filtro)...
+  `(?:${GAP}(?:es|la|el|nro|n[uú]mero|no?|o|marca)(?![\\p{L}\\p{Nd}])){0,3}` +
+  // ...y después una sola palabra que lleve un dígito, con cualquier guion.
+  `${GAP}[\\p{L}\\p{Nd}\\p{Pd}/]{0,20}?\\p{Nd}`, "iu");
 
 /** Qué formas de dato tiene un texto. Para las pruebas y para el control; no devuelve el texto. */
 export function leakCodes(text: string): LeakCode[] {
-  const plain = text.normalize("NFKC").replace(PLACEHOLDER, STAND_IN);
+  // NFKC lleva a su forma común los dígitos y las letras de ancho completo, en círculo, etcétera.
+  const visible = text.normalize("NFKC").replace(INVISIBLE, "");
   const found: LeakCode[] = [];
-  if (DIGITS.test(plain)) found.push("DIGITS");
-  if (AT_SIGN.test(text) || AT_SIGN.test(plain)) found.push("AT_SIGN");
-  if (LABELED_NUMBER.test(plain)) found.push("LABELED_NUMBER");
+  if (DIGITS.test(visible)) found.push("DIGITS");
+  if (AT_SIGN.test(text) || AT_SIGN.test(visible)) found.push("AT_SIGN");
+  if (LABELED_NUMBER.test(visible.replace(PLACEHOLDER, STAND_IN))) found.push("LABELED_NUMBER");
   return found;
 }
 
