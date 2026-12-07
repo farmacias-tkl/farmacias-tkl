@@ -3,7 +3,7 @@
  *
  * El modelo solo acepta `SafeText`, y un `SafeText` solo se puede crear acá adentro. Mandar un
  * texto sin filtrar no compila, y si alguien fuerza el tipo, `isSafeText` lo rechaza: mira un
- * registro privado de los textos que salieron del filtro, no la forma del objeto.
+ * registro privado de los textos que salieron del filtro, no la forma ni el prototipo.
  *
  * Reglas, en este orden:
  *   1. Links: `[RECETA DIGITAL: proveedor]` si el dominio es de una plataforma de receta;
@@ -47,21 +47,30 @@ import type { MessageAuthor, SnapshotMessage } from "./types";
 
 // ── El texto que acepta el modelo ────────────────────────────────────────────────────
 
-declare const filteredBrand: unique symbol;
+/** Los textos que salieron del filtro. */
+const issued = new WeakSet<object>();
+/** Solo `issue` lo prende. El constructor se alcanza por el prototipo de cualquier texto filtrado, así que sin esto tira. */
+let issuing = false;
 
-/** Un texto que ya pasó por el filtro. Solo este archivo lo crea. */
-export interface SafeText {
+class FilteredText {
+  /** Campo privado: una copia con otro texto (`{ ...original, text }`) no es un `SafeText` y no compila. */
+  readonly #filtered = true;
   readonly text: string;
-  readonly [filteredBrand]: true;
+  constructor(text: string) {
+    if (!issuing) throw new Error("pii-filter: un SafeText solo sale del filtro");
+    void this.#filtered;
+    this.text = text;
+    Object.freeze(this);
+    issued.add(this);
+  }
 }
 
-/** Los textos que salieron del filtro. No hay constructor ni prototipo que alguien pueda alcanzar. */
-const issued = new WeakSet<object>();
+/** Un texto que ya pasó por el filtro. La clase no se exporta: solo este archivo lo crea. */
+export type SafeText = FilteredText;
 
 function issue(text: string): SafeText {
-  const safe = Object.freeze({ text }) as SafeText;
-  issued.add(safe);
-  return safe;
+  issuing = true;
+  try { return new FilteredText(text); } finally { issuing = false; }
 }
 
 export function isSafeText(value: unknown): value is SafeText {
@@ -140,8 +149,8 @@ export interface PiiFilterConfig {
 
 /**
  * Lo que pide un dato personal. Un mensaje del menú o de un operador que lo nombra abre un
- * turno, pregunte o no ("Número de afiliado"). La única salida es un mensaje que no pide nada y
- * habla de la farmacia ("nuestra dirección es…").
+ * turno, pregunte o no ("Número de afiliado"). También lo abre uno que solo informa ("nuestra
+ * dirección es…"): la respuesta del cliente se pierde, que es el lado seguro.
  */
 export const DEFAULT_IDENTITY_QUESTIONS: readonly string[] = [
   "(n[uú]mero|nro\\.?|n°) de (afiliad[oa]|soci[oa]|credencial|documento|dni|tel[eé]fono|contacto|celular)",
@@ -158,7 +167,7 @@ export const DEFAULT_COVERAGE_QUESTIONS: readonly string[] = [
   "(cu[aá]l|qu[eé]) (es )?(tu |su )?(obra social|prepaga|cobertura)",
   "obra social o (prepaga|particular)",
   // Cualquier pregunta que nombre la cobertura: "¿Tenés obra social?".
-  "\\m(obra social|prepaga|cobertura m[eé]dica)\\M[^|]{0,80}\\?",
+  "\\m(obra social|prepaga|cobertura)\\M[^|]{0,80}\\?",
 ];
 
 export const DEFAULT_PII_FILTER_CONFIG: PiiFilterConfig = {
@@ -183,16 +192,19 @@ const NOT_AFTER_WORD = `(?<![${LN}])`;
 const NOT_BEFORE_WORD = `(?![${LN}])`;
 
 const VOWELS: Record<string, string> = { a: "aáàäâã", e: "eéèëê", i: "iíìïî", o: "oóòöôõ", u: "uúùüû", n: "nñ" };
+const stripMarks = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "");
 
 /** Una expresión que encuentra un nombre sin mirar mayúsculas, acentos ni cuántos espacios lleva. */
 function nameRegex(name: string): RegExp | null {
-  const plain = name.normalize("NFD").replace(/\p{M}/gu, "").replace(PRIVATE_USE, "").trim().toLowerCase();
+  const plain = name.replace(PRIVATE_USE, "").normalize("NFC").trim().toLowerCase();
   if ([...plain].filter((c) => /[\p{L}\p{Nd}]/u.test(c)).length < 2) return null;
   let source = "";
   for (const c of plain.replace(/\s+/g, " ")) {
+    const base = stripMarks(c);
     if (c === " ") source += "\\s+";
-    else if (VOWELS[c]) source += `[${VOWELS[c]}]`;
-    else if (/[\p{L}\p{Nd}]/u.test(c)) source += c;
+    else if (VOWELS[base]) source += `[${VOWELS[base]}${c}]`;
+    // Una letra con un signo que no está en la tabla (una cedilla): vale con el signo y sin él.
+    else if (/^[\p{L}\p{Nd}]$/u.test(c)) source += base !== c && /^[\p{L}\p{Nd}]$/u.test(base) ? `[${base}${c}]` : c;
     // Cualquier signo (un guion, un apóstrofo) va por su código: nunca se lee como parte de la expresión.
     else source += `\\u{${(c.codePointAt(0) as number).toString(16)}}`;
   }
@@ -239,7 +251,7 @@ function compile(config: PiiFilterConfig): Compiled {
   try {
     contactNames = config.contactNames
       .flatMap((name) => name.split(/[\s,]+/))
-      .filter((token) => [...token].length >= 3)
+      .filter((token) => [...token].length >= 2)
       .sort(byLength)
       .flatMap((token) => nameRegex(token) ?? []);
   } catch {
@@ -260,9 +272,9 @@ function compile(config: PiiFilterConfig): Compiled {
 /** Con "https://", o con "www." al principio de una palabra ("x@www.ejemplo.com" es un correo). */
 const URL_WITH_SCHEME = new RegExp(`(?:https?:\\/\\/|(?<![${LN}@._-])www\\.)[^\\s${MARK_RANGE}]+`, "giu");
 /** La parte de adelante de la arroba tiene tope: sin eso, un texto largo sin arroba se recorre muchas veces. */
-const EMAIL = /[A-Za-z0-9._%+-]{1,64}\s?@\s?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/gu;
+const EMAIL = new RegExp(`[^\\s@${MARK_RANGE}]{1,64}\\s?@\\s?[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+`, "gu");
 /** Un dominio escrito sin "https://": letras y puntos, con o sin puerto y camino. */
-const BARE_DOMAIN = new RegExp(`(?<![${LN}@._-])((?:[a-z0-9-]+\\.)+([a-z]{2,24}))${NOT_BEFORE_WORD}((?::\\p{Nd}+)?(?:[\\/?#][^\\s${MARK_RANGE}]*)?)`, "giu");
+const BARE_DOMAIN = new RegExp(`(?<![${LN}@._-])(?<!@\\s)((?:[a-z0-9-]+\\.)+([a-z]{2,24}))${NOT_BEFORE_WORD}(?!\\s?@)((?::\\p{Nd}+)?(?:[\\/?#][^\\s${MARK_RANGE}]*)?)`, "giu");
 /** Terminaciones que alcanzan para tomar un dominio sin camino como link. "gracias.me" no lo es. */
 const STRONG_TLDS = new Set(["com", "net", "org", "ar", "io", "app"]);
 
@@ -289,23 +301,24 @@ function replaceLinks(text: string, c: Compiled, w: Work): string {
   };
   return text
     .replace(URL_WITH_SCHEME, (m) => link(m))
-    .replace(EMAIL, () => w.mark("CORREO"))
+    // El dominio suelto va antes que el correo: un camino con una arroba adentro es parte del link.
     .replace(BARE_DOMAIN, (m, host: string, tld: string, tail: string) => {
       const provider = providerOf(host.toLowerCase(), c);
       if (provider) return w.mark("RECETA_DIGITAL", provider);
       return tail !== "" || STRONG_TLDS.has(tld.toLowerCase()) ? w.mark("LINK") : m;
-    });
+    })
+    .replace(EMAIL, () => w.mark("CORREO"));
 }
 
 // ── 4. Números ───────────────────────────────────────────────────────────────────────
 
 /**
- * Seis dígitos o más. Entre dos dígitos puede haber hasta seis signos cualesquiera (un punto,
+ * Seis dígitos o más. Entre dos dígitos puede haber hasta doce signos cualesquiera (un punto,
  * espacios, una raya larga, un asterisco, un salto de línea), menos letras y menos los dos
  * puntos: "08:00" es una hora.
  */
 const SEPARATOR = `[^\\p{L}\\p{Nd}:${MARK_RANGE}]`;
-const DIGIT_RUN = new RegExp(`\\+?\\p{Nd}(?:${SEPARATOR}{0,6}\\p{Nd}){5,}`, "gu");
+const DIGIT_RUN = new RegExp(`\\+?\\p{Nd}(?:${SEPARATOR}{0,12}\\p{Nd}){5,}`, "gu");
 const GLUED = /[\p{L}\p{Nd}]/u;
 const UNIT_AFTER = /^\s{0,2}(ui|mcg|mg|ml|g)(?![\p{L}\p{Nd}])/iu;
 /** El último número de la secuencia: con puntos de miles o todo junto. */
@@ -320,8 +333,8 @@ const MEMBER_WORD = new RegExp(`(?<![${L}])(?:afiliad[oa]s?|credencial|soci[oa]|
 const PHONE_WORD = new RegExp(`(?<![${L}])(?:tel[eé]fono|tel|cel|celu|celular|whatsapp|wsp|wpp|llam[${L}]*|contacto)(?![${L}])`, "giu");
 const WORD_KINDS: [RegExp, PlaceholderKind][] = [[DOCUMENT_WORD, "DNI"], [MEMBER_WORD, "AFILIADO"], [PHONE_WORD, "TELEFONO"]];
 
-/** Las palabras que anulan la excepción de concentración: documento, DNI, afiliado, credencial, socio. */
-const hasIdentificationWord = (s: string) => [DOCUMENT_WORD, MEMBER_WORD].some((rx) => s.search(rx) !== -1);
+/** Las palabras que anulan la excepción de concentración: las de documento, de afiliado y de teléfono. */
+const hasIdentificationWord = (s: string) => WORD_KINDS.some(([rx]) => s.search(rx) !== -1);
 
 const countDigits = (s: string) => (s.match(/\p{Nd}/gu) ?? []).length;
 
@@ -389,17 +402,21 @@ function replaceNumbers(text: string, w: Work): string {
 
 /** Una credencial corta o con letras, dicha con su nombre: "afiliado AB12", "mi credencial es 44-B". */
 const CREDENTIAL_FORMULA = new RegExp(
-  `(?<![${L}])((afiliad[oa]|credencial|soci[oa]|carnet|dni|documento)(?:\\s+(?:es|n[uú]mero|nro\\.?|n[°º])(?![${L}]))*\\s*:?\\s+)[${LN}/-]*\\p{Nd}[${LN}/-]*`, "giu");
+  `(?<![${L}])(?:` +
+  // Con "es" o con dos puntos, lo que sigue es la credencial, tenga o no un dígito.
+  `((afiliad[oa]|credencial|soci[oa]|carnet|dni|documento)(?:\\s+(?:n[uú]mero|nro\\.?|n[°º])(?![${L}]))*(?:\\s+es(?![${L}])\\s*:?\\s*|\\s*:\\s*))[${LN}/-]+` +
+  // Sin eso, solo si lleva un dígito: "soy afiliado y quiero" no es una credencial.
+  `|((afiliad[oa]|credencial|soci[oa]|carnet|dni|documento)(?:\\s+(?:n[uú]mero|nro\\.?|n[°º])(?![${L}]))*\\s+)[${LN}/-]*\\p{Nd}[${LN}/-]*)`, "giu");
 
 // ── 6. Direcciones ───────────────────────────────────────────────────────────────────
 
 const ADDRESS_STATED = new RegExp(
   `(?<![${L}])(?:mi\\s+(?:direcci[oó]n|domicilio)(?:\\s+es)?|(?:direcci[oó]n|domicilio)\\s*(?:es(?![${L}])|:)|vivo\\s+en|estoy\\s+en\\s+la\\s+calle)\\s*:?\\s*[^\\n;?${MARK_RANGE}]{1,80}`, "giu");
 /** Lo que va después de "entre" y no es una calle: un día, una hora, una cantidad. */
-const NOT_A_STREET = `(?!(?:el\\s+|la\\s+|las\\s+|los\\s+)?(?:\\p{Nd}|lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bados?|domingos?|hoy|ma[nñ]ana|semana|feriados?))`;
+const NOT_A_STREET = `(?!(?:el\\s+|la\\s+|las\\s+|los\\s+)?(?:\\p{Nd}+(?!\\p{Nd}|\\s+de\\s)|lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bados?|domingos?|hoy|ma[nñ]ana|semana|feriados?|mediod[ií]a|tarde|noche|madrugada)(?![${L}]))`;
 const ADDRESS_PATTERNS: RegExp[] = [
   // Calle y altura. El nombre puede llevar un punto ("Av. Dra. Inventada 742").
-  new RegExp(`(?<![${L}])(?:calle|avenida|avda?\\.?|av\\.?|pasaje|pje\\.?|bv\\.?|boulevard|bulevar|diagonal|diag\\.?)\\s+(?:[^\\n,;${MARK_RANGE}]{1,40}?\\s+)?(?:n[°º]\\s*)?\\p{Nd}{1,5}${NOT_BEFORE_WORD}`, "giu"),
+  new RegExp(`(?<![${L}])(?:calle|avenida|avda?\\.?|av\\.?|pasaje|pje\\.?|bv\\.?|boulevard|bulevar|diagonal|diag\\.?)\\s+(?:[^\\n;${MARK_RANGE}]{1,40}?[\\s,]+)?(?:n[°º]\\s*)?\\p{Nd}{1,5}${NOT_BEFORE_WORD}`, "giu"),
   new RegExp(`(?<![${L}])(?:n[°º]|nro\\.?|altura)\\s*\\p{Nd}{1,5}${NOT_BEFORE_WORD}`, "giu"),
   // Piso, departamento, casa, lote.
   new RegExp(`(?<![${L}])(?:piso\\s*\\p{Nd}{1,2}|\\p{Nd}{1,2}\\s*[°º]?\\s*piso|(?:depto|dpto|dto|departamento)\\.?\\s*(?:\\p{Nd}{1,3}\\s?[${L}]?|[${L}])|(?:casa|lote|torre|manzana|mz\\.?|timbre|uf)\\s*\\p{Nd}{1,4})${NOT_BEFORE_WORD}`, "giu"),
@@ -417,12 +434,12 @@ function replaceAddresses(text: string, w: Work): string {
 // ── 7 y 9. Lo que sigue a una fórmula ────────────────────────────────────────────────
 
 const WORD_TOKEN = /[\p{L}\p{Nd}'’-]+/gu;
-const FOLLOWING = `((?:[${LN}'’-]+[^\\S\\n]*){1,4})`;
+const FOLLOWING = `((?:[${LN}'’-]+[^\\S\\n]*){1,6})`;
 
 const NAME_FORMULA = new RegExp(
-  `(?<![${L}])((?:me\\s+llamo|mi\\s+nombre(?:\\s+y\\s+apellido)?\\s+es|nombre(?:\\s+y\\s+apellido)?\\s*:|a\\s+nombre\\s+de)\\s+)${FOLLOWING}`, "giu");
+  `(?<![${L}])((?:me\\s+llamo|mi\\s+nombre(?:\\s+y\\s+apellido)?\\s+es|nombre(?:\\s+y\\s+apellido)?\\s*:|a\\s+nombre\\s+de\\s)\\s*)${FOLLOWING}`, "giu");
 const INSURER_FORMULA = new RegExp(
-  `(?<![${L}])((?:obra\\s+social|prepaga|afiliad[oa]\\s+(?:a|de|en)|cobertura\\s+de)(?:\\s+(?:es|la|el|de|se\\s+llama)(?![${L}]))*\\s*:?\\s+)${FOLLOWING}`, "giu");
+  `(?<![${L}])((?:obra\\s+social|prepaga|afiliad[oa]\\s+(?:a|de|en)|cobertura\\s+de)(?:\\s+(?:es|la|el|de|se\\s+llama)(?![${L}]))*(?:\\s*:\\s*|\\s+))${FOLLOWING}`, "giu");
 
 const NAME_STOP = new Set([
   "y", "e", "pero", "que", "para", "con", "quiero", "queria", "quería", "necesito", "tengo", "mi", "mis", "dni", "documento", "tel", "telefono",
@@ -468,7 +485,8 @@ function applyRules(text: string, c: Compiled, w: Work, named: Set<string>, onUn
   let out = replaceLinks(text, c, w);
   out = replaceInsurers(out, c, w, named);
   out = replaceNumbers(out, w);
-  out = out.replace(CREDENTIAL_FORMULA, (_, lead: string, word: string) => lead + w.mark(/^d/i.test(word) ? "DNI" : "AFILIADO"));
+  out = out.replace(CREDENTIAL_FORMULA, (_, lead1?: string, word1?: string, lead2?: string, word2?: string) =>
+    (lead1 ?? lead2 ?? "") + w.mark(/^d/i.test(word1 ?? word2 ?? "") ? "DNI" : "AFILIADO"));
   out = replaceAddresses(out, w);
   // La fórmula va antes que el nombre del contacto: "me llamo Nombre Apellido" se va entero
   // aunque el canal conozca solo el nombre.
@@ -505,12 +523,9 @@ export interface FilteredConversation {
   omitted: { internalNotes: number; withoutText: number; unknownAuthor: number };
 }
 
-/** El mensaje pide algo: lleva un signo de pregunta o un verbo de pedido. */
-const ASKS = new RegExp(`\\?|(?<![${L}])(?:indic|ingres|envi|pas[aá]|escrib|dec[ií]|complet|inform|necesit|brind|dej[aá]|mand|por\\s+favor|porfa)`, "iu");
-/** El mensaje habla de la farmacia: "nuestra dirección", "el teléfono de la sucursal". */
-const ABOUT_THE_PHARMACY = new RegExp(`(?<![${L}])(?:nuestr[oa]s?|sucursal(?:es)?|local(?:es)?|farmacia|estamos\\s+en|queda\\s+en)(?![${L}])`, "iu");
-
-const SAYS_PRIVATE = new RegExp(`(?<![${L}])(?:particular|sin\\s+(?:obra\\s+social|cobertura|prepaga)|no\\s+tengo|lo\\s+(?:abono|pago)|efectivo)(?![${L}])`, "iu");
+const SAYS_PRIVATE = new RegExp(`(?<![${L}])(?:particular|sin\\s+(?:obra\\s+social|cobertura|prepaga)|lo\\s+(?:abono|pago)|efectivo)(?![${L}])|^\\s*no[\\s.!,]*$`, "iu");
+/** "No tengo": es particular solo si no nombra una obra social ("no tengo la credencial, tengo Tal" no lo es). */
+const SAYS_HAS_NONE = new RegExp(`(?<![${L}])no\\s+tengo(?![${L}])`, "iu");
 const SAYS_UNSURE = new RegExp(`(?<![${L}])(?:no\\s+s[eé]|ni\\s+idea|no\\s+(?:me\\s+)?(?:acuerdo|recuerdo)|no\\s+estoy\\s+segur[oa])(?![${L}])`, "iu");
 /** Dice que tiene cobertura sin decir cuál: el botón del menú, o un "sí". */
 const SAYS_COVERED = /^\s*(?:obra\s+social|prepaga|cobertura(?:\s+m[eé]dica)?|s[ií]|tengo(?:\s+(?:obra\s+social|prepaga|cobertura))?)[\s.!]*$/iu;
@@ -528,15 +543,18 @@ export function filterConversation(messages: readonly SnapshotMessage[], config:
   let turn: "identity" | "coverage" | null = null;
   let answered = false;
   let coverageReply: string[] = [];
+  let coverageReplyLength = 0;
   const closeCoverageTurn = () => {
     if (coverageReply.length === 0) return;
     const reply = coverageReply.join(" ");
     coverageReply = [];
+    coverageReplyLength = 0;
     // Una negación manda sobre un nombre: "no tengo Tal, pago particular" es particular.
     if (SAYS_PRIVATE.test(reply)) { coverage = "particular"; return; }
     if (SAYS_UNSURE.test(reply)) return;
     const named = new Set<string>();
     replaceInsurers(reply, c, new Work(), named);
+    if (named.size === 0 && SAYS_HAS_NONE.test(reply)) { coverage = "particular"; return; }
     coverage = "obra_social";
     for (const id of named) insurerIds.add(id);
     if (named.size === 0 && !SAYS_COVERED.test(reply)) unlistedInsurer = true;
@@ -550,10 +568,10 @@ export function filterConversation(messages: readonly SnapshotMessage[], config:
     const w = new Work();
     let filtered: string;
 
-    if (m.author !== "customer" && text !== null) {
-      const names = c.identity.some((rx) => rx.test(text));
-      const asksIdentity = names && (ASKS.test(text) || !ABOUT_THE_PHARMACY.test(text));
-      const asksCoverage = !asksIdentity && c.coverage.some((rx) => rx.test(text));
+    if (m.author !== "customer") {
+      // Un mensaje demasiado largo para leerlo abre un turno de identificación: no se sabe qué pidió.
+      const asksIdentity = text === null || c.identity.some((rx) => rx.test(text));
+      const asksCoverage = !asksIdentity && text !== null && c.coverage.some((rx) => rx.test(text));
       // Una aclaración del menú antes de la respuesta deja el turno abierto.
       if (asksIdentity || asksCoverage || answered) {
         closeCoverageTurn();
@@ -564,7 +582,11 @@ export function filterConversation(messages: readonly SnapshotMessage[], config:
 
     if (m.author === "customer" && turn !== null) {
       answered = true;
-      if (turn === "coverage" && text !== null) coverageReply.push(text);
+      // La respuesta de un turno se resuelve junta, hasta el mismo tope que un mensaje.
+      if (turn === "coverage" && text !== null && coverageReplyLength + text.length <= MAX_LENGTH) {
+        coverageReply.push(text);
+        coverageReplyLength += text.length;
+      }
       filtered = w.mark(turn === "identity" ? "DATO_PERSONAL" : "COBERTURA");
     } else if (text === null) {
       filtered = w.mark("TEXTO_LARGO");

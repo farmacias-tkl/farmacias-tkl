@@ -117,7 +117,10 @@ test("una concentración se conserva", () => {
 });
 
 test("la concentración no esconde un dato que viene antes", () => {
-  assert.equal(one("mi cel 1155550000 500 mg de ibuprofeno"), "mi cel [TELÉFONO] 500 mg de ibuprofeno");
+  assert.equal(one("anotá: 1155550000 500 mg de ibuprofeno"), "anotá: [TELÉFONO] 500 mg de ibuprofeno");
+  // Con una palabra de teléfono en la frase no hay excepción: se va todo.
+  assert.equal(one("mi cel 1155550000 500 mg de ibuprofeno"), "mi cel [TELÉFONO] mg de ibuprofeno");
+  assert.equal(one("mi teléfono es 234 5678 mg"), "mi teléfono es [TELÉFONO] mg");
   assert.equal(one("1155550000 100.000 UI"), "[TELÉFONO] 100.000 UI");
 });
 
@@ -190,9 +193,16 @@ test("un operador que pide un dato abre un turno igual que el menú", () => {
   assert.equal(out.messages[1].text.text, "[DATO PERSONAL]");
 });
 
-test("nombrar la dirección de un local no abre un turno", () => {
-  const out = run([msg("bot", "Nuestra dirección es la de siempre."), msg("customer", "gracias, paso mañana")]);
-  assert.equal(out.messages[1].text.text, "gracias, paso mañana");
+test("un mensaje que nombra un dato personal abre el turno aunque hable de la farmacia", () => {
+  const a = run([msg("bot", "Nuestra dirección es la de siempre."), msg("customer", "gracias, paso mañana")]);
+  assert.equal(a.messages[1].text.text, "[DATO PERSONAL]");
+  const b = run([msg("bot", "Para la sucursal, número de afiliado"), msg("customer", "ZX-42")]);
+  assert.equal(b.messages[1].text.text, "[DATO PERSONAL]");
+});
+
+test("un mensaje del menú demasiado largo para leerlo abre un turno de identificación", () => {
+  const out = run([msg("bot", "¿Cuál es tu DNI? " + "Información de prueba. ".repeat(370)), msg("customer", "ZX-42")]);
+  assert.deepEqual(out.messages.map((m) => m.text.text), ["[TEXTO DEMASIADO LARGO]", "[DATO PERSONAL]"]);
 });
 
 test("la respuesta de cobertura se reemplaza y el código resuelve el estado", () => {
@@ -294,7 +304,11 @@ test("solo el filtro produce el texto que acepta el modelo", () => {
 
 test("el texto filtrado no deja un constructor ni un prototipo para fabricar otro", () => {
   const real = run([msg("customer", "hola")]).messages[0].text;
-  assert.equal(Object.getPrototypeOf(real), Object.prototype);
+  const Reachable = Object.getPrototypeOf(real).constructor as new (text: string) => unknown;
+  assert.throws(() => new Reachable("texto sin filtrar"), /solo sale del filtro/);
+  // @ts-expect-error Una copia con otro texto no es un SafeText: no compila.
+  const edited: SafeText = { ...real, text: "texto editado" };
+  assert.equal(isSafeText(edited), false);
   assert.equal(isSafeText(Object.create(real as object)), false);
   assert.equal(isSafeText({ ...real }), false);
   assert.equal(Object.isFrozen(real), true);
@@ -419,6 +433,33 @@ test("entre dos días no es entre dos calles", () => {
   assert.equal(filterKnowledgeText("Se entrega entre lunes y viernes.", config).ok, true);
 });
 
+test("segunda revisión: cobertura, direcciones, correos, credenciales y nombres", () => {
+  const cov = run([msg("bot", "¿Tenés cobertura?"), msg("customer", "Mutual Brumazul")]);
+  assert.equal(cov.messages[1].text.text, "[COBERTURA]");
+  assert.equal(run([msg("bot", "¿Tenés obra social?"), msg("customer", "No")]).coverage, "particular");
+  const has = run([msg("bot", "¿Cuál es tu obra social?"), msg("customer", "No tengo la credencial a mano, tengo Salud Inventada")]);
+  assert.equal(has.coverage, "obra_social");
+  assert.deepEqual(has.insurerIds, ["os-1"]);
+
+  assert.equal(one("Retirar en Av. Nebuluna, 742"), "Retirar en [DIRECCIÓN]");
+  assert.equal(one("Retirar entre 7 de Neblina y Brumazul"), "Retirar [DIRECCIÓN]");
+  assert.equal(one("Se entrega entre el mediodía y la tarde"), "Se entrega entre el mediodía y la tarde");
+  assert.equal(one("llevo entre 2 y 3 cajas"), "llevo entre 2 y 3 cajas");
+
+  assert.equal(one("Lunoria.O'Bruma@example.invalid"), "[CORREO]");
+  assert.equal(one("turnos.example.com/r/bruma@correo.invalid/ficha/Nubalia"), "[LINK]");
+
+  assert.equal(one("Mi credencial:ZX-42"), "Mi credencial:[AFILIADO]");
+  assert.equal(one("Mi credencial es NUBE"), "Mi credencial es [AFILIADO]");
+  assert.equal(one("tengo obra social:Mutual Nebuluna"), "tengo obra social:[OBRA SOCIAL]");
+  assert.equal(/\d/.test(one("dato 12" + " ".repeat(7) + "3456")), false);
+
+  assert.equal(one("me llamo Lunoria del Valle de Brumazul"), "me llamo [NOMBRE]");
+  assert.equal(one("¡Hola Zu!", { ...config, contactNames: ["Zu"] }), "¡Hola [NOMBRE]!");
+  assert.equal(one("Hola Brumaçol", { ...config, contactNames: ["Brumaçol"] }), "Hola [NOMBRE]");
+  assert.equal(one("Hola Brumacol", { ...config, contactNames: ["Brumaçol"] }), "Hola [NOMBRE]");
+});
+
 test("el conocimiento pasa por las mismas reglas que un mensaje", () => {
   for (const [t, kind] of [
     ["credencial ZX-42", "AFILIADO"], ["Consultar con Persona", "NOMBRE"], ["tengo prepaga Mutual Nebuluna", "OBRA_SOCIAL"],
@@ -431,8 +472,9 @@ test("el conocimiento pasa por las mismas reglas que un mensaje", () => {
 });
 
 test("un error de configuración no lleva el nombre del contacto", () => {
-  try { run([msg("customer", "hola")], { ...config, identityQuestions: ["\\d+"], contactNames: ["Brumalia"] }); assert.fail("tenía que tirar"); }
-  catch (e) { assert.equal(String(e).includes("Brumalia"), false); }
+  assert.throws(
+    () => run([msg("customer", "hola")], { ...config, identityQuestions: ["\\d+"], contactNames: ["Brumalia"] }),
+    (e: unknown) => e instanceof Error && /no se sabe traducir/.test(e.message) && !e.message.includes("Brumalia"));
 });
 
 // ── Textos del conocimiento ──────────────────────────────────────────────────────────
