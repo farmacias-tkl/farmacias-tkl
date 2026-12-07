@@ -30,15 +30,17 @@ jobs:
           HTTP_STATUS=$(echo "$RESPONSE" | tail -n1)
           BODY=$(echo "$RESPONSE" | head -n -1)
           echo "Status: $HTTP_STATUS"
-          echo "Response: $BODY"
+          # Este registro es público: de la respuesta se imprimen solo estados y cantidades,
+          # nunca el cuerpo, los mensajes ni los avisos. El detalle queda en SyncLog.
+          echo "$BODY" | jq -c '{ok, results: ((.results // {}) | map_values({status, rowsProcessed, cargadas: ((.loaded // []) | length), faltan: ((.missing // []) | length), avisos: ((.warnings // []) | length)}))}' 2>/dev/null             || echo "Respuesta sin el formato esperado"
           if [ "$HTTP_STATUS" != "200" ]; then
             echo "::error::Coseguros: HTTP $HTTP_STATUS"
             exit 1
           fi
           STATUS=$(echo "$BODY" | jq -r '.results.coseguros.status // "SIN_ESTADO"')
-          MESSAGE=$(echo "$BODY" | jq -r '.results.coseguros.message // ""')
           case "$STATUS" in
-            SUCCESS)  echo "Coseguros completa: $MESSAGE" ;;
+            SUCCESS)  echo "Coseguros completa" ;;
             DISABLED) echo "Coseguros apagada (COSEGUROS_SYNC_ENABLED): no se hizo nada" ;;
-            *)        echo "::error::Coseguros $STATUS: $MESSAGE"; exit 1 ;;
+            PARTIAL|ERROR) echo "::error::Coseguros $STATUS (el detalle está en SyncLog)"; exit 1 ;;
+            *)        echo "::error::Coseguros: estado desconocido"; exit 1 ;;
           esac
