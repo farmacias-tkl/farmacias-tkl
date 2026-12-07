@@ -66,6 +66,27 @@ export function buildPrismaClient(
 ): PrismaClient {
   if (nodeEnv === "development") return new PrismaClient({ ...options, log: ["error", "warn"] });
   const client = new PrismaClient({ ...options, errorFormat: "minimal", log: [{ emit: "event", level: "error" }] });
-  client.$on("error", (e) => write(safePrismaErrorLine(e.message)));
+  attachSafeErrorLog(client, write);
   return client as unknown as PrismaClient;
+}
+
+/**
+ * Engancha el registro seguro al aviso de error del cliente.
+ *
+ * El middleware importa este cliente (por la sesión) y corre en el entorno "edge", donde Prisma
+ * es un sustituto que falla apenas se le toca cualquier cosa. Ahí no se consulta la base, así
+ * que no hay nada que registrar; pero si engancharse falla, la aplicación entera deja de
+ * atender. Por eso nunca tira.
+ */
+export function attachSafeErrorLog(
+  client: { $on: (event: "error", listener: (e: { message: string }) => void) => unknown },
+  write: (line: string) => void,
+): boolean {
+  if (process.env.NEXT_RUNTIME === "edge") return false;
+  try {
+    client.$on("error", (e) => write(safePrismaErrorLine(e.message)));
+    return true;
+  } catch {
+    return false;
+  }
 }

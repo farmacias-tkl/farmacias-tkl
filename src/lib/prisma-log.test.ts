@@ -4,7 +4,7 @@
  *   npx tsx src/lib/prisma-log.test.ts
  */
 import assert from "node:assert/strict";
-import { safePrismaErrorLine } from "./prisma-log";
+import { attachSafeErrorLog, safePrismaErrorLine } from "./prisma-log";
 
 let passed = 0;
 const failures: string[] = [];
@@ -55,6 +55,26 @@ test("un código o una frase de error metidos en los argumentos no llegan a la l
 
 test("algo que no es un texto no rompe", () => {
   assert.equal(safePrismaErrorLine(undefined as unknown as string), "prisma:error operación desconocida tipo=otro");
+});
+
+test("si el cliente no deja engancharse (el sustituto del middleware), no tira", () => {
+  // Como el sustituto de Prisma en el entorno "edge": falla al tocarle cualquier propiedad.
+  const stub = new Proxy({}, { get() { throw new Error("PrismaClient is not configured to run in Edge Runtime"); } });
+  assert.equal(attachSafeErrorLog(stub as never, () => {}), false);
+});
+
+test("en el entorno edge ni se intenta; en el resto se engancha y registra la línea segura", () => {
+  const lines: string[] = [];
+  let listener: ((e: { message: string }) => void) | undefined;
+  const client = { $on: (_: "error", l: (e: { message: string }) => void) => { listener = l; } };
+  const before = process.env.NEXT_RUNTIME;
+  process.env.NEXT_RUNTIME = "edge";
+  assert.equal(attachSafeErrorLog(client, (l) => lines.push(l)), false);
+  assert.equal(listener, undefined);
+  if (before === undefined) delete process.env.NEXT_RUNTIME; else process.env.NEXT_RUNTIME = before;
+  assert.equal(attachSafeErrorLog(client, (l) => lines.push(l)), true);
+  listener!({ message: `algo con ${MARK}` });
+  assert.deepEqual(lines, ["prisma:error operación desconocida tipo=otro"]);
 });
 
 console.log(`\nprisma-log: ${passed} ok, ${failures.length} fail`);
