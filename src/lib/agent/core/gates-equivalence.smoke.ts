@@ -28,7 +28,7 @@ import { Prisma, type ConversationMessageAuthor, type PrismaClient } from "@pris
 import { withEphemeralDb } from "../../call-center/metrics/smoke-db";
 import {
   BOARD_CLAIM_PATTERNS, DEFAULT_PRESCRIPTION_DOMAINS, LEGACY_CLAIM_MOTIVES, LEGACY_CLAIM_PATTERNS, NOTHING_ARRIVED, PAYMENT_LINK_REGEX,
-  URGENT_REGEX, prescriptionLinkRegex, prescriptionMentionRegex, type MessagePattern,
+  SHIPPING_QUERY_PATTERNS, URGENT_REGEX, prescriptionLinkRegex, prescriptionMentionRegex, type MessagePattern,
 } from "./gate-patterns";
 import { pgToRegExp } from "./pg-regex";
 import { claimSignals, isInsisting, isUrgent } from "./text-rules";
@@ -95,6 +95,15 @@ const PHRASES = [
   "https://app.receto.com.ar/r/abc", "http://qbitos.com/x", "https://cdn.meducar.com/receta/1", "https://www.misrx.com.ar/r", "https://drapp.la/abc", "https://rcta.me/zz",
   "https://consultoriodigital3.osde.com.ar/rx", "https://consultoriodigital.osde.com.ar/rx", "https://sitio-inventado.example/receto.com.ar", "receto.com.ar",
   "https://sitio-inventado.example qbitos.com", "https://mpago.la/abc", "mpago.la/abc", "www.mercadopago.com.ar/checkout", "xmpago.la", "mi_mpago.la",
+  // Consultas de envío (compuerta 14).
+  "¿Cuánto sale el envío?", "cuanto cuesta el delivery", "¿cuánto cobran por la moto?", "cuánto está el cadete", "¿cuánto es hasta mi casa el envio?",
+  "cuánto sale la crema", "costo del envío", "precio de envio", "valor del delivery", "el costo de la crema", "¿el envío es gratis?", "envio sin cargo",
+  "envío bonificado", "gratis el envío", "¿Hacen envíos?", "tienen delivery", "¿hay reparto?", "realizan envios", "hacen descuentos", "¿llegan a mi barrio?",
+  "envían hasta el centro", "¿mandan a zona norte?", "llevan en el día", "reparten por acá", "entregan a domicilio", "llegan ahora", "llegan aviso",
+  "zona de envío", "zona de entrega", "zona de reparto", "zona de cobertura", "zona norte", "Quiero un ibuprofeno a domicilio", "a domicilios",
+  "¿cuándo llega?", "a qué hora lo traen", "¿en cuánto llegaría el pedido?", "cuando lo mandan", "a que hora entregan", "¿cuándo abren?",
+  "¿cuánto tarda el pedido?", "cuanto demora en llegar", "cuánto tarda el delivery", "¿llega hoy?", "lo traen mañana", "lo mandan en el día", "llega manana",
+  "llega el lunes", "cuánto sale | el envío", "ENVÍO GRATIS", "¿CUÁNDO LLEGA?",
   // Formas raras.
   "", " ", "?", "|", "pedido\ncon salto\nsin ninguna novedad", "(reclamo)", "reclamo.", "reclamo_formal", "1reclamo", "el-reclamo", "«queja»", "queja🙂", "🙂queja",
   "NO ME LLEGÓ EL PEDIDO", "No Me Cobraron De Más", "ME COBRARON DE MÁS", "ESTÁ VENCIDO", "PÉSIMO", "DIRECCIÓN EQUIVOCADA", "VERGÜENZA", "FALTÓ UNA", "NÚMERO DE PEDIDO: no tengo el número de pedido",
@@ -120,7 +129,7 @@ function corpus(): string[] {
 const PROBES = ["sigo.esperando", "\\mfalta\\M", "\\mfalt[oó]\\M", "[[:alpha:]]+[[:digit:]]", "[[:alnum:]]+ñ", "sigo[[:space:]]+esperando"];
 
 function allExpressions(): string[] {
-  const out = new Set<string>([URGENT_REGEX, PAYMENT_LINK_REGEX, prescriptionLinkRegex(DEFAULT_PRESCRIPTION_DOMAINS), prescriptionMentionRegex(DEFAULT_PRESCRIPTION_DOMAINS), ...PROBES]);
+  const out = new Set<string>([...Object.values(SHIPPING_QUERY_PATTERNS).flat(), URGENT_REGEX, PAYMENT_LINK_REGEX, prescriptionLinkRegex(DEFAULT_PRESCRIPTION_DOMAINS), prescriptionMentionRegex(DEFAULT_PRESCRIPTION_DOMAINS), ...PROBES]);
   for (const group of [BOARD_CLAIM_PATTERNS, LEGACY_CLAIM_PATTERNS, { NOTHING_ARRIVED }]) {
     for (const patterns of Object.values(group) as ReadonlyArray<readonly MessagePattern[]>) {
       for (const p of patterns) for (const rx of [...p.all, ...(p.none ?? [])]) out.add(rx);
