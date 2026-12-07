@@ -62,6 +62,8 @@ export interface ConversationSnapshot {
    * sucursal). Sin ella no se responde nada que dependa de una sucursal: se deriva.
    */
   branchId?: string | null;
+  /** La versión de la configuración de métricas (horarios del call center) con la que se armó la foto. */
+  metricsConfigVersion?: number | null;
   /** El nombre del contacto según el canal. Solo lo usa el filtro, para reemplazarlo. */
   contactNames?: readonly string[];
   /** El interruptor general (variable de entorno). Aparte del modo, que está en la configuración. */

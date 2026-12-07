@@ -80,9 +80,13 @@ export interface Decision {
   replaced: PiiCounts | null;
   /** Qué formas de dato encontró el control final. Códigos, nunca el texto. */
   leakCodes: LeakCode[];
-  /** Con qué se decidió, para poder revalidar. */
+  /** Con qué se decidió, para poder revalidar (revalidate.ts). */
   branchId: string | null;
   labels: string[];
+  metricsConfigVersion: number | null;
+  decidedAt: Date;
+  /** El último mensaje público del cliente que se tuvo en cuenta. */
+  lastCustomerMessageId: string | null;
 }
 
 export interface DecideDeps {
@@ -111,12 +115,23 @@ export function effectiveAction(mode: AgentMode, topic: Topic, enabledTopics: re
   return enabledTopics.includes(topic) ? "reply" : "suggest";
 }
 
+/** El último mensaje público del cliente de la foto. Es un identificador opaco, no texto. */
+export function lastCustomerMessageId(s: ConversationSnapshot): string | null {
+  if (!Array.isArray(s.messages)) return null;
+  for (let i = s.messages.length - 1; i >= 0; i--) {
+    const m = s.messages[i];
+    if (m?.author === "customer" && !m.isInternalNote) return typeof m.id === "string" ? m.id : null;
+  }
+  return null;
+}
+
 export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise<Decision> {
   const base: Decision = {
     action: "silent", reason: "MODE_OFF", gate: null, needsHuman: false, topic: null, intent: null, text: null, template: null, orderSummary: null,
     claim: null, usedKeys: [], knowledgeVersion: deps.knowledge?.version ?? null,
     verification: { failedRule: null, secondReading: "not_run" }, modelUsage: [], replaced: null, leakCodes: [],
-    branchId: s.branchId ?? null, labels: [...s.labels],
+    branchId: s.branchId ?? null, labels: [...s.labels], metricsConfigVersion: s.metricsConfigVersion ?? null, decidedAt: s.now,
+    lastCustomerMessageId: lastCustomerMessageId(s),
   };
   const derive = (reason: DecisionReason, extra: Partial<Decision> = {}): Decision => ({ ...base, action: "derive", reason, needsHuman: true, ...extra });
 

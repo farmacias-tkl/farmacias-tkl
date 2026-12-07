@@ -122,6 +122,11 @@ export interface KnowledgeSource {
   insurers: readonly KnowledgeInsurer[];
   insurerAtBranch(insurerId: string, branchId: string): InsurerAtBranch;
   select(topic: Topic, branchId: string | null, at: Date): SelectResult;
+  /**
+   * Si lo que decían esas entradas cuando se decidió sigue valiendo ahora: la promoción no
+   * venció, es el mismo día y no pasó la hora de apertura ni la de cierre de un horario citado.
+   */
+  stillHolds(keys: readonly string[], decidedAt: Date, now: Date): boolean;
   /** El texto aprobado entero de una entrada que escribe el código (una oferta, con su aclaración del precio). */
   approvedText(key: string, at: Date): string | null;
 }

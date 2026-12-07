@@ -158,5 +158,24 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
     return branch && !branch.tienePromociones ? branch.texto : null;
   }
 
-  return { version, insurers, insurerAtBranch, select, approvedText };
+  /** Minutos desde la medianoche de Argentina. */
+  const minuteOfDay = (at: Date) => { const d = new Date(at.getTime() - 3 * 60 * 60 * 1000); return d.getUTCHours() * 60 + d.getUTCMinutes(); };
+  const toMinutes = (hhmm: string) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
+
+  function stillHolds(keys: readonly string[], decidedAt: Date, now: Date): boolean {
+    return keys.every((key) => {
+      const section = key.split("/")[0];
+      if (section === "promociones" || section === "promocionesPorSucursal") return approvedText(key, now) !== null;
+      if (section !== "horarios" && section !== "feriados") return true;
+      // "Hoy" y "mañana" dejan de ser los mismos días.
+      if (arDayISO(decidedAt) !== arDayISO(now)) return false;
+      const row = section === "horarios" ? content.horarios.find((r) => entryKey("horarios", r) === key) : content.feriados.find((r) => entryKey("feriados", r) === key);
+      if (!row) return false;
+      // Pasó una apertura o un cierre: lo que se dijo abierto puede estar cerrado, y al revés.
+      const from = minuteOfDay(decidedAt), to = minuteOfDay(now);
+      return !row.franjas.some((r) => [toMinutes(r.from), toMinutes(r.to)].some((edge) => from < edge && edge <= to));
+    });
+  }
+
+  return { version, insurers, insurerAtBranch, select, approvedText, stillHolds };
 }
