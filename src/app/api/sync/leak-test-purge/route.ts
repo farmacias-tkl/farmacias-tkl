@@ -1,0 +1,38 @@
+/**
+ * POST /api/sync/leak-test-purge — el borrado diario del texto filtrado de la prueba de fuga.
+ *
+ * La llama una tarea programada de GitHub Actions, una vez por día. No usa sesión: el prefijo
+ * /api/sync queda afuera de NextAuth en el middleware, y la autorización es
+ * Authorization: Bearer <AGENT_LEAK_TEST_PURGE_SECRET> (secreto propio, de 32 caracteres o
+ * más, comparado en tiempo constante). No lee el cuerpo del pedido.
+ *
+ * Respuestas:
+ *  - 503 { status: "unavailable" }      el secreto no está cargado o es corto (no toca la base)
+ *  - 401 (sin cuerpo)                    el secreto no coincide (no toca la base)
+ *  - 409 { status: "not_production" }    no es producción (no toca la base)
+ *  - 200 { status: "ok", purgedRuns, closedRunsWithText, openRuns }
+ *        purgedRuns: corridas que se vaciaron ahora; closedRunsWithText: corridas cerradas que
+ *        todavía no cumplieron los 30 días; openRuns: corridas en revisión
+ *  - 500 { status: "error" }             falló; el tipo de error queda en el registro
+ * Solo cantidades: nunca identificadores, texto ni mensajes.
+ *
+ * La lógica está en lib/agent/leak-test/scheduled-purge.ts.
+ */
+import { NextRequest, NextResponse } from "next/server";
+import { handleScheduledPurge } from "@/lib/agent/leak-test/scheduled-purge";
+
+export const runtime = "nodejs";
+export const maxDuration = 60;
+export const dynamic = "force-dynamic";
+
+export async function POST(request: NextRequest) {
+  const res = await handleScheduledPurge(
+    { authorization: request.headers.get("authorization") },
+    { env: process.env, getPrisma: async () => (await import("@/lib/prisma")).prisma },
+  );
+  return res.body === null ? new NextResponse(null, { status: res.status }) : NextResponse.json(res.body, { status: res.status });
+}
+
+export async function GET() {
+  return NextResponse.json({ error: "Method not allowed" }, { status: 405 });
+}

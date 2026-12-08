@@ -48,8 +48,10 @@
 -- La bandeja del Call Center también consulta `AgentLeakTestRun` cada vez que
 -- alguien entra (el borrado del texto vencido): sin el gate esa consulta falla, la
 -- bandeja la ignora y sigue andando, y queda una línea de aviso en el registro por
--- cada entrada. El resto de la plataforma no lee estas tablas. El código anterior
--- no las conoce y sigue funcionando con el gate aplicado.
+-- cada entrada. La tarea diaria del borrado (/api/sync/leak-test-purge) también la
+-- consulta: sin el gate responde 500 y la tarea queda en rojo. El resto de la
+-- plataforma no lee estas tablas. El código anterior no las conoce y sigue
+-- funcionando con el gate aplicado.
 --
 -- Comprobación después de aplicar (solo lectura; las dos tienen que dar 0):
 --   SELECT count(*) FROM "AgentLeakTestRun";

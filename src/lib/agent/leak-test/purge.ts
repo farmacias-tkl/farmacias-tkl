@@ -4,12 +4,11 @@
  * El texto filtrado de una corrida se vacía a los 30 días de cerrada la revisión. Quedan las
  * cantidades, las marcas y el resultado.
  *
- * En este proyecto no hay un programador de tareas del que colgar el borrado, así que corre
- * cada vez que alguien entra a la bandeja del Call Center (cualquier persona con acceso: es
- * la pantalla que se abre todos los días), al entrar a la prueba de fuga y al armar una
- * corrida. Hasta que eso pasa, el texto vencido sigue guardado, pero no se muestra: la lectura
- * corta a los 30 días por su cuenta (service.ts). Si nadie entra a la bandeja, el borrado se
- * atrasa: un borrado al día exacto, pase lo que pase, necesita una tarea programada.
+ * Lo corre una tarea programada, una vez por día (scheduled-purge.ts y
+ * .github/workflows/leak-test-purge.yml). Además, por si esa tarea falla o se atrasa, corre
+ * cada vez que alguien entra a la bandeja del Call Center, al entrar a la prueba de fuga y al
+ * armar una corrida. Y aunque el borrado se atrase, el texto vencido no se muestra: la lectura
+ * corta a los 30 días por su cuenta (service.ts).
  *
  * Va en un archivo aparte para que la bandeja lo pueda llamar sin traer el resto de la prueba.
  */

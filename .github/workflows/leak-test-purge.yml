@@ -1,0 +1,65 @@
+name: Prueba de fuga — borrado del texto vencido
+
+# Una vez por día le pide a la plataforma que vacíe el texto filtrado de las corridas de la
+# prueba de fuga del agente cerradas hace 30 días o más. La plataforma ya deja de mostrar ese
+# texto a los 30 días; esta tarea lo borra de la base aunque nadie entre.
+#
+# Secretos del repositorio:
+#   DASHBOARD_URL                  la dirección de producción (la misma de las sincronizaciones)
+#   AGENT_LEAK_TEST_PURGE_SECRET   propio de esta tarea, de 32 caracteres o más; el mismo valor
+#                                  va cargado en Vercel, en producción
+#
+# Este registro es público: de la respuesta se imprimen solo el estado y las cantidades.
+
+on:
+  schedule:
+    - cron: "20 6 * * *"   # 03:20 de Argentina
+  workflow_dispatch:
+
+# No usa el repositorio ni su token.
+permissions: {}
+
+concurrency:
+  group: leak-test-purge
+  cancel-in-progress: false
+
+jobs:
+  purge:
+    name: Borrar el texto vencido
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Pedir el borrado
+        env:
+          DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
+          PURGE_SECRET: ${{ secrets.AGENT_LEAK_TEST_PURGE_SECRET }}
+        run: |
+          if [ -z "$DASHBOARD_URL" ] || [ -z "$PURGE_SECRET" ]; then
+            echo "::error::Falta cargar DASHBOARD_URL o AGENT_LEAK_TEST_PURGE_SECRET en los secretos del repositorio."
+            exit 1
+          fi
+          URL="${DASHBOARD_URL%/}"
+          BODY_FILE="$(mktemp)"
+          # El encabezado con el secreto le llega a curl por la entrada, no como argumento. Solo
+          # por https, y sin seguir redirecciones: el secreto no sale hacia otra dirección.
+          HTTP_STATUS=$(printf 'Authorization: Bearer %s' "$PURGE_SECRET" | curl --silent --header @- \
+            --proto '=https' --request POST "${URL}/api/sync/leak-test-purge" \
+            --output "$BODY_FILE" --write-out "%{http_code}" \
+            --max-time 60 --retry 2 --retry-delay 15) || HTTP_STATUS="sin respuesta"
+          echo "Estado: $HTTP_STATUS"
+          # La respuesta se imprime solo si entera es un estado y cantidades. Cualquier otra cosa
+          # (una página de error, un texto) no se imprime.
+          DONE=0
+          if [ -s "$BODY_FILE" ]; then
+            if grep -E -x '\{"status":"[a-z_]{1,20}"(,"[A-Za-z]{1,30}":[0-9]{1,9})*\}' "$BODY_FILE"; then
+              grep -q -E '^\{"status":"ok",' "$BODY_FILE" && DONE=1
+            else
+              echo "Respuesta sin el formato esperado"
+            fi
+          fi
+          rm -f "$BODY_FILE"
+          # Un 200 solo no alcanza: tiene que ser la plataforma diciendo que el borrado se hizo.
+          if [ "$HTTP_STATUS" != "200" ] || [ "$DONE" != "1" ]; then
+            echo "::error::El borrado no se hizo (estado: $HTTP_STATUS)."
+            exit 1
+          fi
