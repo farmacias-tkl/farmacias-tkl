@@ -142,7 +142,12 @@ test("si la huella guardada falta o no se puede leer, la comprobación falla", (
   };
   for (const [name, content] of Object.entries(cases)) {
     project({ "src/a.ts": "", ...(content === null ? {} : { [STORED]: content }) }, (root) => {
-      assert.throws(() => check.assertFilterFingerprint(root), /fingerprint\.json/, name);
+      // El error es sobre el archivo de la huella, no el de "cambió el código": no propone un valor nuevo.
+      assert.throws(() => check.assertFilterFingerprint(root), (e: unknown) => {
+        const message = e instanceof Error ? e.message : "";
+        assert.ok(message.startsWith(`${STORED}: `), `${name}: ${message}`);
+        return true;
+      });
     });
   }
 });
