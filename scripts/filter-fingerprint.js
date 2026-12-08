@@ -8,16 +8,27 @@
  *
  * Lo llaman next.config.js, al compilar para producción, y fingerprint.test.ts.
  *
- * Está en JavaScript y sin dependencias porque next.config.js no puede cargar TypeScript.
- * Solo lee archivos de código: no usa la base, la red ni ninguna variable de entorno.
+ * Qué sigue: los archivos del repo que esos archivos importan para usar, con camino relativo o
+ * con el alias "@/". Los imports se leen con el analizador de TypeScript (el mismo que usa el
+ * build), no buscando texto: no importa cómo estén escritos, y un comentario no es un import.
+ *
+ * Qué NO sigue, y por eso corta en vez de dejarlo afuera:
+ *  - un paquete: la huella no cubre el código de los paquetes ni su versión;
+ *  - un archivo cuyo nombre se arma al correr: no se puede saber cuál es.
+ * Tampoco cubre la versión de Node ni lo que es solo de tipos.
+ *
+ * Está en JavaScript porque next.config.js no puede cargar TypeScript. Solo lee archivos de
+ * código: no usa la base, la red ni ninguna variable de entorno.
  */
 const { createHash } = require("node:crypto");
 const { existsSync, readFileSync, statSync } = require("node:fs");
+const { builtinModules } = require("node:module");
 const path = require("node:path");
 
 /** La carpeta del repo. No depende de desde dónde se corra. */
 const REPO = path.resolve(__dirname, "..");
 const STORED_FILE = "src/lib/agent/leak-test/fingerprint.json";
+const CANNOT = "No se puede calcular la huella del filtro.";
 
 /** Un archivo de código del repo, escrito con barras comunes y sin salir de la carpeta. */
 const insideRepo = (/** @type {unknown} */ file) =>
@@ -39,7 +50,8 @@ function readStored(root) {
   try { raw = readFileSync(path.join(root, STORED_FILE), "utf8"); }
   catch { throw fail("no se puede leer la huella guardada del filtro."); }
   let data;
-  try { data = JSON.parse(raw.replace(/^﻿/, "")); }
+  // Un editor puede dejar una marca invisible al principio del archivo: no es parte del JSON.
+  try { data = JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw); }
   catch { throw fail("no es JSON."); }
   if (!data || typeof data !== "object" || Array.isArray(data)) throw fail('tiene que tener "roots" y "fingerprint".');
   const { roots, fingerprint } = data;
@@ -48,37 +60,75 @@ function readStored(root) {
   return { roots: [...roots], fingerprint };
 }
 
-// Lo que un archivo importa del repo: con camino relativo o con el alias "@/" (que es src/).
-const SPECIFIER = "[\"'](\\.{1,2}/[^\"']+|@/[^\"']+)[\"']";
-const IMPORTS = [
-  // import … from "x" y export … from "x". Los que son solo de tipos no cuentan: no cambian lo que hace el código.
-  new RegExp(`^(?:import|export)\\s+(?!type\\s)[^;]*?\\bfrom\\s+${SPECIFIER}`, "gm"),
-  // import "x"
-  new RegExp(`^import\\s+${SPECIFIER}`, "gm"),
-  // import("x") y require("x")
-  new RegExp(`\\b(?:import|require)\\(\\s*${SPECIFIER}\\s*\\)`, "g"),
-];
+/** El analizador de TypeScript. El build de Next ya lo necesita, así que está. */
+function loadTypeScript() {
+  try { return require("typescript"); }
+  catch { throw new Error(`No se pudo cargar typescript. ${CANNOT}`); }
+}
 
 /**
- * Los archivos del repo que ese archivo importa para usar.
- * @param {string} root
+ * Lo que ese archivo importa para usar, tal como está escrito. No cuenta lo que es solo de tipos.
+ * @param {typeof import("typescript")} ts
  * @param {string} file
  * @param {string} source
  * @returns {string[]}
  */
-function importsOf(root, file, source) {
+function specifiersOf(ts, file, source) {
+  const kind = /\.[jt]sx$/.test(file) ? ts.ScriptKind.TSX : /\.jsx?$/.test(file) ? ts.ScriptKind.JS : ts.ScriptKind.TS;
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, false, kind);
+  /** @type {string[]} */
   const found = [];
-  for (const pattern of IMPORTS) {
-    for (const match of source.matchAll(pattern)) {
-      const specifier = match[1];
-      const base = specifier.startsWith("@/")
-        ? path.posix.join("src", specifier.slice(2))
-        : path.posix.normalize(path.posix.join(path.posix.dirname(file), specifier));
-      const target = [base, `${base}.ts`, `${base}.tsx`, `${base}/index.ts`, `${base}/index.tsx`].find((candidate) => !candidate.startsWith("..") && isFile(root, candidate));
-      // Si no se encuentra, se corta: dejarlo afuera sería una huella que no sigue a todo el código.
-      if (!target) throw new Error(`${file} importa "${specifier}" y ese archivo no está. No se puede calcular la huella del filtro.`);
-      found.push(target);
+  const visit = (/** @type {import("typescript").Node} */ node) => {
+    if (ts.isImportDeclaration(node)) {
+      // import x from "y", import { x } from "y", import "y"
+      if (!node.importClause?.isTypeOnly && ts.isStringLiteralLike(node.moduleSpecifier)) found.push(node.moduleSpecifier.text);
+    } else if (ts.isExportDeclaration(node)) {
+      // export { x } from "y", export * from "y"
+      if (!node.isTypeOnly && node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) found.push(node.moduleSpecifier.text);
+    } else if (ts.isImportEqualsDeclaration(node)) {
+      // import x = require("y")
+      const reference = node.moduleReference;
+      if (!node.isTypeOnly && ts.isExternalModuleReference(reference) && ts.isStringLiteralLike(reference.expression)) found.push(reference.expression.text);
+    } else if (ts.isCallExpression(node)) {
+      // import("y") y require("y")
+      const callee = node.expression;
+      if (callee.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(callee) && callee.text === "require")) {
+        const argument = node.arguments[0];
+        if (!argument || !ts.isStringLiteralLike(argument)) throw new Error(`${file} carga un archivo con un nombre que se arma al correr. ${CANNOT}`);
+        found.push(argument.text);
+      }
     }
+    ts.forEachChild(node, visit);
+  };
+  visit(tree);
+  return found;
+}
+
+/**
+ * Los archivos del repo que ese archivo importa para usar.
+ * @param {typeof import("typescript")} ts
+ * @param {string} root
+ * @param {string} file
+ * @returns {string[]}
+ */
+function importsOf(ts, root, file) {
+  // Un archivo que no es código (un .json) no importa nada.
+  if (!/\.[jt]sx?$/.test(file)) return [];
+  const found = [];
+  for (const specifier of specifiersOf(ts, file, readFileSync(path.join(root, file), "utf8"))) {
+    const relative = specifier.startsWith("./") || specifier.startsWith("../");
+    const alias = specifier.startsWith("@/");
+    if (!relative && !alias) {
+      // Lo que trae Node no es código del repo ni de un paquete.
+      if (specifier.startsWith("node:") || builtinModules.includes(specifier)) continue;
+      throw new Error(`${file} usa el paquete "${specifier}". La huella del filtro no sigue el código de los paquetes: hay que decidir cómo se cubre antes de usar uno en el filtro.`);
+    }
+    const base = alias ? path.posix.join("src", specifier.slice(2)) : path.posix.normalize(path.posix.join(path.posix.dirname(file), specifier));
+    const candidates = [base, ...[".ts", ".tsx", ".js", ".jsx"].map((ext) => base + ext), ...["index.ts", "index.tsx", "index.js"].map((name) => `${base}/${name}`)];
+    const target = candidates.find((candidate) => !candidate.startsWith("..") && isFile(root, candidate));
+    // Si no se encuentra, se corta: dejarlo afuera sería una huella que no sigue a todo el código.
+    if (!target) throw new Error(`${file} importa "${specifier}" y ese archivo no está. ${CANNOT}`);
+    found.push(target);
   }
   return found;
 }
@@ -90,14 +140,15 @@ function importsOf(root, file, source) {
  * @returns {string[]}
  */
 function closure(root, roots) {
+  const ts = loadTypeScript();
   const seen = new Set();
   const queue = [...roots];
   while (queue.length > 0) {
     const file = /** @type {string} */ (queue.pop());
     if (seen.has(file)) continue;
-    if (!isFile(root, file)) throw new Error(`${file} no está. No se puede calcular la huella del filtro.`);
+    if (!isFile(root, file)) throw new Error(`${file} no está. ${CANNOT}`);
     seen.add(file);
-    queue.push(...importsOf(root, file, readFileSync(path.join(root, file), "utf8")));
+    queue.push(...importsOf(ts, root, file));
   }
   return [...seen].sort();
 }

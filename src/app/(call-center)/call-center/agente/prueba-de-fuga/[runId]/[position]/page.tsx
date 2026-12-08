@@ -29,11 +29,13 @@ export default async function LeakTestItemPage({ params }: { params: { runId: st
   const position = parsePosition(params.position);
   if (!ID.test(params.runId) || position === null) notFound();
 
-  const now = new Date();
   const env = { VERCEL_ENV: process.env.VERCEL_ENV, DATABASE_URL: process.env.DATABASE_URL };
   const here = leakTestWritesAllowed(env);
-  await purgeOnVisit(prisma, now, env);
+  await purgeOnVisit(prisma, new Date(), env);
 
+  // La hora con la que se decide si el texto sigue vigente se toma acá, justo antes de leerlo,
+  // y no antes del borrado: si el borrado tarda, no se lee con una hora vieja.
+  const now = new Date();
   const item = await loadLeakTestItem(prisma, { runId: params.runId, position, now, includeText: here });
   if (!item) notFound();
   const run = await loadLeakTestRun(prisma, params.runId);

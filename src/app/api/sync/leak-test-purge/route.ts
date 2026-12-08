@@ -7,13 +7,16 @@
  * más, comparado en tiempo constante). No lee el cuerpo del pedido.
  *
  * Respuestas:
- *  - 503 { status: "unavailable" }      el secreto no está cargado o es corto (no toca la base)
+ *  - 503 { status: "unavailable" }      el secreto no está cargado, es corto o no sirve para un
+ *                                        encabezado (no toca la base)
  *  - 401 (sin cuerpo)                    el secreto no coincide (no toca la base)
- *  - 409 { status: "not_production" }    no es producción (no toca la base)
+ *  - 409 { status: "not_production" }    desde este despliegue no se escribe: en Vercel, solo
+ *                                        producción (no toca la base)
  *  - 200 { status: "ok", purgedRuns, closedRunsWithText, openRuns }
- *        purgedRuns: corridas que se vaciaron ahora; closedRunsWithText: corridas cerradas que
- *        todavía no cumplieron los 30 días; openRuns: corridas en revisión
- *  - 500 { status: "error" }             falló; el tipo de error queda en el registro
+ *        no queda ninguna corrida vencida con texto. purgedRuns: las que vació este pedido;
+ *        closedRunsWithText: cerradas que todavía no cumplieron los 30 días; openRuns: en revisión
+ *  - 500 { status: "error" }             no se pudo confirmar el borrado; el tipo de error queda
+ *                                        en el registro
  * Solo cantidades: nunca identificadores, texto ni mensajes.
  *
  * La lógica está en lib/agent/leak-test/scheduled-purge.ts.

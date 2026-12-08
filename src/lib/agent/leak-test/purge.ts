@@ -24,24 +24,36 @@ export const retentionCutoff = (now: Date) => new Date(now.getTime() - TEXT_RETE
 /** Cuándo vence el texto de una corrida cerrada en esa fecha. */
 export const textExpiresAt = (closedAt: Date) => new Date(closedAt.getTime() + TEXT_RETENTION_DAYS * DAY_MS);
 
+/** Las corridas vencidas que todavía tienen texto: cerradas hace 30 días o más y sin vaciar. */
+export const expiredWithText = (now: Date) => ({ textPurgedAt: null, status: "CLOSED", closedAt: { lte: retentionCutoff(now) } });
+
 /**
  * Vacía el texto filtrado de las corridas cerradas hace 30 días o más. Devuelve cuántas
  * corridas vació. Se puede llamar las veces que sea.
  */
 export async function purgeExpiredLeakTestText(prisma: PrismaClient, now: Date): Promise<number> {
-  const expired = await prisma.agentLeakTestRun.findMany({
-    where: { textPurgedAt: null, status: "CLOSED", closedAt: { lte: retentionCutoff(now) } },
-    select: { id: true },
-  });
+  const expired = await prisma.agentLeakTestRun.findMany({ where: expiredWithText(now), select: { id: true } });
   let purged = 0;
   for (const run of expired) {
-    const [, marked] = await prisma.$transaction([
-      prisma.agentLeakTestConversation.updateMany({ where: { runId: run.id }, data: { messages: [] } }),
-      prisma.agentLeakTestRun.updateMany({ where: { id: run.id, textPurgedAt: null }, data: { textPurgedAt: now } }),
-    ]);
-    purged += marked.count;
+    // Primero se toma la corrida y recién después se vacía. Si otro borrado ya la tomó (la
+    // tarea diaria y alguien entrando a la bandeja pueden elegir la misma), este espera, ve
+    // que ya está y no vuelve a escribir sus conversaciones.
+    purged += await prisma.$transaction(async (tx) => {
+      const taken = await tx.agentLeakTestRun.updateMany({ where: { ...expiredWithText(now), id: run.id }, data: { textPurgedAt: now } });
+      if (taken.count !== 1) return 0;
+      await tx.agentLeakTestConversation.updateMany({ where: { runId: run.id }, data: { messages: [] } });
+      return 1;
+    });
   }
   return purged;
+}
+
+/**
+ * El tipo de un error, para el registro. Va solo si es un nombre simple (letras, números y
+ * guion bajo): el nombre de un error se puede cambiar, y un texto no va al registro.
+ */
+export function errorKind(e: unknown): string {
+  return e instanceof Error && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(e.name) ? e.name : "error";
 }
 
 /**
@@ -52,5 +64,8 @@ export async function purgeExpiredLeakTestText(prisma: PrismaClient, now: Date):
 export async function purgeOnVisit(prisma: PrismaClient, now: Date, env: { VERCEL_ENV?: string; DATABASE_URL?: string }): Promise<void> {
   if (!leakTestWritesAllowed(env)) return;
   try { await purgeExpiredLeakTestText(prisma, now); }
-  catch (e) { console.error("[call-center/agent/leak-test/purge]", e instanceof Error ? e.name : "error"); }
+  catch (e) {
+    const kind = errorKind(e);
+    console.error("[call-center/agent/leak-test/purge]", kind);
+  }
 }

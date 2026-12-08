@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import type { PrismaClient } from "@prisma/client";
-import { TEXT_RETENTION_DAYS, purgeExpiredLeakTestText, purgeOnVisit, retentionCutoff, textExpiresAt } from "./purge";
+import { TEXT_RETENTION_DAYS, errorKind, expiredWithText, purgeExpiredLeakTestText, purgeOnVisit, retentionCutoff, textExpiresAt } from "./purge";
 
 let passed = 0;
 const failures: string[] = [];
@@ -23,31 +23,47 @@ const LOCAL = { DATABASE_URL: "postgres://usuario@localhost:5432/tkl_dev" };
 const REMOTE_NO_VERCEL = { DATABASE_URL: "postgres://usuario@base.example.com/tkl" };
 
 type Run = { id: string; status: string; closedAt: Date | null; textPurgedAt: Date | null };
-/** Una base con esas corridas. Anota cada cosa que se le pide. */
-function db(runs: Run[], options: { fail?: Error } = {}) {
+type Where = { id?: string; status?: string; textPurgedAt?: null; closedAt?: { lte: Date } };
+/**
+ * Una base con esas corridas. Anota cada cosa que se le pide. Con `takenByAnother`, otro borrado
+ * vacía esa corrida justo después de que este la eligió.
+ */
+function db(runs: Run[], options: { fail?: Error; takenByAnother?: string } = {}) {
   const calls: string[] = [];
   const emptied: string[] = [];
+  // Como la base: cada condición cuenta solo si el pedido la trae.
+  const matches = (r: Run, where: Where) => (where.id === undefined || r.id === where.id)
+    && (!("textPurgedAt" in where) || r.textPurgedAt === null)
+    && (where.status === undefined || r.status === where.status)
+    && (where.closedAt === undefined || (r.closedAt !== null && r.closedAt.getTime() <= where.closedAt.lte.getTime()));
   const prisma = {
     agentLeakTestRun: {
-      findMany: async ({ where }: { where: { status: string; closedAt: { lte: Date } } }) => {
+      findMany: async ({ where }: { where: Where }) => {
         calls.push("findMany");
         if (options.fail) throw options.fail;
-        return runs.filter((r) => r.textPurgedAt === null && r.status === where.status && r.closedAt !== null && r.closedAt.getTime() <= where.closedAt.lte.getTime()).map((r) => ({ id: r.id }));
+        const found = runs.filter((r) => matches(r, where)).map((r) => ({ id: r.id }));
+        const other = runs.find((r) => r.id === options.takenByAnother);
+        if (other) other.textPurgedAt = new Date(0);
+        return found;
       },
-      updateMany: ({ where, data }: { where: { id: string }; data: { textPurgedAt: Date } }) => () => {
-        const run = runs.find((r) => r.id === where.id && r.textPurgedAt === null);
+      updateMany: async ({ where, data }: { where: Where; data: { textPurgedAt: Date } }) => {
+        const run = runs.find((r) => matches(r, where));
         if (run) run.textPurgedAt = data.textPurgedAt;
         return { count: run ? 1 : 0 };
       },
     },
     agentLeakTestConversation: {
-      updateMany: ({ where, data }: { where: { runId: string }; data: { messages: unknown } }) => () => {
+      updateMany: async ({ where, data }: { where: { runId: string }; data: { messages: unknown } }) => {
         assert.deepEqual(data.messages, []);
         emptied.push(where.runId);
         return { count: 1 };
       },
     },
-    $transaction: async (steps: Array<() => unknown>) => { calls.push("transaction"); return steps.map((step) => step()); },
+    // Las dos formas de Prisma: una lista de operaciones o una función que recibe la transacción.
+    $transaction: async (work: Array<Promise<unknown>> | ((tx: unknown) => Promise<unknown>)) => {
+      calls.push("transaction");
+      return Array.isArray(work) ? Promise.all(work) : work(prisma);
+    },
   };
   return { prisma: prisma as unknown as PrismaClient, calls, emptied };
 }
@@ -85,6 +101,31 @@ async function main() {
     assert.equal(await purgeExpiredLeakTestText(prisma, NOW), 0);
   });
 
+  await test("si otro borrado ya vació una corrida, este no vuelve a escribir sus conversaciones", async () => {
+    // La tarea diaria y alguien entrando a la bandeja pueden elegir la misma corrida a la vez.
+    const runs: Run[] = [
+      { id: "la-toma-otro", status: "CLOSED", closedAt: new Date(NOW.getTime() - 40 * DAY), textPurgedAt: null },
+      { id: "queda-para-este", status: "CLOSED", closedAt: new Date(NOW.getTime() - 35 * DAY), textPurgedAt: null },
+    ];
+    const { prisma, emptied } = db(runs, { takenByAnother: "la-toma-otro" });
+    assert.equal(await purgeExpiredLeakTestText(prisma, NOW), 1);
+    assert.deepEqual(emptied, ["queda-para-este"]);
+    assert.equal(runs[0].textPurgedAt?.getTime(), 0);
+  });
+
+  await test("después del borrado no queda ninguna corrida vencida con texto, y eso se puede contar", async () => {
+    const runs: Run[] = [
+      { id: "vencida", status: "CLOSED", closedAt: new Date(NOW.getTime() - 30 * DAY), textPurgedAt: null },
+      { id: "le-falta", status: "CLOSED", closedAt: new Date(NOW.getTime() - 29 * DAY), textPurgedAt: null },
+      { id: "abierta", status: "REVIEW", closedAt: null, textPurgedAt: null },
+    ];
+    const { prisma } = db(runs);
+    const count = async () => (await (prisma.agentLeakTestRun.findMany as unknown as (a: unknown) => Promise<unknown[]>)({ where: expiredWithText(NOW) })).length;
+    assert.equal(await count(), 1);
+    await purgeExpiredLeakTestText(prisma, NOW);
+    assert.equal(await count(), 0);
+  });
+
   await test("al entrar a una pantalla, desde producción o contra una base local, el borrado corre", async () => {
     for (const env of [PRODUCTION, LOCAL]) {
       const runs: Run[] = [{ id: "vencida", status: "CLOSED", closedAt: new Date(NOW.getTime() - 31 * DAY), textPurgedAt: null }];
@@ -114,6 +155,17 @@ async function main() {
   await test("si lo que falla no es un error, el aviso tampoco lleva contenido", async () => {
     const prisma = { agentLeakTestRun: { findMany: async () => { throw "Lunoria Brumazul"; } } } as unknown as PrismaClient;
     assert.deepEqual(await logsOf(() => purgeOnVisit(prisma, NOW, PRODUCTION)), ["[call-center/agent/leak-test/purge] error"]);
+  });
+
+  await test("el tipo de error va al registro solo si es un nombre simple: si trae un texto, no va", async () => {
+    assert.equal(errorKind(Object.assign(new Error("x"), { name: "PrismaClientKnownRequestError" })), "PrismaClientKnownRequestError");
+    for (const name of ["Lunoria Brumazul", "30111222", "Error: lunoria@example.com", "", "a".repeat(65), "Tipo\nOtra línea"]) {
+      const error = Object.assign(new Error("x"), { name });
+      assert.equal(errorKind(error), "error", JSON.stringify(name));
+      const { prisma } = db([], { fail: error });
+      assert.deepEqual(await logsOf(() => purgeOnVisit(prisma, NOW, PRODUCTION)), ["[call-center/agent/leak-test/purge] error"]);
+    }
+    for (const notAnError of ["Lunoria", null, undefined, 7, { name: "Lunoria" }]) assert.equal(errorKind(notAnError), "error");
   });
 
   console.log(`\nleak-test/purge: ${passed} ok, ${failures.length} fail`);

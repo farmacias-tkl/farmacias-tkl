@@ -2,14 +2,17 @@ name: Prueba de fuga — borrado del texto vencido
 
 # Una vez por día le pide a la plataforma que vacíe el texto filtrado de las corridas de la
 # prueba de fuga del agente cerradas hace 30 días o más. La plataforma ya deja de mostrar ese
-# texto a los 30 días; esta tarea lo borra de la base aunque nadie entre.
+# texto a los 30 días; esta tarea lo borra de la base aunque nadie entre. Como corre una vez
+# por día, el texto de una corrida puede quedar guardado (sin mostrarse) hasta 24 horas después
+# de vencer.
 #
 # Secretos del repositorio:
 #   DASHBOARD_URL                  la dirección de producción (la misma de las sincronizaciones)
-#   AGENT_LEAK_TEST_PURGE_SECRET   propio de esta tarea, de 32 caracteres o más; el mismo valor
-#                                  va cargado en Vercel, en producción
+#   AGENT_LEAK_TEST_PURGE_SECRET   propio de esta tarea: una sola línea de 32 caracteres o más,
+#                                  sin espacios; el mismo valor va cargado en Vercel, en producción
 #
-# Este registro es público: de la respuesta se imprimen solo el estado y las cantidades.
+# Este registro es público. De lo que responde la plataforma no se imprime nada: si la
+# respuesta entera es la esperada, se imprimen sus tres cantidades con textos fijos.
 
 on:
   schedule:
@@ -27,39 +30,64 @@ jobs:
   purge:
     name: Borrar el texto vencido
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - name: Pedir el borrado
+        shell: bash
         env:
           DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
           PURGE_SECRET: ${{ secrets.AGENT_LEAK_TEST_PURGE_SECRET }}
         run: |
+          export LC_ALL=C
           if [ -z "$DASHBOARD_URL" ] || [ -z "$PURGE_SECRET" ]; then
             echo "::error::Falta cargar DASHBOARD_URL o AGENT_LEAK_TEST_PURGE_SECRET en los secretos del repositorio."
             exit 1
           fi
+          # El secreto viaja en un encabezado: una sola línea, sin espacios.
+          if [[ ! "$PURGE_SECRET" =~ ^[!-~]{32,}$ ]]; then
+            echo "::error::AGENT_LEAK_TEST_PURGE_SECRET tiene que ser una sola línea de 32 caracteres o más, sin espacios."
+            exit 1
+          fi
           URL="${DASHBOARD_URL%/}"
+          if [[ "$URL" != https://* ]]; then
+            echo "::error::DASHBOARD_URL tiene que empezar con https://"
+            exit 1
+          fi
+
           BODY_FILE="$(mktemp)"
           # El encabezado con el secreto le llega a curl por la entrada, no como argumento. Solo
           # por https, y sin seguir redirecciones: el secreto no sale hacia otra dirección.
           HTTP_STATUS=$(printf 'Authorization: Bearer %s' "$PURGE_SECRET" | curl --silent --header @- \
             --proto '=https' --request POST "${URL}/api/sync/leak-test-purge" \
             --output "$BODY_FILE" --write-out "%{http_code}" \
-            --max-time 60 --retry 2 --retry-delay 15) || HTTP_STATUS="sin respuesta"
-          echo "Estado: $HTTP_STATUS"
-          # La respuesta se imprime solo si entera es un estado y cantidades. Cualquier otra cosa
-          # (una página de error, un texto) no se imprime.
-          DONE=0
-          if [ -s "$BODY_FILE" ]; then
-            if grep -E -x '\{"status":"[a-z_]{1,20}"(,"[A-Za-z]{1,30}":[0-9]{1,9})*\}' "$BODY_FILE"; then
-              grep -q -E '^\{"status":"ok",' "$BODY_FILE" && DONE=1
-            else
-              echo "Respuesta sin el formato esperado"
-            fi
-          fi
+            --max-time 90 --retry 2 --retry-delay 15) || HTTP_STATUS=""
+          if [[ ! "$HTTP_STATUS" =~ ^[1-5][0-9][0-9]$ ]]; then HTTP_STATUS="sin respuesta"; fi
+          # La respuesta esperada mide menos de 100 caracteres: con 400 alcanza para compararla entera.
+          BODY="$(head -c 400 "$BODY_FILE" || true)"
           rm -f "$BODY_FILE"
-          # Un 200 solo no alcanza: tiene que ser la plataforma diciendo que el borrado se hizo.
-          if [ "$HTTP_STATUS" != "200" ] || [ "$DONE" != "1" ]; then
-            echo "::error::El borrado no se hizo (estado: $HTTP_STATUS)."
-            exit 1
+          echo "Estado: $HTTP_STATUS"
+
+          # El borrado está hecho solo si el estado es 200 y la respuesta ENTERA es esta: "ok" y
+          # tres cantidades de hasta seis cifras, con esos nombres y en ese orden. "ok" quiere
+          # decir que la plataforma comprobó que no queda ninguna corrida vencida con texto.
+          SHAPE='^\{"status":"ok","purgedRuns":([0-9]{1,6}),"closedRunsWithText":([0-9]{1,6}),"openRuns":([0-9]{1,6})\}$'
+          if [ "$HTTP_STATUS" = "200" ] && [[ "$BODY" =~ $SHAPE ]]; then
+            echo "No queda texto vencido."
+            echo "Corridas vaciadas en este pedido: ${BASH_REMATCH[1]}"
+            echo "Corridas cerradas que todavía no cumplieron los 30 días: ${BASH_REMATCH[2]}"
+            echo "Corridas en revisión: ${BASH_REMATCH[3]}"
+            exit 0
           fi
+
+          # De lo recibido no se imprime nada: solo qué quiere decir cada estado.
+          case "$HTTP_STATUS" in
+            200) echo "La respuesta no es la de la plataforma. Revisá DASHBOARD_URL." ;;
+            401) echo "El secreto no es el que tiene cargado la plataforma." ;;
+            409) echo "La dirección no es la de producción." ;;
+            503) echo "La plataforma no tiene el secreto cargado, o el que tiene no sirve." ;;
+            500) echo "La plataforma no pudo confirmar el borrado. El tipo de error está en su registro." ;;
+          esac
+          # No dice que no se borró nada: dice que no se pudo confirmar. La próxima corrida de la
+          # tarea lo vuelve a pedir, y el texto vencido tampoco se muestra mientras tanto.
+          echo "::error::No se pudo confirmar el borrado (estado: $HTTP_STATUS)."
+          exit 1

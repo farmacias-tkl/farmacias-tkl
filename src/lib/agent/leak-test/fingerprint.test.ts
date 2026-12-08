@@ -115,15 +115,64 @@ test("si la huella guardada se actualiza al valor nuevo, la comprobación pasa",
   });
 });
 
-test("sigue lo que un archivo importa para usar: relativo, con alias, sin nombres, reexportado o cargado más tarde", () => {
+test("sigue lo que un archivo importa para usar, esté escrito como esté", () => {
   project({
     [STORED]: stored(["src/a.ts"]),
-    "src/a.ts": 'import { b } from "@/lib/b";\nimport "./c";\nexport * from "./d";\nexport const later = () => import("./e");\nconst f = require("./f");\nimport type { T } from "./solo-tipos";\nimport { x } from "node:crypto";\nimport { y } from "@prisma/client";\n',
+    "src/a.ts": [
+      'import { b } from "@/lib/b";',                       // con el alias
+      'import "./c";',                                       // sin nombres
+      'export * from "./d";',                                // reexportado
+      'export const later = () => import("./e");',           // cargado más tarde
+      'const f = require("./f");',
+      '    import { h } from "./h";',                        // con sangría
+      'const uno = 1; import { i } from "./i";',             // después de otra instrucción, en la misma línea
+      'import k = require("./k");',
+      'import { j } from "./j";',                            // un archivo .js importado sin extensión
+      'import { x } from "node:crypto";',                    // lo que trae Node no es del repo
+      'import { y } from "fs";',
+    ].join("\n"),
     "src/lib/b.ts": "import { g } from '../g';\nexport const b = 1;\n",
-    "src/c.ts": "", "src/d.ts": "", "src/e.ts": "", "src/f.ts": "", "src/g.tsx": "", "src/solo-tipos.ts": "",
+    "src/c.ts": "", "src/d.ts": "", "src/e.ts": "", "src/f.ts": "", "src/g.tsx": "", "src/h.ts": "", "src/i.ts": "", "src/j.js": "", "src/k.ts": "",
   }, (root) => {
-    assert.deepEqual(check.checkFilterFingerprint(root).files, ["src/a.ts", "src/c.ts", "src/d.ts", "src/e.ts", "src/f.ts", "src/g.tsx", "src/lib/b.ts"]);
+    assert.deepEqual(check.checkFilterFingerprint(root).files,
+      ["src/a.ts", "src/c.ts", "src/d.ts", "src/e.ts", "src/f.ts", "src/g.tsx", "src/h.ts", "src/i.ts", "src/j.js", "src/k.ts", "src/lib/b.ts"]);
   });
+});
+
+test("lo que es solo de tipos, o está en un comentario o en un texto, no es un import", () => {
+  project({
+    [STORED]: stored(["src/a.ts"]),
+    "src/a.ts": [
+      'import type { T } from "./solo-tipos";',
+      'export type { U } from "./solo-tipos";',
+      'import type V = require("./solo-tipos");',
+      'export type W = typeof import("./solo-tipos");',
+      'import type { P } from "@prisma/client";',
+      '// import { no } from "./no-existe";',
+      '/* import("./no-existe") */',
+      'export const texto = \'import { no } from "./no-existe"\';',
+      'export const otro = `require("./no-existe")`;',
+    ].join("\n"),
+    "src/solo-tipos.ts": "",
+  }, (root) => {
+    assert.deepEqual(check.checkFilterFingerprint(root).files, ["src/a.ts"]);
+  });
+});
+
+test("si el filtro pasa a usar un paquete, la comprobación falla: la huella no sigue el código de los paquetes", () => {
+  for (const line of ['import { y } from "@prisma/client";', 'import z from "zod";', 'const w = require("xlsx");', 'export const later = () => import("lodash");']) {
+    project({ [STORED]: stored(["src/a.ts"]), "src/a.ts": `${line}\n` }, (root) => {
+      assert.throws(() => check.assertFilterFingerprint(root), /paquete/, line);
+    });
+  }
+});
+
+test("si el filtro carga un archivo con un nombre que se arma al correr, la comprobación falla: no se puede saber cuál es", () => {
+  for (const line of ["export const later = (n: string) => import(`./reglas-${n}`);", "export const later = (n: string) => require(n);"]) {
+    project({ [STORED]: stored(["src/a.ts"]), "src/a.ts": `${line}\n` }, (root) => {
+      assert.throws(() => check.assertFilterFingerprint(root), /se arma al correr/, line);
+    });
+  }
 });
 
 test("si algo que importa el filtro no se encuentra, la comprobación falla en vez de dejarlo afuera", () => {
@@ -133,6 +182,30 @@ test("si algo que importa el filtro no se encuentra, la comprobación falla en v
   project({ [STORED]: stored(["src/falta.ts"]) }, (root) => {
     assert.throws(() => check.assertFilterFingerprint(root), /falta\.ts/);
   });
+});
+
+test("la huella guardada se lee igual si un editor le dejó la marca invisible del principio", () => {
+  const mark = String.fromCharCode(0xfeff);
+  project({ [STORED]: stored(["src/a.ts"]), "src/a.ts": "export const a = 1;" }, (root) => {
+    const current = check.checkFilterFingerprint(root).current;
+    writeFileSync(join(root, STORED), mark + stored(["src/a.ts"], current));
+    assert.equal(check.checkFilterFingerprint(root).ok, true);
+  });
+});
+
+test("si no se puede cargar el analizador de TypeScript, la comprobación falla y lo dice: no sigue sin mirar los imports", () => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const Module = require("node:module") as { _load: (request: string, ...rest: unknown[]) => unknown };
+  const load = Module._load;
+  Module._load = function (this: unknown, request: string, ...rest: unknown[]) {
+    if (request === "typescript") throw new Error("no está instalado");
+    return load.call(this, request, ...rest);
+  };
+  try {
+    project({ [STORED]: stored(["src/a.ts"]), "src/a.ts": "" }, (root) => {
+      assert.throws(() => check.assertFilterFingerprint(root), /No se pudo cargar typescript/);
+    });
+  } finally { Module._load = load; }
 });
 
 test("si la huella guardada falta o no se puede leer, la comprobación falla", () => {
@@ -164,6 +237,28 @@ test("el build corre la comprobación: next.config.js la llama al compilar para 
     assert.equal(calls, 1);
   } finally { check.assertFilterFingerprint = original; }
   assert.ok(nextConfig("phase-production-build").experimental, "con la huella al día, el build sigue");
+});
+
+test("fuera del build, next.config.js ni siquiera carga la comprobación: sirve lo ya compilado aunque no esté la carpeta scripts", () => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const Module = require("node:module") as { _load: (request: string, ...rest: unknown[]) => unknown };
+  const load = Module._load;
+  const configPath = require.resolve("../../../../next.config.js");
+  const cached = require.cache[configPath];
+  Module._load = function (this: unknown, request: string, ...rest: unknown[]) {
+    if (request.includes("filter-fingerprint")) throw new Error("la carpeta scripts no está");
+    return load.call(this, request, ...rest);
+  };
+  try {
+    delete require.cache[configPath];
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const fresh = require("../../../../next.config.js") as (phase: string) => { experimental?: unknown };
+    for (const phase of ["phase-production-server", "phase-development-server"]) assert.ok(fresh(phase).experimental, phase);
+    assert.throws(() => fresh("phase-production-build"), /la carpeta scripts no está/);
+  } finally {
+    Module._load = load;
+    if (cached) require.cache[configPath] = cached; else delete require.cache[configPath];
+  }
 });
 
 console.log(`\nleak-test/fingerprint: ${passed} ok, ${failures.length} fail`);
