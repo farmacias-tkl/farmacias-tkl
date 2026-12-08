@@ -16,6 +16,8 @@
  *  4. Vacía el texto de las corridas cerradas hace 30 días o más y comprueba que no quede
  *     ninguna vencida con texto → 200 con las cantidades. "ok" quiere decir eso: no queda
  *     texto vencido, lo haya borrado este pedido, uno anterior o alguien entrando a la bandeja.
+ *     Entre las cantidades va cuántas corridas llevan abiertas más de 7 días: con una, la
+ *     tarea queda en rojo aunque el borrado esté hecho.
  *  5. Si algo falla, o queda una vencida con texto → 500 sin detalle. Al registro va solo el
  *     tipo de error. Un 500 no dice que no se borró nada: dice que no se pudo confirmar.
  *
@@ -29,6 +31,12 @@ import { errorKind, expiredWithText, purgeExpiredLeakTestText } from "./purge";
 
 /** La variable con el secreto de esta tarea. No se comparte con ninguna otra. */
 export const PURGE_SECRET_ENV = "AGENT_LEAK_TEST_PURGE_SECRET";
+
+/**
+ * Una corrida en revisión guarda sus conversaciones hasta que se cierre o se descarte. Si lleva
+ * abierta más de estos días, la tarea diaria queda en rojo para que alguien la cierre.
+ */
+export const STALE_OPEN_RUN_DAYS = 7;
 
 /** Letras, números y signos comunes, sin espacios: lo que da un generador y viaja entero en un encabezado. */
 const ONE_HEADER_VALUE = /^[\x21-\x7E]+$/;
@@ -64,11 +72,13 @@ export async function handleScheduledPurge(req: { authorization: string | null }
     }
     // Lo que sigue guardado: corridas cerradas que todavía no cumplieron los 30 días, y corridas
     // en revisión (su texto se guarda hasta que se cierren o se descarten).
-    const [closedRunsWithText, openRuns] = await Promise.all([
+    const staleBefore = new Date(now.getTime() - STALE_OPEN_RUN_DAYS * 24 * 60 * 60 * 1000);
+    const [closedRunsWithText, openRuns, staleOpenRuns] = await Promise.all([
       prisma.agentLeakTestRun.count({ where: { status: "CLOSED", textPurgedAt: null } }),
       prisma.agentLeakTestRun.count({ where: { status: "REVIEW" } }),
+      prisma.agentLeakTestRun.count({ where: { status: "REVIEW", startedAt: { lt: staleBefore } } }),
     ]);
-    return { status: 200, body: { status: "ok", purgedRuns, closedRunsWithText, openRuns } };
+    return { status: 200, body: { status: "ok", purgedRuns, closedRunsWithText, openRuns, staleOpenRuns } };
   } catch (e) {
     const kind = errorKind(e);
     console.error("[sync/leak-test-purge]", kind);

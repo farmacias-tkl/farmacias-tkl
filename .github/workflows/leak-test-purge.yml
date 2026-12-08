@@ -12,7 +12,10 @@ name: Prueba de fuga — borrado del texto vencido
 #                                  sin espacios; el mismo valor va cargado en Vercel, en producción
 #
 # Este registro es público. De lo que responde la plataforma no se imprime nada: si la
-# respuesta entera es la esperada, se imprimen sus tres cantidades con textos fijos.
+# respuesta entera es la esperada, se imprimen sus cantidades con textos fijos.
+#
+# También queda en rojo si hay una corrida en revisión hace más de 7 días: mientras siga
+# abierta guarda sus conversaciones.
 
 on:
   schedule:
@@ -68,14 +71,20 @@ jobs:
           echo "Estado: $HTTP_STATUS"
 
           # El borrado está hecho solo si el estado es 200 y la respuesta ENTERA es esta: "ok" y
-          # tres cantidades de hasta seis cifras, con esos nombres y en ese orden. "ok" quiere
+          # cuatro cantidades de hasta seis cifras, con esos nombres y en ese orden. "ok" quiere
           # decir que la plataforma comprobó que no queda ninguna corrida vencida con texto.
-          SHAPE='^\{"status":"ok","purgedRuns":([0-9]{1,6}),"closedRunsWithText":([0-9]{1,6}),"openRuns":([0-9]{1,6})\}$'
+          SHAPE='^\{"status":"ok","purgedRuns":([0-9]{1,6}),"closedRunsWithText":([0-9]{1,6}),"openRuns":([0-9]{1,6}),"staleOpenRuns":([0-9]{1,6})\}$'
           if [ "$HTTP_STATUS" = "200" ] && [[ "$BODY" =~ $SHAPE ]]; then
             echo "No queda texto vencido."
             echo "Corridas vaciadas en este pedido: ${BASH_REMATCH[1]}"
             echo "Corridas cerradas que todavía no cumplieron los 30 días: ${BASH_REMATCH[2]}"
             echo "Corridas en revisión: ${BASH_REMATCH[3]}"
+            echo "Corridas abiertas hace más de 7 días: ${BASH_REMATCH[4]}"
+            # Una corrida abierta guarda sus 200 conversaciones hasta que se cierre o se descarte.
+            if [ "${BASH_REMATCH[4]}" != "0" ]; then
+              echo "::error::Hay una corrida de la prueba de fuga abierta hace más de 7 días. Mientras siga abierta guarda sus conversaciones: cerrala o descartala."
+              exit 1
+            fi
             exit 0
           fi
 

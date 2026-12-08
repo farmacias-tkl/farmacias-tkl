@@ -12,9 +12,10 @@
  *  - 401 (sin cuerpo)                    el secreto no coincide (no toca la base)
  *  - 409 { status: "not_production" }    desde este despliegue no se escribe: en Vercel, solo
  *                                        producción (no toca la base)
- *  - 200 { status: "ok", purgedRuns, closedRunsWithText, openRuns }
+ *  - 200 { status: "ok", purgedRuns, closedRunsWithText, openRuns, staleOpenRuns }
  *        no queda ninguna corrida vencida con texto. purgedRuns: las que vació este pedido;
- *        closedRunsWithText: cerradas que todavía no cumplieron los 30 días; openRuns: en revisión
+ *        closedRunsWithText: cerradas que todavía no cumplieron los 30 días; openRuns: en revisión;
+ *        staleOpenRuns: en revisión hace más de 7 días (con una, la tarea diaria queda en rojo)
  *  - 500 { status: "error" }             no se pudo confirmar el borrado; el tipo de error queda
  *                                        en el registro
  * Solo cantidades: nunca identificadores, texto ni mensajes.

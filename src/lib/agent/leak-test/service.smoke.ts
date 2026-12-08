@@ -485,13 +485,13 @@ async function main() {
       assert.deepEqual(await askPurge(null, day30), { status: 401, body: null });
       assert.deepEqual(await askPurge("Bearer otro-secreto-inventado-para-la-prueba-2", day30), { status: 401, body: null });
       assert.equal((await prisma.agentLeakTestRun.findUniqueOrThrow({ where: { id: runId } })).textPurgedAt, null);
-      assert.deepEqual(await askPurge(`Bearer ${purgeSecret}`, day29), { status: 200, body: { status: "ok", purgedRuns: 0, closedRunsWithText: 1, openRuns: 0 } });
+      assert.deepEqual(await askPurge(`Bearer ${purgeSecret}`, day29), { status: 200, body: { status: "ok", purgedRuns: 0, closedRunsWithText: 1, openRuns: 0, staleOpenRuns: 0 } });
       assert.notDeepEqual((await prisma.agentLeakTestConversation.findUniqueOrThrow({ where: { id: menu.id } })).messages, []);
     });
 
     await check("el borrado vacía el texto de las corridas cerradas hace 30 días y deja las cantidades, las marcas y el resultado", async () => {
       const day30 = new Date(NOW.getTime() + 30 * DAY);
-      assert.deepEqual(await askPurge(`Bearer ${purgeSecret}`, day30), { status: 200, body: { status: "ok", purgedRuns: 1, closedRunsWithText: 0, openRuns: 0 } });
+      assert.deepEqual(await askPurge(`Bearer ${purgeSecret}`, day30), { status: 200, body: { status: "ok", purgedRuns: 1, closedRunsWithText: 0, openRuns: 0, staleOpenRuns: 0 } });
       const run = await prisma.agentLeakTestRun.findUniqueOrThrow({ where: { id: runId } });
       assert.equal(run.textPurgedAt?.getTime(), day30.getTime());
       const rows = await items(runId);

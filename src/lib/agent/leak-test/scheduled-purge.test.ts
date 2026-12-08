@@ -11,7 +11,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { PrismaClient } from "@prisma/client";
-import { PURGE_SECRET_ENV, handleScheduledPurge } from "./scheduled-purge";
+import { PURGE_SECRET_ENV, STALE_OPEN_RUN_DAYS, handleScheduledPurge } from "./scheduled-purge";
 
 let passed = 0;
 const failures: string[] = [];
@@ -31,11 +31,11 @@ const LOCAL = { DATABASE_URL: "postgres://usuario@localhost:5432/tkl_dev", [PURG
 const REMOTE_NO_VERCEL = { DATABASE_URL: "postgres://usuario@base.example.com/tkl", [PURGE_SECRET_ENV]: SECRET };
 const BEARER = `Bearer ${SECRET}`;
 
-type Run = { id: string; status: string; closedAt: Date | null; textPurgedAt: Date | null };
+type Run = { id: string; status: string; closedAt: Date | null; textPurgedAt: Date | null; startedAt?: Date };
 const runs = (): Run[] => [
   { id: "vencida", status: "CLOSED", closedAt: new Date(NOW.getTime() - 30 * DAY), textPurgedAt: null },
   { id: "le-falta-un-dia", status: "CLOSED", closedAt: new Date(NOW.getTime() - 29 * DAY), textPurgedAt: null },
-  { id: "abierta", status: "REVIEW", closedAt: null, textPurgedAt: null },
+  { id: "abierta", status: "REVIEW", closedAt: null, textPurgedAt: null, startedAt: new Date(NOW.getTime() - 2 * DAY) },
   { id: "ya-vaciada", status: "CLOSED", closedAt: new Date(NOW.getTime() - 90 * DAY), textPurgedAt: new Date(NOW.getTime() - 60 * DAY) },
   { id: "descartada", status: "DISCARDED", closedAt: new Date(NOW.getTime() - 5 * DAY), textPurgedAt: new Date(NOW.getTime() - 5 * DAY) },
 ];
@@ -46,8 +46,9 @@ const runs = (): Run[] => [
  */
 function db(rows: Run[], options: { fail?: unknown; stuck?: string } = {}) {
   const state = { asked: 0, emptied: [] as string[] };
-  const matches = (r: Run, where: { id?: string; status?: string; textPurgedAt?: null; closedAt?: { lte: Date } }) =>
+  const matches = (r: Run, where: { id?: string; status?: string; textPurgedAt?: null; closedAt?: { lte: Date }; startedAt?: { lt: Date } }) =>
     (where.id === undefined || r.id === where.id)
+    && (where.startedAt === undefined || (r.startedAt !== undefined && r.startedAt.getTime() < where.startedAt.lt.getTime()))
     && (where.status === undefined || r.status === where.status)
     && (!("textPurgedAt" in where) || r.textPurgedAt === null)
     && (where.closedAt === undefined || (r.closedAt !== null && r.closedAt.getTime() <= where.closedAt.lte.getTime()));
@@ -148,7 +149,7 @@ async function main() {
     for (const env of [PRODUCTION, LOCAL]) {
       const rows = runs();
       const base = db(rows);
-      assert.deepEqual(await call(BEARER, env, base), { status: 200, body: { status: "ok", purgedRuns: 1, closedRunsWithText: 1, openRuns: 1 } });
+      assert.deepEqual(await call(BEARER, env, base), { status: 200, body: { status: "ok", purgedRuns: 1, closedRunsWithText: 1, openRuns: 1, staleOpenRuns: 0 } });
       assert.deepEqual(base.state.emptied, ["vencida"]);
       assert.equal(rows[0].textPurgedAt?.getTime(), NOW.getTime());
       assert.equal(rows[1].textPurgedAt, null);
@@ -158,7 +159,7 @@ async function main() {
   await test("pedirlo de nuevo no cambia nada", async () => {
     const base = db(runs());
     await call(BEARER, PRODUCTION, base);
-    assert.deepEqual(await call(BEARER, PRODUCTION, base), { status: 200, body: { status: "ok", purgedRuns: 0, closedRunsWithText: 1, openRuns: 1 } });
+    assert.deepEqual(await call(BEARER, PRODUCTION, base), { status: 200, body: { status: "ok", purgedRuns: 0, closedRunsWithText: 1, openRuns: 1, staleOpenRuns: 0 } });
     assert.deepEqual(base.state.emptied, ["vencida"]);
   });
 
@@ -171,9 +172,26 @@ async function main() {
     assert.equal(rows[0].textPurgedAt, null);
   });
 
+  await test("cuenta aparte las corridas abiertas hace más de 7 días: siguen guardando sus conversaciones", async () => {
+    const stale = async (age: number) => {
+      const rows = runs();
+      rows.find((r) => r.id === "abierta")!.startedAt = new Date(NOW.getTime() - age);
+      return (await call(BEARER, PRODUCTION, db(rows))).body;
+    };
+    assert.equal(STALE_OPEN_RUN_DAYS, 7);
+    assert.deepEqual(await stale(7 * DAY + 1), { status: "ok", purgedRuns: 1, closedRunsWithText: 1, openRuns: 1, staleOpenRuns: 1 });
+    // Justo 7 días todavía no es "más de 7 días".
+    assert.deepEqual(await stale(7 * DAY), { status: "ok", purgedRuns: 1, closedRunsWithText: 1, openRuns: 1, staleOpenRuns: 0 });
+    assert.deepEqual(await stale(6 * DAY), { status: "ok", purgedRuns: 1, closedRunsWithText: 1, openRuns: 1, staleOpenRuns: 0 });
+    // Una cerrada o descartada hace mucho no es una corrida abierta.
+    const old = runs().map((r) => ({ ...r, startedAt: new Date(NOW.getTime() - 100 * DAY) }));
+    old.find((r) => r.id === "abierta")!.startedAt = new Date(NOW.getTime() - DAY);
+    assert.equal((await call(BEARER, PRODUCTION, db(old))).body?.staleOpenRuns, 0);
+  });
+
   await test("la respuesta lleva solo el estado y cantidades: ningún identificador, ningún texto", async () => {
     const { body } = await call(BEARER, PRODUCTION, db(runs()));
-    assert.deepEqual(Object.keys(body ?? {}).sort(), ["closedRunsWithText", "openRuns", "purgedRuns", "status"]);
+    assert.deepEqual(Object.keys(body ?? {}).sort(), ["closedRunsWithText", "openRuns", "purgedRuns", "staleOpenRuns", "status"]);
     for (const [key, value] of Object.entries(body ?? {})) assert.equal(typeof value, key === "status" ? "string" : "number");
     assert.equal(JSON.stringify(body).includes("vencida"), false);
   });
@@ -213,7 +231,7 @@ async function main() {
   const script = step.slice(step.indexOf("        run: |\n") + "        run: |\n".length).split("\n").map((line) => line.replace(/^ {10}/, "")).join("\n");
   const bash = findBash();
   const URL_OK = "https://plataforma.example.com/";
-  const OK_BODY = '{"status":"ok","purgedRuns":1,"closedRunsWithText":2,"openRuns":3}';
+  const OK_BODY = '{"status":"ok","purgedRuns":1,"closedRunsWithText":2,"openRuns":3,"staleOpenRuns":0}';
 
   /** Corre el script de la tarea. `curl` es un programa de mentira que responde `status` y `body`. */
   function runTask(input: { status?: string; body?: string; curlExit?: number; url?: string; secret?: string }) {
@@ -275,7 +293,7 @@ async function main() {
   await test("con el borrado hecho, la tarea termina bien e imprime las cantidades con textos fijos", () => {
     const r = runTask({ body: OK_BODY });
     assert.equal(r.exit, 0, r.printed);
-    for (const line of ["Estado: 200", "No queda texto vencido.", "Corridas vaciadas en este pedido: 1", "Corridas cerradas que todavía no cumplieron los 30 días: 2", "Corridas en revisión: 3"]) {
+    for (const line of ["Estado: 200", "No queda texto vencido.", "Corridas vaciadas en este pedido: 1", "Corridas cerradas que todavía no cumplieron los 30 días: 2", "Corridas en revisión: 3", "Corridas abiertas hace más de 7 días: 0"]) {
       assert.ok(r.printed.includes(line), line);
     }
   });
@@ -295,6 +313,21 @@ async function main() {
     await logsOf(async () => { others.push(await call(BEARER, PRODUCTION, db(runs(), { stuck: "vencida" }))); });
     assert.deepEqual(others.map((o) => o.status), [409, 503, 500]);
     for (const other of others) assert.equal(runTask({ body: JSON.stringify(other.body) }).exit, 1, JSON.stringify(other.body));
+  });
+
+  await test("con una corrida abierta hace más de 7 días la tarea queda en rojo, aunque el borrado se haya hecho, y dice por qué", async () => {
+    const rows = runs();
+    rows.find((r) => r.id === "abierta")!.startedAt = new Date(NOW.getTime() - 8 * DAY);
+    const r = runTask({ body: JSON.stringify((await call(BEARER, PRODUCTION, db(rows))).body) });
+    assert.equal(r.exit, 1, r.printed);
+    for (const line of ["No queda texto vencido.", "Corridas en revisión: 1", "Corridas abiertas hace más de 7 días: 1",
+      "::error::Hay una corrida de la prueba de fuga abierta hace más de 7 días. Mientras siga abierta guarda sus conversaciones: cerrala o descartala."]) {
+      assert.ok(r.printed.includes(line), `${line}: ${r.printed}`);
+    }
+    // No es que el borrado haya fallado: no lo dice.
+    assert.equal(r.printed.includes("No se pudo confirmar el borrado"), false);
+    // Sin corridas viejas, termina bien.
+    assert.equal(runTask({ body: OK_BODY }).exit, 0);
   });
 
   await test("el secreto le llega a curl por la entrada y no como argumento, a la ruta del borrado, solo por https y sin seguir redirecciones", () => {
@@ -322,9 +355,9 @@ async function main() {
       lines('{"status":"ok","Brumazul":30111222}', OK_BODY),
       lines(OK_BODY, "Lunoria Brumazul 30111222"),
       // Un número que podría ser un documento o un teléfono no es una cantidad de corridas.
-      '{"status":"ok","purgedRuns":30111222,"closedRunsWithText":2,"openRuns":3}',
-      '{"status":"ok","purgedRuns":"Lunoria Brumazul","closedRunsWithText":2,"openRuns":3}',
-      '{"status":"ok","closedRunsWithText":2,"purgedRuns":1,"openRuns":3}',
+      '{"status":"ok","purgedRuns":30111222,"closedRunsWithText":2,"openRuns":3,"staleOpenRuns":0}',
+      '{"status":"ok","purgedRuns":"Lunoria Brumazul","closedRunsWithText":2,"openRuns":3,"staleOpenRuns":0}',
+      '{"status":"ok","closedRunsWithText":2,"purgedRuns":1,"openRuns":3,"staleOpenRuns":0}',
       '{"status":"not_production"}', '{"status":"error"}', '{"status":"ok"}', "",
     ]) {
       const r = runTask({ body });
