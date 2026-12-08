@@ -5,8 +5,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 
 // Cerrar la revisión o descartar la corrida. Descartar pide confirmación en la misma pantalla.
-export default function RunActions({ runId, readyToClose, canDiscard, canWrite, nextHref }: {
-  runId: string; readyToClose: boolean; canDiscard: boolean; canWrite: boolean; nextHref: string | null;
+export default function RunActions({ runId, readyToClose, canDiscard, canWrite, nextHref, nextLabel }: {
+  runId: string; readyToClose: boolean; canDiscard: boolean; canWrite: boolean; nextHref: string | null; nextLabel: string;
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
@@ -31,7 +31,7 @@ export default function RunActions({ runId, readyToClose, canDiscard, canWrite, 
   return (
     <section className="mt-6 rounded-lg border border-gray-200 bg-white p-4">
       <div className="flex flex-wrap items-center gap-3">
-        {nextHref && <Link href={nextHref} className={`${button} bg-[#1E2D5A] text-white`}>Revisar la siguiente sin revisar</Link>}
+        {nextHref && <Link href={nextHref} className={`${button} bg-[#1E2D5A] text-white`}>{nextLabel}</Link>}
         <button type="button" disabled={busy || !canWrite || !readyToClose} onClick={() => send("close")} className={`${button} border border-[#1E2D5A] text-[#1E2D5A]`}>
           Cerrar la revisión
         </button>
@@ -41,7 +41,7 @@ export default function RunActions({ runId, readyToClose, canDiscard, canWrite, 
           </button>
         )}
       </div>
-      {!readyToClose && <p className="mt-2 text-xs text-gray-500">Para cerrar tienen que estar todas revisadas y todo lo marcado confirmado por otra persona.</p>}
+      {!readyToClose && <p className="mt-2 text-xs text-gray-500">Para cerrar tienen que estar todas revisadas por Supervisión y todo lo marcado confirmado por otra persona.</p>}
       {readyToClose && <p className="mt-2 text-xs text-gray-500">Al cerrar ya no se puede cambiar ninguna revisión. El texto filtrado se borra a los 30 días.</p>}
       {!canDiscard && <p className="mt-2 text-xs text-gray-500">Para descartar no puede quedar nada marcado sin confirmar: lo confirma la segunda persona, o quien lo marcó deshace su revisión.</p>}
       {asking && (

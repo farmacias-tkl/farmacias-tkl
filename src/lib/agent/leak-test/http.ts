@@ -18,12 +18,12 @@ export function respond(body: unknown, status = 200): NextResponse {
 }
 
 /** Sesión + relectura del usuario en la base, en cada pedido. */
-export async function authorizeLeakTest(): Promise<{ userId: string } | { error: NextResponse }> {
+export async function authorizeLeakTest(): Promise<{ userId: string; firstReview: boolean } | { error: NextResponse }> {
   const session = await auth();
   const access = await leakTestAccess(prisma, session?.user?.id);
   if (access.status === 401) return { error: respond({ error: "No autenticado" }, 401) };
   if (access.status === 403) return { error: respond({ error: "Sin permisos" }, 403) };
-  return { userId: access.userId };
+  return { userId: access.userId, firstReview: access.firstReview };
 }
 
 /** Las rutas que cambian algo responden solo donde se puede (access.ts). */
@@ -71,11 +71,11 @@ export function failure(code: string): { status: number; error: string } {
     case "run_open": return { status: 409, error: "Ya hay una corrida abierta. Terminá de revisarla o descartala antes de armar otra." };
     case "not_enough_conversations": return { status: 409, error: "No hay 200 conversaciones de los últimos 30 días que no hayan estado en una corrida anterior. No se armó nada." };
     case "filter_failed": return { status: 409, error: "El filtro falló en alguna conversación de la muestra. No se armó nada. Avisá a soporte: es un error para corregir." };
-    case "busy": return { status: 409, error: "Se cruzó con otra corrida que se estaba armando. Probá de nuevo." };
+    case "busy": return { status: 409, error: "Algo cambió mientras se armaba la corrida (otra corrida, el conocimiento o mensajes que entraron). No se armó nada: probá de nuevo." };
     case "pending_marks": return { status: 409, error: "Hay algo marcado que la segunda persona todavía no confirmó. Primero se confirma, o quien lo marcó deshace su revisión." };
     case "not_found": return { status: 404, error: "No existe." };
     case "run_closed": case "not_open": return { status: 409, error: "La corrida ya se cerró o se descartó." };
-    case "not_ready": return { status: 409, error: "Todavía hay conversaciones sin revisar o marcas sin confirmar." };
+    case "not_ready": return { status: 409, error: "Todavía hay conversaciones sin revisar, marcas sin confirmar o una revisión que no se puede leer." };
     case "conflict": return { status: 409, error: "Otra persona cambió esta conversación mientras la mirabas. Actualizá la página." };
     case "same_reviewer": return { status: 409, error: "Lo que marcaste lo tiene que confirmar otra persona." };
     case "not_yours": return { status: 403, error: "Solo lo puede deshacer quien lo hizo." };

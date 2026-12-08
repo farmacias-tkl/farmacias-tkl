@@ -44,7 +44,7 @@ export default async function LeakTestItemPage({ params }: { params: { runId: st
   const others = run.items.filter((i) => i.position !== position);
   // Lo que sigue: otra sin revisar, o una que marcó otra persona y espera confirmación.
   const after = (list: typeof others) => list.find((i) => i.position > position) ?? list[0] ?? null;
-  const nextPending = after(others.filter((i) => !i.state.unreadable && i.state.review === null));
+  const nextPending = access.firstReview ? after(others.filter((i) => !i.state.unreadable && i.state.review === null)) : null;
   const nextToConfirm = after(others.filter((i) => !i.state.unreadable && i.state.review === "LEAK" && i.state.confirmation === null && i.reviewedByUserId !== me));
   const next = nextPending ?? nextToConfirm;
 
@@ -56,8 +56,9 @@ export default async function LeakTestItemPage({ params }: { params: { runId: st
 
   const open = run.status === "REVIEW";
   const canWrite = open && here && item.messages !== null && !item.state.unreadable;
+  // La primera revisión es de Supervisión. El resto puede confirmar lo que marcó otra persona.
   const mode = !canWrite ? "view"
-    : item.state.review === null ? "review"
+    : item.state.review === null ? (access.firstReview ? "review" : "view")
     : item.state.review === "LEAK" && item.state.confirmation === null && item.reviewedByUserId !== me ? "confirm"
     : "view";
   // Si el cliente escribió algo con forma de marca, no se resalta ninguna como puesta por el filtro.
@@ -80,8 +81,12 @@ export default async function LeakTestItemPage({ params }: { params: { runId: st
       </div>
       <p className="mt-1 text-xs text-gray-500">
         Grupo de la muestra: {(STRATA as readonly string[]).includes(item.stratum) ? STRATUM_LABELS[item.stratum as Stratum] : "—"}
-        {" · "}
-        <a href={`/call-center/${item.conversationId}`} target="_blank" rel="noopener noreferrer" className="font-medium text-[#1E2D5A] hover:underline">Ver la conversación original</a>
+        {here && (
+          <>
+            {" · "}
+            <a href={`/call-center/${item.conversationId}`} target="_blank" rel="noopener noreferrer" className="font-medium text-[#1E2D5A] hover:underline">Ver la conversación original</a>
+          </>
+        )}
       </p>
       <p className="mt-2 rounded-md border border-gray-200 bg-white px-3 py-2 text-sm text-gray-700">
         Estado: <span className="font-medium">{itemStateLabel(item.state)}</span>
@@ -103,7 +108,9 @@ export default async function LeakTestItemPage({ params }: { params: { runId: st
           Desde este entorno no se muestra el texto ni se puede revisar. Abrí esta conversación desde producción.
         </p>
       ) : item.messages === null ? (
-        <p className="mt-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">Lo guardado de esta conversación no se puede leer. Avisá a soporte.</p>
+        <p className="mt-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
+          El texto guardado de esta conversación no se puede leer o no está entero, así que no se puede revisar. Avisá a soporte.
+        </p>
       ) : (
         <>
           <p className="mt-4 text-xs text-gray-500">
@@ -120,6 +127,12 @@ export default async function LeakTestItemPage({ params }: { params: { runId: st
             </p>
           )}
         </>
+      )}
+
+      {canWrite && item.state.review === null && !access.firstReview && (
+        <p className="mt-3 rounded-md border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-gray-700">
+          La primera revisión de cada conversación la hace Supervisión. Cuando alguien de Supervisión marque &quot;Quedó un dato&quot;, vas a poder confirmarlo.
+        </p>
       )}
 
       <ReviewPanel

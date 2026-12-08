@@ -57,6 +57,7 @@ export interface Candidate {
 }
 
 export interface Picked { id: string; stratum: Stratum }
+type Flagged = Exclude<Stratum, "azar">;
 
 const FLAG: Readonly<Record<Exclude<Stratum, "azar">, keyof Candidate>> = { menu: "menu", obra_social: "insurer", receta: "prescription", largo: "long" };
 
@@ -68,6 +69,10 @@ const FLAG: Readonly<Record<Exclude<Stratum, "azar">, keyof Candidate>> = { menu
  * Una conversación puede servir para varios grupos. Elige primero el grupo al que menos le
  * sobran (candidatas por cada lugar del cupo): si eligiera antes uno abundante, podría llevarse
  * las que el escaso necesita y dejarlo sin cupo habiendo para los dos.
+ *
+ * Si después de elegir a algún grupo le falta, se busca cómo cubrirlo moviendo conversaciones
+ * que sirven para más de un grupo (fillDeficits). Así, si los cupos se pueden cubrir, se
+ * cubren. Cuando no falta nada, esto no cambia la muestra.
  */
 export function pickSample(candidates: readonly Candidate[], quotas: Readonly<Record<Stratum, number>> = SAMPLE_QUOTAS): Picked[] {
   const ordered = [...candidates].sort((a, b) => (a.order < b.order ? -1 : a.order > b.order ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -87,9 +92,51 @@ export function pickSample(candidates: readonly Candidate[], quotas: Readonly<Re
       left--;
     }
   }
+  fillDeficits(ordered, flagged.map((f) => f.stratum), quotas, stratumOf);
   for (const c of ordered) {
     if (stratumOf.size >= total) break;
     if (!stratumOf.has(c.id)) stratumOf.set(c.id, "azar");
   }
   return ordered.flatMap((c) => { const stratum = stratumOf.get(c.id); return stratum ? [{ id: c.id, stratum }] : []; });
+}
+
+/**
+ * Cubre lo que le falta a cada grupo, si hay cómo. A un grupo le falta una: o hay una libre
+ * que le sirve, o le sirve una que tiene otro grupo; entonces se la pasa, y al otro ahora le
+ * falta una, y se sigue igual con ese. Cada vuelta suma una conversación a los grupos y no le
+ * saca a ninguno, así que termina; y cuando no encuentra más, no hay forma de cubrir más.
+ * Cambia `stratumOf`.
+ */
+function fillDeficits(
+  ordered: readonly Candidate[], strata: readonly Flagged[], quotas: Readonly<Record<Stratum, number>>, stratumOf: Map<string, Stratum>,
+): void {
+  const taken = (stratum: Flagged) => { let n = 0; for (const s of stratumOf.values()) if (s === stratum) n++; return n; };
+  const fillOne = (target: Flagged): boolean => {
+    // De qué grupo, y con qué conversación, se llega a cada grupo al que le pasaría a faltar una.
+    const cameFrom = new Map<Flagged, { stratum: Flagged; candidate: Candidate }>();
+    const queue: Flagged[] = [target];
+    for (let at = 0; at < queue.length; at++) {
+      const needs = queue[at];
+      const free = ordered.find((c) => c[FLAG[needs]] && !stratumOf.has(c.id));
+      if (free) {
+        stratumOf.set(free.id, needs);
+        for (let stratum = needs; stratum !== target;) {
+          const step = cameFrom.get(stratum)!;
+          stratumOf.set(step.candidate.id, step.stratum);
+          stratum = step.stratum;
+        }
+        return true;
+      }
+      for (const c of ordered) {
+        const holder = stratumOf.get(c.id);
+        if (!c[FLAG[needs]] || holder === undefined || holder === "azar" || holder === needs || holder === target || cameFrom.has(holder)) continue;
+        cameFrom.set(holder, { stratum: needs, candidate: c });
+        queue.push(holder);
+      }
+    }
+    return false;
+  };
+  for (const stratum of strata) {
+    while (taken(stratum) < quotas[stratum] && fillOne(stratum)) { /* una más para este grupo */ }
+  }
 }

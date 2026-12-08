@@ -4,7 +4,7 @@
  *   npx tsx src/lib/agent/leak-test/sample.test.ts
  */
 import assert from "node:assert/strict";
-import { SAMPLE_QUOTAS, SAMPLE_SIZE, STRATA, pickSample, type Candidate } from "./sample";
+import { SAMPLE_QUOTAS, SAMPLE_SIZE, STRATA, pickSample, type Candidate, type Stratum } from "./sample";
 
 let passed = 0;
 const failures: string[] = [];
@@ -48,6 +48,68 @@ test("el grupo al que menos le sobran elige primero: uno abundante no le saca la
     ...many("os", 40, { insurer: true }, 200), ...many("largo", 20, { long: true }, 300), ...many("resto", 100, {}, 400),
   ];
   assert.deepEqual(count(pickSample(candidates)), { menu: 50, obra_social: 40, receta: 40, largo: 20, azar: 50 });
+});
+
+test("si los cupos se pueden cubrir, se cubren: una conversación que sirve para dos grupos va al que la necesita", () => {
+  // 40 solo de pedido de datos, 30 solo de obra social y 20 que sirven para los dos, que salen
+  // primero. Alcanza para los 50 y los 40, pero solo si las 20 se reparten: 10 y 10.
+  const picked = pickSample([
+    ...many("ambas", 20, { menu: true, insurer: true }), ...many("menu", 40, { menu: true }, 100), ...many("os", 30, { insurer: true }, 200),
+    ...many("resto", 300, {}, 300),
+  ]);
+  assert.deepEqual(count(picked), { menu: 50, obra_social: 40, receta: 0, largo: 0, azar: 110 });
+  assert.equal(new Set(picked.map((p) => p.id)).size, 200);
+});
+
+test("si los cupos se pueden cubrir moviendo una cadena de conversaciones entre tres grupos, también se cubren", () => {
+  // Pedido de datos se lleva las 50 que también son de obra social; obra social queda con las
+  // que también son de receta; y receta, que elige antes, ya se las llevó. Hay para los tres.
+  const picked = pickSample([
+    ...many("menu-os", 50, { menu: true, insurer: true }), ...many("os-receta", 40, { insurer: true, prescription: true }, 100),
+    ...many("receta", 40, { prescription: true }, 200), ...many("menu", 40, { menu: true }, 300), ...many("resto", 300, {}, 400),
+  ]);
+  assert.deepEqual(count(picked), { menu: 50, obra_social: 40, receta: 40, largo: 0, azar: 70 });
+});
+
+test("con cualquier mezcla de marcas, los grupos quedan tan llenos como se puede y nadie sale en un grupo que no le corresponde", () => {
+  const FLAGS = ["menu", "insurer", "prescription", "long"] as const;
+  const STRATUM_OF = { menu: "menu", insurer: "obra_social", prescription: "receta", long: "largo" } as const;
+  let state = 20261207;
+  const random = (n: number) => { state = (state * 1103515245 + 12345) % 2147483648; return state % n; };
+  /** Lo más que se puede repartir entre los grupos, probando todas las formas. */
+  const best = (candidates: Candidate[], quotas: Record<Stratum, number>): number => {
+    const left = { ...quotas };
+    const go = (i: number): number => {
+      if (i === candidates.length) return 0;
+      let top = go(i + 1);
+      for (const flag of FLAGS) {
+        const stratum = STRATUM_OF[flag];
+        if (!candidates[i][flag] || left[stratum] === 0) continue;
+        left[stratum]--;
+        top = Math.max(top, 1 + go(i + 1));
+        left[stratum]++;
+      }
+      return top;
+    };
+    return go(0);
+  };
+  for (let round = 0; round < 300; round++) {
+    const candidates: Candidate[] = Array.from({ length: 1 + random(7) }, (_, i) => ({
+      id: `c${i}`, order: `${pad(random(1000))}-${i}`, menu: random(2) === 0, insurer: random(2) === 0, prescription: random(3) === 0, long: random(3) === 0,
+    }));
+    const quotas = { menu: random(3), obra_social: random(3), receta: random(3), largo: random(2), azar: random(3) };
+    const picked = pickSample(candidates, quotas);
+    const label = JSON.stringify({ candidates, quotas });
+    const byId = new Map(candidates.map((c) => [c.id, c]));
+    assert.equal(new Set(picked.map((p) => p.id)).size, picked.length, label);
+    assert.equal(picked.length, Math.min(candidates.length, STRATA.reduce((n, s) => n + quotas[s], 0)), label);
+    for (const p of picked) {
+      if (p.stratum !== "azar") assert.equal(byId.get(p.id)![FLAGS.find((f) => STRATUM_OF[f] === p.stratum)!], true, label);
+    }
+    const counts = count(picked);
+    for (const s of STRATA) if (s !== "azar") assert.ok(counts[s] <= quotas[s], label);
+    assert.equal(picked.filter((p) => p.stratum !== "azar").length, best(candidates, quotas), label);
+  }
 });
 
 test("a igual holgura, eligen en el orden de la lista de grupos", () => {

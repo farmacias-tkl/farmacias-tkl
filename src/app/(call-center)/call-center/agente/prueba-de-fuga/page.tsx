@@ -19,9 +19,9 @@ export const dynamic = "force-dynamic";
 function gateText(gate: Exclude<LeakTestGate, { ok: true }>): string {
   switch (gate.reason) {
     case "no_run": return "Todavía no hay ninguna corrida.";
-    case "open": return `La corrida ${gate.runNumber} está en revisión.`;
-    case "stale": return "El filtro, el control o la lista de obras sociales cambiaron después de la última corrida: hay que hacer otra.";
-    case "incomplete": return `La corrida ${gate.runNumber} tiene una muestra más chica que la que pide la regla.`;
+    case "open": return `La corrida ${gate.runNumber} está en revisión. Mientras haya una corrida abierta la regla no se cumple, aunque una anterior haya pasado.`;
+    case "stale": return `Hace falta una corrida nueva con el filtro que está en uso. La corrida ${gate.runNumber} se hizo con otro (cambió el filtro, el control o la lista de obras sociales), o encontró un dato después de la última que pasó.`;
+    case "incomplete": return `La corrida ${gate.runNumber} no tiene la muestra que pide la regla.`;
     case "failed": return `En la corrida ${gate.runNumber} quedó un dato en un mensaje que el control final deja pasar. Mientras el filtro sea el mismo no se cumple: primero se corrige el filtro y después se hace otra corrida.`;
   }
 }
@@ -40,7 +40,7 @@ export default async function LeakTestPage() {
   await purgeOnVisit(prisma, new Date(), env);
 
   const runs = await listLeakTestRuns(prisma);
-  const gate = leakTestGate(runs.map((r) => ({ number: r.number, verdict: r.verdict })));
+  const gate = leakTestGate(runs.map((r) => r.gate));
   const open = runs.find((r) => r.status === "REVIEW") ?? null;
   let knowledge: "ok" | "missing" | "broken" = "ok";
   try { if (!(await loadCurrentKnowledge(prisma))) knowledge = "missing"; }
@@ -69,7 +69,8 @@ export default async function LeakTestPage() {
         <p className={`mt-1 text-xs ${gate.ok ? "text-green-800" : "text-amber-800"}`}>
           Hace falta una corrida cerrada, con las {SAMPLE_SIZE} conversaciones revisadas, hecha con el filtro que está en uso
           (el código del filtro y del control, y la lista de obras sociales), y sin ningún dato en un mensaje que el control
-          final deje pasar. Un dato confirmado con ese mismo filtro, en cualquier corrida, la deja sin cumplir.
+          final deje pasar. Un dato confirmado con ese mismo filtro, en cualquier corrida, la deja sin cumplir. La corrida
+          que pasa tiene que ser posterior al último dato confirmado, y no puede haber otra en revisión.
         </p>
       </section>
 
@@ -79,7 +80,7 @@ export default async function LeakTestPage() {
           <li>Las conversaciones no se modifican: solo se leen.</li>
           <li>Cada corrida usa {SAMPLE_SIZE} conversaciones que no estuvieron en ninguna anterior. Si no hay {SAMPLE_SIZE}, no se arma.</li>
           <li>Lo que se guarda es el texto ya filtrado. Se borra a los {TEXT_RETENTION_DAYS} días de cerrada la revisión, o enseguida si la corrida se descarta.</li>
-          <li>Una persona revisa cada conversación. Lo que marque como &quot;Quedó un dato&quot; lo confirma otra.</li>
+          <li>Una persona de Supervisión revisa cada conversación. Lo que marque como &quot;Quedó un dato&quot; lo confirma otra persona.</li>
         </ul>
         <StartRunButton blockedBy={blockedBy} />
       </section>

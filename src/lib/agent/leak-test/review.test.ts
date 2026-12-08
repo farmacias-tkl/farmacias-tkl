@@ -5,8 +5,8 @@
  */
 import assert from "node:assert/strict";
 import {
-  LEAK_KINDS, MAX_FLAGS, buildFlags, confirmedSubset, leakTestGate, parseConfirmInput, parseReviewInput, parseStoredFlags, parseStoredMessages,
-  readItemState, runVerdict, sameFlags, summarizeRun, type Flag, type ItemState, type RunState, type StoredReview,
+  LEAK_KINDS, MAX_FLAGS, buildFlags, confirmedSubset, gateRun, leakTestGate, parseConfirmInput, parseReviewInput, parseStoredFlags, parseStoredMessages,
+  readItemState, runVerdict, sameFlags, summarizeRun, type Flag, type GateRun, type ItemState, type RunState, type StoredReview,
 } from "./review";
 import { MAX_CONVERSATION_MESSAGES } from "./sample";
 
@@ -122,8 +122,13 @@ test("las marcas guardadas: sin marcas es una lista vacía; algo que no se entie
   }
 });
 
-const stored = (extra: Partial<StoredReview> = {}): StoredReview =>
-  ({ review: null, flags: null, confirmation: null, confirmedFlags: null, messageCount: 4, stoppedCount: 1, ...extra });
+/** Lo guardado de una revisión. Quién revisó y quién confirmó se completan solos según el estado, salvo que se digan. */
+const stored = (extra: Partial<StoredReview> = {}): StoredReview => {
+  const row = { review: null, flags: null, confirmation: null, confirmedFlags: null, messageCount: 4, stoppedCount: 1, ...extra };
+  return {
+    reviewedByUserId: row.review === null ? null : "persona-uno", confirmedByUserId: row.confirmation === null ? null : "persona-dos", ...row,
+  };
+};
 const F1: Flag = { i: 1, kind: "telefono", author: "cliente", stopped: false };
 const F3: Flag = { i: 3, kind: "nombre", author: "operador", stopped: false };
 
@@ -151,6 +156,18 @@ test("una revisión guardada que no se entiende queda como ilegible: nunca como 
     stored({ review: "LEAK", flags: [F3], confirmation: "CONFIRMED", confirmedFlags: [F1] }),
     stored({ review: "LEAK", flags: [F3], confirmation: "REJECTED", confirmedFlags: [F3] }),
     stored({ review: "CLEAN", confirmation: "REJECTED" }), stored({ review: "CLEAN", flags: [F3] }), stored({ confirmation: "CONFIRMED", confirmedFlags: [F3] }),
+    // La copia confirmada no dice lo mismo que la marca: el control "lo frena" solo en la copia, o es de otro autor.
+    stored({ review: "LEAK", flags: [F3], confirmation: "CONFIRMED", confirmedFlags: [{ ...F3, stopped: true }] }),
+    stored({ review: "LEAK", flags: [F3], confirmation: "CONFIRMED", confirmedFlags: [{ ...F3, author: "cliente" }] }),
+    // Una marca en un mensaje que la conversación no tiene, o dos en el mismo.
+    stored({ review: "LEAK", flags: [{ ...F3, i: 4 }] }),
+    stored({ review: "LEAK", flags: [F3, { ...F3, kind: "telefono" }] }),
+    // Falta quién revisó o quién confirmó, sobra uno, o confirmó la misma persona que marcó.
+    stored({ review: "CLEAN", reviewedByUserId: null }), stored({ review: "CLEAN", reviewedByUserId: "" }), stored({ reviewedByUserId: "persona-uno" }),
+    stored({ review: "LEAK", flags: [F3], confirmation: "REJECTED", confirmedFlags: [], confirmedByUserId: null }),
+    stored({ review: "LEAK", flags: [F3], confirmation: "REJECTED", confirmedFlags: [], confirmedByUserId: "persona-uno" }),
+    stored({ review: "LEAK", flags: [F3], confirmation: "CONFIRMED", confirmedFlags: [F3], confirmedByUserId: "persona-uno" }),
+    stored({ review: "LEAK", flags: [F3], confirmedByUserId: "persona-dos" }),
   ]) {
     const state = readItemState(bad);
     assert.equal(state.unreadable, true, JSON.stringify(bad));
@@ -203,6 +220,8 @@ test("una revisión que no se puede leer no cuenta como limpia ni como descartad
   assert.equal(s.rejected, 0);
   assert.equal(s.clean, 2);
   assert.equal(runVerdict(run(), s, REQUIRED), "failed");
+  // Con una revisión ilegible la corrida no se puede cerrar: cerrada ya no se podría corregir.
+  assert.equal(s.readyToClose, false);
 });
 
 test("regla de paso: una corrida cerrada, completa, con el filtro de ahora y sin ningún dato en un mensaje que pasa el control", () => {
@@ -224,10 +243,15 @@ test("regla de paso: si el filtro, el control o la lista de obras sociales cambi
   assert.equal(runVerdict(run({ current: false, status: "DISCARDED" }), clean3(), REQUIRED), "discarded");
 });
 
-test("regla de paso: la muestra tiene que ser la que pide la regla, no la que pidió la corrida", () => {
+test("regla de paso: la muestra tiene que ser exactamente la que pide la regla: ni menos ni más, ni lo que diga la corrida", () => {
   assert.equal(runVerdict(run({ sampleSize: 3 }), clean3(), 200), "incomplete");
   assert.equal(runVerdict(run({ sampleSize: 200 }), clean3(), 200), "incomplete");
   assert.equal(runVerdict(run({ sampleSize: 3, status: "REVIEW" }), clean3(), 200), "incomplete");
+  // Dice 3 y tiene 4 filas; o dice 4 y tiene 4, cuando la regla pide 3.
+  const four = summarizeRun([item(), item(), item(), item()]);
+  assert.equal(runVerdict(run({ sampleSize: 3 }), four, REQUIRED), "incomplete");
+  assert.equal(runVerdict(run({ sampleSize: 4 }), four, REQUIRED), "incomplete");
+  assert.equal(runVerdict(run({ sampleSize: 4 }), clean3(), REQUIRED), "incomplete");
 });
 
 test("regla de paso: un dato que pasa el control se dice aunque la muestra haya quedado chica o la corrida siga abierta", () => {
@@ -249,26 +273,60 @@ test("regla de paso: una corrida abierta todavía no dice nada", () => {
   assert.equal(runVerdict(run(), summarizeRun([item(), item(), item({ review: null })]), REQUIRED), "open");
 });
 
+/** Una corrida como la mira la compuerta. Por defecto, cerrada y sin dato. */
+const g = (number: number, verdict: GateRun["verdict"], extra: Partial<GateRun> = {}): GateRun => ({ number, verdict, leak: verdict === "failed", open: verdict === "open", ...extra });
+
 test("la compuerta: hace falta una corrida que pase", () => {
   assert.deepEqual(leakTestGate([]), { ok: false, reason: "no_run" });
-  assert.deepEqual(leakTestGate([{ number: 1, verdict: "discarded" }]), { ok: false, reason: "no_run" });
-  assert.deepEqual(leakTestGate([{ number: 1, verdict: "passed" }]), { ok: true, runNumber: 1 });
-  assert.deepEqual(leakTestGate([{ number: 1, verdict: "open" }]), { ok: false, reason: "open", runNumber: 1 });
-  assert.deepEqual(leakTestGate([{ number: 1, verdict: "stale" }]), { ok: false, reason: "stale", runNumber: 1 });
-  assert.deepEqual(leakTestGate([{ number: 2, verdict: "incomplete" }, { number: 1, verdict: "stale" }]), { ok: false, reason: "incomplete", runNumber: 2 });
+  assert.deepEqual(leakTestGate([g(1, "discarded")]), { ok: false, reason: "no_run" });
+  assert.deepEqual(leakTestGate([g(1, "passed")]), { ok: true, runNumber: 1 });
+  assert.deepEqual(leakTestGate([g(1, "open")]), { ok: false, reason: "open", runNumber: 1 });
+  assert.deepEqual(leakTestGate([g(1, "stale")]), { ok: false, reason: "stale", runNumber: 1 });
+  assert.deepEqual(leakTestGate([g(2, "incomplete"), g(1, "stale")]), { ok: false, reason: "incomplete", runNumber: 2 });
 });
 
 test("la compuerta: un dato confirmado con el filtro de ahora la cierra, esté donde esté: ni una aprobada anterior ni una posterior lo tapan", () => {
-  assert.deepEqual(leakTestGate([{ number: 1, verdict: "passed" }, { number: 2, verdict: "failed" }]), { ok: false, reason: "failed", runNumber: 2 });
-  assert.deepEqual(leakTestGate([{ number: 1, verdict: "failed" }, { number: 2, verdict: "passed" }]), { ok: false, reason: "failed", runNumber: 1 });
-  assert.deepEqual(leakTestGate([{ number: 1, verdict: "failed" }, { number: 2, verdict: "passed" }, { number: 3, verdict: "failed" }]), { ok: false, reason: "failed", runNumber: 3 });
+  assert.deepEqual(leakTestGate([g(1, "passed"), g(2, "failed")]), { ok: false, reason: "failed", runNumber: 2 });
+  assert.deepEqual(leakTestGate([g(1, "failed"), g(2, "passed")]), { ok: false, reason: "failed", runNumber: 1 });
+  assert.deepEqual(leakTestGate([g(1, "failed"), g(2, "passed"), g(3, "failed")]), { ok: false, reason: "failed", runNumber: 3 });
+  // Abierta o descartada, da lo mismo.
+  assert.deepEqual(leakTestGate([g(1, "passed"), g(2, "failed", { open: true })]), { ok: false, reason: "failed", runNumber: 2 });
 });
 
-test("la compuerta: una corrida descartada sin dato, una abierta o una que ya no vale no tapan a una aprobada con el filtro de ahora", () => {
-  assert.deepEqual(leakTestGate([{ number: 1, verdict: "passed" }, { number: 2, verdict: "discarded" }]), { ok: true, runNumber: 1 });
-  assert.deepEqual(leakTestGate([{ number: 2, verdict: "open" }, { number: 1, verdict: "passed" }]), { ok: true, runNumber: 1 });
-  assert.deepEqual(leakTestGate([{ number: 1, verdict: "passed" }, { number: 2, verdict: "stale" }]), { ok: true, runNumber: 1 });
-  assert.deepEqual(leakTestGate([{ number: 1, verdict: "passed" }, { number: 2, verdict: "passed" }]), { ok: true, runNumber: 2 });
+test("la compuerta: una aprobada vale solo si es posterior al último dato confirmado, con el filtro que sea", () => {
+  // La 1 pasó con una lista de obras sociales. La 2, con otra lista, encontró un dato. Volver a
+  // la primera lista no revive a la 1: sus 200 se revisaron antes del hallazgo.
+  assert.deepEqual(leakTestGate([g(1, "passed"), g(2, "stale", { leak: true })]), { ok: false, reason: "stale", runNumber: 2 });
+  assert.deepEqual(leakTestGate([g(1, "passed"), g(2, "discarded", { leak: true })]), { ok: false, reason: "stale", runNumber: 2 });
+  assert.deepEqual(leakTestGate([g(1, "passed"), g(2, "stale", { leak: true }), g(3, "stale")]), { ok: false, reason: "stale", runNumber: 3 });
+  // El camino normal: quedó un dato, se corrigió el filtro, y otra corrida pasó después.
+  assert.deepEqual(leakTestGate([g(1, "stale", { leak: true }), g(2, "passed")]), { ok: true, runNumber: 2 });
+  assert.deepEqual(leakTestGate([g(1, "passed"), g(2, "stale", { leak: true }), g(3, "passed")]), { ok: true, runNumber: 3 });
+});
+
+test("la compuerta: mientras haya una corrida en revisión no se cumple, aunque una anterior haya pasado", () => {
+  // Si no, deshacer una confirmación en la corrida abierta la devolvería a cumplida en el momento.
+  assert.deepEqual(leakTestGate([g(2, "open"), g(1, "passed")]), { ok: false, reason: "open", runNumber: 2 });
+  // Abierta y hecha con otro filtro: igual hay que resolverla (descartarla) antes.
+  assert.deepEqual(leakTestGate([g(1, "passed"), g(2, "stale", { open: true })]), { ok: false, reason: "open", runNumber: 2 });
+});
+
+test("la compuerta: una corrida descartada sin dato o una hecha con otro filtro y sin dato no tapan a una aprobada con el filtro de ahora", () => {
+  assert.deepEqual(leakTestGate([g(1, "passed"), g(2, "discarded")]), { ok: true, runNumber: 1 });
+  assert.deepEqual(leakTestGate([g(1, "passed"), g(2, "stale")]), { ok: true, runNumber: 1 });
+  assert.deepEqual(leakTestGate([g(1, "passed"), g(2, "passed")]), { ok: true, runNumber: 2 });
+});
+
+test("lo que la compuerta mira de una corrida sale de su estado y su resumen: el dato cuenta aunque el filtro ya sea otro", () => {
+  const withLeak = summarizeRun([item(), item(), leak([passing])]);
+  assert.deepEqual(gateRun(7, run(), clean3(), REQUIRED), { number: 7, verdict: "passed", leak: false, open: false });
+  assert.deepEqual(gateRun(7, run({ status: "REVIEW" }), withLeak, REQUIRED), { number: 7, verdict: "failed", leak: true, open: true });
+  assert.deepEqual(gateRun(7, run({ current: false }), withLeak, REQUIRED), { number: 7, verdict: "stale", leak: true, open: false });
+  assert.deepEqual(gateRun(7, run({ current: false, status: "DISCARDED" }), withLeak, REQUIRED), { number: 7, verdict: "discarded", leak: true, open: false });
+  assert.deepEqual(gateRun(7, run({ current: false, status: "REVIEW" }), clean3(), REQUIRED), { number: 7, verdict: "stale", leak: false, open: true });
+  // Un dato solo en un mensaje que el control frena no es un dato para la regla; una revisión ilegible sí.
+  assert.equal(gateRun(7, run(), summarizeRun([item(), item(), leak([stoppedFlag])]), REQUIRED).leak, false);
+  assert.equal(gateRun(7, run(), summarizeRun([item(), item(), item({ unreadable: true })]), REQUIRED).leak, true);
 });
 
 console.log(`\nleak-test/review: ${passed} ok, ${failures.length} fail`);

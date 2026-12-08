@@ -5,14 +5,16 @@
  *  - { "action": "review", "verdict": "CLEAN" }
  *  - { "action": "review", "verdict": "LEAK", "flags": [{ "i": <mensaje>, "kind": <tipo> }] }
  *  - { "action": "undo" }                          deshace la revisión propia, si nadie la confirmó
- *  - { "action": "confirm", "confirmed": [<mensaje>, …] }   la segunda persona; vacío = ninguna
+ *  - { "action": "confirm", "seen": [{ "i", "kind" }, …], "confirmed": [<mensaje>, …] }
+ *                                                  la segunda persona: las marcas que tiene en
+ *                                                  pantalla y con cuáles está de acuerdo (vacío = ninguna)
  *  - { "action": "undoConfirm" }                   deshace la confirmación propia
  *
  * No hay ningún campo de texto: una marca es la posición de un mensaje y un tipo de una lista
  * cerrada. Cualquier campo de más invalida el pedido.
  *
- * Supervisión, Administrador y Dirección; el usuario se vuelve a leer de la base. Solo desde
- * producción (o contra una base local).
+ * Supervisión, Administrador y Dirección; el usuario se vuelve a leer de la base. La primera
+ * revisión ("review") es solo de Supervisión. Solo desde producción (o contra una base local).
  */
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
@@ -37,6 +39,7 @@ export async function POST(req: NextRequest, { params }: { params: { itemId: str
   const { action, ...rest } = body as Record<string, unknown>;
   if (typeof action !== "string" || !(ACTIONS as readonly string[]).includes(action)) return respond({ error: "Pedido inválido" }, 400);
   if ((action === "undo" || action === "undoConfirm") && Object.keys(rest).length > 0) return respond({ error: "Pedido inválido" }, 400);
+  if (action === "review" && !a.firstReview) return respond({ error: "La primera revisión de cada conversación la hace Supervisión.", code: "not_supervision" }, 403);
 
   const input = { itemId: params.itemId, actorUserId: a.userId };
   try {

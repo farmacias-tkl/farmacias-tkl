@@ -21,7 +21,7 @@ export const RUN_VERDICT_TEXT: Readonly<Record<RunVerdict, string>> = {
   open: "En revisión",
   discarded: "Descartada",
   stale: "No vale: el filtro, el control o la lista de obras sociales cambiaron después de esta corrida",
-  incomplete: "No vale: la muestra es más chica que la que pide la regla",
+  incomplete: "No vale: la muestra no es la que pide la regla",
   failed: "No pasa: quedó un dato en un mensaje que el control final deja pasar",
   passed: "Pasa: ningún dato en los mensajes que el control final deja pasar",
 };

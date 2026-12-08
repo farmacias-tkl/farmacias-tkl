@@ -35,7 +35,8 @@
 --     una corrida.
 --
 -- Las dos tablas nacen vacías. Nada las llena solo: una corrida la arma una
--- persona de Supervisión, Administración o Dirección desde la plataforma.
+-- persona de Supervisión, Administración o Dirección desde la plataforma. La
+-- primera revisión de cada conversación la hace Supervisión.
 --
 -- No toca usuarios, ventas, coseguros, saldos, conversaciones, mensajes, adjuntos,
 -- WebhookEvent ni AgentKnowledgeVersion. El código que usa estas tablas solo LEE
@@ -43,12 +44,11 @@
 --
 -- Orden: aplicar ANTES de desplegar el commit de la prueba de fuga. Sin el gate
 -- fallan la pantalla /call-center/agente/prueba-de-fuga y sus rutas (error 500).
--- La bandeja del Call Center también consulta `AgentLeakTestRun` cuando entra
--- Supervisión, Administración o Dirección (el borrado del texto vencido): sin el
--- gate esa consulta falla, la bandeja la ignora y sigue andando, y queda una línea
--- de aviso en el registro por cada entrada. El resto de la plataforma no lee estas
--- tablas. El código anterior no las conoce y sigue funcionando con el gate
--- aplicado.
+-- La bandeja del Call Center también consulta `AgentLeakTestRun` cada vez que
+-- alguien entra (el borrado del texto vencido): sin el gate esa consulta falla, la
+-- bandeja la ignora y sigue andando, y queda una línea de aviso en el registro por
+-- cada entrada. El resto de la plataforma no lee estas tablas. El código anterior
+-- no las conoce y sigue funcionando con el gate aplicado.
 --
 -- Comprobación después de aplicar (solo lectura; las dos tienen que dar 0):
 --   SELECT count(*) FROM "AgentLeakTestRun";

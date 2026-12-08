@@ -13,7 +13,10 @@
  *
  * Un dato confirmado con el filtro de ahora cierra la compuerta esté donde esté: en una
  * corrida abierta, cerrada o descartada, anterior o posterior a una aprobada. Se vuelve a abrir
- * cuando el filtro cambia (se corrigió) y una corrida nueva pasa.
+ * cuando el filtro cambia (se corrigió) y una corrida nueva pasa. La aprobada tiene que ser
+ * posterior al último dato confirmado, con el filtro que sea: volver a un filtro anterior no
+ * revive una corrida que se revisó antes del hallazgo. Y mientras haya una corrida en
+ * revisión, la regla no se cumple.
  *
  * "Pasa el control final" es lo que se mide: mensaje por mensaje. Que un mensaje pase no
  * prueba que llegue al modelo (otro mensaje de la misma llamada puede frenarla entera); se
@@ -183,16 +186,23 @@ export interface ItemState {
 export interface StoredReview {
   review: string | null;
   flags: unknown;
+  reviewedByUserId: string | null;
   confirmation: string | null;
   confirmedFlags: unknown;
+  confirmedByUserId: string | null;
   messageCount: number;
   stoppedCount: number;
 }
 
+const isPerson = (v: string | null): v is string => typeof v === "string" && v !== "";
+
 /**
- * Lee lo guardado de una revisión. Cualquier cosa que no cierre (un valor desconocido, marcas
- * que no se entienden, una confirmación sin marcas o de marcas que la revisión no tiene) deja
- * la conversación como ilegible, que cuenta en contra: nunca como limpia ni como descartada.
+ * Lee lo guardado de una revisión. Cualquier cosa que no cierre deja la conversación como
+ * ilegible, que cuenta en contra: nunca como limpia ni como descartada. No cierra: un valor
+ * desconocido; marcas que no se entienden, en un mensaje que no existe o dos en el mismo; una
+ * confirmación sin marcas, de marcas que la revisión no tiene o que no dicen lo mismo que la
+ * marca (de quién es el mensaje, si el control lo frena); una revisión sin quién la hizo; una
+ * confirmación sin quién la hizo, o hecha por la misma persona que marcó.
  */
 export function readItemState(row: StoredReview): ItemState {
   const review = row.review === "CLEAN" || row.review === "LEAK" ? row.review : null;
@@ -203,9 +213,12 @@ export function readItemState(row: StoredReview): ItemState {
     (row.review === null || review !== null) && (row.confirmation === null || confirmation !== null)
     && flags !== null && confirmedFlags !== null
     && (review === "LEAK" ? flags.length > 0 : flags.length === 0)
+    && flags.every((f) => f.i < row.messageCount) && new Set(flags.map((f) => f.i)).size === flags.length
     && (confirmation === null || review === "LEAK")
     && (confirmation === "CONFIRMED" ? confirmedFlags.length > 0 : confirmedFlags.length === 0)
-    && confirmedFlags.every((c) => flags.some((f) => f.i === c.i && f.kind === c.kind));
+    && confirmedFlags.every((c) => flags.some((f) => f.i === c.i && f.kind === c.kind && f.author === c.author && f.stopped === c.stopped))
+    && (review === null ? row.reviewedByUserId === null : isPerson(row.reviewedByUserId))
+    && (confirmation === null ? row.confirmedByUserId === null : isPerson(row.confirmedByUserId) && row.confirmedByUserId !== row.reviewedByUserId);
   return {
     review, confirmation, confirmedFlags: readable && confirmedFlags ? confirmedFlags : [], unreadable: !readable,
     messageCount: row.messageCount, stoppedCount: row.stoppedCount,
@@ -235,7 +248,7 @@ export interface RunSummary {
   stoppedMessages: number;
   /** Conversaciones donde el control frena todos los mensajes: no llegarían al modelo. */
   fullyStopped: number;
-  /** Todo revisado y todo lo marcado con su segunda persona. */
+  /** Todo revisado, todo lo marcado con su segunda persona, y ninguna revisión ilegible. */
   readyToClose: boolean;
 }
 
@@ -260,27 +273,34 @@ export function summarizeRun(items: readonly ItemState[]): RunSummary {
       for (const f of it.confirmedFlags) byKind[f.kind][f.stopped ? "stopped" : "passing"]++;
     }
   }
-  s.readyToClose = s.pending === 0 && s.awaitingConfirmation === 0;
+  // Una revisión ilegible hay que corregirla con la corrida abierta: cerrada ya no se puede tocar.
+  s.readyToClose = s.pending === 0 && s.awaitingConfirmation === 0 && s.unreadable === 0;
   return s;
 }
 
 /**
- *  - stale       hecha con otro filtro: no cuenta ni a favor ni en contra;
+ *  - stale       hecha con otro filtro: no sirve para aprobar. Si tuvo un dato, la compuerta
+ *                igual pide una corrida posterior (leakTestGate);
  *  - failed      con el filtro de ahora, quedó un dato en un mensaje que pasa el control (o hay
  *                una revisión que no se entiende). Vale para una corrida abierta, cerrada o descartada;
  *  - discarded   descartada sin ningún dato confirmado: no cuenta;
- *  - incomplete  la muestra es más chica que la que pide la regla: no puede pasar;
+ *  - incomplete  la muestra no es la que pide la regla: no puede pasar;
  *  - open        todavía en revisión;
  *  - passed      cerrada, completa, con el filtro de ahora y sin ningún dato.
  */
 export type RunVerdict = "open" | "discarded" | "stale" | "incomplete" | "failed" | "passed";
 
-/** Qué vale una corrida para la regla de paso. `requiredSample`: cuántas conversaciones pide la regla. */
+/** ¿Quedó un dato para la regla? Un dato confirmado en un mensaje que pasa el control, o una revisión que no se entiende. */
+export function hasLeak(summary: RunSummary): boolean {
+  return summary.leaksPassingControl > 0 || summary.unreadable > 0;
+}
+
+/** Qué vale una corrida para la regla de paso. `requiredSample`: cuántas conversaciones pide la regla, ni más ni menos. */
 export function runVerdict(run: RunState, summary: RunSummary, requiredSample: number): RunVerdict {
   if (!run.current) return run.status === "DISCARDED" ? "discarded" : "stale";
-  if (summary.leaksPassingControl > 0 || summary.unreadable > 0) return "failed";
+  if (hasLeak(summary)) return "failed";
   if (run.status === "DISCARDED") return "discarded";
-  if (run.sampleSize < requiredSample || summary.conversations < requiredSample) return "incomplete";
+  if (run.sampleSize !== requiredSample || summary.conversations !== requiredSample) return "incomplete";
   if (run.status !== "CLOSED" || !summary.readyToClose) return "open";
   return "passed";
 }
@@ -290,17 +310,38 @@ export type LeakTestGate =
   | { ok: false; reason: "no_run" }
   | { ok: false; reason: Exclude<RunVerdict, "passed" | "discarded">; runNumber: number };
 
+/** Lo que la compuerta mira de una corrida. */
+export interface GateRun {
+  number: number;
+  verdict: RunVerdict;
+  /** Quedó un dato, con el filtro que sea: el de ahora ("failed") u otro. */
+  leak: boolean;
+  /** Sigue en revisión. */
+  open: boolean;
+}
+
+export function gateRun(number: number, run: RunState, summary: RunSummary, requiredSample: number): GateRun {
+  return { number, verdict: runVerdict(run, summary, requiredSample), leak: hasLeak(summary), open: run.status === "REVIEW" };
+}
+
 /**
- * La regla de paso. Con el filtro de ahora: ninguna corrida con un dato confirmado, y al menos
- * una que pasó. Si no, dice qué le pasa a la última corrida que no se descartó.
+ * La regla de paso. Se cumple si:
+ *  - ninguna corrida hecha con el filtro de ahora tiene un dato confirmado;
+ *  - no hay ninguna corrida en revisión;
+ *  - hay una corrida que pasó con el filtro de ahora, y es posterior a la última corrida con
+ *    un dato, se haya hecho con el filtro que se haya hecho.
+ * Si no se cumple, dice por qué y por cuál corrida.
  */
-export function leakTestGate(runs: readonly { number: number; verdict: RunVerdict }[]): LeakTestGate {
-  const newest = (verdict: RunVerdict) => runs.filter((r) => r.verdict === verdict).sort((a, b) => b.number - a.number)[0];
-  const failed = newest("failed");
+export function leakTestGate(runs: readonly GateRun[]): LeakTestGate {
+  const newestFirst = [...runs].sort((a, b) => b.number - a.number);
+  const failed = newestFirst.find((r) => r.verdict === "failed");
   if (failed) return { ok: false, reason: "failed", runNumber: failed.number };
-  const passed = newest("passed");
-  if (passed) return { ok: true, runNumber: passed.number };
-  const last = runs.filter((r) => r.verdict !== "discarded").sort((a, b) => b.number - a.number)[0];
+  const open = newestFirst.find((r) => r.open);
+  if (open) return { ok: false, reason: "open", runNumber: open.number };
+  const passed = newestFirst.find((r) => r.verdict === "passed");
+  if (passed && !newestFirst.some((r) => r.leak && r.number > passed.number)) return { ok: true, runNumber: passed.number };
+  // Una descartada sin dato no cuenta para nada. Una con dato sí: después de ella hace falta otra corrida.
+  const last = newestFirst.find((r) => r.leak || r.verdict !== "discarded");
   if (!last) return { ok: false, reason: "no_run" };
-  return { ok: false, reason: last.verdict as Exclude<RunVerdict, "passed" | "discarded">, runNumber: last.number };
+  return { ok: false, reason: last.verdict === "incomplete" || last.verdict === "open" ? last.verdict : "stale", runNumber: last.number };
 }

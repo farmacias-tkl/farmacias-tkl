@@ -12,6 +12,8 @@
  *  - Una corrida abierta a la vez: lo garantiza `openSlot` único, no este código.
  *  - Una conversación entra en una sola corrida: lo garantiza `conversationId` único.
  *  - La muestra es de 200 o la corrida no se arma. No hay otra medida.
+ *  - Si mientras se arma cambia el conocimiento, o a una conversación le entran mensajes y
+ *    pasa el tope, la corrida no se arma: se prueba de nuevo.
  *  - Sin conocimiento cargado no arranca: el filtro no tendría la lista de obras sociales, y el
  *    agente, sin conocimiento, tampoco le manda nada al modelo.
  *  - Si el filtro falla en una sola conversación, la corrida no se arma: es un error a corregir.
@@ -21,6 +23,9 @@
  *    puede cerrar mientras alguien revisa, ni revisar una corrida que se está cerrando.
  *  - El texto filtrado se vacía a los 30 días de cerrada la revisión, y enseguida al descartar
  *    (purge.ts). Pasados los 30 días no se devuelve aunque el borrado todavía no haya corrido.
+ *
+ *  - "Limpia" o "quedó un dato" se aceptan solo si el texto guardado está entero.
+ *  - Deshacer un "quedó un dato" o una confirmación queda en auditoría.
  *
  * La autorización la aplica quien llama. Acá no se lee la sesión y no se escribe en ningún
  * registro. La auditoría lleva cantidades e identificadores, nunca texto.
@@ -37,8 +42,8 @@ import { insurersFingerprint, sameIdentity, type FilterIdentity } from "./identi
 import { contactNamesOf, toSnapshotMessages, type StoredMessage } from "./photo";
 import { purgeExpiredLeakTestText, retentionCutoff, textExpiresAt } from "./purge";
 import {
-  buildFlags, confirmedSubset, leakTestGate, parseConfirmInput, parseReviewInput, parseStoredFlags, parseStoredMessages, readItemState, runVerdict,
-  sameFlags, summarizeRun, type Flag, type ItemState, type LeakTestGate, type RunStatus, type RunSummary, type RunVerdict,
+  buildFlags, confirmedSubset, gateRun, leakTestGate, parseConfirmInput, parseReviewInput, parseStoredFlags, parseStoredMessages, readItemState,
+  sameFlags, summarizeRun, type Flag, type GateRun, type ItemState, type LeakTestGate, type RunStatus, type RunSummary, type RunVerdict,
 } from "./review";
 import {
   LONG_MESSAGE_CHARS, MAX_CONVERSATION_MESSAGES, SAMPLE_PATTERNS, SAMPLE_SIZE, SAMPLE_WINDOW_DAYS, STRATA, pickSample, type Candidate,
@@ -48,6 +53,7 @@ export const LEAK_TEST_AUDIT_ENTITY = "AgentLeakTestRun";
 export const LEAK_TEST_AUDIT = {
   started: "AGENT_LEAK_TEST_RUN_STARTED", closed: "AGENT_LEAK_TEST_RUN_CLOSED", discarded: "AGENT_LEAK_TEST_RUN_DISCARDED",
   filterFailed: "AGENT_LEAK_TEST_FILTER_FAILED",
+  reviewUndone: "AGENT_LEAK_TEST_REVIEW_UNDONE", confirmationUndone: "AGENT_LEAK_TEST_CONFIRMATION_UNDONE",
 } as const;
 
 const DAY_MS = 86_400_000;
@@ -84,7 +90,8 @@ export type StartResult =
   | { ok: true; runId: string; number: number; sampleSize: number }
   /**
    * `not_enough_conversations`: no hay 200 que no hayan estado en otra corrida. `filter_failed`:
-   * el filtro no se pudo armar para alguna. `busy`: se cruzó con otra corrida que se armaba.
+   * el filtro no se pudo armar para alguna. `busy`: algo cambió mientras se armaba (otra
+   * corrida, el conocimiento, mensajes que entraron); no se armó nada y se puede probar de nuevo.
    */
   | { ok: false; code: "no_knowledge" | "knowledge_invalid" | "run_open" | "not_enough_conversations" | "filter_failed" | "busy" };
 
@@ -157,6 +164,10 @@ export async function startLeakTestRun(
   const messagesOf = new Map<string, StoredMessage[]>();
   for (const m of messages) messagesOf.set(m.conversationId, [...(messagesOf.get(m.conversationId) ?? []), m]);
 
+  // La búsqueda dejó afuera las que pasan el tope, pero entre la búsqueda y esta lectura pueden
+  // haber entrado mensajes. Una revisión admite, como mucho, una marca por mensaje hasta el tope.
+  if ([...messagesOf.values()].some((own) => own.length > MAX_CONVERSATION_MESSAGES)) return { ok: false, code: "busy" };
+
   const failed: string[] = [];
   const rows = picked.flatMap((p) => {
     const own = messagesOf.get(p.id);
@@ -186,6 +197,10 @@ export async function startLeakTestRun(
 
   try {
     return await prisma.$transaction(async (tx) => {
+      // Si alguien cargó otra versión del conocimiento desde que se leyó la lista de obras
+      // sociales, lo filtrado ya no es "con el filtro de ahora": la corrida nacería vieja.
+      const knowledgeNow = await tx.agentKnowledgeVersion.findFirst({ orderBy: { number: "desc" }, select: { number: true } });
+      if (knowledgeNow?.number !== filter.knowledgeVersion) return { ok: false as const, code: "busy" as const };
       const last = await tx.agentLeakTestRun.findFirst({ orderBy: { number: "desc" }, select: { number: true } });
       const run = await tx.agentLeakTestRun.create({
         data: {
@@ -226,7 +241,8 @@ export type ReviewResult =
 
 type Tx = Prisma.TransactionClient;
 const ITEM = {
-  id: true, review: true, flags: true, reviewedByUserId: true, reviewedAt: true, confirmation: true, confirmedByUserId: true, messages: true,
+  id: true, runId: true, position: true, review: true, flags: true, reviewedByUserId: true, reviewedAt: true, confirmation: true, confirmedFlags: true,
+  confirmedByUserId: true, messages: true, messageCount: true, run: { select: { number: true } },
 } as const;
 type ItemRow = Prisma.AgentLeakTestConversationGetPayload<{ select: typeof ITEM }>;
 
@@ -252,16 +268,25 @@ async function onOpenRun(prisma: PrismaClient, itemId: string, change: (tx: Tx, 
 
 const done = (count: number): ReviewResult => (count === 1 ? { ok: true } : { ok: false, code: "conflict" });
 
+/** El texto guardado de una conversación, si está entero: se lee, no está vacío y tiene los mensajes que dice tener. */
+export function wholeStoredText(messages: unknown, messageCount: number): LeakTestMessage[] | null {
+  const parsed = parseStoredMessages(messages);
+  return parsed && parsed.length > 0 && parsed.length === messageCount ? parsed : null;
+}
+const wholeText = (item: ItemRow) => wholeStoredText(item.messages, item.messageCount);
+
 /** "Limpia" o "quedó un dato" (con sus marcas). Una conversación se revisa una sola vez. */
 export async function reviewLeakTestItem(prisma: PrismaClient, input: { itemId: string; actorUserId: string; body: unknown; now: Date }): Promise<ReviewResult> {
   const parsed = parseReviewInput(input.body);
   if (!parsed.ok) return { ok: false, code: "invalid" };
   return onOpenRun(prisma, input.itemId, async (tx, item) => {
     if (item.review !== null) return { ok: false, code: "conflict" };
+    // Sin el texto entero no hay qué revisar: ni "limpia" ni "quedó un dato".
+    const messages = wholeText(item);
+    if (!messages) return { ok: false, code: "invalid" };
     let flags: Flag[] | null = null;
     if (parsed.verdict === "LEAK") {
-      const messages = parseStoredMessages(item.messages);
-      flags = messages ? buildFlags(parsed.flags, messages) : null;
+      flags = buildFlags(parsed.flags, messages);
       if (!flags) return { ok: false, code: "invalid" };
     }
     const r = await tx.agentLeakTestConversation.updateMany({
@@ -282,6 +307,15 @@ export async function undoLeakTestReview(prisma: PrismaClient, input: { itemId: 
       where: { id: item.id, review: { not: null }, reviewedByUserId: input.actorUserId, confirmation: null },
       data: { review: null, flags: Prisma.DbNull, reviewedByUserId: null, reviewedAt: null },
     });
+    // Sacar un "quedó un dato" queda anotado. Una "limpia" deshecha no: no había nada marcado.
+    if (r.count === 1 && item.review === "LEAK") {
+      await tx.auditLog.create({
+        data: {
+          userId: input.actorUserId, action: LEAK_TEST_AUDIT.reviewUndone, entity: LEAK_TEST_AUDIT_ENTITY, entityId: item.runId,
+          detail: { number: item.run.number, position: item.position, was: "LEAK", marks: parseStoredFlags(item.flags)?.length ?? null },
+        },
+      });
+    }
     return done(r.count);
   });
 }
@@ -311,7 +345,7 @@ export async function confirmLeakTestItem(prisma: PrismaClient, input: { itemId:
   });
 }
 
-/** Deshace una confirmación propia. */
+/** Deshace una confirmación propia. La conversación vuelve a quedar marcada y sin confirmar; queda anotado. */
 export async function undoLeakTestConfirmation(prisma: PrismaClient, input: { itemId: string; actorUserId: string }): Promise<ReviewResult> {
   return onOpenRun(prisma, input.itemId, async (tx, item) => {
     if (item.confirmation === null) return { ok: false, code: "conflict" };
@@ -320,13 +354,23 @@ export async function undoLeakTestConfirmation(prisma: PrismaClient, input: { it
       where: { id: item.id, confirmation: { not: null }, confirmedByUserId: input.actorUserId },
       data: { confirmation: null, confirmedFlags: Prisma.DbNull, confirmedByUserId: null, confirmedAt: null },
     });
+    if (r.count === 1) {
+      await tx.auditLog.create({
+        data: {
+          userId: input.actorUserId, action: LEAK_TEST_AUDIT.confirmationUndone, entity: LEAK_TEST_AUDIT_ENTITY, entityId: item.runId,
+          detail: { number: item.run.number, position: item.position, was: item.confirmation, marks: parseStoredFlags(item.confirmedFlags)?.length ?? null },
+        },
+      });
+    }
     return done(r.count);
   });
 }
 
 // ── Cerrar, descartar y borrar ───────────────────────────────────────────────────────
 
-const STATE = { review: true, flags: true, confirmation: true, confirmedFlags: true, messageCount: true, stoppedCount: true } as const;
+const STATE = {
+  review: true, flags: true, reviewedByUserId: true, confirmation: true, confirmedFlags: true, confirmedByUserId: true, messageCount: true, stoppedCount: true,
+} as const;
 type StateRow = Prisma.AgentLeakTestConversationGetPayload<{ select: typeof STATE }>;
 
 const toState = (row: StateRow): ItemState => readItemState(row);
@@ -401,6 +445,8 @@ export interface LeakTestRunInfo extends Omit<RunRow, "status"> {
   status: RunStatus;
   summary: RunSummary;
   verdict: RunVerdict;
+  /** Lo que la regla de paso mira de esta corrida (review.ts). */
+  gate: GateRun;
   /** La corrida se hizo con el filtro de ahora: mismo código de filtro y de control, misma lista de obras sociales. */
   current: boolean;
   /** Cuándo se vacía el texto. `null` si la corrida sigue abierta o ya se vació. */
@@ -413,10 +459,10 @@ function runInfo(row: RunRow, states: readonly ItemState[], now: { code: string;
   const status = statusOf(row.status);
   const summary = summarizeRun(states);
   const current = sameIdentity({ code: row.filterFingerprint, insurers: row.insurersFingerprint }, now);
+  // La medida la pone la regla (200), no lo que haya pedido la corrida.
+  const gate = gateRun(row.number, { status, current, sampleSize: row.sampleSize }, summary, SAMPLE_SIZE);
   return {
-    ...row, status, summary, current,
-    // La medida la pone la regla (200), no lo que haya pedido la corrida.
-    verdict: runVerdict({ status, current, sampleSize: row.sampleSize }, summary, SAMPLE_SIZE),
+    ...row, status, summary, current, gate, verdict: gate.verdict,
     textExpiresAt: row.textPurgedAt === null && status === "CLOSED" && row.closedAt ? textExpiresAt(row.closedAt) : null,
   };
 }
@@ -430,12 +476,10 @@ export async function listLeakTestRuns(prisma: PrismaClient): Promise<LeakTestRu
 
 /** La regla de paso con el código de ahora (review.ts). */
 export async function loadLeakTestGate(prisma: PrismaClient): Promise<LeakTestGate> {
-  return leakTestGate((await listLeakTestRuns(prisma)).map((r) => ({ number: r.number, verdict: r.verdict })));
+  return leakTestGate((await listLeakTestRuns(prisma)).map((r) => r.gate));
 }
 
-const LIST_ITEM = {
-  id: true, position: true, conversationId: true, stratum: true, reviewedByUserId: true, confirmedByUserId: true, ...STATE,
-} as const;
+const LIST_ITEM = { id: true, position: true, conversationId: true, stratum: true, ...STATE } as const;
 
 export interface LeakTestItemInfo {
   id: string;
@@ -463,7 +507,7 @@ export interface LeakTestItemDetail extends LeakTestItemInfo {
   run: { id: string; number: number; status: RunStatus; sampleSize: number };
   /** El texto sigue guardado y vigente: la corrida no se descartó y no pasaron los 30 días. */
   textAvailable: boolean;
-  /** `null` si el texto no está vigente, no se pidió, o lo guardado no se puede leer. */
+  /** `null` si el texto no está vigente, no se pidió, o lo guardado no se puede leer o no está entero. */
   messages: LeakTestMessage[] | null;
   flags: Flag[];
   counts: unknown;
@@ -497,7 +541,7 @@ export async function loadLeakTestItem(
     reviewedByUserId: row.reviewedByUserId, confirmedByUserId: row.confirmedByUserId,
     run: { id: row.run.id, number: row.run.number, status, sampleSize: row.run.sampleSize },
     textAvailable,
-    messages: stored ? parseStoredMessages(stored.messages) : null,
+    messages: stored ? wholeStoredText(stored.messages, row.messageCount) : null,
     flags: parseStoredFlags(row.flags) ?? [],
     counts: row.counts, reviewedAt: row.reviewedAt, confirmedAt: row.confirmedAt,
   };

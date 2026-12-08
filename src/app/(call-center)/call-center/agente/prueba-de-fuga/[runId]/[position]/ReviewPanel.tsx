@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 
 export interface PanelMessage {
@@ -28,6 +28,13 @@ export default function ReviewPanel({ itemId, mode, messages, kinds, flags, conf
   const [agreed, setAgreed] = useState<Record<number, boolean>>(() => Object.fromEntries(flags.map((f) => [f.i, true])));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Si quien revisó cambia sus marcas mientras la segunda persona mira, el servidor rechaza el
+  // pedido y la página se actualiza. Lo que se había tildado o destildado era sobre las marcas
+  // de antes: no vale para las nuevas, así que se vuelve a empezar.
+  const marks = flags.map((f) => `${f.i}:${f.kind}`).join(",");
+  useEffect(() => {
+    setAgreed(Object.fromEntries(marks === "" ? [] : marks.split(",").map((m) => [Number(m.split(":")[0]), true])));
+  }, [marks]);
   const flagOf = new Map(flags.map((f) => [f.i, f.kind]));
   const markedCount = Object.keys(marked).length;
   const labelOf = (kind: string) => kinds.find((k) => k.value === kind)?.label ?? "dato";

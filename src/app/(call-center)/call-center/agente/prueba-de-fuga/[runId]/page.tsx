@@ -7,7 +7,7 @@ import { leakTestAccess, leakTestWritesAllowed } from "@/lib/agent/leak-test/acc
 import { RUN_VERDICT_TEXT, itemStateLabel } from "@/lib/agent/leak-test/display";
 import { purgeOnVisit } from "@/lib/agent/leak-test/purge";
 import { LEAK_KINDS, LEAK_KIND_LABELS } from "@/lib/agent/leak-test/review";
-import { STRATA, STRATUM_LABELS, type Stratum } from "@/lib/agent/leak-test/sample";
+import { SAMPLE_QUOTAS, SAMPLE_SIZE, STRATA, STRATUM_LABELS, type Stratum } from "@/lib/agent/leak-test/sample";
 import { loadLeakTestRun, type LeakTestItemInfo } from "@/lib/agent/leak-test/service";
 import RunActions from "./RunActions";
 
@@ -45,10 +45,17 @@ export default async function LeakTestRunPage({ params, searchParams }: { params
   const filter: Filter = Object.hasOwn(FILTERS, searchParams.ver ?? "") ? (searchParams.ver as Filter) : "todas";
   const items = run.items.filter((i) => matches(filter, i));
   const base = `/call-center/agente/prueba-de-fuga/${run.id}`;
-  const firstPending = run.items.find((i) => !i.state.unreadable && i.state.review === null);
+  // Lo que le toca a quien mira: a Supervisión, la siguiente sin revisar; al resto, la siguiente que marcó otra persona.
+  const firstPending = access.firstReview
+    ? run.items.find((i) => !i.state.unreadable && i.state.review === null)
+    : run.items.find((i) => !i.state.unreadable && i.state.review === "LEAK" && i.state.confirmation === null && i.reviewedByUserId !== access.userId);
   const canWrite = leakTestWritesAllowed(env);
   const kinds = LEAK_KINDS.filter((k) => s.byKind[k].passing + s.byKind[k].stopped > 0);
-  const byStratum = STRATA.map((stratum) => `${STRATUM_LABELS[stratum]}: ${run.items.filter((i) => i.stratum === stratum).length}`).join(" · ");
+  // Cuántas quedaron en cada grupo y cuántas pedía. Lo que le falta a un grupo se completó al azar.
+  const byStratum = STRATA.map((stratum) => {
+    const got = run.items.filter((i) => i.stratum === stratum).length;
+    return stratum === "azar" ? `${STRATUM_LABELS[stratum]}: ${got}` : `${STRATUM_LABELS[stratum]}: ${got} de ${SAMPLE_QUOTAS[stratum]}`;
+  }).join(" · ");
   const open = run.status === "REVIEW";
   const tone = run.verdict === "passed" ? "border-green-200 bg-green-50 text-green-900"
     : run.verdict === "open" ? "border-gray-200 bg-white text-gray-800" : "border-amber-200 bg-amber-50 text-amber-900";
@@ -75,10 +82,10 @@ export default async function LeakTestRunPage({ params, searchParams }: { params
           </p>
         )}
         {s.unreadable > 0 && (
-          <p className="mt-1 text-sm">En {s.unreadable} conversaciones la revisión guardada no se puede leer. Cuentan como dato. Avisá a soporte.</p>
+          <p className="mt-1 text-sm">En {s.unreadable} conversaciones la revisión guardada no se puede leer. Cuentan como dato y la corrida no se puede cerrar hasta corregirlas. Avisá a soporte.</p>
         )}
         {run.verdict === "incomplete" && (
-          <p className="mt-1 text-sm">Tiene {run.sampleSize} conversaciones. Esta corrida no puede pasar.</p>
+          <p className="mt-1 text-sm">Tiene {s.conversations} conversaciones y la regla pide {SAMPLE_SIZE}. Esta corrida no puede pasar.</p>
         )}
         {run.textPurgedAt
           ? <p className="mt-1 text-xs">El texto filtrado de esta corrida ya se borró. Quedan las cantidades.</p>
@@ -121,6 +128,7 @@ export default async function LeakTestRunPage({ params, searchParams }: { params
         <RunActions
           runId={run.id} readyToClose={s.readyToClose} canDiscard={s.awaitingConfirmation === 0} canWrite={canWrite}
           nextHref={firstPending ? `${base}/${firstPending.position}` : null}
+          nextLabel={access.firstReview ? "Revisar la siguiente sin revisar" : "Confirmar la siguiente marcada"}
         />
       )}
 
