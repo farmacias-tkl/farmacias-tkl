@@ -32,8 +32,8 @@ export function writesBlocked(): NextResponse | null {
   return respond({ error: "Desde este entorno no se puede usar la prueba de fuga. Hacelo desde producción." }, 409);
 }
 
-/** El tope del cuerpo de un pedido: una revisión son, como mucho, unos cientos de marcas. */
-const MAX_BODY_BYTES = 32_000;
+/** El tope del cuerpo de un pedido: una revisión lleva, como mucho, una marca por mensaje (hasta 1.000). */
+const MAX_BODY_BYTES = 96_000;
 
 /** Lee el cuerpo como JSON, cortando al pasar el tope. `null`: vacío, demasiado grande o mal formado. */
 export async function readJsonBody(req: NextRequest): Promise<unknown | null> {
@@ -69,7 +69,10 @@ export function failure(code: string): { status: number; error: string } {
     case "no_knowledge": return { status: 409, error: "Primero cargá el conocimiento del agente: sin la lista de obras sociales la prueba no sirve." };
     case "knowledge_invalid": return { status: 409, error: "La versión vigente del conocimiento no se puede leer. Avisá a soporte." };
     case "run_open": return { status: 409, error: "Ya hay una corrida abierta. Terminá de revisarla o descartala antes de armar otra." };
-    case "no_conversations": return { status: 409, error: "No hay conversaciones de los últimos 30 días que no hayan estado en una corrida anterior." };
+    case "not_enough_conversations": return { status: 409, error: "No hay 200 conversaciones de los últimos 30 días que no hayan estado en una corrida anterior. No se armó nada." };
+    case "filter_failed": return { status: 409, error: "El filtro falló en alguna conversación de la muestra. No se armó nada. Avisá a soporte: es un error para corregir." };
+    case "busy": return { status: 409, error: "Se cruzó con otra corrida que se estaba armando. Probá de nuevo." };
+    case "pending_marks": return { status: 409, error: "Hay algo marcado que la segunda persona todavía no confirmó. Primero se confirma, o quien lo marcó deshace su revisión." };
     case "not_found": return { status: 404, error: "No existe." };
     case "run_closed": case "not_open": return { status: 409, error: "La corrida ya se cerró o se descartó." };
     case "not_ready": return { status: 409, error: "Todavía hay conversaciones sin revisar o marcas sin confirmar." };

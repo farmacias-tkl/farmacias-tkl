@@ -17,7 +17,8 @@ type Mode = "review" | "confirm" | "view";
 export interface KindOption { value: string; label: string }
 
 // El texto filtrado de una conversación y los controles de la revisión. No hay ningún campo de
-// texto: una marca es un mensaje y un tipo de la lista.
+// texto: una marca es un mensaje y un tipo de la lista. Quien confirma manda también las marcas
+// que tiene en pantalla: si quien revisó las cambió mientras tanto, el servidor no confirma nada.
 export default function ReviewPanel({ itemId, mode, messages, kinds, flags, confirmedFlags, canUndoReview, canUndoConfirm, waitingForOther, nextHref }: {
   itemId: string; mode: Mode; messages: PanelMessage[]; kinds: KindOption[]; flags: { i: number; kind: string }[]; confirmedFlags: number[];
   canUndoReview: boolean; canUndoConfirm: boolean; waitingForOther: boolean; nextHref: string;
@@ -124,7 +125,7 @@ export default function ReviewPanel({ itemId, mode, messages, kinds, flags, conf
           <>
             <button
               type="button" disabled={busy}
-              onClick={() => send({ action: "confirm", confirmed: flags.filter((f) => agreed[f.i]).map((f) => f.i) }, "next")}
+              onClick={() => send({ action: "confirm", seen: flags.map((f) => ({ i: f.i, kind: f.kind })), confirmed: flags.filter((f) => agreed[f.i]).map((f) => f.i) }, "next")}
               className={`${button} bg-[#1E2D5A] text-white`}
             >
               Guardar mi confirmación

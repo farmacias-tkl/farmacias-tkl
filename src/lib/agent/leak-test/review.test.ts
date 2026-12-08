@@ -5,9 +5,10 @@
  */
 import assert from "node:assert/strict";
 import {
-  LEAK_KINDS, buildFlags, confirmedSubset, leakTestGate, parseConfirmInput, parseReviewInput, parseStoredFlags, parseStoredMessages,
-  runVerdict, summarizeRun, type Flag, type ItemState, type RunState,
+  LEAK_KINDS, MAX_FLAGS, buildFlags, confirmedSubset, leakTestGate, parseConfirmInput, parseReviewInput, parseStoredFlags, parseStoredMessages,
+  readItemState, runVerdict, sameFlags, summarizeRun, type Flag, type ItemState, type RunState, type StoredReview,
 } from "./review";
+import { MAX_CONVERSATION_MESSAGES } from "./sample";
 
 let passed = 0;
 const failures: string[] = [];
@@ -46,7 +47,7 @@ test("no hay texto libre: una marca con otro campo, otro tipo o un índice raro 
   for (const flags of [
     [{ i: 0, kind: "nombre", note: "se llama así" }], [{ i: 0, kind: "apellido" }], [{ i: -1, kind: "nombre" }], [{ i: 1.5, kind: "nombre" }],
     [{ i: "0", kind: "nombre" }], [{ i: 0, kind: "nombre" }, { i: 0, kind: "correo" }], "nombre", [null],
-    Array.from({ length: 501 }, (_, i) => ({ i, kind: "otro" })),
+    Array.from({ length: MAX_FLAGS + 1 }, (_, i) => ({ i, kind: "otro" })),
   ]) assert.deepEqual(parseReviewInput({ verdict: "LEAK", flags }), { ok: false }, JSON.stringify(flags).slice(0, 60));
   for (const body of [null, "CLEAN", [], { verdict: "OTRA" }, { verdict: "LEAK", flags: [{ i: 0, kind: "nombre" }], text: "x" }]) {
     assert.deepEqual(parseReviewInput(body), { ok: false });
@@ -64,13 +65,37 @@ test("una marca en un mensaje que no existe no se acepta", () => {
   assert.equal(buildFlags([{ i: 4, kind: "nombre" }], MESSAGES), null);
 });
 
-test("la segunda persona confirma todas, algunas o ninguna de las marcas, y ninguna que no estuviera", () => {
+test("se puede marcar hasta el último mensaje de la conversación más larga que entra en la muestra", () => {
+  assert.equal(MAX_FLAGS, MAX_CONVERSATION_MESSAGES);
+  const all = Array.from({ length: MAX_FLAGS }, (_, i) => ({ i, kind: "otro" }));
+  assert.equal(parseReviewInput({ verdict: "LEAK", flags: all }).ok, true);
+});
+
+test("la segunda persona manda las marcas que vio y con cuáles está de acuerdo: todas, algunas o ninguna", () => {
+  const seen = [{ i: 3, kind: "nombre" }, { i: 1, kind: "telefono" }];
+  assert.deepEqual(parseConfirmInput({ seen, confirmed: [3] }), { ok: true, seen: [{ i: 1, kind: "telefono" }, { i: 3, kind: "nombre" }], confirmed: [3] });
+  assert.deepEqual(parseConfirmInput({ seen, confirmed: [3, 1] }), { ok: true, seen: [{ i: 1, kind: "telefono" }, { i: 3, kind: "nombre" }], confirmed: [1, 3] });
+  assert.deepEqual(parseConfirmInput({ seen, confirmed: [] }), { ok: true, seen: [{ i: 1, kind: "telefono" }, { i: 3, kind: "nombre" }], confirmed: [] });
+});
+
+test("una confirmación sin las marcas vistas, con una que no vio o con un campo de más no se acepta", () => {
+  const seen = [{ i: 1, kind: "telefono" }];
+  for (const body of [
+    null, {}, { confirmed: [] }, { seen: [], confirmed: [] }, { seen, confirmed: "1" }, { seen, confirmed: [1, 1] }, { seen, confirmed: [-1] },
+    { seen, confirmed: [2] }, { seen, confirmed: [1.2] }, { seen, confirmed: [1], kind: "nombre" }, { seen: [{ i: 1, kind: "apodo" }], confirmed: [] },
+    { seen: [{ i: 1, kind: "telefono", note: "x" }], confirmed: [] }, { seen: [{ i: 1, kind: "telefono" }, { i: 1, kind: "nombre" }], confirmed: [] },
+    { seen: "todas", confirmed: [] },
+  ]) assert.deepEqual(parseConfirmInput(body), { ok: false }, JSON.stringify(body));
+});
+
+test("lo que vio la segunda persona tiene que ser lo que está guardado: mismas marcas, mismos tipos", () => {
   const flags: Flag[] = [{ i: 1, kind: "telefono", author: "cliente", stopped: false }, { i: 3, kind: "nombre", author: "operador", stopped: false }];
-  assert.deepEqual(parseConfirmInput({ confirmed: [3, 1] }), { ok: true, confirmed: [1, 3] });
-  assert.deepEqual(parseConfirmInput({ confirmed: [] }), { ok: true, confirmed: [] });
-  for (const body of [null, {}, { confirmed: "1" }, { confirmed: [1, 1] }, { confirmed: [-1] }, { confirmed: [1], kind: "nombre" }, { confirmed: [1.2] }]) {
-    assert.deepEqual(parseConfirmInput(body), { ok: false });
-  }
+  assert.equal(sameFlags(flags, [{ i: 1, kind: "telefono" }, { i: 3, kind: "nombre" }]), true);
+  // Quien revisó deshizo y marcó otra cosa mientras la segunda persona miraba la pantalla anterior.
+  assert.equal(sameFlags(flags, [{ i: 1, kind: "telefono" }]), false);
+  assert.equal(sameFlags(flags, [{ i: 1, kind: "telefono" }, { i: 2, kind: "nombre" }]), false);
+  assert.equal(sameFlags(flags, [{ i: 1, kind: "documento" }, { i: 3, kind: "nombre" }]), false);
+  assert.equal(sameFlags(flags, [{ i: 1, kind: "telefono" }, { i: 3, kind: "nombre" }, { i: 4, kind: "otro" }]), false);
   assert.deepEqual(confirmedSubset(flags, [3]), [flags[1]]);
   assert.deepEqual(confirmedSubset(flags, []), []);
   assert.equal(confirmedSubset(flags, [2]), null);
@@ -84,25 +109,69 @@ test("lo guardado se lee con cuidado: si no tiene la forma esperada, no se muest
   for (const bad of [null, "texto", [{ author: "otro", text: "x", stopped: [] }], [{ author: "cliente", text: 1, stopped: [] }], [{ author: "cliente", text: "x", stopped: ["OTRA"] }], [{ author: "cliente", text: "x" }]]) {
     assert.equal(parseStoredMessages(bad), null);
   }
+});
+
+test("las marcas guardadas: sin marcas es una lista vacía; algo que no se entiende no es \"sin marcas\"", () => {
   const flags: Flag[] = [{ i: 0, kind: "nombre", author: "cliente", stopped: false }];
   assert.deepEqual(parseStoredFlags(flags), flags);
   assert.deepEqual(parseStoredFlags(null), []);
-  assert.deepEqual(parseStoredFlags([{ i: 0, kind: "apellido", author: "cliente", stopped: false }]), []);
+  assert.deepEqual(parseStoredFlags(undefined), []);
+  assert.deepEqual(parseStoredFlags([]), []);
+  for (const bad of ["texto", {}, [{ i: 0, kind: "apellido", author: "cliente", stopped: false }], [flags[0], { i: 1 }], [null]]) {
+    assert.equal(parseStoredFlags(bad), null, JSON.stringify(bad));
+  }
+});
+
+const stored = (extra: Partial<StoredReview> = {}): StoredReview =>
+  ({ review: null, flags: null, confirmation: null, confirmedFlags: null, messageCount: 4, stoppedCount: 1, ...extra });
+const F1: Flag = { i: 1, kind: "telefono", author: "cliente", stopped: false };
+const F3: Flag = { i: 3, kind: "nombre", author: "operador", stopped: false };
+
+test("lo guardado de una revisión se lee a un estado: sin revisar, limpia, marcada, confirmada o descartada por la segunda persona", () => {
+  const base = { unreadable: false, messageCount: 4, stoppedCount: 1 };
+  assert.deepEqual(readItemState(stored()), { review: null, confirmation: null, confirmedFlags: [], ...base });
+  assert.deepEqual(readItemState(stored({ review: "CLEAN" })), { review: "CLEAN", confirmation: null, confirmedFlags: [], ...base });
+  assert.deepEqual(readItemState(stored({ review: "LEAK", flags: [F1, F3] })), { review: "LEAK", confirmation: null, confirmedFlags: [], ...base });
+  assert.deepEqual(readItemState(stored({ review: "LEAK", flags: [F1, F3], confirmation: "CONFIRMED", confirmedFlags: [F3] })),
+    { review: "LEAK", confirmation: "CONFIRMED", confirmedFlags: [F3], ...base });
+  assert.deepEqual(readItemState(stored({ review: "LEAK", flags: [F1, F3], confirmation: "REJECTED", confirmedFlags: [] })),
+    { review: "LEAK", confirmation: "REJECTED", confirmedFlags: [], ...base });
+});
+
+test("una revisión guardada que no se entiende queda como ilegible: nunca como limpia ni como descartada", () => {
+  const unknownKind = [{ i: 3, kind: "apellido", author: "operador", stopped: false }];
+  for (const bad of [
+    stored({ review: "OTRA" }),
+    stored({ review: "LEAK", flags: null }), stored({ review: "LEAK", flags: [] }), stored({ review: "LEAK", flags: unknownKind }),
+    stored({ review: "LEAK", flags: [F3], confirmation: "OTRA" }),
+    stored({ review: "LEAK", flags: [F3], confirmation: "CONFIRMED", confirmedFlags: [] }),
+    stored({ review: "LEAK", flags: [F3], confirmation: "CONFIRMED", confirmedFlags: null }),
+    stored({ review: "LEAK", flags: [F3], confirmation: "CONFIRMED", confirmedFlags: unknownKind }),
+    // Confirmó una marca que la revisión no tiene.
+    stored({ review: "LEAK", flags: [F3], confirmation: "CONFIRMED", confirmedFlags: [F1] }),
+    stored({ review: "LEAK", flags: [F3], confirmation: "REJECTED", confirmedFlags: [F3] }),
+    stored({ review: "CLEAN", confirmation: "REJECTED" }), stored({ review: "CLEAN", flags: [F3] }), stored({ confirmation: "CONFIRMED", confirmedFlags: [F3] }),
+  ]) {
+    const state = readItemState(bad);
+    assert.equal(state.unreadable, true, JSON.stringify(bad));
+    assert.equal(runVerdict({ status: "CLOSED", current: true, sampleSize: 1 }, summarizeRun([state]), 1), "failed", JSON.stringify(bad));
+  }
 });
 
 // ── El resumen y la regla de paso ────────────────────────────────────────────────────
 
 const item = (extra: Partial<ItemState> = {}): ItemState =>
-  ({ review: "CLEAN", confirmation: null, confirmedFlags: [], messageCount: 10, stoppedCount: 0, filterFailed: false, ...extra });
+  ({ review: "CLEAN", confirmation: null, confirmedFlags: [], unreadable: false, messageCount: 10, stoppedCount: 0, ...extra });
 const leak = (flags: Flag[], confirmation: ItemState["confirmation"] = "CONFIRMED"): ItemState =>
   item({ review: "LEAK", confirmation, confirmedFlags: confirmation === "CONFIRMED" ? flags : [] });
-const reaching: Flag = { i: 3, kind: "nombre", author: "operador", stopped: false };
+const passing: Flag = { i: 3, kind: "nombre", author: "operador", stopped: false };
 const stoppedFlag: Flag = { i: 2, kind: "documento", author: "cliente", stopped: true };
-const FP = "a".repeat(64);
-const run = (extra: Partial<RunState> = {}): RunState => ({ status: "CLOSED", filterFingerprint: FP, sampleRequested: 3, sampleSize: 3, ...extra });
+const REQUIRED = 3;
+const run = (extra: Partial<RunState> = {}): RunState => ({ status: "CLOSED", current: true, sampleSize: 3, ...extra });
+const clean3 = () => summarizeRun([item(), item(), item()]);
 
 test("el resumen cuenta cantidades: sin revisar, limpias, a confirmar, confirmadas y descartadas por la segunda persona", () => {
-  const s = summarizeRun([item({ review: null }), item(), leak([reaching], null), leak([reaching]), leak([reaching], "REJECTED")]);
+  const s = summarizeRun([item({ review: null }), item(), leak([passing], null), leak([passing]), leak([passing], "REJECTED")]);
   assert.equal(s.conversations, 5);
   assert.equal(s.pending, 1);
   assert.equal(s.clean, 1);
@@ -110,58 +179,96 @@ test("el resumen cuenta cantidades: sin revisar, limpias, a confirmar, confirmad
   assert.equal(s.confirmed, 1);
   assert.equal(s.rejected, 1);
   assert.equal(s.readyToClose, false);
-  assert.equal(summarizeRun([item(), leak([reaching])]).readyToClose, true);
+  assert.equal(summarizeRun([item(), leak([passing])]).readyToClose, true);
 });
 
-test("un dato confirmado cuenta según el mensaje: si el control lo frena no llega al modelo, y se cuenta aparte", () => {
-  const s = summarizeRun([leak([reaching, stoppedFlag]), leak([stoppedFlag]), item()]);
-  assert.equal(s.leaksReachingModel, 1);
+test("un dato confirmado cuenta según el mensaje: si el control final lo frena, se cuenta aparte", () => {
+  const s = summarizeRun([leak([passing, stoppedFlag]), leak([stoppedFlag]), item()]);
+  assert.equal(s.leaksPassingControl, 1);
   assert.equal(s.leaksStoppedOnly, 1);
-  assert.deepEqual(s.byKind.nombre, { reaching: 1, stopped: 0 });
-  assert.deepEqual(s.byKind.documento, { reaching: 0, stopped: 2 });
+  assert.deepEqual(s.byKind.nombre, { passing: 1, stopped: 0 });
+  assert.deepEqual(s.byKind.documento, { passing: 0, stopped: 2 });
 });
 
 test("el resumen cuenta los mensajes que frena el control y las conversaciones que frena enteras", () => {
-  const s = summarizeRun([item({ messageCount: 4, stoppedCount: 4 }), item({ messageCount: 6, stoppedCount: 1 }), item({ messageCount: 0, filterFailed: true })]);
+  const s = summarizeRun([item({ messageCount: 4, stoppedCount: 4 }), item({ messageCount: 6, stoppedCount: 1 })]);
   assert.equal(s.messages, 10);
   assert.equal(s.stoppedMessages, 5);
   assert.equal(s.fullyStopped, 1);
-  assert.equal(s.filterFailed, 1);
 });
 
-test("regla de paso: una corrida cerrada, completa, con el mismo código y sin ningún dato que llegue al modelo", () => {
-  assert.equal(runVerdict(run(), summarizeRun([item(), item(), item()]), FP), "passed");
+test("una revisión que no se puede leer no cuenta como limpia ni como descartada: cuenta en contra", () => {
+  const s = summarizeRun([item(), item(), item({ review: "LEAK", confirmation: "CONFIRMED", confirmedFlags: [], unreadable: true })]);
+  assert.equal(s.unreadable, 1);
+  assert.equal(s.rejected, 0);
+  assert.equal(s.clean, 2);
+  assert.equal(runVerdict(run(), s, REQUIRED), "failed");
 });
 
-test("regla de paso: un solo dato confirmado en un mensaje que llega al modelo y no pasa", () => {
-  assert.equal(runVerdict(run(), summarizeRun([item(), item(), leak([reaching])]), FP), "failed");
+test("regla de paso: una corrida cerrada, completa, con el filtro de ahora y sin ningún dato en un mensaje que pasa el control", () => {
+  assert.equal(runVerdict(run(), clean3(), REQUIRED), "passed");
+});
+
+test("regla de paso: un solo dato confirmado en un mensaje que pasa el control y no pasa", () => {
+  assert.equal(runVerdict(run(), summarizeRun([item(), item(), leak([passing])]), REQUIRED), "failed");
 });
 
 test("regla de paso: un dato en un mensaje que el control frena no la rompe, y uno que la segunda persona descartó tampoco", () => {
-  assert.equal(runVerdict(run(), summarizeRun([item(), leak([stoppedFlag]), leak([reaching], "REJECTED")]), FP), "passed");
+  assert.equal(runVerdict(run(), summarizeRun([item(), leak([stoppedFlag]), leak([passing], "REJECTED")]), REQUIRED), "passed");
 });
 
-test("regla de paso: si el filtro o el control cambiaron después de la corrida, la corrida no vale", () => {
-  assert.equal(runVerdict(run(), summarizeRun([item(), item(), item()]), "b".repeat(64)), "stale");
+test("regla de paso: si el filtro, el control o la lista de obras sociales cambiaron después, la corrida no vale, haya tenido un dato o no", () => {
+  assert.equal(runVerdict(run({ current: false }), clean3(), REQUIRED), "stale");
+  assert.equal(runVerdict(run({ current: false }), summarizeRun([item(), item(), leak([passing])]), REQUIRED), "stale");
+  assert.equal(runVerdict(run({ current: false, status: "REVIEW" }), clean3(), REQUIRED), "stale");
+  assert.equal(runVerdict(run({ current: false, status: "DISCARDED" }), clean3(), REQUIRED), "discarded");
 });
 
-test("regla de paso: una muestra más chica que la pedida no alcanza", () => {
-  assert.equal(runVerdict(run({ sampleRequested: 200, sampleSize: 3 }), summarizeRun([item(), item(), item()]), FP), "incomplete");
+test("regla de paso: la muestra tiene que ser la que pide la regla, no la que pidió la corrida", () => {
+  assert.equal(runVerdict(run({ sampleSize: 3 }), clean3(), 200), "incomplete");
+  assert.equal(runVerdict(run({ sampleSize: 200 }), clean3(), 200), "incomplete");
+  assert.equal(runVerdict(run({ sampleSize: 3, status: "REVIEW" }), clean3(), 200), "incomplete");
 });
 
-test("regla de paso: una corrida abierta o descartada no cuenta, sea lo que sea que tenga adentro", () => {
-  assert.equal(runVerdict(run({ status: "REVIEW" }), summarizeRun([item(), item(), item()]), FP), "open");
-  assert.equal(runVerdict(run({ status: "DISCARDED" }), summarizeRun([item(), item(), item()]), FP), "discarded");
+test("regla de paso: un dato que pasa el control se dice aunque la muestra haya quedado chica o la corrida siga abierta", () => {
+  const withLeak = summarizeRun([item(), item({ review: null }), leak([passing])]);
+  assert.equal(runVerdict(run({ sampleSize: 3 }), withLeak, 200), "failed");
+  assert.equal(runVerdict(run({ status: "REVIEW" }), withLeak, REQUIRED), "failed");
 });
 
-test("la compuerta mira la última corrida que no se descartó: una vieja aprobada no tapa una nueva que no pasa", () => {
+test("regla de paso: descartar una corrida no borra un dato confirmado; sin dato, la descartada no cuenta", () => {
+  assert.equal(runVerdict(run({ status: "DISCARDED" }), summarizeRun([item(), item({ review: null }), leak([passing])]), REQUIRED), "failed");
+  assert.equal(runVerdict(run({ status: "DISCARDED" }), clean3(), REQUIRED), "discarded");
+  assert.equal(runVerdict(run({ status: "DISCARDED" }), summarizeRun([item(), item(), leak([stoppedFlag])]), REQUIRED), "discarded");
+});
+
+test("regla de paso: una corrida abierta todavía no dice nada", () => {
+  assert.equal(runVerdict(run({ status: "REVIEW" }), clean3(), REQUIRED), "open");
+  assert.equal(runVerdict(run({ status: "REVIEW" }), summarizeRun([item(), item(), item({ review: null })]), REQUIRED), "open");
+  // Cerrada pero con algo sin resolver (no debería pasar): tampoco aprueba.
+  assert.equal(runVerdict(run(), summarizeRun([item(), item(), item({ review: null })]), REQUIRED), "open");
+});
+
+test("la compuerta: hace falta una corrida que pase", () => {
   assert.deepEqual(leakTestGate([]), { ok: false, reason: "no_run" });
-  assert.deepEqual(leakTestGate([{ number: 1, verdict: "passed" }]), { ok: true, runNumber: 1 });
-  assert.deepEqual(leakTestGate([{ number: 1, verdict: "passed" }, { number: 2, verdict: "failed" }]), { ok: false, reason: "failed", runNumber: 2 });
-  assert.deepEqual(leakTestGate([{ number: 2, verdict: "open" }, { number: 1, verdict: "passed" }]), { ok: false, reason: "open", runNumber: 2 });
-  assert.deepEqual(leakTestGate([{ number: 1, verdict: "passed" }, { number: 2, verdict: "discarded" }]), { ok: true, runNumber: 1 });
-  assert.deepEqual(leakTestGate([{ number: 1, verdict: "stale" }]), { ok: false, reason: "stale", runNumber: 1 });
   assert.deepEqual(leakTestGate([{ number: 1, verdict: "discarded" }]), { ok: false, reason: "no_run" });
+  assert.deepEqual(leakTestGate([{ number: 1, verdict: "passed" }]), { ok: true, runNumber: 1 });
+  assert.deepEqual(leakTestGate([{ number: 1, verdict: "open" }]), { ok: false, reason: "open", runNumber: 1 });
+  assert.deepEqual(leakTestGate([{ number: 1, verdict: "stale" }]), { ok: false, reason: "stale", runNumber: 1 });
+  assert.deepEqual(leakTestGate([{ number: 2, verdict: "incomplete" }, { number: 1, verdict: "stale" }]), { ok: false, reason: "incomplete", runNumber: 2 });
+});
+
+test("la compuerta: un dato confirmado con el filtro de ahora la cierra, esté donde esté: ni una aprobada anterior ni una posterior lo tapan", () => {
+  assert.deepEqual(leakTestGate([{ number: 1, verdict: "passed" }, { number: 2, verdict: "failed" }]), { ok: false, reason: "failed", runNumber: 2 });
+  assert.deepEqual(leakTestGate([{ number: 1, verdict: "failed" }, { number: 2, verdict: "passed" }]), { ok: false, reason: "failed", runNumber: 1 });
+  assert.deepEqual(leakTestGate([{ number: 1, verdict: "failed" }, { number: 2, verdict: "passed" }, { number: 3, verdict: "failed" }]), { ok: false, reason: "failed", runNumber: 3 });
+});
+
+test("la compuerta: una corrida descartada sin dato, una abierta o una que ya no vale no tapan a una aprobada con el filtro de ahora", () => {
+  assert.deepEqual(leakTestGate([{ number: 1, verdict: "passed" }, { number: 2, verdict: "discarded" }]), { ok: true, runNumber: 1 });
+  assert.deepEqual(leakTestGate([{ number: 2, verdict: "open" }, { number: 1, verdict: "passed" }]), { ok: true, runNumber: 1 });
+  assert.deepEqual(leakTestGate([{ number: 1, verdict: "passed" }, { number: 2, verdict: "stale" }]), { ok: true, runNumber: 1 });
+  assert.deepEqual(leakTestGate([{ number: 1, verdict: "passed" }, { number: 2, verdict: "passed" }]), { ok: true, runNumber: 2 });
 });
 
 console.log(`\nleak-test/review: ${passed} ok, ${failures.length} fail`);

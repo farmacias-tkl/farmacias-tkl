@@ -2107,6 +2107,13 @@ model AgentKnowledgeVersion {
 // cierra o se descarta. Como es único, la base no deja que haya dos corridas
 // abiertas: la regla no depende del código.
 //
+// `conversationId` es único en toda la tabla: una conversación entra en una sola
+// corrida, y eso tampoco depende del código.
+//
+// Una corrida vale para el filtro con el que se hizo: el código del filtro y del
+// control (`filterFingerprint`) y la lista de obras sociales del conocimiento
+// (`insurersFingerprint`). Si cambia cualquiera de los dos, deja de valer.
+//
 // `messages` es una segunda copia de texto de clientes (sin los datos que el
 // filtro reconoció). Se vacía a los 30 días de cerrada la revisión, y enseguida
 // si la corrida se descarta; quedan las cantidades.
@@ -2125,6 +2132,8 @@ model AgentLeakTestRun {
   status            String
   /// Huella del código del filtro y del control con la que se hizo.
   filterFingerprint String
+  /// Huella de la lista de obras sociales que recibió el filtro (src/lib/agent/leak-test/identity.ts).
+  insurersFingerprint String
   /// Versión del conocimiento de la que salió la lista de obras sociales.
   knowledgeVersion  Int
   sampleRequested   Int
@@ -2148,8 +2157,8 @@ model AgentLeakTestConversation {
   run               AgentLeakTestRun @relation(fields: [runId], references: [id], onDelete: Cascade)
   /// Orden dentro de la corrida: 1, 2, 3…
   position          Int
-  /// La conversación original. Sin clave foránea.
-  conversationId    String
+  /// La conversación original. Sin clave foránea. Una conversación entra en una sola corrida.
+  conversationId    String           @unique
   /// De qué grupo de la muestra salió (src/lib/agent/leak-test/sample.ts).
   stratum           String
   /// Texto filtrado de cada mensaje: [{ author, text, stopped }].
@@ -2157,8 +2166,6 @@ model AgentLeakTestConversation {
   messageCount      Int
   /// Cuántos mensajes frena el control final.
   stoppedCount      Int
-  /// El filtro no se pudo armar para esta conversación.
-  filterFailed      Boolean          @default(false)
   /// Cuántos datos reemplazó el filtro, por tipo, y cuántos mensajes no se incluyeron.
   counts            Json
   /// CLEAN | LEAK. NULL: sin revisar.
@@ -2174,6 +2181,4 @@ model AgentLeakTestConversation {
   confirmedAt       DateTime?
 
   @@unique([runId, position])
-  @@unique([runId, conversationId])
-  @@index([conversationId])
 }

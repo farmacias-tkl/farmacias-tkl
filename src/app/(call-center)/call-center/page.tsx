@@ -9,6 +9,7 @@ import { INBOX_PAGE_SIZE, inboxHref, inboxPageInfo, parsePage } from "@/lib/call
 import { loadLastResponders, loadOperatorDirectory } from "@/lib/call-center/operator-directory";
 import { operatorFilterValue, operatorInfo, operatorOptions, operatorWhere, parseOperatorFilter } from "@/lib/call-center/operator-display";
 import { assigneeAccount } from "@/lib/call-center/metrics/account-label";
+import { purgeOnVisit } from "@/lib/agent/leak-test/purge";
 
 export const metadata = { title: "Call Center — Conversaciones" };
 
@@ -38,6 +39,10 @@ export default async function CallCenterPage({
   // Solo decide si se muestra el enlace: la página vuelve a leer al usuario de la base.
   const showKnowledgeLink = !!session?.user && canManageAgentKnowledge(session.user);
   const showLeakTestLink = !!session?.user && canReviewAgentLeakTest(session.user);
+  // El texto filtrado de la prueba de fuga se borra a los 30 días de cerrada la revisión. No hay
+  // una tarea programada de la que colgarlo: corre cuando entra a la bandeja alguien que puede
+  // ver esa prueba. Solo desde producción, y si falla la bandeja sigue (purge.ts).
+  if (showLeakTestLink) await purgeOnVisit(prisma, new Date(), { VERCEL_ENV: process.env.VERCEL_ENV, DATABASE_URL: process.env.DATABASE_URL });
 
   const status = parseStatus(searchParams.status);
   const { accounts } = await loadOperatorDirectory();

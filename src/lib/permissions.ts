@@ -145,9 +145,12 @@ export function canManageAgentKnowledge(u: { role: UserRole } | null | undefined
 // ---------------------------------------------------------------------------
 // Prueba de fuga del agente IA (/call-center/agente/prueba-de-fuga y su API)
 //
-// Decisión de Dirección (07/12/2026): la revisa Supervisión. Supervisión, Administrador y
-// Dirección pueden armar una corrida, revisar, confirmar lo que marcó otra persona, cerrar y
-// descartar. La pantalla muestra texto de conversaciones de clientes, ya filtrado: RRHH y el
+// Decisión de Dirección (07/12/2026): la revisa Supervisión. Entran los mismos tres roles que
+// en el conocimiento del agente (Supervisión, Administrador y Dirección): cualquiera de ellos
+// puede armar una corrida, revisar, confirmar lo que marcó otra persona, cerrar y descartar.
+// Que Administrador y Dirección también revisen no es parte de esa decisión: es el criterio de
+// la página de conocimiento, y no hay nada que obligue a que una de las dos personas sea de
+// Supervisión. La pantalla muestra texto de conversaciones de clientes, ya filtrado: RRHH y el
 // resto no entran, y el flag callCenterAccess no interviene.
 //
 // Las rutas no usan el rol de la sesión: vuelven a leer al usuario de la base en cada pedido

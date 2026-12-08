@@ -64,13 +64,21 @@ const FLAG: Readonly<Record<Exclude<Stratum, "azar">, keyof Candidate>> = { menu
  * Elige la muestra. Cada grupo toma su cupo de las que le corresponden y todavía no salieron;
  * el grupo al azar completa hasta el total con cualquiera de las que quedan, así que lo que le
  * falta a un grupo no achica la muestra. La lista final va en el orden al azar.
+ *
+ * Una conversación puede servir para varios grupos. Elige primero el grupo al que menos le
+ * sobran (candidatas por cada lugar del cupo): si eligiera antes uno abundante, podría llevarse
+ * las que el escaso necesita y dejarlo sin cupo habiendo para los dos.
  */
 export function pickSample(candidates: readonly Candidate[], quotas: Readonly<Record<Stratum, number>> = SAMPLE_QUOTAS): Picked[] {
   const ordered = [...candidates].sort((a, b) => (a.order < b.order ? -1 : a.order > b.order ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const total = STRATA.reduce((n, s) => n + quotas[s], 0);
+  const slack = (stratum: Exclude<Stratum, "azar">) => ordered.filter((c) => c[FLAG[stratum]]).length / quotas[stratum];
+  const flagged = STRATA
+    .filter((s): s is Exclude<Stratum, "azar"> => s !== "azar" && quotas[s] > 0)
+    .map((stratum, index) => ({ stratum, index, slack: slack(stratum) }))
+    .sort((a, b) => a.slack - b.slack || a.index - b.index);
   const stratumOf = new Map<string, Stratum>();
-  for (const stratum of STRATA) {
-    if (stratum === "azar") continue;
+  for (const { stratum } of flagged) {
     let left = quotas[stratum];
     for (const c of ordered) {
       if (left === 0) break;

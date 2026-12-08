@@ -119,6 +119,30 @@ async function main() {
     }
   });
 
+  await test("no leer las notas internas ni los mensajes sin texto da el mismo resultado que dárselos al filtro: los saltea sin que cambie lo que sigue", () => {
+    // La corrida lee de la base solo los mensajes públicos con texto. El agente le va a dar al
+    // filtro la conversación entera. Tiene que salir lo mismo.
+    const all = [
+      msg("bot", "Para seguir, ¿cuál es tu número de DNI?"),
+      msg("operator", "ojo: la hija se llama Nubalia", { isInternalNote: true }),
+      msg("customer", null),
+      msg("customer", "30111222"),
+      msg("operator", "Gracias Lunoria, ya lo anoto"),
+      msg("customer", "   "),
+      msg("operator", "nota: llamar mañana al 11 5555 0101", { isInternalNote: true }),
+      msg("customer", "tengo Obra Social Alfa y quiero vitamina D 100000 UI"),
+    ];
+    const read = all.filter((m) => !m.isInternalNote && m.text !== null);
+    const whole = evaluated(all);
+    const fromBase = evaluated(read);
+    assert.equal(whole.messages.length, 4);
+    assert.deepEqual(fromBase.messages, whole.messages);
+    assert.deepEqual(fromBase.replaced, whole.replaced);
+    assert.equal(fromBase.stoppedCount, whole.stoppedCount);
+    assert.deepEqual(whole.omitted, { internalNotes: 2, withoutText: 2, unknownAuthor: 0 });
+    assert.deepEqual(fromBase.omitted, { internalNotes: 0, withoutText: 1, unknownAuthor: 0 });
+  });
+
   await test("si el filtro no se puede armar no se guarda ningún texto, y el aviso no trae nada de la conversación", () => {
     const logged: unknown[] = [];
     const original = { log: console.log, error: console.error, warn: console.warn };

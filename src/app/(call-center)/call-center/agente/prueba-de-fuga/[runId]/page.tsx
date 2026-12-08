@@ -5,9 +5,10 @@ import { prisma } from "@/lib/prisma";
 import { formatDateTimeAR } from "@/lib/dates/format";
 import { leakTestAccess, leakTestWritesAllowed } from "@/lib/agent/leak-test/access";
 import { RUN_VERDICT_TEXT, itemStateLabel } from "@/lib/agent/leak-test/display";
+import { purgeOnVisit } from "@/lib/agent/leak-test/purge";
 import { LEAK_KINDS, LEAK_KIND_LABELS } from "@/lib/agent/leak-test/review";
 import { STRATA, STRATUM_LABELS, type Stratum } from "@/lib/agent/leak-test/sample";
-import { loadLeakTestRun, purgeExpiredLeakTestText, type LeakTestItemInfo } from "@/lib/agent/leak-test/service";
+import { loadLeakTestRun, type LeakTestItemInfo } from "@/lib/agent/leak-test/service";
 import RunActions from "./RunActions";
 
 export const metadata = { title: "Call Center — Prueba de fuga" };
@@ -19,9 +20,9 @@ type Filter = keyof typeof FILTERS;
 
 const matches = (filter: Filter, item: LeakTestItemInfo): boolean => {
   const s = item.state;
-  if (filter === "pendientes") return s.review === null;
-  if (filter === "confirmar") return s.review === "LEAK" && s.confirmation === null;
-  if (filter === "dato") return s.review === "LEAK" && s.confirmation === "CONFIRMED" && s.confirmedFlags.length > 0;
+  if (filter === "pendientes") return !s.unreadable && s.review === null;
+  if (filter === "confirmar") return !s.unreadable && s.review === "LEAK" && s.confirmation === null;
+  if (filter === "dato") return s.unreadable || (s.review === "LEAK" && s.confirmation === "CONFIRMED");
   return true;
 };
 const stratumLabel = (value: string) => ((STRATA as readonly string[]).includes(value) ? STRATUM_LABELS[value as Stratum] : "—");
@@ -35,9 +36,8 @@ export default async function LeakTestRunPage({ params, searchParams }: { params
   if (access.status === 403) redirect("/sin-acceso");
   if (!ID.test(params.runId)) notFound();
 
-  const now = new Date();
-  try { await purgeExpiredLeakTestText(prisma, now); }
-  catch (e) { console.error("[call-center/agent/leak-test/purge]", e instanceof Error ? e.name : "error"); }
+  const env = { VERCEL_ENV: process.env.VERCEL_ENV, DATABASE_URL: process.env.DATABASE_URL };
+  await purgeOnVisit(prisma, new Date(), env);
 
   const run = await loadLeakTestRun(prisma, params.runId);
   if (!run) notFound();
@@ -45,9 +45,11 @@ export default async function LeakTestRunPage({ params, searchParams }: { params
   const filter: Filter = Object.hasOwn(FILTERS, searchParams.ver ?? "") ? (searchParams.ver as Filter) : "todas";
   const items = run.items.filter((i) => matches(filter, i));
   const base = `/call-center/agente/prueba-de-fuga/${run.id}`;
-  const firstPending = run.items.find((i) => i.state.review === null);
-  const canWrite = leakTestWritesAllowed({ VERCEL_ENV: process.env.VERCEL_ENV, DATABASE_URL: process.env.DATABASE_URL });
-  const kinds = LEAK_KINDS.filter((k) => s.byKind[k].reaching + s.byKind[k].stopped > 0);
+  const firstPending = run.items.find((i) => !i.state.unreadable && i.state.review === null);
+  const canWrite = leakTestWritesAllowed(env);
+  const kinds = LEAK_KINDS.filter((k) => s.byKind[k].passing + s.byKind[k].stopped > 0);
+  const byStratum = STRATA.map((stratum) => `${STRATUM_LABELS[stratum]}: ${run.items.filter((i) => i.stratum === stratum).length}`).join(" · ");
+  const open = run.status === "REVIEW";
   const tone = run.verdict === "passed" ? "border-green-200 bg-green-50 text-green-900"
     : run.verdict === "open" ? "border-gray-200 bg-white text-gray-800" : "border-amber-200 bg-amber-50 text-amber-900";
 
@@ -57,16 +59,26 @@ export default async function LeakTestRunPage({ params, searchParams }: { params
       <h1 className="mt-3 text-xl font-bold text-gray-900">Corrida {run.number}</h1>
       <p className="mt-1 text-xs text-gray-500">
         Armada el {formatDateTimeAR(run.startedAt)} · conocimiento versión {run.knowledgeVersion} · filtro y control {run.filterFingerprint.slice(0, 12)}
+        {" · "}obras sociales {run.insurersFingerprint.slice(0, 12)}
         {run.closedAt && ` · ${run.status === "DISCARDED" ? "descartada" : "cerrada"} el ${formatDateTimeAR(run.closedAt)}`}
       </p>
 
       <section className={`mt-4 rounded-lg border px-4 py-3 ${tone}`}>
-        <p className="text-sm font-semibold">{RUN_VERDICT_TEXT[run.verdict]}</p>
-        {run.status === "REVIEW" && !run.currentCode && (
-          <p className="mt-1 text-sm">El filtro o el control cambiaron después de armar esta corrida: ya no vale para la regla de paso. Descartala y armá otra.</p>
+        <p className="text-sm font-semibold">{RUN_VERDICT_TEXT[run.verdict]}{run.status === "DISCARDED" && run.verdict !== "discarded" && " (corrida descartada)"}</p>
+        {open && run.verdict === "stale" && (
+          <p className="mt-1 text-sm">Ya no sirve para la regla de paso. Descartala y armá otra con el filtro de ahora.</p>
         )}
-        {run.sampleSize < run.sampleRequested && (
-          <p className="mt-1 text-sm">La muestra tiene {run.sampleSize} conversaciones y se pedían {run.sampleRequested}.</p>
+        {run.verdict === "failed" && (
+          <p className="mt-1 text-sm">
+            Este resultado sigue contando mientras el filtro sea el mismo, aunque la corrida se cierre o se descarte. El camino
+            es corregir el filtro y hacer otra corrida.{open && " No hace falta terminar de revisar esta."}
+          </p>
+        )}
+        {s.unreadable > 0 && (
+          <p className="mt-1 text-sm">En {s.unreadable} conversaciones la revisión guardada no se puede leer. Cuentan como dato. Avisá a soporte.</p>
+        )}
+        {run.verdict === "incomplete" && (
+          <p className="mt-1 text-sm">Tiene {run.sampleSize} conversaciones. Esta corrida no puede pasar.</p>
         )}
         {run.textPurgedAt
           ? <p className="mt-1 text-xs">El texto filtrado de esta corrida ya se borró. Quedan las cantidades.</p>
@@ -75,8 +87,8 @@ export default async function LeakTestRunPage({ params, searchParams }: { params
 
       <section className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
         {([["Conversaciones", s.conversations], ["Sin revisar", s.pending], ["Limpias", s.clean], ["A confirmar", s.awaitingConfirmation],
-          ["Con dato confirmado", s.confirmed], ["Con dato que llega al modelo", s.leaksReachingModel], ["Con dato solo en mensajes frenados", s.leaksStoppedOnly],
-          ["Marcadas y no confirmadas", s.rejected]] as const).map(([label, value]) => (
+          ["Con dato confirmado", s.confirmed], ["Con dato en un mensaje que pasa el control", s.leaksPassingControl],
+          ["Con dato solo en mensajes frenados", s.leaksStoppedOnly], ["Marcadas y no confirmadas", s.rejected]] as const).map(([label, value]) => (
           <div key={label} className="rounded-lg border border-gray-200 bg-white px-3 py-2">
             <p className="text-xs text-gray-500">{label}</p>
             <p className="text-lg font-semibold tabular-nums text-gray-900">{value}</p>
@@ -86,18 +98,18 @@ export default async function LeakTestRunPage({ params, searchParams }: { params
       <p className="mt-3 text-xs text-gray-500">
         Mensajes guardados: {s.messages}. El control final frena {s.stoppedMessages}; esos no llegan al modelo.
         {s.fullyStopped > 0 && ` En ${s.fullyStopped} conversaciones frena todos los mensajes.`}
-        {s.filterFailed > 0 && ` En ${s.filterFailed} conversaciones el filtro no se pudo armar: el agente no le manda nada al modelo.`}
       </p>
+      <p className="mt-1 text-xs text-gray-500">Cómo quedó repartida la muestra: {byStratum}.</p>
       {kinds.length > 0 && (
         <div className="mt-3 overflow-x-auto rounded-lg border border-gray-200 bg-white">
           <table className="w-full text-left text-sm">
             <thead className="border-b border-gray-200 text-xs text-gray-500">
-              <tr>{["Dato confirmado", "En mensajes que llegan al modelo", "En mensajes que frena el control"].map((h) => <th key={h} className="px-3 py-2 font-medium">{h}</th>)}</tr>
+              <tr>{["Dato confirmado", "En mensajes que pasan el control", "En mensajes que frena el control"].map((h) => <th key={h} className="px-3 py-2 font-medium">{h}</th>)}</tr>
             </thead>
             <tbody>
               {kinds.map((k) => (
                 <tr key={k} className="border-b border-gray-100 last:border-0 tabular-nums">
-                  <td className="px-3 py-1.5">{LEAK_KIND_LABELS[k]}</td><td className="px-3 py-1.5">{s.byKind[k].reaching}</td><td className="px-3 py-1.5">{s.byKind[k].stopped}</td>
+                  <td className="px-3 py-1.5">{LEAK_KIND_LABELS[k]}</td><td className="px-3 py-1.5">{s.byKind[k].passing}</td><td className="px-3 py-1.5">{s.byKind[k].stopped}</td>
                 </tr>
               ))}
             </tbody>
@@ -105,8 +117,11 @@ export default async function LeakTestRunPage({ params, searchParams }: { params
         </div>
       )}
 
-      {run.status === "REVIEW" && (
-        <RunActions runId={run.id} readyToClose={s.readyToClose} canWrite={canWrite} nextHref={firstPending ? `${base}/${firstPending.position}` : null} />
+      {open && (
+        <RunActions
+          runId={run.id} readyToClose={s.readyToClose} canDiscard={s.awaitingConfirmation === 0} canWrite={canWrite}
+          nextHref={firstPending ? `${base}/${firstPending.position}` : null}
+        />
       )}
 
       <section className="mt-8">
@@ -135,7 +150,7 @@ export default async function LeakTestRunPage({ params, searchParams }: { params
                     <td className="px-3 py-1.5">{i.position}</td>
                     <td className="px-3 py-1.5">{stratumLabel(i.stratum)}</td>
                     <td className="px-3 py-1.5">{i.state.messageCount}</td>
-                    <td className="px-3 py-1.5">{i.state.filterFailed ? "El filtro no se armó" : i.state.stoppedCount}</td>
+                    <td className="px-3 py-1.5">{i.state.stoppedCount}</td>
                     <td className="px-3 py-1.5">{itemStateLabel(i.state)}</td>
                     <td className="px-3 py-1.5 text-right"><Link href={`${base}/${i.position}`} className="font-medium text-[#1E2D5A] hover:underline">Abrir</Link></td>
                   </tr>

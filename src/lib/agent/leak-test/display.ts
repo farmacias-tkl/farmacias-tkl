@@ -20,16 +20,37 @@ export const STOP_LABELS: Readonly<Record<LeakCode, string>> = {
 export const RUN_VERDICT_TEXT: Readonly<Record<RunVerdict, string>> = {
   open: "En revisión",
   discarded: "Descartada",
-  stale: "No vale: el filtro o el control cambiaron después de esta corrida",
-  incomplete: "No vale: la muestra quedó más chica que la pedida",
-  failed: "No pasa: quedó un dato en un mensaje que llega al modelo",
-  passed: "Pasa: ningún dato llega al modelo",
+  stale: "No vale: el filtro, el control o la lista de obras sociales cambiaron después de esta corrida",
+  incomplete: "No vale: la muestra es más chica que la que pide la regla",
+  failed: "No pasa: quedó un dato en un mensaje que el control final deja pasar",
+  passed: "Pasa: ningún dato en los mensajes que el control final deja pasar",
 };
 
 const escape = (s: string) => s.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&");
 /** Las marcas que escribe el filtro, exactas. */
 const MARK = new RegExp(
   `\\[(?:${Object.values(PLACEHOLDER_LABELS).map(escape).join("|")}|${escape(PLACEHOLDER_LABELS.RECETA_DIGITAL)}: [a-z0-9.-]{1,80})\\]`, "gu");
+
+/** Cuántos tramos del texto tienen la forma de una marca del filtro. */
+export function countMarks(text: string): number {
+  return [...text.matchAll(MARK)].length;
+}
+
+/**
+ * ¿Se pueden resaltar las marcas de esta conversación como "esto lo reemplazó el filtro"?
+ * Un cliente puede haber escrito algo con la forma de una marca. Si en el texto hay más marcas
+ * que reemplazos contó el filtro, alguna no es del filtro: no se resalta ninguna.
+ */
+export function marksAreTheFilters(texts: readonly string[], counts: unknown): boolean {
+  const replaced = typeof counts === "object" && counts !== null ? (counts as { replaced?: unknown }).replaced : null;
+  if (typeof replaced !== "object" || replaced === null) return false;
+  let total = 0;
+  for (const kind of PLACEHOLDER_KINDS) {
+    const n = (replaced as Record<string, unknown>)[kind];
+    if (typeof n === "number" && Number.isInteger(n) && n > 0) total += n;
+  }
+  return texts.reduce((n, text) => n + countMarks(text), 0) <= total;
+}
 
 /** El texto partido en tramos, para resaltar las marcas del filtro. Juntando los tramos sale el mismo texto. */
 export function splitMarks(text: string): { text: string; mark: boolean }[] {
@@ -56,10 +77,11 @@ export function replacedSummary(counts: unknown): string {
 }
 
 export function itemStateLabel(state: ItemState): string {
+  if (state.unreadable) return "La revisión guardada no se puede leer: cuenta como dato";
   if (state.review === null) return "Sin revisar";
   if (state.review === "CLEAN") return "Limpia";
   if (state.confirmation === null) return "Quedó un dato: falta la segunda persona";
-  if (state.confirmation === "REJECTED" || state.confirmedFlags.length === 0) return "Marcada, y la segunda persona dijo que no había un dato";
+  if (state.confirmation === "REJECTED") return "Marcada, y la segunda persona dijo que no había un dato";
   return "Quedó un dato: confirmado";
 }
 

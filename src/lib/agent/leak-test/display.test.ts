@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { LEAK_CODES } from "../core/final-check";
 import { PLACEHOLDER_KINDS, PLACEHOLDER_LABELS } from "../core/pii-filter";
-import { RUN_VERDICT_TEXT, STOP_LABELS, itemStateLabel, parsePosition, replacedSummary, splitMarks } from "./display";
+import { RUN_VERDICT_TEXT, STOP_LABELS, countMarks, itemStateLabel, marksAreTheFilters, parsePosition, replacedSummary, splitMarks } from "./display";
 import type { ItemState } from "./review";
 
 let passed = 0;
@@ -37,6 +37,20 @@ test("un corchete cualquiera no es una marca, y un texto sin marcas queda entero
   assert.deepEqual(splitMarks(""), []);
 });
 
+test("si el cliente escribió algo con forma de marca, no se resalta nada como reemplazado por el filtro", () => {
+  // El filtro reemplazó un nombre; en el texto hay una marca: es la del filtro.
+  assert.equal(marksAreTheFilters(["Gracias [NOMBRE]", "ok"], { replaced: { NOMBRE: 1 } }), true);
+  assert.equal(marksAreTheFilters(["hola"], { replaced: {} }), true);
+  // El filtro no reemplazó nada y hay una marca: la escribió alguien.
+  assert.equal(marksAreTheFilters(["mi nombre es [NOMBRE]"], { replaced: {} }), false);
+  // Reemplazó uno y hay dos.
+  assert.equal(marksAreTheFilters(["Gracias [NOMBRE]", "puse [CORREO] y no sé"], { replaced: { NOMBRE: 1 } }), false);
+  // Sin cantidades que se entiendan no se confía en ninguna marca.
+  assert.equal(marksAreTheFilters(["Gracias [NOMBRE]"], null), false);
+  assert.equal(marksAreTheFilters(["Gracias [NOMBRE]"], { replaced: { NOMBRE: "1" } }), false);
+  assert.equal(countMarks("[NOMBRE] y [CORREO], no [otra cosa]"), 2);
+});
+
 test("cada código del control final tiene su explicación", () => {
   for (const code of LEAK_CODES) assert.ok(STOP_LABELS[code].length > 0, code);
 });
@@ -48,7 +62,7 @@ test("lo que reemplazó el filtro se resume por tipo, en el orden de la lista de
   assert.equal(replacedSummary({ replaced: { NOMBRE: "Lunoria", OTRA_COSA: 3 } }), "");
 });
 
-const item = (extra: Partial<ItemState>): ItemState => ({ review: null, confirmation: null, confirmedFlags: [], messageCount: 3, stoppedCount: 0, filterFailed: false, ...extra });
+const item = (extra: Partial<ItemState>): ItemState => ({ review: null, confirmation: null, confirmedFlags: [], unreadable: false, messageCount: 3, stoppedCount: 0, ...extra });
 
 test("el estado de una conversación, en palabras", () => {
   assert.equal(itemStateLabel(item({})), "Sin revisar");
@@ -56,6 +70,7 @@ test("el estado de una conversación, en palabras", () => {
   assert.equal(itemStateLabel(item({ review: "LEAK" })), "Quedó un dato: falta la segunda persona");
   assert.equal(itemStateLabel(item({ review: "LEAK", confirmation: "CONFIRMED", confirmedFlags: [{ i: 0, kind: "nombre", author: "cliente", stopped: false }] })), "Quedó un dato: confirmado");
   assert.equal(itemStateLabel(item({ review: "LEAK", confirmation: "REJECTED" })), "Marcada, y la segunda persona dijo que no había un dato");
+  assert.equal(itemStateLabel(item({ review: "LEAK", confirmation: "CONFIRMED", unreadable: true })), "La revisión guardada no se puede leer: cuenta como dato");
 });
 
 test("cada resultado de una corrida tiene su texto", () => {

@@ -4,17 +4,17 @@
 -- de respaldo en Neon.
 --
 -- Generado sin conexión a ninguna base con:
---   npx prisma migrate diff \
---     --from-schema-datamodel <schema.prisma de 2253c7f> \
---     --to-schema-datamodel prisma/schema.prisma --script
+--   npx prisma migrate diff --     --from-schema-datamodel <schema.prisma de 2253c7f> --     --to-schema-datamodel prisma/schema.prisma --script
 --
 -- Solo aditivo. Crea DOS tablas nuevas, con sus índices y una clave foránea entre
 -- ellas. No toca ninguna tabla ni fila existente: no agrega columnas, no borra, no
 -- renombra, no cambia tipos y no crea claves foráneas hacia tablas existentes.
 --
 --   AgentLeakTestRun: una fila por corrida de la prueba de fuga. Quién la armó y
---     cuándo, la huella del código del filtro y del control, la versión del
---     conocimiento, el tamaño de la muestra y el estado (REVIEW, CLOSED, DISCARDED).
+--     cuándo, con qué filtro se hizo (la huella del código del filtro y del
+--     control, y la huella de la lista de obras sociales), la versión del
+--     conocimiento, el tamaño de la muestra y el estado (REVIEW, CLOSED,
+--     DISCARDED).
 --
 --   AgentLeakTestConversation: una fila por conversación de la muestra. El texto YA
 --     FILTRADO de cada mensaje (`messages`), cantidades, lo que frenó el control
@@ -27,9 +27,12 @@
 -- los 30 días de cerrada la revisión, y enseguida si la corrida se descarta. No
 -- hay ninguna columna de texto libre: el dato que se escapó no se escribe.
 --
--- El índice único sobre `openSlot` ("OPEN" mientras la corrida está en revisión,
--- NULL después) es lo que impide que haya dos corridas abiertas a la vez. El
--- único sobre `number` impide dos corridas con el mismo número.
+-- Tres reglas quedan en la base y no dependen del código:
+--   · el único sobre `openSlot` ("OPEN" mientras la corrida está en revisión, NULL
+--     después) impide que haya dos corridas abiertas a la vez;
+--   · el único sobre `number` impide dos corridas con el mismo número;
+--   · el único sobre `conversationId` impide que una conversación entre en más de
+--     una corrida.
 --
 -- Las dos tablas nacen vacías. Nada las llena solo: una corrida la arma una
 -- persona de Supervisión, Administración o Dirección desde la plataforma.
@@ -38,10 +41,14 @@
 -- WebhookEvent ni AgentKnowledgeVersion. El código que usa estas tablas solo LEE
 -- Conversation, ConversationMessage y Customer.
 --
--- Orden: aplicar ANTES de desplegar el commit de la prueba de fuga. Sin el gate,
--- lo único que falla es la pantalla /call-center/agente/prueba-de-fuga y sus
--- rutas (error 500); el resto de la plataforma no lee estas tablas. El código
--- anterior no las conoce y sigue funcionando con el gate aplicado.
+-- Orden: aplicar ANTES de desplegar el commit de la prueba de fuga. Sin el gate
+-- fallan la pantalla /call-center/agente/prueba-de-fuga y sus rutas (error 500).
+-- La bandeja del Call Center también consulta `AgentLeakTestRun` cuando entra
+-- Supervisión, Administración o Dirección (el borrado del texto vencido): sin el
+-- gate esa consulta falla, la bandeja la ignora y sigue andando, y queda una línea
+-- de aviso en el registro por cada entrada. El resto de la plataforma no lee estas
+-- tablas. El código anterior no las conoce y sigue funcionando con el gate
+-- aplicado.
 --
 -- Comprobación después de aplicar (solo lectura; las dos tienen que dar 0):
 --   SELECT count(*) FROM "AgentLeakTestRun";
@@ -63,6 +70,7 @@ CREATE TABLE "AgentLeakTestRun" (
     "openSlot" TEXT,
     "status" TEXT NOT NULL,
     "filterFingerprint" TEXT NOT NULL,
+    "insurersFingerprint" TEXT NOT NULL,
     "knowledgeVersion" INTEGER NOT NULL,
     "sampleRequested" INTEGER NOT NULL,
     "sampleSize" INTEGER NOT NULL,
@@ -87,7 +95,6 @@ CREATE TABLE "AgentLeakTestConversation" (
     "messages" JSONB NOT NULL,
     "messageCount" INTEGER NOT NULL,
     "stoppedCount" INTEGER NOT NULL,
-    "filterFailed" BOOLEAN NOT NULL DEFAULT false,
     "counts" JSONB NOT NULL,
     "review" TEXT,
     "flags" JSONB,
@@ -108,13 +115,10 @@ CREATE UNIQUE INDEX "AgentLeakTestRun_number_key" ON "AgentLeakTestRun"("number"
 CREATE UNIQUE INDEX "AgentLeakTestRun_openSlot_key" ON "AgentLeakTestRun"("openSlot");
 
 -- CreateIndex
-CREATE INDEX "AgentLeakTestConversation_conversationId_idx" ON "AgentLeakTestConversation"("conversationId");
+CREATE UNIQUE INDEX "AgentLeakTestConversation_conversationId_key" ON "AgentLeakTestConversation"("conversationId");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "AgentLeakTestConversation_runId_position_key" ON "AgentLeakTestConversation"("runId", "position");
-
--- CreateIndex
-CREATE UNIQUE INDEX "AgentLeakTestConversation_runId_conversationId_key" ON "AgentLeakTestConversation"("runId", "conversationId");
 
 -- AddForeignKey
 ALTER TABLE "AgentLeakTestConversation" ADD CONSTRAINT "AgentLeakTestConversation_runId_fkey" FOREIGN KEY ("runId") REFERENCES "AgentLeakTestRun"("id") ON DELETE CASCADE ON UPDATE CASCADE;

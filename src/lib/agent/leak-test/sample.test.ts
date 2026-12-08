@@ -33,10 +33,26 @@ test("con conversaciones de sobra, cada grupo se lleva su cupo", () => {
   assert.equal(new Set(picked.map((p) => p.id)).size, 200);
 });
 
-test("una conversación que entra en varios grupos sale una sola vez, en el primero", () => {
+test("una conversación que entra en varios grupos sale una sola vez", () => {
   const picked = pickSample(many("todo", 10, { menu: true, insurer: true, prescription: true, long: true }));
   assert.equal(picked.length, 10);
-  assert.deepEqual(count(picked), { menu: 10, obra_social: 0, receta: 0, largo: 0, azar: 0 });
+  assert.equal(new Set(picked.map((p) => p.id)).size, 10);
+  assert.equal(picked.filter((p) => p.stratum === "azar").length, 0);
+});
+
+test("el grupo al que menos le sobran elige primero: uno abundante no le saca las que el escaso necesita", () => {
+  // 40 sirven para menú y para receta, y vienen primeras en el orden al azar. Si el menú eligiera
+  // antes se las llevaría, y receta quedaría en cero habiendo de sobra para los dos.
+  const candidates = [
+    ...many("mixta", 40, { menu: true, prescription: true }, 0), ...many("menu", 50, { menu: true }, 100),
+    ...many("os", 40, { insurer: true }, 200), ...many("largo", 20, { long: true }, 300), ...many("resto", 100, {}, 400),
+  ];
+  assert.deepEqual(count(pickSample(candidates)), { menu: 50, obra_social: 40, receta: 40, largo: 20, azar: 50 });
+});
+
+test("a igual holgura, eligen en el orden de la lista de grupos", () => {
+  const picked = pickSample(many("todo", 4, { menu: true, insurer: true }), { menu: 2, obra_social: 2, receta: 0, largo: 0, azar: 0 });
+  assert.deepEqual(picked.map((p) => p.stratum), ["menu", "menu", "obra_social", "obra_social"]);
 });
 
 test("lo que le falta a un grupo se completa al azar", () => {
