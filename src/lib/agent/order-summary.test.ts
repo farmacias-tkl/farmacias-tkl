@@ -464,7 +464,7 @@ test("un link de receta electrónica queda anotado con su plataforma, sin el lin
   assert.ok(!note(fake.summary!).includes("12345"));
 });
 
-// ── Decisiones de Daniel del 07/12 (tercera tanda) ───────────────────────────────────
+// ── Decisiones de Dirección del 07/12 (tercera tanda) ───────────────────────────────────
 
 test("un pedido escrito suelto, sin envío, también lleva resumen", async () => {
   const one = (text: string, span: string, product: string) => summaryOf([c(0, text)], [item({ message: 1, span, product })]);

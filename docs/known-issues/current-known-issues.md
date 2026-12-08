@@ -646,7 +646,7 @@ ingesta. **Solo schema; ningún código lee la tabla todavía** (la ingesta de m
   expand-only, recién cuando se resuelva copia-vs-referencia.
 
 **Nota operativa (precedencia de env en el push a prod).** El `db push` de B1 a Neon lo
-ejecutó Daniel con una `DATABASE_URL` temporal seteada en la sesión de PowerShell: la variable
+ejecutó el administrador del sistema con una `DATABASE_URL` temporal seteada en la sesión de PowerShell: la variable
 de entorno de sesión tuvo **precedencia sobre el `.env` local** (que apunta a `localhost`).
 Para futuros pushes a prod, preferir el patrón documentado **`.env.neon` efímero + dotenv-cli**
 (`npx dotenv-cli -e .env.neon -- npx prisma db push`), o **verificar explícitamente la
@@ -732,7 +732,7 @@ rescate**, se pierden.
 
 - La salida de Emozion **no es inminente** (depende de que la plataforma TKL esté lista y
   probada), pero el acceso a históricos es **incierto** y conviene asegurarlo con tiempo.
-- **Acción externa pendiente (Daniel / infra):** verificar una vía de rescate **antes de migrar**.
+- **Acción externa pendiente (administrador del sistema / infra):** verificar una vía de rescate **antes de migrar**.
 
 **Nota técnica que favorece el rescate:** los `data_url` de Emozion son **world-readable y
 `exp:null`** (no expiran mientras Emozion siga vivo) — la misma exposición detectada en la
@@ -1168,7 +1168,7 @@ await prisma.userPermission.deleteMany({
 });
 ```
 Borra **solo** `UserPermission` del lote (por `batchId`); **conserva AuditLog**; es escritura
-**destructiva**; **no se ejecutó**; requiere **OK explícito** de Daniel si alguna vez hiciera falta.
+**destructiva**; **no se ejecutó**; requiere **OK explícito** de Dirección si alguna vez hiciera falta.
 
 **Capacidad 2F construida (infraestructura de permisos, lista).**
 ```txt
@@ -1356,7 +1356,7 @@ hasta que el relevamiento confirme si es completar/exponer la UI construida en 2
   abrir superficies OWNER (el JWT lleva role congelado del login y no lleva/revalida active),
   pero los endpoints sensibles rehidratan el actor desde DB (loadActor) y rechazaron correctamente.
 - NO se comprobó bug de panel / catálogo / middleware / path / guard en esa falla.
-- Según SELECT manual informado por Daniel (fuera de CC): existe un OWNER activo real en prod
+- Según SELECT manual informado por el administrador del sistema (fuera de CC): existe un OWNER activo real en prod
   y un OWNER de prueba/institucional inactivo. NO hay lockout de OWNER.
 - PENDIENTE: verificación POSITIVA del panel con un OWNER válido ACTIVO. La falla observada
   quedó explicada, pero 2D-bis OWNER NO se cierra como verificado hasta probar con un OWNER activo.
@@ -1382,7 +1382,7 @@ hasta que el relevamiento confirme si es completar/exponer la UI construida en 2
 
 **Nota metodológica.** En gates read-only/diagnóstico, la memoria previa NO cuenta como
 evidencia. Solo cuentan: el repo inspeccionado en el gate, el output observado e informado por
-Daniel, las consultas explícitas del gate, y logs/DB solo si fueron autorizados explícitamente.
+el administrador del sistema, las consultas explícitas del gate, y logs/DB solo si fueron autorizados explícitamente.
 
 **Cierre D + estado de verificación — 2026-07-17.** (extiende esta misma entrada 2D-bis)
 ```txt

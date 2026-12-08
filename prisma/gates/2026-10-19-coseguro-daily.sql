@@ -1,7 +1,7 @@
 -- Gate · Coseguros en Neon (CoseguroDaily + SyncSource.SALES_COSEGUROS) · 2026-10-19
 --
 -- PREPARADO, NO APLICADO. Se aplica solo por gate (host-check, dry-run con
--- `prisma migrate diff`, scan destructivo, OK explícito de Daniel).
+-- `prisma migrate diff`, scan destructivo, OK explícito de Dirección).
 --
 -- Generado sin conexión a ninguna base con:
 --   npx prisma migrate diff \

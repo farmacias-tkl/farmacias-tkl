@@ -12,4 +12,4 @@
  */
 export const FINGERPRINT_ROOTS = ["src/lib/agent/leak-test/evaluate.ts", "src/lib/agent/leak-test/photo.ts"] as const;
 
-export const FILTER_FINGERPRINT = "c54d812da04111678dc5b1bc244ba9ccc67d9477ec9bd509890943406cf2bf69";
+export const FILTER_FINGERPRINT = "81da5f295af8fbe08d7718fdac855bb289498619d1df7cd9cb6750b0d8a01888";

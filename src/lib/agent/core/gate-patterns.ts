@@ -9,7 +9,7 @@
  * Por eso esta lista está copiada acá y no importada del tablero: un cambio en el conteo del
  * tablero no angosta la compuerta sin que nadie lo decida. Una prueba compara las dos listas y
  * falla si se separan (gate-patterns.test.ts): quien cambia el tablero decide a conciencia qué
- * hace la compuerta. La compuerta solo se amplía; sacarle una palabra es una decisión de Daniel.
+ * hace la compuerta. La compuerta solo se amplía; sacarle una palabra es una decisión de Dirección.
  *
  * Las expresiones están en la notación de Postgres, la misma del tablero, y se traducen con
  * pg-regex.ts. Que la traducción da lo mismo que Postgres se prueba contra una base local
@@ -109,7 +109,7 @@ export const INSISTING = { minMessages: 2, minMinutesApart: 10 } as const;
 
 /**
  * Compuerta 14: una consulta de envío cuya respuesta depende del recorrido (cuánto sale, si
- * llegan, cuándo llega). Lista aprobada por Daniel el 07/12. No incluye la opción "A mi
+ * llegan, cuándo llega). Lista aprobada por Dirección el 07/12. No incluye la opción "A mi
  * domicilio" del menú, que es un botón, ni el envío que no llegó, que ya deriva por reclamo.
  */
 export const SHIPPING_QUERY_PATTERNS = {

@@ -1,6 +1,6 @@
 /**
  * Compuerta 15: qué se le dice al cliente sobre una obra social, según cómo va a recibir el
- * pedido. Definido por Daniel (07/12). El agente nunca dice que una obra social no se trabaja:
+ * pedido. Definido por Dirección (07/12). El agente nunca dice que una obra social no se trabaja:
  * o confirma, u ofrece dónde sí, o deriva.
  *
  *   Retiro en una sucursal   se mira esa sucursal. Si la trabaja, se confirma nombrándola. Si
