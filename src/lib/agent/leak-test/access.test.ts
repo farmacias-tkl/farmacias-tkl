@@ -23,18 +23,10 @@ function db(users: StoredUser[]) {
 }
 
 async function main() {
-  await test("Supervisión, Administrador y Dirección entran", async () => {
+  await test("Supervisión, Administrador y Dirección entran con el mismo nivel: ninguno trae un permiso que los otros no", async () => {
     for (const role of ["SUPERVISOR", "ADMIN", "OWNER"] as const) {
       const { prisma } = db([{ id: "u1", active: true, role }]);
-      assert.equal((await leakTestAccess(prisma, "u1")).status, 200);
-    }
-  });
-
-  await test("la primera revisión de cada conversación la hace Supervisión: Administrador y Dirección entran, pero no revisan primero", async () => {
-    const firstReview = { SUPERVISOR: true, ADMIN: false, OWNER: false } as const;
-    for (const role of ["SUPERVISOR", "ADMIN", "OWNER"] as const) {
-      const { prisma } = db([{ id: "u1", active: true, role }]);
-      assert.deepEqual(await leakTestAccess(prisma, "u1"), { status: 200, userId: "u1", firstReview: firstReview[role] });
+      assert.deepEqual(await leakTestAccess(prisma, "u1"), { status: 200, userId: "u1" });
     }
   });
 

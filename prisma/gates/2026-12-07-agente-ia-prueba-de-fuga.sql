@@ -4,7 +4,9 @@
 -- de respaldo en Neon.
 --
 -- Generado sin conexión a ninguna base con:
---   npx prisma migrate diff --     --from-schema-datamodel <schema.prisma de 2253c7f> --     --to-schema-datamodel prisma/schema.prisma --script
+--   npx prisma migrate diff \
+--     --from-schema-datamodel <schema.prisma de 2253c7f> \
+--     --to-schema-datamodel prisma/schema.prisma --script
 --
 -- Solo aditivo. Crea DOS tablas nuevas, con sus índices y una clave foránea entre
 -- ellas. No toca ninguna tabla ni fila existente: no agrega columnas, no borra, no
@@ -35,8 +37,7 @@
 --     una corrida.
 --
 -- Las dos tablas nacen vacías. Nada las llena solo: una corrida la arma una
--- persona de Supervisión, Administración o Dirección desde la plataforma. La
--- primera revisión de cada conversación la hace Supervisión.
+-- persona de Supervisión, Administración o Dirección desde la plataforma.
 --
 -- No toca usuarios, ventas, coseguros, saldos, conversaciones, mensajes, adjuntos,
 -- WebhookEvent ni AgentKnowledgeVersion. El código que usa estas tablas solo LEE

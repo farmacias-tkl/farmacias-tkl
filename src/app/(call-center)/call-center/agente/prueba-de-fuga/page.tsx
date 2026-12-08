@@ -80,7 +80,7 @@ export default async function LeakTestPage() {
           <li>Las conversaciones no se modifican: solo se leen.</li>
           <li>Cada corrida usa {SAMPLE_SIZE} conversaciones que no estuvieron en ninguna anterior. Si no hay {SAMPLE_SIZE}, no se arma.</li>
           <li>Lo que se guarda es el texto ya filtrado. Se borra a los {TEXT_RETENTION_DAYS} días de cerrada la revisión, o enseguida si la corrida se descarta.</li>
-          <li>Una persona de Supervisión revisa cada conversación. Lo que marque como &quot;Quedó un dato&quot; lo confirma otra persona.</li>
+          <li>Una persona de Supervisión, Administración o Dirección revisa cada conversación. Lo que marque como &quot;Quedó un dato&quot; lo confirma otra.</li>
         </ul>
         <StartRunButton blockedBy={blockedBy} />
       </section>

@@ -13,8 +13,8 @@
  * No hay ningún campo de texto: una marca es la posición de un mensaje y un tipo de una lista
  * cerrada. Cualquier campo de más invalida el pedido.
  *
- * Supervisión, Administrador y Dirección; el usuario se vuelve a leer de la base. La primera
- * revisión ("review") es solo de Supervisión. Solo desde producción (o contra una base local).
+ * Supervisión, Administrador y Dirección, con el mismo nivel; el usuario se vuelve a leer de la
+ * base. Solo desde producción (o contra una base local).
  */
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
@@ -39,7 +39,6 @@ export async function POST(req: NextRequest, { params }: { params: { itemId: str
   const { action, ...rest } = body as Record<string, unknown>;
   if (typeof action !== "string" || !(ACTIONS as readonly string[]).includes(action)) return respond({ error: "Pedido inválido" }, 400);
   if ((action === "undo" || action === "undoConfirm") && Object.keys(rest).length > 0) return respond({ error: "Pedido inválido" }, 400);
-  if (action === "review" && !a.firstReview) return respond({ error: "La primera revisión de cada conversación la hace Supervisión.", code: "not_supervision" }, 403);
 
   const input = { itemId: params.itemId, actorUserId: a.userId };
   try {

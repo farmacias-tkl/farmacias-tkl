@@ -45,10 +45,10 @@ export default async function LeakTestRunPage({ params, searchParams }: { params
   const filter: Filter = Object.hasOwn(FILTERS, searchParams.ver ?? "") ? (searchParams.ver as Filter) : "todas";
   const items = run.items.filter((i) => matches(filter, i));
   const base = `/call-center/agente/prueba-de-fuga/${run.id}`;
-  // Lo que le toca a quien mira: a Supervisión, la siguiente sin revisar; al resto, la siguiente que marcó otra persona.
-  const firstPending = access.firstReview
-    ? run.items.find((i) => !i.state.unreadable && i.state.review === null)
-    : run.items.find((i) => !i.state.unreadable && i.state.review === "LEAK" && i.state.confirmation === null && i.reviewedByUserId !== access.userId);
+  // Lo que le toca a quien mira: la siguiente sin revisar y, si no queda ninguna, la siguiente que marcó otra persona.
+  const toReview = run.items.find((i) => !i.state.unreadable && i.state.review === null);
+  const toConfirm = run.items.find((i) => !i.state.unreadable && i.state.review === "LEAK" && i.state.confirmation === null && i.reviewedByUserId !== access.userId);
+  const next = toReview ?? toConfirm;
   const canWrite = leakTestWritesAllowed(env);
   const kinds = LEAK_KINDS.filter((k) => s.byKind[k].passing + s.byKind[k].stopped > 0);
   // Cuántas quedaron en cada grupo y cuántas pedía. Lo que le falta a un grupo se completó al azar.
@@ -127,8 +127,8 @@ export default async function LeakTestRunPage({ params, searchParams }: { params
       {open && (
         <RunActions
           runId={run.id} readyToClose={s.readyToClose} canDiscard={s.awaitingConfirmation === 0} canWrite={canWrite}
-          nextHref={firstPending ? `${base}/${firstPending.position}` : null}
-          nextLabel={access.firstReview ? "Revisar la siguiente sin revisar" : "Confirmar la siguiente marcada"}
+          nextHref={next ? `${base}/${next.position}` : null}
+          nextLabel={toReview ? "Revisar la siguiente sin revisar" : "Confirmar la siguiente marcada"}
         />
       )}
 

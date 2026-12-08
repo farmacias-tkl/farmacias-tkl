@@ -18,12 +18,12 @@ export function respond(body: unknown, status = 200): NextResponse {
 }
 
 /** Sesión + relectura del usuario en la base, en cada pedido. */
-export async function authorizeLeakTest(): Promise<{ userId: string; firstReview: boolean } | { error: NextResponse }> {
+export async function authorizeLeakTest(): Promise<{ userId: string } | { error: NextResponse }> {
   const session = await auth();
   const access = await leakTestAccess(prisma, session?.user?.id);
   if (access.status === 401) return { error: respond({ error: "No autenticado" }, 401) };
   if (access.status === 403) return { error: respond({ error: "Sin permisos" }, 403) };
-  return { userId: access.userId, firstReview: access.firstReview };
+  return { userId: access.userId };
 }
 
 /** Las rutas que cambian algo responden solo donde se puede (access.ts). */

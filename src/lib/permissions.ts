@@ -145,12 +145,12 @@ export function canManageAgentKnowledge(u: { role: UserRole } | null | undefined
 // ---------------------------------------------------------------------------
 // Prueba de fuga del agente IA (/call-center/agente/prueba-de-fuga y su API)
 //
-// Decisión de Dirección (07/12/2026): la revisa Supervisión. La primera revisión de cada
-// conversación ("limpia" o "quedó un dato") la hace una cuenta de Supervisión y nadie más
-// (AGENT_LEAK_TEST_FIRST_REVIEW_ROLES). Entran además Administrador y Dirección, como en el
-// conocimiento del agente: pueden armar una corrida, ver, confirmar como segunda persona lo
-// que marcó Supervisión, cerrar y descartar. La pantalla muestra texto de conversaciones de
-// clientes, ya filtrado: RRHH y el resto no entran, y el flag callCenterAccess no interviene.
+// Decisión de Dirección (07/12/2026): entran Supervisión, Administrador y Dirección, con el
+// mismo nivel, como en el resto del agente. Cualquiera de los tres arma una corrida, hace la
+// primera revisión de una conversación, confirma lo que marcó otra persona, cierra y descarta.
+// Lo único que no puede hacer nadie es confirmar lo que marcó uno mismo. La pantalla muestra
+// texto de conversaciones de clientes, ya filtrado: RRHH y el resto no entran, y el flag
+// callCenterAccess no interviene.
 //
 // Las rutas no usan el rol de la sesión: vuelven a leer al usuario de la base en cada pedido
 // (src/lib/agent/leak-test/access.ts).
@@ -158,17 +158,9 @@ export function canManageAgentKnowledge(u: { role: UserRole } | null | undefined
 
 export const AGENT_LEAK_TEST_ROLES: readonly UserRole[] = ["OWNER", "ADMIN", "SUPERVISOR"];
 
-/** ¿Puede entrar a la prueba de fuga del agente (armar, ver, confirmar, cerrar, descartar)? */
+/** ¿Puede armar y revisar la prueba de fuga del agente? */
 export function canReviewAgentLeakTest(u: { role: UserRole } | null | undefined): boolean {
   return !!u && AGENT_LEAK_TEST_ROLES.includes(u.role);
-}
-
-/** Quién hace la primera revisión de cada conversación. */
-export const AGENT_LEAK_TEST_FIRST_REVIEW_ROLES: readonly UserRole[] = ["SUPERVISOR"];
-
-/** ¿Puede hacer la primera revisión de una conversación de la prueba de fuga? */
-export function canDoLeakTestFirstReview(u: { role: UserRole } | null | undefined): boolean {
-  return !!u && AGENT_LEAK_TEST_FIRST_REVIEW_ROLES.includes(u.role);
 }
 
 /** Ruta de entrada de la plataforma operativa: adonde lleva "Volver a la plataforma". */

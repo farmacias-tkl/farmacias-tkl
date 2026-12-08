@@ -44,7 +44,7 @@ export default async function LeakTestItemPage({ params }: { params: { runId: st
   const others = run.items.filter((i) => i.position !== position);
   // Lo que sigue: otra sin revisar, o una que marcó otra persona y espera confirmación.
   const after = (list: typeof others) => list.find((i) => i.position > position) ?? list[0] ?? null;
-  const nextPending = access.firstReview ? after(others.filter((i) => !i.state.unreadable && i.state.review === null)) : null;
+  const nextPending = after(others.filter((i) => !i.state.unreadable && i.state.review === null));
   const nextToConfirm = after(others.filter((i) => !i.state.unreadable && i.state.review === "LEAK" && i.state.confirmation === null && i.reviewedByUserId !== me));
   const next = nextPending ?? nextToConfirm;
 
@@ -56,9 +56,8 @@ export default async function LeakTestItemPage({ params }: { params: { runId: st
 
   const open = run.status === "REVIEW";
   const canWrite = open && here && item.messages !== null && !item.state.unreadable;
-  // La primera revisión es de Supervisión. El resto puede confirmar lo que marcó otra persona.
   const mode = !canWrite ? "view"
-    : item.state.review === null ? (access.firstReview ? "review" : "view")
+    : item.state.review === null ? "review"
     : item.state.review === "LEAK" && item.state.confirmation === null && item.reviewedByUserId !== me ? "confirm"
     : "view";
   // Si el cliente escribió algo con forma de marca, no se resalta ninguna como puesta por el filtro.
@@ -127,12 +126,6 @@ export default async function LeakTestItemPage({ params }: { params: { runId: st
             </p>
           )}
         </>
-      )}
-
-      {canWrite && item.state.review === null && !access.firstReview && (
-        <p className="mt-3 rounded-md border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-gray-700">
-          La primera revisión de cada conversación la hace Supervisión. Cuando alguien de Supervisión marque &quot;Quedó un dato&quot;, vas a poder confirmarlo.
-        </p>
       )}
 
       <ReviewPanel
