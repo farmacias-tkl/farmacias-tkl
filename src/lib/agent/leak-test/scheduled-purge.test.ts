@@ -359,11 +359,17 @@ async function main() {
       '{"status":"ok","purgedRuns":"Lunoria Brumazul","closedRunsWithText":2,"openRuns":3,"staleOpenRuns":0}',
       '{"status":"ok","closedRunsWithText":2,"purgedRuns":1,"openRuns":3,"staleOpenRuns":0}',
       '{"status":"not_production"}', '{"status":"error"}', '{"status":"ok"}', "",
+      // La respuesta válida, muchos renglones en blanco y después otra cosa: se compara el cuerpo entero, no su principio.
+      lines(OK_BODY, ...Array.from({ length: 500 }, () => ""), "Lunoria Brumazul 30111222"),
+      `${OK_BODY}${" ".repeat(600)}`,
+      // Un número con ceros adelante no es una cantidad.
+      OK_BODY.replace('"purgedRuns":1,', '"purgedRuns":01,'), OK_BODY.replace('"staleOpenRuns":0}', '"staleOpenRuns":00}'),
     ]) {
       const r = runTask({ body });
       assert.equal(r.exit, 1, JSON.stringify(body));
       for (const leaked of ["Lunoria", "Brumazul", "30111222", "<html>", "not_production", "purgedRuns"]) assert.equal(r.printed.includes(leaked), false, `${leaked} en ${JSON.stringify(body)}`);
       assert.ok(r.printed.includes("::error::No se pudo confirmar el borrado (estado: 200)."), r.printed);
+      assert.equal(r.printed.includes("abierta hace más de 7 días"), false, r.printed);
     }
   });
 

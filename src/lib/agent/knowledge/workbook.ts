@@ -35,6 +35,8 @@ interface SheetDef {
   prefilled: readonly string[];
   /** Columnas que la plataforma agrega para leer (la propuesta desde las ventas). No se importan ni son obligatorias. */
   info?: readonly string[];
+  /** Columnas que pueden faltar: una planilla descargada antes de que existieran se sigue importando, con esas celdas vacías. */
+  optional?: readonly string[];
   /** Campo del documento → columna, para ubicar un error del documento en la planilla. */
   fields: Record<string, string>;
 }
@@ -66,7 +68,7 @@ export const SHEETS: readonly SheetDef[] = [
     fields: { branchId: "sucursal id", texto: "texto" } },
   { section: "servicios", name: "Servicios", columns: [...BRANCH, "servicio", "disponible", "días y horarios", "condiciones"], prefilled: [],
     fields: { branchId: "sucursal id", servicio: "servicio", disponible: "disponible", diasHorarios: "días y horarios", condiciones: "condiciones" } },
-  { section: "tiendaOnline", name: "Tienda online", columns: ["tema", "texto", "dirección web", "whatsapp", "correo", ...ATTENTION], prefilled: ["tema"],
+  { section: "tiendaOnline", name: "Tienda online", columns: ["tema", "texto", "dirección web", "whatsapp", "correo", ...ATTENTION], prefilled: ["tema"], optional: ["whatsapp", "correo", ...ATTENTION],
     fields: { tema: "tema", texto: "texto", url: "dirección web", whatsapp: "whatsapp", correo: "correo", atencion: "atiende desde" } },
   { section: "mediosDePago", name: "Medios de pago", columns: ["medio", "vale en", "condiciones"], prefilled: [],
     fields: { medio: "medio", valeEn: "vale en", condiciones: "condiciones" } },
@@ -285,7 +287,7 @@ function readWorkbook(file: Uint8Array): ReadResult {
       else col.set(column, i);
     });
     for (const column of def.columns) {
-      if (!col.has(column)) issues.push({ sheet: def.name, row: 1, column, message: "falta la columna" });
+      if (!col.has(column) && !def.optional?.includes(column)) issues.push({ sheet: def.name, row: 1, column, message: "falta la columna" });
     }
     // Una celda con un error de Excel (#N/A, #REF!) no es una celda vacía.
     const columnAt = new Map([...col].map(([name, i]) => [i, name]));
@@ -338,7 +340,7 @@ function asHour(v: Cell, closing: boolean): string | null | "invalid" {
     else if (Number.isInteger(v) && v >= 2 && v <= 24) minutes = v * 60;
     else return "invalid";
   } else if (typeof v === "string") {
-    const m = v.trim().match(/^(\d{1,2})(?:[:.](\d{2}))?(?::\d{2})?(?:\s*hs?\.?)?$/i);
+    const m = v.trim().match(/^(\d{1,2})(?:[:.](\d{2}))?(?::[0-5]\d)?(?:\s*hs?\.?)?$/i);
     if (!m) return "invalid";
     minutes = Number(m[1]) * 60 + Number(m[2] ?? 0);
     if (Number(m[2] ?? 0) > 59) return "invalid";
@@ -685,9 +687,13 @@ class RowReader {
    * puntos o paréntesis) y se guarda en su forma única. Tiene que traer el "+" y el código de país.
    */
   whatsapp(column: string): string | null {
+    // Una celda numérica no se toma: Excel puede mostrarla con decimales o sin el "+", y esas
+    // cifras quedarían en el número.
+    if (typeof this.get(column) === "number") { this.fail(column, "tiene que estar escrito como texto, con + y código de país"); return null; }
     const v = this.plain(column);
     if (v === null) return null;
-    const compact = v.replace(/[ ().-]/g, "");
+    // Cualquier espacio, también los que no son del teclado (los que trae un número copiado de una página).
+    const compact = v.replace(/[\s().-]/g, "");
     if (!isWhatsappNumber(compact)) { this.fail(column, "tiene que ser un número con + y código de país, de 10 a 15 cifras, sin letras"); return null; }
     return compact;
   }

@@ -65,15 +65,17 @@ jobs:
             --output "$BODY_FILE" --write-out "%{http_code}" \
             --max-time 90 --retry 2 --retry-delay 15) || HTTP_STATUS=""
           if [[ ! "$HTTP_STATUS" =~ ^[1-5][0-9][0-9]$ ]]; then HTTP_STATUS="sin respuesta"; fi
-          # La respuesta esperada mide menos de 100 caracteres: con 400 alcanza para compararla entera.
-          BODY="$(head -c 400 "$BODY_FILE" || true)"
+          # La respuesta esperada mide menos de 150 caracteres. Una más larga no es la esperada: no
+          # se compara su principio.
+          BODY=""
+          if [ "$(wc -c < "$BODY_FILE")" -le 400 ]; then BODY="$(cat "$BODY_FILE")"; fi
           rm -f "$BODY_FILE"
           echo "Estado: $HTTP_STATUS"
 
           # El borrado está hecho solo si el estado es 200 y la respuesta ENTERA es esta: "ok" y
-          # cuatro cantidades de hasta seis cifras, con esos nombres y en ese orden. "ok" quiere
+          # cuatro cantidades de hasta seis cifras, sin ceros adelante, con esos nombres y en ese orden. "ok" quiere
           # decir que la plataforma comprobó que no queda ninguna corrida vencida con texto.
-          SHAPE='^\{"status":"ok","purgedRuns":([0-9]{1,6}),"closedRunsWithText":([0-9]{1,6}),"openRuns":([0-9]{1,6}),"staleOpenRuns":([0-9]{1,6})\}$'
+          SHAPE='^\{"status":"ok","purgedRuns":(0|[1-9][0-9]{0,5}),"closedRunsWithText":(0|[1-9][0-9]{0,5}),"openRuns":(0|[1-9][0-9]{0,5}),"staleOpenRuns":(0|[1-9][0-9]{0,5})\}$'
           if [ "$HTTP_STATUS" = "200" ] && [[ "$BODY" =~ $SHAPE ]]; then
             echo "No queda texto vencido."
             echo "Corridas vaciadas en este pedido: ${BASH_REMATCH[1]}"
