@@ -57,8 +57,11 @@ export function sampleContent(): KnowledgeContent {
       { branchId: BRANCH_A, servicio: "Toma de presión", disponible: true, diasHorarios: "Lunes a viernes por la mañana", condiciones: null },
     ],
     tiendaOnline: [
-      { tema: "como_se_paga", texto: "Se paga al finalizar la compra en el sitio.", url: null },
-      { tema: "direccion_del_sitio", texto: null, url: "https://tienda-inventada.example/compras" },
+      { tema: "como_se_paga", texto: "Se paga al finalizar la compra en el sitio.", url: null, whatsapp: null, correo: null, atencion: null },
+      { tema: "direccion_del_sitio", texto: null, url: "https://tienda-inventada.example/compras", whatsapp: null, correo: null, atencion: null },
+      // El contacto de la tienda es del negocio, no de un cliente. Inventado.
+      { tema: "whatsapp_de_atencion", texto: null, url: null, whatsapp: "+5491155550100", correo: null, atencion: { desde: 1, hasta: 5, abre: "10:30", cierra: "17:30" } },
+      { tema: "correo_de_atencion", texto: null, url: null, whatsapp: null, correo: "tienda@tienda-inventada.example", atencion: null },
     ],
     mediosDePago: [
       { medio: "Tarjeta de débito", valeEn: ["sucursal", "envio"], condiciones: null },

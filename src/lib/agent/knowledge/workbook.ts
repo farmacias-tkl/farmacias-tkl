@@ -16,7 +16,7 @@ import { AR_HOLIDAYS_2027 } from "../../holidays/ar-2027";
 import type { SiafProposal, SiafProposalRow } from "./obras-sociales-proposal";
 import { piiKind, piiMessage } from "./pii";
 import {
-  SECTION_NAMES, isValidDayISO, normalizeName, parseKnowledgeContent, splitIds,
+  SECTION_NAMES, isBusinessEmail, isValidDayISO, isWhatsappNumber, normalizeName, parseKnowledgeContent, splitIds,
   type KnowledgeContent, type SectionName,
 } from "./schema";
 import { XLSX_LIMITS, openXlsxSafely, xlsxRejectionMessage } from "./xlsx-safe";
@@ -40,6 +40,8 @@ interface SheetDef {
 }
 
 const BRANCH = ["sucursal id", "sucursal"] as const;
+/** El horario de atención de un contacto: de qué día a qué día y entre qué horas. */
+const ATTENTION = ["atiende desde", "atiende hasta", "abre", "cierra"] as const;
 
 export const SHEETS: readonly SheetDef[] = [
   { section: "sucursales", name: "Direcciones", columns: [...BRANCH, "atiende público", "dirección", "localidad", "referencia"], prefilled: BRANCH,
@@ -64,8 +66,8 @@ export const SHEETS: readonly SheetDef[] = [
     fields: { branchId: "sucursal id", texto: "texto" } },
   { section: "servicios", name: "Servicios", columns: [...BRANCH, "servicio", "disponible", "días y horarios", "condiciones"], prefilled: [],
     fields: { branchId: "sucursal id", servicio: "servicio", disponible: "disponible", diasHorarios: "días y horarios", condiciones: "condiciones" } },
-  { section: "tiendaOnline", name: "Tienda online", columns: ["tema", "texto", "dirección web"], prefilled: ["tema"],
-    fields: { tema: "tema", texto: "texto", url: "dirección web" } },
+  { section: "tiendaOnline", name: "Tienda online", columns: ["tema", "texto", "dirección web", "whatsapp", "correo", ...ATTENTION], prefilled: ["tema"],
+    fields: { tema: "tema", texto: "texto", url: "dirección web", whatsapp: "whatsapp", correo: "correo", atencion: "atiende desde" } },
   { section: "mediosDePago", name: "Medios de pago", columns: ["medio", "vale en", "condiciones"], prefilled: [],
     fields: { medio: "medio", valeEn: "vale en", condiciones: "condiciones" } },
   { section: "promociones", name: "Promociones", columns: ["identificador", "ean", "producto", "oferta", "canal", "desde", "hasta", "condiciones", "equivale a"], prefilled: [],
@@ -89,6 +91,7 @@ const ENVIO_RULES: Array<[label: string, value: KnowledgeContent["envios"][numbe
 const TIENDA_TEMAS: Array<[label: string, value: KnowledgeContent["tiendaOnline"][number]["tema"]]> = [
   ["dirección del sitio", "direccion_del_sitio"], ["qué se puede comprar", "que_se_puede_comprar"],
   ["cómo se retira", "como_se_retira"], ["cómo se paga", "como_se_paga"],
+  ["whatsapp de atención", "whatsapp_de_atencion"], ["correo de atención", "correo_de_atencion"],
 ];
 const OS_ESTADOS: Array<[string, KnowledgeContent["obrasSociales"][number]["estado"]]> = [
   ["se trabaja", "se_trabaja"], ["suspendida", "suspendida"], ["no se trabaja", "no_se_trabaja"],
@@ -128,6 +131,9 @@ const README = [
   ["Fechas: 31/12/2026."],
   ["Una fila que queda sin completar no se importa."],
   ["No cargar teléfonos, correos ni documentos en ninguna celda: la carga se frena."],
+  ["La única excepción es el contacto de la tienda online, que es del negocio: en la hoja \"Tienda online\", el WhatsApp va en la columna \"whatsapp\" de su fila y el correo en la columna \"correo\" de la suya. En \"texto\" siguen sin poder ir."],
+  ["Tienda online, \"whatsapp\": con + y código de país, por ejemplo +54 9 11 y el número. Escribirlo como texto."],
+  ["Tienda online, horario de atención de un contacto: \"atiende desde\" y \"atiende hasta\" llevan un día (lunes, viernes) y \"abre\" y \"cierra\" una hora. Va completo o no va."],
   ["Promociones: si \"desde\" y \"hasta\" quedan vacíos, vale el mes en curso completo."],
   ["Promociones, \"equivale a\": productos de la misma fórmula, separados por punto y coma."],
   ["Medios de pago, \"vale en\": sucursal, envío, tienda online (separados por coma)."],
@@ -161,7 +167,7 @@ export function buildTemplateWorkbook(input: { branches: TemplateBranch[]; today
     obrasSocialesSiaf: (input.siaf?.principales ?? []).map(siafRow),
     envios: ENVIO_RULES.map(([label]) => [label, "", ""]),
     retiro: [["todas", "Todas las sucursales", ""]],
-    tiendaOnline: TIENDA_TEMAS.map(([label]) => [label, "", ""]),
+    tiendaOnline: TIENDA_TEMAS.map(([label]) => [label, "", "", "", "", "", "", "", ""]),
     promocionesPorSucursal: branches.map((x) => [...b(x), "", ""]),
   };
   const wb = XLSX.utils.book_new();
@@ -527,7 +533,12 @@ export function importWorkbook(file: Uint8Array, input: { branches: TemplateBran
 
   eachRow("tiendaOnline", (r) => {
     const tema = r.choice("tema", TIENDA_TEMAS, "no es un tema de la planilla modelo");
-    push("tiendaOnline", r, { tema: tema!, texto: r.text("texto"), url: r.text("dirección web") });
+    // El WhatsApp y el correo de atención no pasan por el control de teléfonos y correos: cada
+    // uno tiene su columna y su formato. El texto y la dirección web sí pasan, como siempre.
+    push("tiendaOnline", r, {
+      tema: tema!, texto: r.text("texto"), url: r.text("dirección web"),
+      whatsapp: r.whatsapp("whatsapp"), correo: r.email("correo"), atencion: r.attention(),
+    });
   });
 
   eachRow("mediosDePago", (r) => {
@@ -667,6 +678,50 @@ class RowReader {
     const found = lookup(table, v);
     if (found === undefined) { this.fail(column, message); return null; }
     return found;
+  }
+
+  /**
+   * Un WhatsApp del negocio. Se acepta como lo escribe una persona (con espacios, guiones,
+   * puntos o paréntesis) y se guarda en su forma única. Tiene que traer el "+" y el código de país.
+   */
+  whatsapp(column: string): string | null {
+    const v = this.plain(column);
+    if (v === null) return null;
+    const compact = v.replace(/[ ().-]/g, "");
+    if (!isWhatsappNumber(compact)) { this.fail(column, "tiene que ser un número con + y código de país, de 10 a 15 cifras, sin letras"); return null; }
+    return compact;
+  }
+
+  /** Un correo del negocio: uno solo, con forma de correo. Se guarda en minúsculas. */
+  email(column: string): string | null {
+    const v = this.plain(column);
+    if (v === null) return null;
+    const lower = v.toLowerCase();
+    if (!isBusinessEmail(lower)) { this.fail(column, "tiene que ser un solo correo electrónico, sin espacios ni nombre"); return null; }
+    return lower;
+  }
+
+  /** El horario de atención de un contacto: los cuatro datos, o ninguno. */
+  attention(): { desde: number; hasta: number; abre: string; cierra: string } | null {
+    const [fromDay, toDay, open, close] = ATTENTION;
+    const raw = { desde: this.plain(fromDay), hasta: this.plain(toDay), abre: asHour(this.get(open), false), cierra: asHour(this.get(close), true) };
+    if (raw.desde === null && raw.hasta === null && raw.abre === null && raw.cierra === null) return null;
+    const dayOf = (column: string, v: string | null): number | null => {
+      if (v === null) { this.fail(column, "falta el dato: el horario de atención va completo o no va"); return null; }
+      const i = DAYS.findIndex((d) => normalizeName(d) === normalizeName(v));
+      if (i < 0) { this.fail(column, "tiene que ser un día de la semana"); return null; }
+      return i + 1;
+    };
+    const hourOf = (column: string, v: string | null): string | null => {
+      if (v === null) { this.fail(column, "falta el dato: el horario de atención va completo o no va"); return null; }
+      if (v === "invalid") { this.fail(column, "la hora no es válida"); return null; }
+      return v;
+    };
+    const desde = dayOf(fromDay, raw.desde), hasta = dayOf(toDay, raw.hasta), abre = hourOf(open, raw.abre), cierra = hourOf(close, raw.cierra);
+    if (desde === null || hasta === null || abre === null || cierra === null) return null;
+    if (desde > hasta) { this.fail(toDay, "tiene que ser el mismo día o uno posterior en la semana"); return null; }
+    if (toMinutes(abre) >= toMinutes(cierra)) { this.fail(close, "el cierre tiene que ser posterior a la apertura"); return null; }
+    return { desde, hasta, abre, cierra };
   }
 
   /** La sucursal de la fila: el id tiene que existir y el nombre, si está, tiene que ser el suyo. */

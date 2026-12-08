@@ -64,6 +64,41 @@ const timeRange = z
   .strict()
   .refine((r) => minutes(r.from) < minutes(r.to));
 
+/**
+ * Un WhatsApp del negocio en su forma única: "+", código de país y entre 10 y 15 cifras en
+ * total, sin espacios ni guiones. Con el código de país el código puede armar el link.
+ */
+const WHATSAPP = /^\+[1-9][0-9]{9,14}$/;
+export const isWhatsappNumber = (s: string): boolean => WHATSAPP.test(s);
+const whatsapp = z.string().refine(isWhatsappNumber);
+
+/**
+ * Un correo del negocio en su forma única: en minúsculas, un solo destinatario, con nombre de
+ * dominio. A propósito más angosto que lo que admite un servidor de correo.
+ */
+const EMAIL = /^[a-z0-9]([a-z0-9._+-]{0,62}[a-z0-9])?@([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/;
+export const MAX_EMAIL_LENGTH = 100;
+export const isBusinessEmail = (s: string): boolean => s.length <= MAX_EMAIL_LENGTH && EMAIL.test(s) && !s.includes("..");
+const email = z.string().refine(isBusinessEmail);
+
+/** Cuándo se atiende por un contacto: de qué día a qué día (1 = lunes … 7 = domingo) y entre qué horas. */
+const weekDay = z.number().int().min(1).max(7);
+const attention = z
+  .object({ desde: weekDay, hasta: weekDay, abre: z.string().regex(HHMM), cierra: z.string().refine((v) => v === "24:00" || HHMM.test(v)) })
+  .strict()
+  .refine((a) => a.desde <= a.hasta && minutes(a.abre) < minutes(a.cierra));
+
+/** Los temas de la hoja de la tienda online y el campo en el que va el dato de cada uno. */
+const TIENDA_FIELD = {
+  direccion_del_sitio: "url",
+  que_se_puede_comprar: "texto",
+  como_se_retira: "texto",
+  como_se_paga: "texto",
+  whatsapp_de_atencion: "whatsapp",
+  correo_de_atencion: "correo",
+} as const;
+const TIENDA_TEMAS = Object.keys(TIENDA_FIELD) as [keyof typeof TIENDA_FIELD, ...Array<keyof typeof TIENDA_FIELD>];
+
 /** Franjas de un día, en orden y sin pisarse. Lista vacía = cerrado. */
 const dayRanges = z.array(timeRange).max(4).refine((ranges) => {
   for (let i = 1; i < ranges.length; i++) if (minutes(ranges[i].from) < minutes(ranges[i - 1].to)) return false;
@@ -164,18 +199,29 @@ const rowSchemas = {
   }).strict(),
 
   /**
-   * La dirección del sitio va en `url`, que inserta el código: un link no pasa por el modelo.
-   * Los demás temas llevan un texto que el agente puede decir.
+   * Cada tema lleva un solo dato, en su campo:
+   *   - la dirección del sitio, en `url`;
+   *   - el WhatsApp y el correo de atención de la tienda, en `whatsapp` y `correo`, con su
+   *     horario de atención si lo tienen (`atencion`);
+   *   - los demás temas, un texto que el agente puede decir.
+   * El link y el contacto los inserta el código: no pasan por el modelo. El contacto es un dato
+   * del negocio, no de un cliente; por eso tiene campos propios y validados, y un teléfono o un
+   * correo escritos en un texto libre siguen frenando la carga.
    */
   tiendaOnline: z.object({
-    tema: z.enum(["direccion_del_sitio", "que_se_puede_comprar", "como_se_retira", "como_se_paga"]),
+    tema: z.enum(TIENDA_TEMAS),
     texto: longText.nullable(),
     url: url.nullable(),
+    whatsapp: whatsapp.nullable(),
+    correo: email.nullable(),
+    atencion: attention.nullable(),
   }).strict().superRefine((r, ctx) => {
     const fail = (path: string) => ctx.addIssue({ code: "custom", path: [path] });
-    const isSite = r.tema === "direccion_del_sitio";
-    if (isSite ? r.url === null : r.url !== null) fail("url");
-    if (isSite ? r.texto !== null : r.texto === null) fail("texto");
+    const own = TIENDA_FIELD[r.tema];
+    for (const field of ["texto", "url", "whatsapp", "correo"] as const) {
+      if (field === own ? r[field] === null : r[field] !== null) fail(field);
+    }
+    if (r.atencion !== null && own !== "whatsapp" && own !== "correo") fail("atencion");
   }),
 
   mediosDePago: z.object({
@@ -284,8 +330,9 @@ export const FIELD_DESTINATIONS: { [S in SectionName]: { [F in keyof Row<S>]-?: 
   envios: { regla: "codigo", valor: "codigo", texto: "modelo" },
   retiro: { branchId: "codigo", texto: "modelo" },
   servicios: { branchId: "codigo", servicio: "modelo", disponible: "modelo", diasHorarios: "modelo", condiciones: "modelo" },
-  // La dirección del sitio es un link: la inserta el código.
-  tiendaOnline: { tema: "modelo", texto: "modelo", url: "codigo" },
+  // La dirección del sitio es un link, y el WhatsApp y el correo de atención tienen forma de dato
+  // personal aunque sean del negocio: los inserta el código. Su horario va con ellos.
+  tiendaOnline: { tema: "modelo", texto: "modelo", url: "codigo", whatsapp: "codigo", correo: "codigo", atencion: "codigo" },
   mediosDePago: { medio: "modelo", valeEn: "modelo", condiciones: "modelo" },
   // El modelo ve la oferta para elegir cuál ofrecer, por identificador. El texto lo arma el código.
   promociones: {

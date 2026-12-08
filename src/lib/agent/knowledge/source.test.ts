@@ -139,6 +139,25 @@ test("los demás temas: lo de la sucursal, o lo general", () => {
   assert.equal(keys(source.select("obras_sociales", BRANCH_A, TUESDAY)), "TOPIC_NOT_DRAFTED");
 });
 
+test("el contacto de la tienda online no va al modelo, se pregunte lo que se pregunte: ni el WhatsApp, ni el correo, ni su horario", () => {
+  const christmas = new Date("2026-12-25T15:00:00.000Z");
+  let seen = 0;
+  for (const topic of TOPICS) for (const branch of [BRANCH_A, BRANCH_B, null]) for (const at of [TUESDAY, christmas]) {
+    const r = source.select(topic, branch, at);
+    if (!r.ok) continue;
+    for (const entry of r.entries) {
+      seen++;
+      const sent = JSON.stringify([entry.key, entry.typedKey, entry.fields]);
+      for (const forbidden of ["5550100", "+549", "tienda@", "@", "whatsapp_de_atencion", "correo_de_atencion", "17:30"]) assert.equal(sent.includes(forbidden), false, `${entry.key}: ${forbidden}`);
+      const approved = source.approvedText(entry.key, at);
+      if (approved !== null) assert.equal(/5550100|@/.test(approved), false, entry.key);
+    }
+  }
+  assert.ok(seen > 10);
+  // El tema de la tienda manda solo las filas de texto.
+  assert.deepEqual(keys(source.select("tienda_online", null, TUESDAY)), ["tiendaOnline/como_se_paga"]);
+});
+
 test("al modelo solo van campos con destino 'modelo'", () => {
   const sections: Record<string, SectionName> = {
     horarios: "horarios", feriados: "feriados", promociones: "promociones", promocionesPorSucursal: "promocionesPorSucursal", retiro: "retiro",
