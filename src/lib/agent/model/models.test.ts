@@ -14,7 +14,7 @@ import { DEFAULT_PII_FILTER_CONFIG, filterConversation, filterKnowledgeText, typ
 import type { ConversationSnapshot, SnapshotMessage } from "../core/types";
 import { BRANCH_A, sampleContent } from "../knowledge/fixture";
 import { knowledgeSource } from "../knowledge/source";
-import { anthropicModel, DEFAULT_TASKS, SYSTEM_PROMPTS, type ParseClient, type ParseParams, type ParseResponse } from "./anthropic";
+import { anthropicModel, DEFAULT_TASKS, SYSTEM_PROMPTS, TONE_GUIDE, type ParseClient, type ParseParams, type ParseResponse } from "./anthropic";
 import { rulesModel } from "./rules";
 import { scriptedModel } from "./scripted";
 
@@ -232,6 +232,21 @@ test("guionado: una tarea que el guion no espera tira, y queda anotada", async (
   const model = scriptedModel({});
   await assert.rejects(async () => model.classify({ messages: [], topics: TOPICS }), /no se esperaba/);
   assert.deepEqual(model.calls.map((call) => call.task), ["classify"]);
+});
+
+test("la guía de tono va en las instrucciones de quien redacta, y en ninguna otra", async () => {
+  assert.ok(SYSTEM_PROMPTS.draft.includes(TONE_GUIDE));
+  for (const task of ["classify", "verify", "extract"] as const) assert.ok(!SYSTEM_PROMPTS[task].includes(TONE_GUIDE), task);
+  // Cada punto de la guía está dicho.
+  for (const part of [
+    "De vos", "rioplatense", "mostrador", "primera persona del plural", "una o dos oraciones", "una sola pregunta", "emojis", "exclamación",
+    "estimado cliente", "su solicitud", "asistirle", "sistema", "base de datos", "procesando", "derivando a un agente",
+    "más formal, sin dejar el voseo", "Nunca digas que sos una persona", "no lo contestes",
+  ]) assert.ok(TONE_GUIDE.includes(part), part);
+  // Y llega al servicio tal cual.
+  const { client, requests } = fakeClient(() => response({ text: "Hoy abrimos de 08:00 a 20:00.", citations: [ENTRY.key] }));
+  await anthropicModel({ client }).draft({ messages: safeMessages("¿A qué hora cierran?"), topic: "horarios", entries: [ENTRY] });
+  assert.ok(requests[0].system.includes(TONE_GUIDE));
 });
 
 Promise.all(pending).then(() => {
