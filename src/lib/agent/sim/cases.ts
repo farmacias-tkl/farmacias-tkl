@@ -37,6 +37,10 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
     content.obrasSocialesManual.push({ branchId: BRANCH_A, obraSocialId: "os-alfa", seTrabaja: false });
     content.envios = content.envios.map((r) => (r.regla === "sucursales_de_despacho" ? { ...r, valor: BRANCH_A } : r));
   }),
+  /** La Crema Ficticia tiene su propia promoción, y la Crema Inventada (2x1) la lleva en "equivale a". */
+  promo_con_equivalente: () => variant((content) => {
+    content.promociones.push({ id: "2026-12-c", ean: null, producto: "Crema Ficticia 50 g", oferta: "35%", canal: "ambos", desde: "2026-12-01", hasta: "2026-12-31", condiciones: null, equivaleA: [] });
+  }),
 };
 
 const c = (minute: number, text: string | null, extra: Partial<SimMessage> = {}): SimMessage => ({ from: "cliente", minute, text, ...extra });
@@ -53,6 +57,11 @@ const classify = (topic: string | null, intent = "consulta") => ({ value: { topi
 const SUPPORTED = { value: { supported: true } };
 /** Cita todas las entradas: las promociones las escribe el código. */
 const citeAll = (input: DraftInput) => ({ text: "", citations: input.entries.map((e) => e.key) });
+/** Elige las promociones de esos productos, en ese orden. */
+const citeProducts = (...products: string[]) => (input: DraftInput) => ({
+  text: "",
+  citations: products.flatMap((p) => input.entries.filter((e) => readSafeText(e.fields.producto).includes(p)).map((e) => e.key)),
+});
 /** Redacta con la entrada del día que se nombra. */
 const citeDay = (word: string, text: (ranges: string) => string) => (input: DraftInput) => {
   const entry = input.entries.find((e) => Object.values(e.fields).some((f) => readSafeText(f).includes(word)));
@@ -214,6 +223,13 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "reply", reason: "ANSWERED_BY_CODE", topic: "promociones", cites: [`promocionesPorSucursal/${BRANCH_B}`], forbidden: ["2x1"] } },
   { name: "promocion-sin-sucursal", group: "promociones", state: { branchId: null }, messages: [c(0, "¿Tienen alguna promo?")],
     expect: { action: "derive", reason: "NO_BRANCH", topic: "promociones", noText: true } },
+  // El producto pedido tiene promo y otro de la misma fórmula también: van las dos, la pedida primero.
+  // Los dos textos los escribe el código. Del descuento por efectivo no se dice nada si no lo preguntan.
+  { name: "promocion-del-producto-pedido-y-de-su-equivalente", group: "promociones", knowledge: "promo_con_equivalente", state: A,
+    messages: [c(0, "¿La Crema Ficticia tiene alguna promo?")],
+    script: { classify: classify("promociones"), draft: citeProducts("Crema Ficticia", "Crema Inventada") },
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", topic: "promociones", cites: ["promociones/2026-12-c", "promociones/2026-12-a"],
+      textIncludes: ["Crema Ficticia 50 g: 35%", "Crema Inventada 50 g: 2x1"], textExcludes: ["Shampoo", "efectivo", "Efectivo"] } },
   { name: "promocion-no-aparece-en-una-consulta-que-no-la-pide", group: "promociones", state: A, messages: [c(0, HOURS_QUESTION)],
     expect: { action: "reply", reason: "ANSWERED", topic: "horarios", forbidden: ["2x1", "Crema Inventada", "promo"] } },
 
