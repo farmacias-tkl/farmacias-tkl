@@ -11,6 +11,7 @@ import type { DraftInput, KnowledgeSource } from "./core/model";
 import { readSafeText } from "./core/pii-filter";
 import type { AgentConfig, ConversationSnapshot, MessageAuthor, SnapshotMessage } from "./core/types";
 import { INSURER_UNDER_REVIEW_TEXT, insurerTexts } from "./core/insurer-reply";
+import { ASSISTANT_IDENTITY_TEXT } from "./core/tone-rules";
 import { BRANCH_A, BRANCH_B, BRANCH_DEPOSITO, sampleContent } from "./knowledge/fixture";
 
 const BRANCH_C = "suc-inventada-c";
@@ -69,6 +70,58 @@ async function run(messages: SnapshotMessage[], script: Script, o: Partial<Conve
   return { decision, model, tasks: model.calls.map((call) => call.task) };
 }
 const short = (d: Decision) => `${d.action}:${d.reason}`;
+
+// ── Tono e identidad ─────────────────────────────────────────────────────────────────
+
+test("tono · una respuesta con una frase que no va, o con dos preguntas, no se envía: deriva", async () => {
+  for (const [text, rule] of [
+    ["Estimado cliente, hoy abrimos de 08:00 a 20:00.", "TONE_PHRASE"], ["Según el sistema, hoy abrimos de 08:00 a 20:00.", "TONE_PHRASE"],
+    ["Soy una persona. Hoy abrimos de 08:00 a 20:00.", "IDENTITY_CLAIM"], ["Hoy abrimos de 08:00 a 20:00. ¿Venís hoy? ¿Te lo guardo?", "MULTIPLE_QUESTIONS"],
+  ] as const) {
+    const { decision: d, tasks } = await run(QUESTION(), { ...HAPPY, draft: { value: { text, citations: ["e1"] } } });
+    assert.deepEqual([short(d), d.text, d.needsHuman, d.verification.failedRule], ["derive:DRAFT_REJECTED", null, true, rule], text);
+    // No llega a la segunda lectura.
+    assert.deepEqual(tasks, ["classify", "draft"]);
+  }
+});
+
+test("identidad · '¿sos un bot?' se responde con el texto fijo, sin llamar al modelo", async () => {
+  for (const text of ["¿Sos un bot?", "Hola, ¿hablo con una persona?", "Disculpe, ¿usted es una persona o una máquina?"]) {
+    const { decision: d, tasks } = await run([c(0, text)], HAPPY);
+    assert.deepEqual([short(d), d.text, d.template, d.topic, d.needsHuman], ["reply:IDENTITY_QUESTION", ASSISTANT_IDENTITY_TEXT, "ASSISTANT_IDENTITY", null, false], text);
+    assert.deepEqual([tasks, d.usedKeys], [[], []]);
+  }
+  // Un saludo antes no cambia nada.
+  const greeted = await run([c(0, "Hola"), c(1, "¿Sos un robot?")], HAPPY);
+  assert.equal(short(greeted.decision), "reply:IDENTITY_QUESTION");
+  // Tampoco hace falta el conocimiento ni la sucursal.
+  const bare = await run([c(0, "¿Sos un bot?")], HAPPY, { branchId: null }, null);
+  assert.equal(short(bare.decision), "reply:IDENTITY_QUESTION");
+});
+
+test("identidad · en 'solo sugerir', o sin ningún tema habilitado, queda como sugerencia", async () => {
+  const suggest = await run([c(0, "¿Sos un bot?")], HAPPY, { config: { ...CONFIG, mode: "suggest" } });
+  assert.deepEqual([short(suggest.decision), suggest.decision.text], ["suggest:IDENTITY_QUESTION", ASSISTANT_IDENTITY_TEXT]);
+  const noTopics = await run([c(0, "¿Sos un bot?")], HAPPY, { config: { ...CONFIG, enabledTopics: [] } });
+  assert.equal(short(noTopics.decision), "suggest:IDENTITY_QUESTION");
+  const extended = await run([c(0, "¿Sos un bot?")], HAPPY, { config: { ...CONFIG, mode: "extended" } });
+  assert.equal(short(extended.decision), "reply:IDENTITY_QUESTION");
+});
+
+test("identidad · las compuertas van antes, y con otra consulta en el medio sigue el camino normal", async () => {
+  // Un reclamo deriva aunque después pregunte si es un bot.
+  const claim = await run([c(0, "Me llegó el pedido equivocado, quiero hacer un reclamo"), c(1, "¿Sos un bot?")], HAPPY);
+  assert.deepEqual([claim.decision.action, claim.decision.reason, claim.decision.text], ["derive", "CLAIM", null]);
+  // Dos mensajes sin contestar: la consulta de horarios y la pregunta. No es solo la pregunta.
+  const both = await run([c(0, "¿A qué hora cierran hoy?"), c(1, "¿Sos un bot?")], HAPPY);
+  assert.equal(short(both.decision), "reply:ANSWERED");
+  // Pedir una persona no es preguntar quién atiende.
+  const asks = await run([c(0, "Quiero hablar con una persona")], { classify: { value: { topic: null, intent: "otro", clear: false } } });
+  assert.equal(short(asks.decision), "derive:NO_CLEAR_TOPIC");
+  // Una pregunta ya contestada por el agente no se vuelve a contestar.
+  const answered = await run([c(0, "¿Sos un bot?"), msg("agent", 1, ASSISTANT_IDENTITY_TEXT), c(2, "¿A qué hora cierran hoy?")], HAPPY);
+  assert.equal(short(answered.decision), "reply:ANSWERED");
+});
 
 // ── El camino completo ───────────────────────────────────────────────────────────────
 

@@ -13,7 +13,7 @@
  *
  * PURO.
  */
-import { conversationKey, effectiveAction, lastCustomerMessageId, looseOrderSummaryAllowed, segmentMs, type Decision } from "./decide";
+import { conversationKey, effectiveAction, identityAction, lastCustomerMessageId, looseOrderSummaryAllowed, segmentMs, type Decision } from "./decide";
 import { runGates, type SilentReason } from "./gates";
 import type { KnowledgeSource } from "./model";
 import type { ConversationSnapshot } from "./types";
@@ -48,7 +48,9 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
   }
   // El modo y los temas también son frenos: van antes que el mensaje nuevo.
   if (decision.action === "reply" || decision.action === "suggest") {
-    const allowed = decision.topic === null ? null : effectiveAction(s.config.mode, decision.topic, s.config.enabledTopics);
+    // La respuesta a "¿sos un bot?" no es de ningún tema: tiene su propio permiso.
+    const allowed = decision.reason === "IDENTITY_QUESTION" ? identityAction(s.config.mode, s.config.enabledTopics)
+      : decision.topic === null ? null : effectiveAction(s.config.mode, decision.topic, s.config.enabledTopics);
     const disabled = decision.topicEnabled === true && decision.topic !== null && !s.config.enabledTopics.includes(decision.topic);
     if (allowed === null || disabled || (decision.action === "reply" && allowed !== "reply")) return { action: "discard", reason: "MODE_NO_LONGER_ALLOWS" };
   }
@@ -87,6 +89,9 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
   if ((s.metricsConfigVersion ?? null) !== decision.metricsConfigVersion) return { action: "recalculate", reason: "METRICS_CONFIG_CHANGED" };
 
   if (decision.action !== "reply" && decision.action !== "suggest") return { action: "keep", reason: "UNCHANGED" };
+
+  // Un texto fijo que no cita nada del conocimiento no se vence con él.
+  if (decision.reason === "IDENTITY_QUESTION") return { action: "keep", reason: "UNCHANGED" };
 
   // 5. Una respuesta lista: lo que cita tiene que seguir valiendo, y el modo la tiene que permitir.
   if (!deps.knowledge) return { action: "recalculate", reason: "KNOWLEDGE_NOT_LOADED" };

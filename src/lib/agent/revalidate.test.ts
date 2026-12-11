@@ -271,6 +271,18 @@ test("la revalidación no devuelve texto", async () => {
   assert.ok(!JSON.stringify(r).includes("Zarabanda"));
 });
 
+test("identidad · la respuesta fija se mantiene; con el modo que ya no deja responder se descarta; sin conocimiento no se recalcula", async () => {
+  const messages = [msg("customer", 0, "¿Sos un bot?")];
+  const decision = await decide(snap(messages), { model: scriptedModel(HOURS), knowledge: KNOWLEDGE });
+  assert.deepEqual([decision.action, decision.reason], ["reply", "IDENTITY_QUESTION"]);
+  assert.deepEqual(revalidate(decision, snap(messages), { knowledge: KNOWLEDGE }), { action: "keep", reason: "UNCHANGED" });
+  assert.deepEqual(revalidate(decision, snap(messages, { config: { ...CONFIG, mode: "suggest" } }), { knowledge: KNOWLEDGE }), { action: "discard", reason: "MODE_NO_LONGER_ALLOWS" });
+  assert.deepEqual(revalidate(decision, snap(messages, { config: { ...CONFIG, enabledTopics: [] } }), { knowledge: KNOWLEDGE }), { action: "discard", reason: "MODE_NO_LONGER_ALLOWS" });
+  assert.deepEqual(revalidate(decision, snap([...messages, msg("customer", 1, "¿A qué hora cierran?")]), { knowledge: KNOWLEDGE }), { action: "recalculate", reason: "NEW_CUSTOMER_MESSAGE" });
+  const bare = await decide(snap(messages), { model: scriptedModel(HOURS), knowledge: null });
+  assert.deepEqual(revalidate(bare, snap(messages), { knowledge: null }), { action: "keep", reason: "UNCHANGED" });
+});
+
 Promise.all(pending).then(() => {
   console.log(`\nrevalidate: ${passed} ok, ${failures.length} fail`);
   if (failures.length) process.exit(1);

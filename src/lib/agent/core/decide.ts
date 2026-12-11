@@ -6,6 +6,8 @@
  *   2. Filtro de datos personales sobre la conversación.
  *   3. Compuerta 15: obra social que no está en la lista, sin conocimiento o sin sucursal.
  *      El agente nunca responde que una obra social no se trabaja: deriva.
+ *      Después, la pregunta por quién atiende ("¿sos un bot?"): la responde el código con un
+ *      texto fijo, sin modelo.
  *   4. Control final sobre lo que se le va a mandar al modelo. Recién acá puede haber una
  *      llamada al modelo.
  *   5. Clasificar. El tema y la intención se validan contra las listas.
@@ -38,6 +40,7 @@ import { MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION } from "./gate-patterns";
 import { INSURER_UNDER_REVIEW_TEXT, insurerOutcome, type InsurerMode, type InsurerOutcome, type InsurerTemplate } from "./insurer-reply";
 import { checkDraft, INSURER_DENIAL, MAX_REPLY_CHARS, type PostRule } from "./post-rules";
 import { asksForProduct, type ClaimSignals } from "./text-rules";
+import { ASSISTANT_IDENTITY_TEXT, isIdentityQuestion } from "./tone-rules";
 import type { AgentMode, ConversationSnapshot, OrderMode } from "./types";
 
 export type DecisionAction = "reply" | "suggest" | "derive" | "silent";
@@ -47,7 +50,7 @@ export type DecisionReason =
   // Compuerta 15
   | "INSURER_NOT_LISTED" | "INSURER_NO_DATA" | "INSURER_NOT_ACCEPTED" | "INSURER_MODE_UNKNOWN"
   // Antes del modelo
-  | "FINAL_CHECK" | "KNOWLEDGE_NOT_LOADED"
+  | "FINAL_CHECK" | "KNOWLEDGE_NOT_LOADED" | "IDENTITY_QUESTION"
   // El modelo
   | "MODEL_REFUSAL" | "MODEL_INVALID_OUTPUT" | "MODEL_ERROR" | "NO_CLEAR_TOPIC" | "INTENT_NOT_HANDLED"
   // El conocimiento
@@ -56,7 +59,7 @@ export type DecisionReason =
   | "DRAFT_REJECTED" | "NOT_SUPPORTED" | "INSURER_ACCEPTED" | "INSURER_OTHER_BRANCHES" | "ANSWERED" | "ANSWERED_BY_CODE";
 
 /** Respuestas que arma el código con un texto fijo. El texto lo pone quien ejecuta la decisión, con la redacción aprobada. */
-export type DecisionTemplate = InsurerTemplate;
+export type DecisionTemplate = InsurerTemplate | "ASSISTANT_IDENTITY";
 
 export interface Decision {
   action: DecisionAction;
@@ -129,6 +132,15 @@ export function effectiveAction(mode: AgentMode, topic: Topic, enabledTopics: re
   if (mode === "off") return null;
   if (mode === "suggest") return "suggest";
   return enabledTopics.includes(topic) ? "reply" : "suggest";
+}
+
+/**
+ * Qué permite el modo con la respuesta a "¿sos un bot?". No es de ningún tema: sale como
+ * respuesta solo si el agente ya responde algún tema; si no, queda como sugerencia.
+ */
+export function identityAction(mode: AgentMode, enabledTopics: readonly string[]): "reply" | "suggest" | null {
+  if (mode === "off") return null;
+  return mode !== "suggest" && enabledTopics.length > 0 ? "reply" : "suggest";
 }
 
 /** El último mensaje público del cliente de la foto. Es un identificador opaco, no texto. */
@@ -270,6 +282,14 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
       }
       outcomes.set(id, outcome);
     }
+  }
+  // El cliente pregunta si lo atiende un bot o una persona, y es lo único que está sin contestar
+  // (un saludo aparte no cuenta): la verdad, con un texto fijo, y el ofrecimiento de pasarlo.
+  // No depende del conocimiento ni de la sucursal, y no llama al modelo.
+  const pendingTexts = unanswered.filter((m) => m.text === null || !GREETING_ONLY.test(m.text));
+  if (namedInsurers.length === 0 && pendingTexts.length === 1 && pendingTexts[0].text !== null && isIdentityQuestion(pendingTexts[0].text)) {
+    const identity = identityAction(mode, enabledTopics);
+    if (identity !== null) return { ...base, action: identity, reason: "IDENTITY_QUESTION", template: "ASSISTANT_IDENTITY", text: ASSISTANT_IDENTITY_TEXT };
   }
   if (!knowledgeOrNull) return derive("KNOWLEDGE_NOT_LOADED");
   const knowledge = knowledgeOrNull;

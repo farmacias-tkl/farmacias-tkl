@@ -1,0 +1,100 @@
+/**
+ * Control de tono. PURO. Textos inventados.
+ *
+ *   npx tsx src/lib/agent/core/tone-rules.test.ts
+ */
+import assert from "node:assert/strict";
+import { PRICE_DISCLAIMER } from "../knowledge/offer-text";
+import { INSURER_UNDER_REVIEW_TEXT, insurerTexts } from "./insurer-reply";
+import { ASSISTANT_IDENTITY_TEXT, isIdentityQuestion, MAX_QUESTIONS, questionCount, toneViolation } from "./tone-rules";
+
+let passed = 0;
+const failures: string[] = [];
+function test(name: string, fn: () => void) {
+  try { fn(); passed++; console.log(`  ✓ ${name}`); }
+  catch (e) { failures.push(name); console.error(`  ✗ ${name}: ${e instanceof Error ? e.message : String(e)}`); }
+}
+
+test("un mensaje de mostrador pasa", () => {
+  for (const t of [
+    "Dale, te lo anotamos.", "¿Lo retirás o te lo mandamos?", "Hoy abrimos de 08:00 a 20:00.", "Sí, te confirmamos: tenemos esa promo este mes.",
+    "Ya le paso tu pedido a un compañero que te confirma la cobertura.", "Si preferís, te paso con una persona del equipo.",
+    "Buenas tardes. Hoy abrimos de 08:00 a 20:00, cualquier cosa nos avisás.", "En breve te atiende una persona.",
+    "Podés procesar la compra en la tienda online.", "La asistencia es en el mostrador.",
+  ]) assert.equal(toneViolation(t), null, t);
+});
+
+test("frases de trato formal o de trámite", () => {
+  for (const t of [
+    "Estimado cliente, hoy abrimos de 08:00 a 20:00.", "Estimada clienta: abrimos a las 08:00.", "ESTIMADOS CLIENTES, abrimos a las 08:00.",
+    "Su solicitud fue recibida.", "Recibimos su solicitud.", "Su solicitud ha sido procesada.", "¿En qué más puedo asistirle?",
+    "Quedamos para asistirlo.", "Con gusto vamos a asistirte.", "Estamos procesando tu pedido.", "Tu pedido fue procesado.",
+  ]) assert.equal(toneViolation(t), "TONE_PHRASE", t);
+});
+
+test("tecnicismos", () => {
+  for (const t of [
+    "Lo veo en el sistema.", "Según nuestros sistemas, abrimos a las 08:00.", "No figura en la base de datos.", "No figura en la base  de  datos.",
+    "Te estoy derivando a un agente.", "Derivando tu consulta.", "Te derivo con un compañero.", "Te derivamos con la sucursal.", "Te paso con un agente.",
+  ]) assert.equal(toneViolation(t), "TONE_PHRASE", t);
+  // Con o sin acento, y pegado a un signo.
+  assert.equal(toneViolation("¿Sistema?"), "TONE_PHRASE");
+  // "sistemático" o "agentes de retención" no son la palabra.
+  assert.equal(toneViolation("Es un control sistemático."), null);
+});
+
+test("nunca dice que es una persona ni niega ser un bot", () => {
+  for (const t of [
+    "Soy una persona.", "Sí, soy una persona real.", "Soy humano.", "Soy un ser humano.", "Soy una operadora de la farmacia.", "Soy un operador.",
+    "No soy un bot.", "No soy un robot, tranquilo.", "No soy una máquina.", "No soy una maquina.", "No soy una IA.", "No soy una inteligencia artificial.",
+    "Estás hablando con una persona.", "Hablás con una persona.", "Sí, hablas con un humano.", "Te está atendiendo una persona.",
+  ]) assert.equal(toneViolation(t), "IDENTITY_CLAIM", t);
+  // Ofrecer el pase a una persona, o decir qué es, no es afirmar que lo es.
+  for (const t of [ASSISTANT_IDENTITY_TEXT, "Te paso con una persona del equipo.", "En un rato te atiende una persona."]) assert.equal(toneViolation(t), null, t);
+});
+
+test("una sola pregunta por mensaje", () => {
+  assert.equal(MAX_QUESTIONS, 1);
+  assert.equal(questionCount("Hoy abrimos de 08:00 a 20:00."), 0);
+  assert.equal(questionCount("¿Lo retirás o te lo mandamos?"), 1);
+  assert.equal(questionCount("¿¿En serio??"), 1);
+  assert.equal(questionCount("¿Lo retirás? ¿O te lo mandamos?"), 2);
+  assert.equal(toneViolation("¿Lo retirás o te lo mandamos?"), null);
+  assert.equal(toneViolation("¿Lo retirás? ¿O te lo mandamos?"), "MULTIPLE_QUESTIONS");
+  assert.equal(toneViolation("Abrimos a las 08:00. ¿Venís hoy? ¿Te lo guardo? ¿Algo más?"), "MULTIPLE_QUESTIONS");
+});
+
+test("la pregunta del cliente por quién lo atiende", () => {
+  for (const t of [
+    "¿Sos un bot?", "sos un robot?", "Hola, ¿hablo con una persona?", "¿Estoy hablando con una persona o con una máquina?", "Disculpe, ¿usted es una persona?",
+    "¿Es usted un robot?", "esto es un bot?", "¿Me atiende una persona?", "¿Sos una IA?", "¿sos humano?", "¿Sos una persona real?", "¿Es una respuesta automática?",
+    "¿Sos una inteligencia artificial?", "Buenas tardes, ¿me está atendiendo una persona?",
+  ]) assert.equal(isIdentityQuestion(t), true, t);
+});
+
+test("pedir una persona, o preguntar otra cosa, no es esa pregunta", () => {
+  for (const t of [
+    "Quiero hablar con una persona.", "¿Me pasás con una persona?", "Necesito un operador.", "¿A qué hora abren?", "Soy una persona mayor, ¿me ayudan?",
+    "¿Tienen robots de cocina?", "",
+    // Con otra consulta adentro sigue el camino normal.
+    "¿Sos un bot? Igual necesito saber a qué hora abren hoy y si puedo pasar a retirar un pedido que dejé encargado ayer a la tarde.",
+  ]) assert.equal(isIdentityQuestion(t), false, t);
+});
+
+test("la respuesta fija dice qué es, ofrece una persona y cumple la guía", () => {
+  assert.equal(ASSISTANT_IDENTITY_TEXT, "Soy el asistente de TKL. Si preferís, te paso con una persona del equipo.");
+  assert.equal(toneViolation(ASSISTANT_IDENTITY_TEXT), null);
+});
+
+test("los textos que arma el código no chocan con el control", () => {
+  const texts = [
+    INSURER_UNDER_REVIEW_TEXT, PRICE_DISCLAIMER,
+    insurerTexts.pickup("Inventada A", "Obra Social Alfa"), insurerTexts.delivery("Obra Social Alfa"), insurerTexts.allBranches("Obra Social Alfa"),
+    insurerTexts.otherBranches(["Inventada A"], "Obra Social Alfa"), insurerTexts.otherBranches(["Inventada A", "Inventada B"], "Obra Social Alfa"),
+    insurerTexts.someBranches(["Inventada A", "Inventada B"], "Obra Social Alfa"),
+  ];
+  for (const t of texts) assert.equal(toneViolation(t), null, t);
+});
+
+console.log(`\ntone-rules: ${passed} ok, ${failures.length} fail`);
+if (failures.length) process.exit(1);

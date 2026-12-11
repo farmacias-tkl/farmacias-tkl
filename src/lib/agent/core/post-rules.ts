@@ -3,7 +3,8 @@
  *
  * Sin cita no se envía. Se rechaza un importe, una dosis, una indicación, una promesa de
  * entrega o de cobertura, un texto demasiado largo, una marca del filtro repetida por el
- * modelo, y cualquier cosa con forma de dato personal.
+ * modelo, y cualquier cosa con forma de dato personal. Al final, el tono (tone-rules.ts): una
+ * frase que no va, decir que es una persona, o más de una pregunta.
  *
  * Son reglas gruesas: rechazan de más. Un rechazo deriva a una persona; no se reintenta.
  * Devuelven el código de la regla, nunca el texto.
@@ -12,10 +13,11 @@
  */
 import { leakCodes } from "./final-check";
 import type { DraftOutput } from "./model";
+import { TONE_RULES, toneViolation } from "./tone-rules";
 
 export const POST_RULES = [
   "EMPTY", "TOO_LONG", "NO_CITATION", "UNKNOWN_CITATION", "PLACEHOLDER", "PERSONAL_DATA_SHAPE", "AMOUNT", "DOSE", "INDICATION", "DELIVERY_PROMISE",
-  "COVERAGE_PROMISE", "INSURER_CLAIM",
+  "COVERAGE_PROMISE", "INSURER_CLAIM", ...TONE_RULES,
 ] as const;
 export type PostRule = (typeof POST_RULES)[number];
 
@@ -52,5 +54,6 @@ export function checkDraft(draft: DraftOutput, sentKeys: readonly string[]): Pos
   for (const [rule, rx] of PATTERNS.slice(0, 1)) if (rx.test(draft.text)) return rule;
   if (leakCodes(draft.text).length > 0) return "PERSONAL_DATA_SHAPE";
   for (const [rule, rx] of PATTERNS.slice(1)) if (rx.test(draft.text)) return rule;
-  return null;
+  // El tono va último: primero lo que el texto afirma, después cómo lo dice.
+  return toneViolation(draft.text);
 }

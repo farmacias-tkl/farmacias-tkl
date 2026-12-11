@@ -63,10 +63,21 @@ test("una marca del filtro copiada, o algo con forma de dato personal", () => {
   assert.equal(check("Estamos en calle 12."), "PERSONAL_DATA_SHAPE");
 });
 
+test("el tono: frases que no van, decir que es una persona, y más de una pregunta", () => {
+  assert.equal(check("Estimado cliente, hoy abrimos de 08:00 a 20:00."), "TONE_PHRASE");
+  assert.equal(check("Según el sistema, hoy abrimos de 08:00 a 20:00."), "TONE_PHRASE");
+  assert.equal(check("Soy una persona, y hoy abrimos de 08:00 a 20:00."), "IDENTITY_CLAIM");
+  assert.equal(check("No soy un bot. Hoy abrimos de 08:00 a 20:00."), "IDENTITY_CLAIM");
+  assert.equal(check("Hoy abrimos de 08:00 a 20:00. ¿Venís hoy? ¿Te lo guardo?"), "MULTIPLE_QUESTIONS");
+  assert.equal(check("Hoy abrimos de 08:00 a 20:00. ¿Pasás a retirar?"), null);
+  // El contenido manda sobre el tono: un importe sigue siendo un importe.
+  assert.equal(check("Estimado cliente, sale $1000."), "AMOUNT");
+});
+
 test("la lista de reglas es cerrada y cada una tiene un caso", () => {
   assert.deepEqual([...POST_RULES].sort(), [
-    "AMOUNT", "COVERAGE_PROMISE", "DELIVERY_PROMISE", "DOSE", "EMPTY", "INDICATION", "INSURER_CLAIM", "NO_CITATION", "PERSONAL_DATA_SHAPE", "PLACEHOLDER", "TOO_LONG",
-    "UNKNOWN_CITATION",
+    "AMOUNT", "COVERAGE_PROMISE", "DELIVERY_PROMISE", "DOSE", "EMPTY", "IDENTITY_CLAIM", "INDICATION", "INSURER_CLAIM", "MULTIPLE_QUESTIONS", "NO_CITATION",
+    "PERSONAL_DATA_SHAPE", "PLACEHOLDER", "TONE_PHRASE", "TOO_LONG", "UNKNOWN_CITATION",
   ]);
 });
 
