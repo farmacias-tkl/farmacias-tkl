@@ -115,6 +115,8 @@ test("identidad · las compuertas van antes, y con otra consulta en el medio sig
   // Dos mensajes sin contestar: la consulta de horarios y la pregunta. No es solo la pregunta.
   const both = await run([c(0, "¿A qué hora cierran hoy?"), c(1, "¿Sos un bot?")], HAPPY);
   assert.equal(short(both.decision), "reply:ANSWERED");
+  const bothReversed = await run([c(0, "¿Sos un bot?"), c(1, "¿A qué hora cierran hoy?")], HAPPY);
+  assert.equal(short(bothReversed.decision), "reply:ANSWERED");
   // Pedir una persona no es preguntar quién atiende.
   const asks = await run([c(0, "Quiero hablar con una persona")], { classify: { value: { topic: null, intent: "otro", clear: false } } });
   assert.equal(short(asks.decision), "derive:NO_CLEAR_TOPIC");

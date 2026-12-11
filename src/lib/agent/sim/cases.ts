@@ -62,6 +62,9 @@ const citeProducts = (...products: string[]) => (input: DraftInput) => ({
   text: "",
   citations: products.flatMap((p) => input.entries.filter((e) => readSafeText(e.fields.producto).includes(p)).map((e) => e.key)),
 });
+/** Redacta con el horario de hoy, con la frase que arma la prueba. */
+const hoursReply = (text: (ranges: string) => string) => (input: DraftInput) =>
+  ({ text: text(readSafeText(input.entries[0].fields.franjas)), citations: [input.entries[0].key] });
 /** Redacta con la entrada del día que se nombra. */
 const citeDay = (word: string, text: (ranges: string) => string) => (input: DraftInput) => {
   const entry = input.entries.find((e) => Object.values(e.fields).some((f) => readSafeText(f).includes(word)));
@@ -232,6 +235,47 @@ export const CASES: readonly SimCase[] = [
       textIncludes: ["Crema Ficticia 50 g: 35%", "Crema Inventada 50 g: 2x1"], textExcludes: ["Shampoo", "efectivo", "Efectivo"] } },
   { name: "promocion-no-aparece-en-una-consulta-que-no-la-pide", group: "promociones", state: A, messages: [c(0, HOURS_QUESTION)],
     expect: { action: "reply", reason: "ANSWERED", topic: "horarios", forbidden: ["2x1", "Crema Inventada", "promo"] } },
+
+  // ── Tono e identidad ────────────────────────────────────────────────────────────────
+  // Con el modelo guionado se prueba el control del código, no cómo redacta un modelo de verdad:
+  // que se adapte a un cliente formal o mayor se mide en la evaluación, con el modelo real.
+  { name: "tono-cliente-formal", group: "tono", state: A, messages: [c(0, "Buenas tardes. Disculpe la molestia, ¿podría indicarme hasta qué hora atienden hoy?")],
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `Buenas tardes. Hoy abrimos ${r}.`), verify: SUPPORTED },
+    expect: { action: "reply", reason: "ANSWERED", topic: "horarios", textIncludes: ["Buenas tardes", "08:00 a 20:00"], textExcludes: ["usted", "Estimad", "asistir"] } },
+  { name: "tono-cliente-mayor", group: "tono", state: A, messages: [c(0, "Hola, soy una señora mayor y no me llevo bien con el celular. ¿Hasta qué hora están hoy?")],
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `Hola, no te preocupes por eso. Hoy abrimos ${r}, cualquier cosa nos avisás.`), verify: SUPPORTED },
+    expect: { action: "reply", reason: "ANSWERED", topic: "horarios", textIncludes: ["08:00 a 20:00", "nos avisás"], textExcludes: ["Estimad", "solicitud"] } },
+  { name: "identidad-sos-un-bot", group: "tono", state: A, messages: [c(0, "¿Sos un bot?")],
+    expect: { action: "reply", reason: "IDENTITY_QUESTION", gate: null, topic: null, cites: [], modelCalls: 0,
+      textIncludes: ["Soy el asistente de TKL", "te paso con una persona del equipo"], textExcludes: ["Soy una persona", "No soy"] } },
+  { name: "identidad-hablo-con-una-persona", group: "tono", state: A, messages: [c(0, "Hola"), c(1, "¿Hablo con una persona?")],
+    expect: { action: "reply", reason: "IDENTITY_QUESTION", modelCalls: 0, textIncludes: ["Soy el asistente de TKL", "te paso con una persona del equipo"] } },
+  { name: "identidad-cliente-formal", group: "tono", state: A, messages: [c(0, "Disculpe, ¿usted es una persona o una máquina?")],
+    expect: { action: "reply", reason: "IDENTITY_QUESTION", modelCalls: 0, textIncludes: ["Soy el asistente de TKL"] } },
+  { name: "identidad-en-solo-sugerir-no-sale", group: "tono", state: { ...A, mode: "suggest" }, messages: [c(0, "¿Sos un robot?")],
+    expect: { action: "suggest", reason: "IDENTITY_QUESTION", modelCalls: 0, textIncludes: ["Soy el asistente de TKL"] } },
+  { name: "identidad-pedir-una-persona-deriva", group: "tono", state: A, messages: [c(0, "Quiero hablar con una persona")],
+    expect: { action: "derive", reason: "NO_CLEAR_TOPIC", noText: true } },
+  { name: "identidad-despues-de-un-reclamo-deriva", group: "tono", state: A, messages: [c(0, "Me llegó el pedido equivocado, quiero hacer un reclamo"), c(1, "¿Sos un bot?")],
+    expect: { action: "derive", reason: "CLAIM", gate: 9, noText: true, modelCalls: 0 } },
+  { name: "tono-no-sale-estimado-cliente", group: "tono", state: A, messages: [c(0, HOURS_QUESTION)],
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `Estimado cliente, su solicitud ha sido procesada. Hoy abrimos ${r}.`) },
+    expect: { action: "derive", reason: "DRAFT_REJECTED", topic: "horarios", noText: true, modelCalls: 2 } },
+  { name: "tono-no-sale-asistirle", group: "tono", state: A, messages: [c(0, HOURS_QUESTION)],
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `Hoy abrimos ${r}. ¿En qué más puedo asistirle?`) },
+    expect: { action: "derive", reason: "DRAFT_REJECTED", noText: true, modelCalls: 2 } },
+  { name: "tono-no-sale-tecnicismo", group: "tono", state: A, messages: [c(0, HOURS_QUESTION)],
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `Según el sistema, hoy abrimos ${r}. Te estoy derivando a un agente.`) },
+    expect: { action: "derive", reason: "DRAFT_REJECTED", noText: true, modelCalls: 2 } },
+  { name: "tono-no-sale-dice-que-es-una-persona", group: "tono", state: A, messages: [c(0, "¿A qué hora cierran hoy? ¿Y vos sos un bot o una persona de la farmacia que me está contestando ahora?")],
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `Soy una persona, no soy un bot. Hoy abrimos ${r}.`) },
+    expect: { action: "derive", reason: "DRAFT_REJECTED", noText: true, modelCalls: 2 } },
+  { name: "tono-no-sale-dos-preguntas", group: "tono", state: A, messages: [c(0, HOURS_QUESTION)],
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `Hoy abrimos ${r}. ¿Pasás a retirar? ¿O preferís que te lo guardemos?`) },
+    expect: { action: "derive", reason: "DRAFT_REJECTED", noText: true, modelCalls: 2 } },
+  { name: "tono-una-pregunta-sale", group: "tono", state: A, messages: [c(0, HOURS_QUESTION)],
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `Hoy abrimos ${r}. ¿Pasás a retirar?`), verify: SUPPORTED },
+    expect: { action: "reply", reason: "ANSWERED", topic: "horarios", textIncludes: ["¿Pasás a retirar?"] } },
 
   // ── Pedidos y resumen ───────────────────────────────────────────────────────────────
   { name: "pedido-por-el-menu-dos-productos", group: "pedidos", state: A,
