@@ -185,7 +185,7 @@ export function runGates(s: ConversationSnapshot): GateOutcome {
   // 10
   if (isUrgent(s.messages)) return { action: "derive", gate: 10, reason: "URGENT" };
   // Un cierre nuevo del menú por un pedido es un tramo nuevo, con su propio resumen, aunque haya
-  // pasado tiempo desde el cierre anterior (Daniel, 07/12). El reclamo y la urgencia, arriba, sí lo frenan.
+  // pasado tiempo desde el cierre anterior (Dirección, 07/12). El reclamo y la urgencia, arriba, sí lo frenan.
   if (!closedOrderRound(s) && isInsisting(s.messages)) return { action: "derive", gate: 10, reason: "INSISTING" };
   // 11
   const menu = menuGate(s);

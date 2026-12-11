@@ -162,6 +162,38 @@ test("tienda online: la dirección del sitio va en 'url' y no admite texto; los 
   assert.ok(errorsOf(change((c) => { c.tiendaOnline[0].url = "https://otro.example"; })).length > 0);
 });
 
+test("tienda online: el WhatsApp y el correo de atención se guardan en su forma única y cada uno en su fila", () => {
+  const row = (c: KnowledgeContent, tema: string) => c.tiendaOnline.find((t) => t.tema === tema)!;
+  for (const bad of ["+54 9 11 5555-0100", "5491155550100", "+0491155550100", "+549115555", "+5491155550100000000", "+54911555501oo", ""]) {
+    assert.ok(errorsOf(change((c) => { row(c, "whatsapp_de_atencion").whatsapp = bad; })).length > 0, bad);
+  }
+  for (const bad of ["Tienda@tienda-inventada.example", "tienda@localhost", "tienda@tienda-inventada..example", ".tienda@tienda-inventada.example", "tienda @tienda-inventada.example",
+    "tienda@tienda-inventada.example ", "tienda@-inventada.example", `${"a".repeat(95)}@tienda-inventada.example`, "",
+    // Dos puntos seguidos antes de la arroba, y un correo de más de 100 caracteres con cada parte de un largo válido.
+    "tien..da@tienda-inventada.example", `tienda@${"inventada.".repeat(10)}example`]) {
+    assert.ok(errorsOf(change((c) => { row(c, "correo_de_atencion").correo = bad; })).length > 0, bad);
+  }
+  // Cada dato en su fila: ni falta en la suya ni aparece en otra.
+  assert.ok(errorsOf(change((c) => { row(c, "whatsapp_de_atencion").whatsapp = null; })).length > 0);
+  assert.ok(errorsOf(change((c) => { row(c, "correo_de_atencion").correo = null; })).length > 0);
+  assert.ok(errorsOf(change((c) => { row(c, "como_se_paga").whatsapp = "+5491155550100"; })).length > 0);
+  assert.ok(errorsOf(change((c) => { row(c, "direccion_del_sitio").correo = "tienda@tienda-inventada.example"; })).length > 0);
+  assert.ok(errorsOf(change((c) => { row(c, "whatsapp_de_atencion").correo = "tienda@tienda-inventada.example"; })).length > 0);
+  assert.ok(errorsOf(change((c) => { row(c, "whatsapp_de_atencion").texto = "Escribinos"; })).length > 0);
+  assert.ok(errorsOf(change((c) => { row(c, "correo_de_atencion").url = "https://tienda-inventada.example"; })).length > 0);
+  // El horario de atención es de un contacto, va completo y en orden.
+  assert.ok(errorsOf(change((c) => { row(c, "como_se_paga").atencion = { desde: 1, hasta: 5, abre: "09:00", cierra: "18:00" }; })).length > 0);
+  assert.deepEqual(errorsOf(change((c) => { row(c, "correo_de_atencion").atencion = { desde: 1, hasta: 6, abre: "00:00", cierra: "24:00" }; })), []);
+  assert.deepEqual(errorsOf(change((c) => { row(c, "whatsapp_de_atencion").atencion = null; })), []);
+  for (const bad of [{ desde: 5, hasta: 1, abre: "09:00", cierra: "18:00" }, { desde: 0, hasta: 5, abre: "09:00", cierra: "18:00" }, { desde: 1, hasta: 8, abre: "09:00", cierra: "18:00" },
+    { desde: 1, hasta: 5, abre: "18:00", cierra: "09:00" }, { desde: 1, hasta: 5, abre: "9:00", cierra: "18:00" }, { desde: 1, hasta: 5, abre: "09:00" }]) {
+    assert.ok(errorsOf(change((c) => { row(c, "whatsapp_de_atencion").atencion = bad as never; })).length > 0, JSON.stringify(bad));
+  }
+  // Los errores no repiten el valor.
+  const errors = errorsOf(change((c) => { row(c, "whatsapp_de_atencion").whatsapp = "+54 9 11 5555-0100"; row(c, "correo_de_atencion").correo = "Tienda@tienda-inventada.example"; }));
+  assert.equal(errors.some((e) => /5555|tienda@|inventada/i.test(e)), false, errors.join(" | "));
+});
+
 test("caracteres de control y pares Unicode rotos se rechazan sin romper la validación", () => {
   assert.ok(errorsOf(change((c) => { c.obrasSociales[0].nota = "nota\u0000inventada"; })).length > 0);
   assert.ok(errorsOf(change((c) => { c.servicios[0].servicio = "servicio \ud800 roto"; })).length > 0);
@@ -221,6 +253,9 @@ test("las notas, los alias, las obras sociales y las direcciones no van al model
   assert.equal(FIELD_DESTINATIONS.promociones.equivaleA, "codigo");
   assert.equal(FIELD_DESTINATIONS.envios.valor, "codigo");
   assert.equal(FIELD_DESTINATIONS.tiendaOnline.url, "codigo");
+  // El contacto de la tienda lo inserta el código: nunca va al modelo.
+  assert.deepEqual(fieldsWithDestination("tiendaOnline", "codigo").sort(), ["atencion", "correo", "url", "whatsapp"]);
+  assert.deepEqual(fieldsWithDestination("tiendaOnline", "modelo").sort(), ["tema", "texto"]);
 });
 
 // ---- Huella, claves y versión de carga ----

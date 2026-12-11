@@ -1,7 +1,7 @@
 -- Gate · Call Center: configuración de las métricas y registro de vistas de ventas
 -- 2026-11-22
 --
--- PENDIENTE DE APLICAR. No correr sin el OK de Daniel. Antes, crear una branch de
+-- PENDIENTE DE APLICAR. No correr sin el OK de Dirección. Antes, crear una branch de
 -- respaldo en Neon.
 --
 -- Generado sin conexión a ninguna base con:

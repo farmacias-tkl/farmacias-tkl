@@ -385,7 +385,7 @@ El script no arrancó. Verificar:
    (`python` como programa, `C:\TKL\siaf_sync\siaf_to_drive.py` como argumento)
 
 ### Contacto
-Problemas o dudas no cubiertas acá: **Daniel** (administrador del sistema).
+Problemas o dudas no cubiertas acá: el **administrador del sistema**.
 
 ---
 

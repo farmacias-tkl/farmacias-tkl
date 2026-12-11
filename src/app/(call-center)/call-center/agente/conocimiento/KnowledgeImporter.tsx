@@ -216,6 +216,10 @@ function describe(value: unknown): string {
   if (value === null || typeof value !== "object") return String(value);
   return Object.entries(value as Record<string, unknown>)
     .filter(([, v]) => v !== null && !(Array.isArray(v) && v.length === 0))
-    .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.map((x) => (typeof x === "object" && x !== null ? Object.values(x).join("–") : String(x))).join(", ") : typeof v === "boolean" ? (v ? "sí" : "no") : String(v)}`)
+    .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.map((x) => (typeof x === "object" && x !== null ? Object.values(x).join("–") : String(x))).join(", ")
+      : typeof v === "boolean" ? (v ? "sí" : "no")
+      // Un dato con partes (el horario de atención de un contacto): cada parte con su nombre.
+      : typeof v === "object" ? Object.entries(v as Record<string, unknown>).map(([part, x]) => `${part} ${String(x)}`).join(", ")
+      : String(v)}`)
     .join(" · ");
 }

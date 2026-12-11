@@ -1,7 +1,7 @@
 -- Gate · Personal real: empleados, horarios, saldo de vacaciones y cobertura · 2026-10-29
 --
 -- PREPARADO, NO APLICADO. Se aplica solo por gate (respaldo de Neon, host-check,
--- dry-run con `prisma migrate diff`, scan destructivo, OK explícito de Daniel).
+-- dry-run con `prisma migrate diff`, scan destructivo, OK explícito de Dirección).
 --
 -- Generado sin conexión a ninguna base con:
 --   npx prisma migrate diff \

@@ -896,7 +896,7 @@ Registro de cambios relevantes en infraestructura, arquitectura y decisiones té
 
 ## Preguntas pendientes
 
-### Para Daniel (técnico / desarrollador)
+### Para el técnico / desarrollador
 
 - ¿Hay algún esquema previo de `VacationRequest` en Prisma?
 - ¿Hay un storage provider definido para adjuntos o está pendiente de decisión? (bloquea certificados médicos, fotos de vencidos y mantenimiento)

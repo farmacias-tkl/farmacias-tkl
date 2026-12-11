@@ -149,8 +149,9 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
       case "envios":
         return drafted(content.envios.filter((r) => r.regla === "informacion_general").map((r) => ({ key: entryKey("envios", r), typedKey: "", fields: { texto: r.texto }, optional: [] })));
       case "tienda_online":
-        // La dirección del sitio es un link: la inserta el código, no va al modelo.
-        // REQUISITO DE LA ETAPA 2 (Daniel, 07/12): insertar el link por código. Sin eso, este tema no se habilita.
+        // La dirección del sitio es un link, y el WhatsApp y el correo de atención (con su horario)
+        // son el contacto del negocio: los inserta el código, no van al modelo. Solo salen las filas de texto.
+        // REQUISITO DE LA ETAPA 2 (Dirección, 07/12 y 08/12): insertar por código el link y el contacto. Sin eso, este tema no se habilita.
         return drafted(content.tiendaOnline.filter((r) => r.texto !== null).map((r) => ({ key: entryKey("tiendaOnline", r), typedKey: "", fields: { texto: r.texto }, optional: [] })));
       case "medios_de_pago":
         return drafted(content.mediosDePago.map((r) => ({
@@ -160,7 +161,7 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
         })));
       // La dirección de un local la inserta el código y la respuesta sobre una obra social la arma el código.
       // El horario del chat y de la toma de pedidos está en la configuración de métricas, no acá.
-      // REQUISITOS DE LA ETAPA 2 (Daniel, 07/12), a resolver antes de habilitar cada tema:
+      // REQUISITOS DE LA ETAPA 2 (Dirección, 07/12), a resolver antes de habilitar cada tema:
       //  - atencion_por_chat: una fuente para el horario del chat y de la toma de pedidos, distinta del horario del local.
       //  - sucursales: la dirección insertada por código. Hoy el tema deriva siempre.
       case "atencion_por_chat":

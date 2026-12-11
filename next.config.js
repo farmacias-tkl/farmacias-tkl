@@ -1,3 +1,5 @@
+const { PHASE_PRODUCTION_BUILD } = require("next/constants");
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   experimental: {
@@ -5,4 +7,12 @@ const nextConfig = {
   },
 };
 
-module.exports = nextConfig;
+// Al compilar para producción se comprueba la huella del filtro de datos personales del agente.
+// Si alguien cambió el filtro o el control final y no actualizó la huella, el build no sale:
+// si saliera, una prueba de fuga aprobada con el filtro anterior seguiría valiendo.
+// En desarrollo no se comprueba (para eso está fingerprint.test.ts). La comprobación se carga
+// recién en el build: al servir lo ya compilado no hace falta que esté la carpeta scripts.
+module.exports = (phase) => {
+  if (phase === PHASE_PRODUCTION_BUILD) require("./scripts/filter-fingerprint").assertFilterFingerprint();
+  return nextConfig;
+};

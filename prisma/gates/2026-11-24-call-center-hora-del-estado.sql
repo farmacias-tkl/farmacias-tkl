@@ -1,6 +1,6 @@
 -- Gate · Call Center: hora del cambio de estado que fijó el estado · 2026-11-24
 --
--- PENDIENTE DE APLICAR. No correr sin el OK de Daniel. Antes, crear una branch de
+-- PENDIENTE DE APLICAR. No correr sin el OK de Dirección. Antes, crear una branch de
 -- respaldo en Neon.
 --
 -- Generado sin conexión a ninguna base con:

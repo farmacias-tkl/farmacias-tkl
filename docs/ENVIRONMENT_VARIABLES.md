@@ -22,6 +22,7 @@ fuente de verdad — si agregás o renombrás una variable, actualizá este doc.
 | `GOOGLE_DRIVE_FOLDER_ID` | Sí (saldos) | sync-balances | Drive |
 | `GOOGLE_DRIVE_SIAF_CSV_FOLDER_ID` | Sí (ventas) | sync-sales | Drive |
 | `SYNC_WEBHOOK_SECRET` | Sí (sync) | `/api/sync/trigger` | Sync |
+| `AGENT_LEAK_TEST_PURGE_SECRET` | Sí (prueba de fuga) | `/api/sync/leak-test-purge` | Agente IA |
 | `EXECUTIVE_DASHBOARD_URL` | Recomendada | server-side | App |
 | `NEXT_PUBLIC_EXECUTIVE_DASHBOARD_URL` | Recomendada | client-side | App |
 
@@ -278,6 +279,7 @@ Configurar en `repo → Settings → Secrets and variables → Actions`.
 |---|---|---|
 | `DASHBOARD_URL` | URL base del operativo (donde está `/api/sync/trigger`) | `YOUR_DASHBOARD_URL` |
 | `SYNC_WEBHOOK_SECRET` | Bearer token, idéntico al de Vercel | `YOUR_WEBHOOK_SECRET` |
+| `AGENT_LEAK_TEST_PURGE_SECRET` | Propio del borrado diario de la prueba de fuga (`leak-test-purge.yml`), de 32 caracteres o más, idéntico al de Vercel (producción) | `YOUR_PURGE_SECRET` |
 
 ---
 

@@ -1,6 +1,6 @@
 -- Gate · Call Center: tipo de asignado de Emozion (bot o usuario) · 2026-11-23
 --
--- PENDIENTE DE APLICAR. No correr sin el OK de Daniel. Antes, crear una branch de
+-- PENDIENTE DE APLICAR. No correr sin el OK de Dirección. Antes, crear una branch de
 -- respaldo en Neon.
 --
 -- Generado sin conexión a ninguna base con:

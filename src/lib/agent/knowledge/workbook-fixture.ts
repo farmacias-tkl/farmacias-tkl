@@ -79,6 +79,9 @@ export function filled(): Tables {
   add(t, "Servicios", { ...A, servicio: "Toma de presión", disponible: "sí", "días y horarios": "Lunes a viernes por la mañana" });
   set(t, "Tienda online", { tema: "cómo se paga" }, { texto: "Se paga al finalizar la compra en el sitio." });
   set(t, "Tienda online", { tema: "dirección del sitio" }, { "dirección web": "https://tienda-inventada.example/compras" });
+  // Escritos como los escribe una persona: con espacios, guiones y mayúsculas.
+  set(t, "Tienda online", { tema: "whatsapp de atención" }, { whatsapp: "+54 9 11 5555-0100", "atiende desde": "Lunes", "atiende hasta": "viernes", abre: "10:30", cierra: "17:30" });
+  set(t, "Tienda online", { tema: "correo de atención" }, { correo: "Tienda@Tienda-Inventada.example" });
   add(t, "Medios de pago", { medio: "Tarjeta de débito", "vale en": "envío, sucursal" });
   // Sin fechas: vale el mes en curso (diciembre de 2026).
   add(t, "Promociones", { identificador: "2026-12-a", ean: "7790000000017", producto: "Crema Inventada 50 g", oferta: "2x1", canal: "ambos", "equivale a": "Crema Ficticia 50 g" });

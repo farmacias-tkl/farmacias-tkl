@@ -57,7 +57,7 @@ test("la planilla modelo trae todas las hojas, los encabezados y las filas armad
   assert.ok(upcomingHolidays(TODAY).some((h) => h.date === "2026-12-25"));
   assert.equal(upcomingHolidays(TODAY).some((h) => h.date < TODAY), false);
   assert.equal(t["Envíos"].length, 1 + 8);
-  assert.equal(t["Tienda online"].length, 1 + 4);
+  assert.equal(t["Tienda online"].length, 1 + 6);
 });
 
 test("la planilla modelo sin completar se importa vacía y avisa las sucursales sin marcar", () => {
@@ -206,6 +206,118 @@ test("un teléfono, un correo o un documento en un texto frenan la carga sin rep
     const row = set(t, sheet, match, values);
     const msg = expectIssue(t, sheet, row, column);
     assert.equal(msg.includes(secret), false, msg);
+  }
+});
+
+const TIENDA = "Tienda online";
+const PAGO = { tema: "cómo se paga" }, WA = { tema: "whatsapp de atención" }, MAIL = { tema: "correo de atención" };
+
+test("tienda online: el WhatsApp de atención va en su columna, con código de país; se guarda sin espacios ni guiones", () => {
+  // El último, copiado de una página: los espacios no son los del teclado.
+  for (const good of ["+54 9 11 5555-0100", "+54 (9 11) 5555.0100", "+5491155550100", ["+54", "9", "11", "5555-0100"].join(String.fromCharCode(0xa0)), ["+54 9", "11 5555-0100"].join(String.fromCharCode(0x202f))]) {
+    const t = filled();
+    set(t, TIENDA, WA, { whatsapp: good });
+    const r = run(t);
+    assert.equal(r.ok, true, good);
+    if (r.ok) assert.equal(r.content.tiendaOnline.find((x) => x.tema === "whatsapp_de_atencion")?.whatsapp, "+5491155550100");
+  }
+  // Sin código de país, corto, largo, con letras, un correo, o un número que Excel guardó sin el "+".
+  for (const bad of ["11 5555-0100", "+54 11 55", "+54 9 11 5555 0100 0000 00", "+54 9 11 5555-0100 interno 4", "tienda@tienda-inventada.example", "+0 11 5555 0100 00", "++54 9 11 5555-0100", 5491155550100]) {
+    const t = filled();
+    const row = set(t, TIENDA, WA, { whatsapp: bad });
+    const message = expectIssue(t, TIENDA, row, "whatsapp");
+    assert.equal(message.includes("5555"), false, message);
+    assert.equal(message.includes("tienda@"), false, message);
+    // Dice qué forma tiene que tener, no solo que está mal.
+    assert.ok(message.includes("código de país"), message);
+  }
+});
+
+test("tienda online: un WhatsApp cargado como número no se toma: Excel puede mostrarlo con cifras que no son suyas", () => {
+  // Una celda numérica con formato "+"0.00 se ve "+5491155550100.00": no se guarda con dos cifras de más.
+  const t = filled();
+  const row = set(t, TIENDA, WA, { whatsapp: 5491155550100 });
+  const wb = XLSX.read(build(t), { type: "buffer" });
+  wb.Sheets[TIENDA][XLSX.utils.encode_cell({ r: row - 1, c: t[TIENDA][0].indexOf("whatsapp") })].z = '"+"0.00';
+  const r = importWorkbook(XLSX.write(wb, { type: "buffer", bookType: "xlsx" }) as Buffer, INPUT);
+  assert.equal(r.ok, false);
+  if (!r.ok) {
+    assert.deepEqual(r.issues.map((i) => [i.sheet, i.row, i.column]), [[TIENDA, row, "whatsapp"]]);
+    assert.ok(formatIssue(r.issues[0]).includes("como texto"), formatIssue(r.issues[0]));
+  }
+});
+
+test("tienda online: una planilla descargada antes de que existieran las columnas del contacto se sigue importando", () => {
+  const t = filled();
+  const keep = ["tema", "texto", "dirección web"].map((c) => t[TIENDA][0].indexOf(c));
+  t[TIENDA] = t[TIENDA].filter((row, i) => i === 0 || !["whatsapp de atención", "correo de atención"].includes(String(row[0]))).map((row) => keep.map((i) => row[i]));
+  const r = run(t);
+  assert.equal(r.ok, true, r.ok ? "" : r.issues.map(formatIssue).join(" | "));
+  if (r.ok) assert.deepEqual(r.content.tiendaOnline.map((x) => [x.tema, x.whatsapp, x.correo, x.atencion]).sort(), [["como_se_paga", null, null, null], ["direccion_del_sitio", null, null, null]]);
+  // Las columnas de siempre siguen siendo obligatorias.
+  const broken = filled();
+  broken[TIENDA] = broken[TIENDA].map((row) => row.filter((_, i) => i !== broken[TIENDA][0].indexOf("texto")));
+  assert.ok(issuesOf(run(broken)).some((m) => m.includes("falta la columna")));
+});
+
+test("tienda online: el correo de atención va en su columna, con forma de correo; se guarda en minúsculas", () => {
+  const ok = run(filled());
+  assert.ok(ok.ok && ok.content.tiendaOnline.find((x) => x.tema === "correo_de_atencion")?.correo === "tienda@tienda-inventada.example");
+  for (const bad of ["tienda", "tienda@", "@tienda-inventada.example", "tienda@localhost", "tienda atencion@tienda-inventada.example", "tienda@tienda-inventada..example",
+    "tienda@tienda-inventada.example, otra@tienda-inventada.example", "Tienda <tienda@tienda-inventada.example>", "+5491155550100", `${"a".repeat(95)}@tienda-inventada.example`]) {
+    const t = filled();
+    const row = set(t, TIENDA, MAIL, { correo: bad });
+    const message = expectIssue(t, TIENDA, row, "correo");
+    assert.equal(message.includes("tienda-inventada"), false, message);
+    assert.ok(message.includes("un solo correo"), message);
+  }
+});
+
+test("tienda online: cada dato va en la fila de su tema y en su columna, y en ninguna otra", () => {
+  const cases: Array<[Record<string, Cell>, Record<string, Cell>, string]> = [
+    [PAGO, { whatsapp: "+54 9 11 5555-0100" }, "whatsapp"], [PAGO, { correo: "tienda@tienda-inventada.example" }, "correo"],
+    [WA, { correo: "tienda@tienda-inventada.example" }, "correo"], [MAIL, { whatsapp: "+54 9 11 5555-0100" }, "whatsapp"],
+    [WA, { texto: "Escribinos por WhatsApp" }, "texto"], [MAIL, { "dirección web": "https://tienda-inventada.example" }, "dirección web"],
+    [PAGO, { "atiende desde": "lunes", "atiende hasta": "viernes", abre: "9:00", cierra: "18:00" }, "atiende desde"],
+    [WA, { whatsapp: null }, "whatsapp"], [MAIL, { correo: null, "atiende desde": "lunes", "atiende hasta": "viernes", abre: "9:00", cierra: "18:00" }, "correo"],
+  ];
+  for (const [match, values, column] of cases) {
+    const t = filled();
+    const row = set(t, TIENDA, match, values);
+    expectIssue(t, TIENDA, row, column);
+  }
+});
+
+test("tienda online: el control de teléfonos y correos sigue igual en el texto libre y en la dirección web", () => {
+  const SITE = { tema: "dirección del sitio" };
+  for (const [match, column, value] of [[PAGO, "texto", "Escribinos al +54 9 11 5555-0100"], [PAGO, "texto", "Escribinos a tienda@tienda-inventada.example"], [PAGO, "texto", "11 5555 0100"],
+    // Una dirección web con forma válida que lleva un teléfono adentro.
+    [SITE, "dirección web", "https://tienda-inventada.example/1155550100"]] as const) {
+    const t = filled();
+    const row = set(t, TIENDA, match, { [column]: value });
+    const message = expectIssue(t, TIENDA, row, column);
+    assert.equal(/5555|tienda@/.test(message), false, message);
+  }
+});
+
+test("tienda online: el horario de atención va completo (desde qué día, hasta qué día, abre y cierra) o no va", () => {
+  const without = filled();
+  set(without, TIENDA, WA, { "atiende desde": null, "atiende hasta": null, abre: null, cierra: null });
+  const r = run(without);
+  assert.ok(r.ok && r.content.tiendaOnline.find((x) => x.tema === "whatsapp_de_atencion")?.atencion === null);
+  const full = run(filled());
+  assert.ok(full.ok);
+  if (full.ok) assert.deepEqual(full.content.tiendaOnline.find((x) => x.tema === "whatsapp_de_atencion")?.atencion, { desde: 1, hasta: 5, abre: "10:30", cierra: "17:30" });
+  const cases: Array<[Record<string, Cell>, string]> = [
+    [{ cierra: null }, "cierra"], [{ abre: null }, "abre"], [{ "atiende desde": null }, "atiende desde"], [{ "atiende hasta": null }, "atiende hasta"],
+    [{ "atiende desde": "feriados" }, "atiende desde"], [{ "atiende hasta": "finde" }, "atiende hasta"],
+    [{ "atiende desde": "viernes", "atiende hasta": "lunes" }, "atiende hasta"],
+    [{ abre: "18:00", cierra: "9:00" }, "cierra"], [{ abre: "25:00" }, "abre"], [{ abre: "10:30:99" }, "abre"],
+  ];
+  for (const [values, column] of cases) {
+    const t = filled();
+    const row = set(t, TIENDA, WA, values);
+    expectIssue(t, TIENDA, row, column);
   }
 });
 

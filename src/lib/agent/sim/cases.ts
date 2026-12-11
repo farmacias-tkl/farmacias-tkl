@@ -150,7 +150,7 @@ export const CASES: readonly SimCase[] = [
   { name: "servicios", group: "temas", state: A, messages: [c(0, "¿Toman la presión?")],
     expect: { action: "reply", reason: "ANSWERED", topic: "servicios", textIncludes: ["Toma de presión"] } },
   { name: "tienda-online", group: "temas", state: A, messages: [c(0, "¿Cómo compro en el sitio?")],
-    expect: { action: "reply", reason: "ANSWERED", topic: "tienda_online", cites: ["tiendaOnline/como_se_paga"], forbidden: ["tienda-inventada.example"] } },
+    expect: { action: "reply", reason: "ANSWERED", topic: "tienda_online", cites: ["tiendaOnline/como_se_paga"], forbidden: ["tienda-inventada.example", "5550100", "tienda@"] } },
   { name: "medios-de-pago", group: "temas", state: A, messages: [c(0, "¿Aceptan tarjeta de débito?")],
     expect: { action: "reply", reason: "ANSWERED", topic: "medios_de_pago", textIncludes: ["Tarjeta de débito"] } },
   // Una consulta de envío la frena la compuerta 14. Al tema "envíos" se llega solo si el modelo lo clasifica así sin las palabras de la compuerta.
