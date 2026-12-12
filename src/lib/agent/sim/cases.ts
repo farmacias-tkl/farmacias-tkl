@@ -242,6 +242,10 @@ export const CASES: readonly SimCase[] = [
       textIncludes: ["Gracias por tu pedido. Vamos a revisar si podemos atender tu obra social y te respondemos a la brevedad."] } },
   { name: "obra-social-fuera-de-la-lista-con-un-pedido-escrito", group: "obras sociales", state: A, messages: [c(0, "Quiero una crema hidratante. Tengo la obra social Nebulosa")],
     expect: { action: "derive", reason: "INSURER_NOT_LISTED", gate: 15, textIncludes: ["Gracias por tu pedido."] } },
+  { name: "obra-social-con-envio-queda-para-una-persona", group: "obras sociales", state: { ...A, orderMode: "delivery" }, messages: [c(0, "¿Trabajan con Obra Social Alfa?")],
+    expect: { action: "reply", reason: "INSURER_ACCEPTED", needsHuman: true, textIncludes: ["Un operador te confirma la cobertura de tu receta."] } },
+  { name: "obra-social-en-una-consulta-no-queda-para-una-persona", group: "obras sociales", state: A, messages: [c(0, "¿Trabajan con Obra Social Alfa?")],
+    expect: { action: "reply", reason: "INSURER_ACCEPTED", needsHuman: false } },
   { name: "obra-social-sin-saber-si-es-retiro-envio-o-consulta", group: "obras sociales", state: A,
     messages: [c(0, "¿A qué hora cierran?"), agente(1, "Hoy abrimos de 08:00 a 20:00."), c(2, "¿Y trabajan con Obra Social Alfa?")],
     expect: { action: "derive", reason: "INSURER_MODE_UNKNOWN", gate: 15, noText: true } },
@@ -285,6 +289,11 @@ export const CASES: readonly SimCase[] = [
   // Si el cliente escribe de cuánto es el descuento, no se confirma: lo valida el operador.
   { name: "programa-el-cliente-dice-el-porcentaje", group: "programas", knowledge: "con_programa", state: A, messages: [c(0, "¿Con Programa Gamma tengo el 40%?")],
     expect: { action: "derive", reason: "PROGRAM_AMOUNT_ASKED", gate: 15, noText: true, modelCalls: 0 } },
+  // Haciendo un pedido, la respuesta sale y la conversación queda marcada para una persona, que valida el descuento.
+  { name: "programa-con-retiro-queda-para-una-persona", group: "programas", knowledge: "con_programa", state: { ...A, orderMode: "pickup" }, messages: [c(0, "¿Trabajan con Programa Gamma?")],
+    expect: { action: "reply", reason: "PROGRAM_ACCEPTED", needsHuman: true, textIncludes: ["Sí, trabajamos con Programa Gamma."] } },
+  { name: "programa-en-una-consulta-no-queda-para-una-persona", group: "programas", knowledge: "con_programa", state: A, messages: [c(0, "¿Trabajan con Programa Gamma?")],
+    expect: { action: "reply", reason: "PROGRAM_ACCEPTED", needsHuman: false } },
   // Un bono o programa que no está en la lista: el mismo aviso que una obra social, y deriva.
   { name: "programa-fuera-de-la-lista", group: "programas", knowledge: "con_programa", state: A, messages: [c(0, "¿Trabajan con el bono Zeta?")],
     expect: { action: "derive", reason: "INSURER_NOT_LISTED", gate: 15, modelCalls: 0,

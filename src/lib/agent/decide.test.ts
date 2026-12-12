@@ -276,6 +276,36 @@ test("15 · el aviso de revisión no se repite si ya está en la conversación: 
   assert.equal(other.decision.text, INSURER_UNDER_REVIEW_TEXT);
 });
 
+test("un pedido siempre termina en manos de una persona: si el cliente está pidiendo, la respuesta sale y la conversación queda marcada", async () => {
+  const promo = { classify: CLASSIFY_PROMO, draft: { value: { text: "", citations: ["e1"] } } };
+  const insurer = { classify: CLASSIFY_INSURER };
+  const cases: [string, SnapshotMessage[], Script, Partial<ConversationSnapshot>, string, boolean][] = [
+    // Eligió retiro o envío en el menú.
+    ["obra social, retiro", [c(0, "¿Trabajan con Obra Social Alfa?")], insurer, PICKUP, "reply:INSURER_ACCEPTED", true],
+    ["obra social, envío", [c(0, "¿Trabajan con Obra Social Alfa?")], insurer, { orderMode: "delivery" }, "reply:INSURER_ACCEPTED", true],
+    ["programa, retiro", [c(0, "¿Trabajan con Programa Gamma?")], insurer, PICKUP, "reply:PROGRAM_ACCEPTED", true],
+    ["programa, envío", [c(0, "¿Trabajan con Programa Gamma?")], insurer, { orderMode: "delivery" }, "reply:PROGRAM_ACCEPTED", true],
+    ["horario, retiro", [c(0, "¿A qué hora cierran hoy?")], HAPPY, PICKUP, "reply:ANSWERED", true],
+    ["promoción, retiro", [c(0, "¿Tienen alguna promo de cremas?")], promo, PICKUP, "reply:ANSWERED_BY_CODE", true],
+    ["quién atiende, retiro", [c(0, "¿Sos un bot?")], {}, PICKUP, "reply:IDENTITY_QUESTION", true],
+    // Escribió el pedido, sin pasar por el menú.
+    ["programa, pedido escrito", [c(0, "Quiero una crema hidratante. ¿Trabajan con Programa Gamma?")], insurer, {}, "reply:PROGRAM_ACCEPTED", true],
+    ["horario, pedido escrito", [c(0, "Quiero una crema hidratante. ¿A qué hora cierran hoy?")], HAPPY, {}, "reply:ANSWERED", true],
+    // Entró al pedido por el menú y todavía no eligió cómo lo recibe.
+    ["programa, pedido por el menú", [c(0, "Pedir medicamentos"), msg("bot", 1, "¿Qué necesitás?"), c(2, "¿Trabajan con Programa Gamma?")], insurer, {}, "reply:PROGRAM_ACCEPTED", true],
+    // Una consulta sin pedido no hace falta marcarla.
+    ["obra social, consulta", [c(0, "¿Trabajan con Obra Social Alfa?")], insurer, {}, "reply:INSURER_ACCEPTED", false],
+    ["programa, consulta", [c(0, "¿Trabajan con Programa Gamma?")], insurer, {}, "reply:PROGRAM_ACCEPTED", false],
+    ["horario, consulta", [c(0, "¿A qué hora cierran hoy?")], HAPPY, {}, "reply:ANSWERED", false],
+    ["promoción, consulta", [c(0, "¿Tienen alguna promo de cremas?")], promo, {}, "reply:ANSWERED_BY_CODE", false],
+    ["quién atiende, consulta", [c(0, "¿Sos un bot?")], {}, {}, "reply:IDENTITY_QUESTION", false],
+  ];
+  for (const [name, messages, script, o, outcome, needsHuman] of cases) {
+    const { decision: d } = await run(messages, script, o, withProgram());
+    assert.deepEqual([short(d), d.needsHuman, d.text !== null], [outcome, needsHuman, true], name);
+  }
+});
+
 test("15 · un bono o programa fuera de la lista: el mismo aviso que una obra social, y deriva", async () => {
   for (const text of ["¿Trabajan con el bono Zeta?", "Tengo el programa de descuentos Zeta, ¿lo toman?", "tengo un bono del laboratorio zeta"]) {
     const { decision: d, tasks } = await run([c(0, text)], {}, {}, withProgram());

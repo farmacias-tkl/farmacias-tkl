@@ -68,6 +68,7 @@ export interface Decision {
   reason: DecisionReason;
   /** La compuerta que frenó, si alguna. 0 es la foto mal armada. */
   gate: number | null;
+  /** Hay que avisarle a una persona. Siempre en una derivación; en una respuesta, cuando el cliente está haciendo un pedido. */
   needsHuman: boolean;
   topic: Topic | null;
   intent: Intent | null;
@@ -271,6 +272,10 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   // al pedido por el menú en este tramo, o pide un producto en lo que está sin contestar. Si no
   // se puede saber, es una consulta.
   const ordering = orderMode !== null || orderStarted || asksForProduct(s.messages, s.segmentStartAt);
+  // Un pedido siempre termina en manos de una persona, que valida la cobertura o el descuento
+  // (12/12): si el cliente está pidiendo, lo que el agente responda sale igual y la conversación
+  // queda marcada. En una consulta sin pedido no hace falta.
+  const handoff = { needsHuman: ordering };
   // El aviso se da una vez: si ya está en este tramo de la conversación, deriva sin repetirlo.
   const notices: readonly string[] = [INSURER_UNDER_REVIEW_TEXT, INSURER_UNDER_REVIEW_ORDER_TEXT];
   const alreadyNotified = publicMessages.some((m) => m.author === "agent" && m.text !== null && (segmentStart === null || m.at.getTime() >= segmentStart) && notices.includes(m.text.trim()));
@@ -302,7 +307,7 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   const pendingTexts = unanswered.filter((m) => m.text === null || !GREETING_ONLY.test(m.text));
   if (asked.insurerIds.length === 0 && pendingTexts.length === 1 && pendingTexts[0].text !== null && isIdentityQuestion(pendingTexts[0].text)) {
     const identity = identityAction(mode, enabledTopics);
-    if (identity !== null) return { ...base, action: identity, reason: "IDENTITY_QUESTION", template: "ASSISTANT_IDENTITY", text: ASSISTANT_IDENTITY_TEXT };
+    if (identity !== null) return { ...base, ...handoff, action: identity, reason: "IDENTITY_QUESTION", template: "ASSISTANT_IDENTITY", text: ASSISTANT_IDENTITY_TEXT };
   }
   const outcomes = new Map<string, Extract<InsurerOutcome, { ok: true }>>();
   if (namedInsurers.length > 0) {
@@ -390,7 +395,7 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
     const usedBranchNames = Object.fromEntries(outcome.named.map((id) => [id, branchNames[id]]));
     // "Todas": con qué lista de sucursales se dijo. Si aparece una nueva, deja de valer.
     const branchSet = outcome.all ? Object.keys(branchNames).sort().join("|") : null;
-    return { ...base, ...known, action, reason, template: outcome.template, text: withIdentity(outcome.text), usedBranchNames, branchSet };
+    return { ...base, ...known, ...handoff, action, reason, template: outcome.template, text: withIdentity(outcome.text), usedBranchNames, branchSet };
   }
 
   // 6. El conocimiento de ese tema, para esa sucursal y esa fecha.
@@ -464,7 +469,7 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
     // El texto aprobado va entero o no va.
     const text = knowledge.joinApproved(keys.map((key) => approved.get(key) as string));
     if (text.length > MAX_REPLY_CHARS) return rejected("TOO_LONG");
-    return { ...base, ...known, action, reason: "ANSWERED_BY_CODE", text: withIdentity(text), usedKeys: keys };
+    return { ...base, ...known, ...handoff, action, reason: "ANSWERED_BY_CODE", text: withIdentity(text), usedKeys: keys };
   }
 
   const rule = checkDraft(draft, sentKeys);
@@ -490,7 +495,7 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   // 9. Lo que el modo deja hacer. El texto es el que se verificó; adelante, si el cliente lo
   // preguntó, va la frase fija que dice qué es. Esa frase no la redacta el modelo ni cuenta para su largo.
   return {
-    ...base, ...known, action, reason: "ANSWERED", text: withIdentity(draft.text), usedKeys: cited.map((e) => realKey.get(e.key) as string),
+    ...base, ...known, ...handoff, action, reason: "ANSWERED", text: withIdentity(draft.text), usedKeys: cited.map((e) => realKey.get(e.key) as string),
     verification: { failedRule: null, secondReading: "supported" },
   };
 }
