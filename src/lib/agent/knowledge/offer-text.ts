@@ -8,6 +8,8 @@
  *   "Este mes {producto} está {oferta} en nuestras sucursales. El precio final te lo confirmamos al armar el pedido."
  * "Este mes" va solo si la promoción cubre entero el mes calendario del día en que se ofrece;
  * si no, en su lugar va "Hasta el dd/mm". Las condiciones de la planilla, si hay, van después.
+ * Si la oferta es solo un porcentaje ("30%"), dice "{producto} tiene 30% de descuento" (12/12).
+ * Con dos o más ofertas juntas, la aclaración del precio va una sola vez, al final (12/12).
  *
  * PARA LA ETAPA DE PRECIOS (catálogo de SIAF): la aclaración del precio final se reemplaza por
  * el precio de lista. Todavía no se implementa.
@@ -35,14 +37,31 @@ function period(p: Promotion, at: Date): string {
 }
 
 const bare = (s: string) => s.replace(/[\s.]+$/, "");
+/** Solo un porcentaje: "tiene 30% de descuento". Cualquier otra cosa (2x1, 3x2): "está 2x1". */
+function offer(oferta: string): string {
+  const text = bare(oferta.trim());
+  const percent = /^(\d{1,3}(?:[.,]\d{1,2})?)\s*%$/.exec(text);
+  return percent ? `tiene ${percent[1]}% de descuento` : `está ${text}`;
+}
 const sentence = (s: string) => (/[.!?]$/.test(s) ? s : `${s}.`);
 
 /** `at`: el momento en que se ofrece. Decide si va "Este mes" o "Hasta el dd/mm". */
 export function promotionOfferText(p: Promotion, at: Date): string {
   return [
     // Un punto al final de la celda cortaría la frase por la mitad.
-    sentence(`${period(p, at)} ${bare(p.producto)} está ${bare(p.oferta)} ${CANAL[p.canal]}`),
+    sentence(`${period(p, at)} ${bare(p.producto)} ${offer(p.oferta)} ${CANAL[p.canal]}`),
     p.condiciones ? sentence(p.condiciones) : null,
     PRICE_DISCLAIMER,
   ].filter(Boolean).join(" ");
+}
+
+/**
+ * Varios textos aprobados en una misma respuesta: cada uno en su párrafo, y la aclaración del
+ * precio una sola vez, al final. Un texto que no la trae queda como está.
+ */
+export function joinOfferTexts(texts: readonly string[]): string {
+  if (texts.length < 2) return texts.join("");
+  const closing = ` ${PRICE_DISCLAIMER}`;
+  const bodies = texts.map((text) => (text.endsWith(closing) ? text.slice(0, -closing.length) : text));
+  return [...bodies, ...(bodies.some((body, i) => body !== texts[i]) ? [PRICE_DISCLAIMER] : [])].join("\n\n");
 }

@@ -110,7 +110,7 @@ test("promociones: una sucursal sin las de la cadena da su texto aprobado; sin d
 
 test("el texto aprobado de una oferta va entero y con la aclaración del precio; vencida, no hay texto", () => {
   const text = source.approvedText("promociones/2026-12-b", TUESDAY);
-  assert.ok(text !== null && text.startsWith("Hasta el 20/12 Shampoo Inventado 400 ml está 30% en nuestra tienda online.") && text.includes("Hasta 2 unidades") && text.endsWith(PRICE_DISCLAIMER));
+  assert.ok(text !== null && text.startsWith("Hasta el 20/12 Shampoo Inventado 400 ml tiene 30% de descuento en nuestra tienda online.") && text.includes("Hasta 2 unidades") && text.endsWith(PRICE_DISCLAIMER));
   assert.equal(source.approvedText("promociones/2026-12-b", new Date("2026-12-21T15:00:00.000Z")), null);
   assert.equal(source.approvedText("no-existe", TUESDAY), null);
   assert.equal(source.approvedText(`promocionesPorSucursal/${BRANCH_A}`, TUESDAY), null);

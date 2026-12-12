@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { sampleContent } from "./fixture";
-import { PRICE_DISCLAIMER, promotionOfferText } from "./offer-text";
+import { PRICE_DISCLAIMER, joinOfferTexts, promotionOfferText } from "./offer-text";
 
 let passed = 0;
 const failures: string[] = [];
@@ -28,7 +28,7 @@ test("vale todo el mes: 'Este mes', producto, oferta y canal, y siempre la aclar
 });
 
 test("no cubre el mes entero: 'Hasta el dd/mm' en lugar de 'Este mes'", () => {
-  assert.equal(promotionOfferText({ ...b, condiciones: null }, DEC_15), `Hasta el 20/12 Shampoo Inventado 400 ml está 30% en nuestra tienda online. ${DISCLAIMER}`);
+  assert.equal(promotionOfferText({ ...b, condiciones: null }, DEC_15), `Hasta el 20/12 Shampoo Inventado 400 ml tiene 30% de descuento en nuestra tienda online. ${DISCLAIMER}`);
   // Empieza después del día 1, aunque llegue a fin de mes.
   assert.ok(promotionOfferText({ ...a, desde: "2026-12-02" }, DEC_15).startsWith("Hasta el 31/12 Crema Inventada"));
   // Termina un día antes de fin de mes.
@@ -49,7 +49,7 @@ test("el mes es el del día en que se ofrece, en hora de Argentina", () => {
 });
 
 test("las condiciones van antes de la aclaración; no se duplica el punto final", () => {
-  assert.equal(promotionOfferText(b, DEC_15), `Hasta el 20/12 Shampoo Inventado 400 ml está 30% en nuestra tienda online. Hasta 2 unidades. ${DISCLAIMER}`);
+  assert.equal(promotionOfferText(b, DEC_15), `Hasta el 20/12 Shampoo Inventado 400 ml tiene 30% de descuento en nuestra tienda online. Hasta 2 unidades. ${DISCLAIMER}`);
   assert.equal(promotionOfferText({ ...b, condiciones: "Hasta 2 unidades." }, DEC_15), promotionOfferText(b, DEC_15));
 });
 
@@ -63,9 +63,29 @@ test("ni el EAN, ni la fecha de inicio, ni los equivalentes entran en el texto",
   assert.ok(text.endsWith(PRICE_DISCLAIMER));
 });
 
-test("dos ofertas juntas entran en un mensaje", () => {
-  const two = [promotionOfferText({ ...a, producto: "Crema Ficticia 50 g", oferta: "35%" }, DEC_15), promotionOfferText(a, DEC_15)].join("\n\n");
-  assert.ok(two.length > 250 && two.length <= 600, String(two.length));
+test("una oferta que es solo un porcentaje: 'tiene N% de descuento'; cualquier otra, 'está …'", () => {
+  const text = (oferta: string) => promotionOfferText({ ...a, oferta, canal: "tiendas" }, DEC_15);
+  for (const [oferta, said] of [["30%", "30%"], ["30 %", "30%"], [" 12,5% ", "12,5%"], ["30%.", "30%"]]) {
+    assert.equal(text(oferta), `Este mes Crema Inventada 50 g tiene ${said} de descuento en nuestras sucursales. ${DISCLAIMER}`, oferta);
+  }
+  for (const oferta of ["2x1", "3x2", "30% en la segunda unidad", "con 30% de descuento", "2x1 y 30%"]) {
+    assert.equal(text(oferta), `Este mes Crema Inventada 50 g está ${oferta} en nuestras sucursales. ${DISCLAIMER}`, oferta);
+  }
+});
+
+test("dos o más ofertas juntas: la aclaración del precio va una sola vez, al final", () => {
+  const one = promotionOfferText(a, DEC_15);
+  const other = promotionOfferText(b, DEC_15);
+  assert.equal(joinOfferTexts([one]), one);
+  assert.equal(joinOfferTexts([one, other]),
+    "Este mes Crema Inventada 50 g está 2x1 en nuestras sucursales y en la tienda online.\n\n"
+    + `Hasta el 20/12 Shampoo Inventado 400 ml tiene 30% de descuento en nuestra tienda online. Hasta 2 unidades.\n\n${DISCLAIMER}`);
+  const three = joinOfferTexts([one, other, one]);
+  assert.equal(three.split(DISCLAIMER).length - 1, 1);
+  assert.ok(three.endsWith(DISCLAIMER) && three.length <= 600, String(three.length));
+  // Un texto sin la aclaración (el de una sucursal sin promociones) queda como está.
+  assert.equal(joinOfferTexts(["Esta sucursal no tiene las promociones de la cadena."]), "Esta sucursal no tiene las promociones de la cadena.");
+  assert.equal(joinOfferTexts(["Texto sin aclaración.", "Otro texto."]), "Texto sin aclaración.\n\nOtro texto.");
 });
 
 console.log(`\nagent/knowledge/offer-text: ${passed} ok, ${failures.length} fail`);

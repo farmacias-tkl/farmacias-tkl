@@ -773,6 +773,14 @@ test("una promoción la escribe el código con el texto aprobado entero; lo que 
   assert.deepEqual(tasks, ["classify", "draft"]);
 });
 
+test("dos promociones juntas: la aclaración del precio va una sola vez, al final", async () => {
+  const { decision: d } = await run([c(0, "¿Qué promos tienen?")], { classify: CLASSIFY_PROMO, draft: { value: { text: "", citations: ["e1", "e2"] } } });
+  assert.equal(short(d), "reply:ANSWERED_BY_CODE");
+  assert.equal(d.text, "Este mes Crema Inventada 50 g está 2x1 en nuestras sucursales y en la tienda online.\n\n"
+    + `Hasta el 20/12 Shampoo Inventado 400 ml tiene 30% de descuento en nuestra tienda online. Hasta 2 unidades.\n\n${PRICE_DISCLAIMER}`);
+  assert.deepEqual(d.usedKeys, ["promociones/2026-12-a", "promociones/2026-12-b"]);
+});
+
 test("una promoción cuyas condiciones nombran una obra social se puede ofrecer: al modelo no le llegan las condiciones, al cliente sí", async () => {
   const content = sampleContent();
   content.promociones[0].condiciones = "Solo para afiliados de Obra Social Alfa";

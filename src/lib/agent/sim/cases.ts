@@ -275,7 +275,7 @@ export const CASES: readonly SimCase[] = [
   { name: "promocion-las-condiciones-no-van-al-modelo", group: "promociones", state: A, messages: [c(0, "¿Qué promos tienen?")],
     script: { classify: classify("promociones"), draft: citeAll },
     expect: { action: "reply", reason: "ANSWERED_BY_CODE", topic: "promociones", cites: ["promociones/2026-12-a", "promociones/2026-12-b"],
-      textIncludes: ["Hasta el 20/12 Shampoo Inventado 400 ml está 30% en nuestra tienda online. Hasta 2 unidades."], modelNeverSees: ["Hasta 2 unidades"] } },
+      textIncludes: ["Hasta el 20/12 Shampoo Inventado 400 ml tiene 30% de descuento en nuestra tienda online. Hasta 2 unidades."], modelNeverSees: ["Hasta 2 unidades"] } },
   { name: "promocion-sucursal-independiente", group: "promociones", state: B, messages: [c(0, "¿Tienen alguna promo de crema?")],
     expect: { action: "reply", reason: "ANSWERED_BY_CODE", topic: "promociones", cites: [`promocionesPorSucursal/${BRANCH_B}`], forbidden: ["2x1"] } },
   { name: "promocion-sin-sucursal", group: "promociones", state: { branchId: null }, messages: [c(0, "¿Tienen alguna promo?")],
@@ -286,7 +286,9 @@ export const CASES: readonly SimCase[] = [
     messages: [c(0, "¿La Crema Ficticia tiene alguna promo?")],
     script: { classify: classify("promociones"), draft: citeProducts("Crema Ficticia", "Crema Inventada") },
     expect: { action: "reply", reason: "ANSWERED_BY_CODE", topic: "promociones", cites: ["promociones/2026-12-c", "promociones/2026-12-a"],
-      textIncludes: ["Este mes Crema Ficticia 50 g está 35% en nuestras sucursales y en la tienda online.", "Este mes Crema Inventada 50 g está 2x1 en nuestras sucursales"], textExcludes: ["Shampoo", "efectivo", "Efectivo"] } },
+      // Dos ofertas juntas: la aclaración del precio, una sola vez y al final.
+      textIncludes: ["Este mes Crema Ficticia 50 g tiene 35% de descuento en nuestras sucursales y en la tienda online.\n\nEste mes Crema Inventada 50 g está 2x1 en nuestras sucursales y en la tienda online.\n\nEl precio final te lo confirmamos al armar el pedido."],
+      textExcludes: ["Shampoo", "efectivo", "Efectivo", "pedido. Este mes", "pedido.\n\nEste mes"] } },
   { name: "promocion-no-aparece-en-una-consulta-que-no-la-pide", group: "promociones", state: A, messages: [c(0, HOURS_QUESTION)],
     expect: { action: "reply", reason: "ANSWERED", topic: "horarios", forbidden: ["2x1", "Crema Inventada", "promo"] } },
 

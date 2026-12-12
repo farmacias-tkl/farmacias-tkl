@@ -457,7 +457,7 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
     if (chosen.length > MAX_CODE_ENTRIES) return rejected("TOO_LONG");
     const keys = chosen.map((key) => realKey.get(key) as string);
     // El texto aprobado va entero o no va.
-    const text = keys.map((key) => approved.get(key) as string).join("\n\n");
+    const text = knowledge.joinApproved(keys.map((key) => approved.get(key) as string));
     if (text.length > MAX_REPLY_CHARS) return rejected("TOO_LONG");
     return { ...base, ...known, action, reason: "ANSWERED_BY_CODE", text: withIdentity(text), usedKeys: keys };
   }

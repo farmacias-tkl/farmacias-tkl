@@ -176,4 +176,6 @@ export interface KnowledgeSource {
   stillHolds(keys: readonly string[], decidedAt: Date, now: Date): boolean;
   /** El texto aprobado entero de una entrada que escribe el código (una oferta, con su aclaración del precio). */
   approvedText(key: string, at: Date): string | null;
+  /** Varios de esos textos en una misma respuesta: la aclaración del precio va una sola vez, al final. */
+  joinApproved(texts: readonly string[]): string;
 }

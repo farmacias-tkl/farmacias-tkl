@@ -15,7 +15,7 @@
 import { AR_HOLIDAYS_2026 } from "../../holidays/ar-2026";
 import { AR_HOLIDAYS_2027 } from "../../holidays/ar-2027";
 import type { InsurerAtBranch, KnowledgeInsurer, KnowledgeSource, RawEntry, SelectResult, Topic } from "../core/model";
-import { promotionOfferText } from "./offer-text";
+import { joinOfferTexts, promotionOfferText } from "./offer-text";
 import { activePromotions, arDayISO, dispatchBranchIds, entryKey, insurerKind, type DayRanges, type KnowledgeContent } from "./schema";
 
 /** Qué días son feriado, y para qué años se sabe. Un año sin lista NO es un año sin feriados. */
@@ -224,5 +224,5 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
 
   const allBranchIds = content.sucursales.map((s) => s.branchId).sort();
 
-  return { version, insurers, insurerAtBranch, insurerDisplayName, branchesAccepting, allBranchIds, publicBranchIds, dispatchBranchIds: dispatch, select, approvedText, stillHolds };
+  return { version, insurers, insurerAtBranch, insurerDisplayName, branchesAccepting, allBranchIds, publicBranchIds, dispatchBranchIds: dispatch, select, approvedText, joinApproved: joinOfferTexts, stillHolds };
 }
