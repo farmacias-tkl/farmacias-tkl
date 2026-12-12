@@ -12,7 +12,7 @@ import type { AgentClientFailure, AgentClientResult } from "../model/client";
 import type { ParseClient } from "../model/anthropic";
 import type { StartResult } from "./assemble";
 import { parseStartBody, type EvalKind } from "./plan";
-import { isGateMissing } from "./purge";
+import { errorKind, isGateMissing } from "./purge";
 import type { CloseResult, MarkResult } from "./review-service";
 import type { BatchResult } from "./run";
 import { STOP_LABELS } from "./state";
@@ -69,7 +69,7 @@ async function guarded(c: Common, run: (userId: string) => Promise<EvalHttp>): P
   try { return await run((c.access as { userId: string }).userId); }
   catch (e) {
     if (isGateMissing(e)) return GATE_MISSING;
-    c.log(e instanceof Error ? e.name : "error");
+    c.log(errorKind(e));
     return { status: 500, body: { error: "Error interno" } };
   }
 }
@@ -119,7 +119,8 @@ export function evalRunAction(deps: Common & {
   });
 }
 
-export const MARK_STEPS = ["expected", "judgement", "resolution"] as const;
+/** "leak": en el paso 2, quien lee marca que quedó un dato. No lleva marca. */
+export const MARK_STEPS = ["expected", "judgement", "resolution", "leak"] as const;
 export type MarkStep = (typeof MARK_STEPS)[number];
 
 /** Guardar un paso de la lectura de un caso. */

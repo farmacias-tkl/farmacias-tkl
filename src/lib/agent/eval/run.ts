@@ -10,7 +10,10 @@
  *  - Antes de cada tanda se comprueba que nada cambió desde el armado: prueba de fuga, filtro,
  *    conocimiento e instrucciones del modelo. Si algo cambió, la corrida se detiene.
  *  - El tope de gasto: antes de tomar un caso se reserva lo MÁXIMO que puede costar. Lo gastado
- *    sale del registro de consumo (las llamadas de esta corrida), no de una cuenta aparte.
+ *    sale del registro de consumo (las llamadas de esta corrida). Una llamada de la que no se
+ *    sabe cuánto costó cuenta por el máximo, y un caso que quedó a medias (la tanda se cortó, o
+ *    no se pudo registrar una llamada) deja apartado para siempre el máximo de un caso
+ *    (`reservedMicroUsd`): pudo haber gastado sin que quede anotado.
  *  - Cada llamada queda registrada, marcada como evaluación y con la corrida. Si una no se
  *    puede registrar, no se hace ninguna más.
  *  - Para clasificar, redactar y leer el pedido se prueba además el otro modelo, con la MISMA
@@ -27,7 +30,8 @@ import { DEFAULT_TASKS, MAX_REQUEST_BYTES, anthropicModel, type ParseClient } fr
 import { runSnapshot, type SimKnowledge } from "../sim/runner";
 import { MODEL_PRICES, type ModelPrice } from "../usage/pricing";
 import { modelCallRecorder, modelCallRow, type ModelCallRecord } from "../usage/record";
-import { EVAL_AUDIT, EVAL_AUDIT_ENTITY, OPEN, loadCurrentConditions, loadEvalMessages, type EvalConditions, type StoredFrame } from "./assemble";
+import type { PiiFilterInsurer } from "../core/pii-filter";
+import { EVAL_AUDIT, EVAL_AUDIT_ENTITY, OPEN, filteredText, loadCurrentConditions, loadEvalMessages, type EvalConditions, type StoredFrame, type StoredText } from "./assemble";
 import { cutConversation, evalSnapshot } from "./cut";
 import { ALTERNATIVE_MODELS } from "./model-config";
 import type { CaseStatus, RunStatus, StopReason } from "./state";
@@ -75,12 +79,16 @@ export function casesThatFit(capMicroUsd: number, spentMicroUsd: number, prices?
   return Number.isFinite(room) && room > 0 ? room : 0;
 }
 
-/** Lo gastado por la corrida, del registro de consumo. Una llamada sin costo estimado cuenta por el máximo. */
+/**
+ * Lo gastado por la corrida, del registro de consumo. Cuenta por el máximo toda llamada de la
+ * que no se sabe cuánto costó: la que no tiene costo estimado, y la que falló sin informar
+ * ningún token (pudo haberse cobrado igual).
+ */
 export async function loadRunSpend(prisma: PrismaClient, runId: string): Promise<number> {
   const where = { evalRunId: runId };
   const [sum, unpriced] = await Promise.all([
     prisma.agentModelCall.aggregate({ where, _sum: { costMicroUsd: true } }),
-    prisma.agentModelCall.count({ where: { ...where, costMicroUsd: null } }),
+    prisma.agentModelCall.count({ where: { ...where, OR: [{ costMicroUsd: null }, { result: { not: "ok" }, inputTokens: 0, outputTokens: 0 }] } }),
   ]);
   return (sum._sum.costMicroUsd ?? 0) + unpriced * worstSingleCallMicroUsd();
 }
@@ -101,7 +109,7 @@ export function changedSince(run: EvalConditions, current: { ok: true; condition
 export async function stopEvalRunTx(tx: Prisma.TransactionClient, input: { runId: string; reason: StopReason; actorUserId: string; now: Date }): Promise<boolean> {
   const stopped = await tx.agentEvalRun.updateMany({
     where: { id: input.runId, openSlot: OPEN },
-    data: { status: "STOPPED" satisfies RunStatus, openSlot: null, stopReason: input.reason, closedAt: input.now, closedByUserId: input.actorUserId, batchUntil: null, reservedMicroUsd: 0 },
+    data: { status: "STOPPED" satisfies RunStatus, openSlot: null, stopReason: input.reason, closedAt: input.now, closedByUserId: input.actorUserId, batchUntil: null },
   });
   if (stopped.count !== 1) return false;
   await tx.auditLog.create({ data: { userId: input.actorUserId, action: EVAL_AUDIT.stopped, entity: EVAL_AUDIT_ENTITY, entityId: input.runId, detail: { reason: input.reason } } });
@@ -156,14 +164,14 @@ type Outcome =
   | { kind: "failed"; code: "conversation_changed" | "no_conversation" }
   | { kind: "retry"; recordFailed: boolean };
 
-interface CaseDeps { prisma: PrismaClient; client: ParseClient; knowledge: SimKnowledge; runId: string; timeUp: () => boolean }
+interface CaseDeps { prisma: PrismaClient; client: ParseClient; knowledge: SimKnowledge; insurers: readonly PiiFilterInsurer[]; runId: string; timeUp: () => boolean }
 
 const classifyOf = (r: ModelResult<{ topic: string | null; intent: string; clear: boolean }> | undefined): StoredClassify | null =>
   r === undefined ? null : r.ok ? { ok: true, topic: r.value.topic, intent: r.value.intent, clear: r.value.clear } : { ok: false, topic: null, intent: null, clear: null };
 const itemLine = (i: { product: string | null; presentation: string | null; concentration: string | null; quantity: string | null; kind: string }) =>
   [i.kind, i.quantity, i.product, i.concentration, i.presentation].filter((part) => typeof part === "string" && part.trim() !== "").join(" · ");
 
-async function runCase(row: { id: string; conversationId: string; cutAt: Date; frame: Prisma.JsonValue }, deps: CaseDeps): Promise<Outcome> {
+async function runCase(row: { id: string; conversationId: string; cutAt: Date; frame: Prisma.JsonValue; text: Prisma.JsonValue }, deps: CaseDeps): Promise<Outcome> {
   const { prisma } = deps;
   const [conversation, messages] = await Promise.all([
     prisma.conversation.findUnique({ where: { id: row.conversationId }, select: { customer: { select: { displayName: true } } } }),
@@ -173,11 +181,19 @@ async function runCase(row: { id: string; conversationId: string; cutAt: Date; f
   const cut = cutConversation(messages.get(row.conversationId) ?? []);
   // La foto tiene que ser la misma que se filtró y guardó al armar.
   if (!cut || cut.cutAt.getTime() !== row.cutAt.getTime()) return { kind: "failed", code: "conversation_changed" };
+  // Y filtrada tiene que dar el mismo texto que quedó guardado: si cambió un mensaje o el nombre
+  // del contacto (que el filtro usa para tapar menciones), al modelo no se le manda nada.
+  const again = filteredText(cut, deps.insurers, conversation.customer.displayName);
+  const kept = row.text as unknown as StoredText | null;
+  // Campo por campo: la base no devuelve las claves en el orden en que se guardaron.
+  const same = (m: StoredText["before"]) => JSON.stringify(m.map((x) => [x.author, x.text, x.stopped]));
+  if (!again || !kept || !Array.isArray(kept.before) || same(again.text.before) !== same(kept.before)) return { kind: "failed", code: "conversation_changed" };
   const frame = row.frame as unknown as StoredFrame;
   const snapshot = evalSnapshot({ conversationId: row.conversationId, cut, frame: { branchId: frame.branchId, orderMode: frame.orderMode }, displayName: conversation.customer.displayName });
 
   const calls: Array<ModelCallRecord & { alternative: boolean }> = [];
   let recordFailed = false;
+  let timedOut = false;
   const write = modelCallRecorder(prisma, "evaluacion", deps.runId);
   const recorder = (alternative: boolean) => async (call: ModelCallRecord) => {
     calls.push({ ...call, alternative });
@@ -193,7 +209,7 @@ async function runCase(row: { id: string; conversationId: string; cutAt: Date; f
   const inputs: { classify?: In<"classify">; draft?: In<"draft">; extract?: In<"extract"> } = {};
   const outputs: { classify?: Out<"classify">; draft?: Out<"draft">; extract?: Out<"extract"> } = {};
   const alternatives: { classify?: Out<"classify">; draft?: Out<"draft">; extract?: Out<"extract"> } = {};
-  const guard = () => { if (recordFailed) throw new RecordFailed(); if (deps.timeUp()) throw new TimeUp(); };
+  const guard = () => { if (recordFailed) throw new RecordFailed(); if (deps.timeUp()) { timedOut = true; throw new TimeUp(); } };
   const model: AgentModel = {
     classify: async (input) => { guard(); const out = await base.classify(input); if (inputs.classify === undefined) { inputs.classify = input; outputs.classify = out; } return out; },
     draft: async (input) => { guard(); const out = await base.draft(input); if (inputs.draft === undefined) { inputs.draft = input; outputs.draft = out; } return out; },
@@ -212,7 +228,8 @@ async function runCase(row: { id: string; conversationId: string; cutAt: Date; f
     if (e instanceof RecordFailed || e instanceof TimeUp) return { kind: "retry", recordFailed };
     throw e;
   }
-  if (recordFailed) return { kind: "retry", recordFailed: true };
+  // El núcleo puede tomar el corte por tiempo como una falla del modelo y seguir: no vale como resultado.
+  if (recordFailed || timedOut) return { kind: "retry", recordFailed };
 
   const { decision, summary } = result;
   const withheld: string[] = [];
@@ -268,6 +285,8 @@ export interface BatchDeps {
   client: ParseClient;
   /** El conocimiento vigente, como lo lee el agente (try/knowledge.ts). */
   loadKnowledge: () => Promise<{ ok: true; knowledge: SimKnowledge } | { ok: false }>;
+  /** La corrida que se pidió correr. Tiene que ser la abierta. */
+  runId: string;
   actorUserId: string;
   clock: () => Date;
   /** Para las pruebas: otros límites de tiempo. */
@@ -286,61 +305,86 @@ async function progressOf(prisma: PrismaClient, run: { id: string; capMicroUsd: 
 export async function runEvalBatch(deps: BatchDeps): Promise<BatchResult> {
   const { prisma } = deps;
   const started = deps.clock();
-  const run = await prisma.agentEvalRun.findUnique({ where: { openSlot: OPEN } });
-  if (!run || run.status !== "READY") return { ok: false, code: "no_run" };
+  // El permiso de esta tanda. Su vencimiento la identifica: solo ella lo devuelve y escribe con él.
+  const lease = new Date(started.getTime() + BATCH_LEASE_MS);
   const leased = await prisma.agentEvalRun.updateMany({
-    where: { id: run.id, status: "READY", OR: [{ batchUntil: null }, { batchUntil: { lt: started } }] },
-    data: { batchUntil: new Date(started.getTime() + BATCH_LEASE_MS) },
+    where: { id: deps.runId, openSlot: OPEN, status: "READY", OR: [{ batchUntil: null }, { batchUntil: { lt: started } }] },
+    data: { batchUntil: lease },
   });
-  if (leased.count !== 1) return { ok: false, code: "busy" };
+  if (leased.count !== 1) {
+    const other = await prisma.agentEvalRun.findFirst({ where: { id: deps.runId, openSlot: OPEN, status: "READY" }, select: { id: true } });
+    return { ok: false, code: other ? "busy" : "no_run" };
+  }
+  const run = await prisma.agentEvalRun.findUniqueOrThrow({ where: { id: deps.runId } });
   const elapsed = () => deps.clock().getTime() - started.getTime();
   const stop = async (reason: StopReason): Promise<BatchResult> => {
     await stopEvalRun(prisma, { runId: run.id, reason, actorUserId: deps.actorUserId, now: deps.clock() });
     return { ok: false, code: "stopped", reason };
   };
+  /** Escribe en un caso solo si la corrida sigue abierta y la tanda sigue siendo esta. Bloquea la fila de la corrida: descartar espera, o va primero y acá ya no se escribe. */
+  const saveCase = (caseId: string, data: Prisma.AgentEvalCaseUpdateManyMutationInput): Promise<boolean> => prisma.$transaction(async (tx) => {
+    const mine = await tx.$queryRaw<Array<{ batchUntil: Date | null }>>`SELECT "batchUntil" FROM "AgentEvalRun" WHERE id = ${run.id} AND "openSlot" = ${OPEN} FOR SHARE`;
+    if (mine.length !== 1 || mine[0].batchUntil?.getTime() !== lease.getTime()) return false;
+    await tx.agentEvalCase.updateMany({ where: { id: caseId, status: "RUNNING" }, data });
+    return true;
+  });
+  /** Aparta para siempre el máximo de esos casos: pudieron gastar sin que quede anotado. */
+  let uncertain = run.reservedMicroUsd;
+  const setAside = async (cases: number) => {
+    const amount = cases * worstCaseMicroUsd();
+    if (cases === 0 || !Number.isFinite(amount)) return;
+    uncertain += amount;
+    await prisma.agentEvalRun.updateMany({ where: { id: run.id }, data: { reservedMicroUsd: { increment: amount } } });
+  };
   try {
-    const changed = changedSince(run, await loadCurrentConditions(prisma));
-    if (changed) return await stop(changed);
+    const current = await loadCurrentConditions(prisma);
+    const changed = changedSince(run, current);
+    if (changed || !current.ok) return await stop(changed ?? "KNOWLEDGE_CHANGED");
     const loaded = await deps.loadKnowledge();
-    if (!loaded.ok || loaded.knowledge.source === null) return await stop("KNOWLEDGE_CHANGED");
+    // El conocimiento con que se corre tiene que ser la versión que se acaba de comprobar.
+    if (!loaded.ok || loaded.knowledge.source === null || loaded.knowledge.source.version !== run.knowledgeVersion) return await stop("KNOWLEDGE_CHANGED");
 
     // Con una tanda a la vez, un caso que quedó "corriendo" es de una tanda que se cortó.
+    await setAside(await prisma.agentEvalCase.count({ where: { runId: run.id, status: "RUNNING" } }));
     await prisma.agentEvalCase.updateMany({ where: { runId: run.id, status: "RUNNING", attempts: { gte: MAX_ATTEMPTS } }, data: { status: "FAILED" satisfies CaseStatus, decision: json({ error: "attempts" }) } });
     await prisma.agentEvalCase.updateMany({ where: { runId: run.id, status: "RUNNING" }, data: { status: "PENDING" satisfies CaseStatus } });
 
     const limits = deps.limits ?? { roundStartMs: ROUND_START_LIMIT_MS, callsMs: BATCH_CALLS_LIMIT_MS };
     // Al menos una ronda por tanda.
     do {
-      const fit = casesThatFit(run.capMicroUsd, await loadRunSpend(prisma, run.id));
-      const cases = await prisma.agentEvalCase.findMany({ where: { runId: run.id, status: "PENDING" }, orderBy: { position: "asc" }, take: BATCH_CASES, select: { id: true, conversationId: true, cutAt: true, frame: true, attempts: true } });
+      const fit = casesThatFit(run.capMicroUsd, (await loadRunSpend(prisma, run.id)) + uncertain);
+      const cases = await prisma.agentEvalCase.findMany({ where: { runId: run.id, status: "PENDING" }, orderBy: { position: "asc" }, take: BATCH_CASES, select: { id: true, conversationId: true, cutAt: true, frame: true, text: true, attempts: true } });
       if (cases.length === 0) break;
       if (fit === 0) return await stop("CAP_REACHED");
       const round = cases.slice(0, fit);
       await prisma.agentEvalCase.updateMany({ where: { id: { in: round.map((c) => c.id) } }, data: { status: "RUNNING" satisfies CaseStatus, takenAt: deps.clock(), attempts: { increment: 1 } } });
-      await prisma.agentEvalRun.update({ where: { id: run.id }, data: { reservedMicroUsd: round.length * worstCaseMicroUsd() } });
-      const outcomes = await Promise.all(round.map(async (row) => {
+      // Ningún trabajo rechaza: la tanda no devuelve el permiso mientras otro caso sigue llamando al modelo.
+      const outcomes = await Promise.all(round.map(async (row): Promise<{ outcome: Outcome; saved: boolean }> => {
         let outcome: Outcome;
         // De un error inesperado no se guarda el mensaje: puede traer texto de la conversación.
-        try { outcome = await runCase(row, { prisma, client: deps.client, knowledge: loaded.knowledge, runId: run.id, timeUp: () => elapsed() >= limits.callsMs }); }
+        try { outcome = await runCase(row, { prisma, client: deps.client, knowledge: loaded.knowledge, insurers: current.insurers, runId: run.id, timeUp: () => elapsed() >= limits.callsMs }); }
         catch { outcome = { kind: "retry", recordFailed: false }; }
-        // Solo si la corrida sigue abierta: si la descartaron mientras corría, no se le escribe texto.
-        const mine = { id: row.id, run: { openSlot: OPEN } };
-        if (outcome.kind === "done") await prisma.agentEvalCase.updateMany({ where: mine, data: { status: "DONE" satisfies CaseStatus, decision: json(outcome.decision), output: json(outcome.output) } });
-        else if (outcome.kind === "failed" || row.attempts + 1 >= MAX_ATTEMPTS) await prisma.agentEvalCase.updateMany({ where: mine, data: { status: "FAILED" satisfies CaseStatus, decision: json({ error: outcome.kind === "failed" ? outcome.code : "attempts" }) } });
-        else await prisma.agentEvalCase.updateMany({ where: mine, data: { status: "PENDING" satisfies CaseStatus } });
-        return outcome;
+        try {
+          const saved = outcome.kind === "done" ? await saveCase(row.id, { status: "DONE" satisfies CaseStatus, decision: json(outcome.decision), output: json(outcome.output) })
+            : outcome.kind === "failed" || row.attempts + 1 >= MAX_ATTEMPTS ? await saveCase(row.id, { status: "FAILED" satisfies CaseStatus, decision: json({ error: outcome.kind === "failed" ? outcome.code : "attempts" }) })
+            : await saveCase(row.id, { status: "PENDING" satisfies CaseStatus });
+          return { outcome, saved };
+        } catch { return { outcome, saved: false }; }
       }));
-      if (outcomes.some((o) => o.kind === "retry" && o.recordFailed)) return { ok: false, code: "record_failed" };
-      // La descartaron o se detuvo mientras corría: no sigue.
-      if (!(await prisma.agentEvalRun.findFirst({ where: { id: run.id, openSlot: OPEN }, select: { id: true } }))) return { ok: false, code: "no_run" };
+      // Lo que se gastó en un caso cuyo registro falló no quedó anotado.
+      const unrecorded = outcomes.filter((o) => o.outcome.kind === "retry" && o.outcome.recordFailed).length;
+      await setAside(unrecorded);
+      if (unrecorded > 0) return { ok: false, code: "record_failed" };
+      // No se pudo guardar un caso: la descartaron, se detuvo, otra tanda tomó el permiso o falló la base. No sigue.
+      if (outcomes.some((o) => !o.saved)) return { ok: false, code: (await prisma.agentEvalRun.findFirst({ where: { id: run.id, openSlot: OPEN }, select: { id: true } })) ? "record_failed" : "no_run" };
     } while (elapsed() < limits.roundStartMs);
 
     const progress = await progressOf(prisma, run);
     const status: RunStatus = progress.pending === 0 ? "REVIEW" : "READY";
-    await prisma.agentEvalRun.updateMany({ where: { id: run.id, openSlot: OPEN }, data: { status, spentMicroUsd: progress.spentMicroUsd } });
+    await prisma.agentEvalRun.updateMany({ where: { id: run.id, openSlot: OPEN, batchUntil: lease }, data: { status, spentMicroUsd: progress.spentMicroUsd } });
     return { ok: true, status, progress };
   } finally {
-    // Devuelve el permiso. Si la corrida se detuvo, ya no tiene.
-    await prisma.agentEvalRun.updateMany({ where: { id: run.id }, data: { batchUntil: null, reservedMicroUsd: 0 } }).catch(() => {});
+    // Devuelve el permiso, si sigue siendo el de esta tanda. Si la corrida se detuvo, ya no tiene.
+    await prisma.agentEvalRun.updateMany({ where: { id: run.id, batchUntil: lease }, data: { batchUntil: null } }).catch(() => {});
   }
 }

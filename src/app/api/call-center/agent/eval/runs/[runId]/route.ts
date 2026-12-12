@@ -12,7 +12,7 @@
 import type { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { evalRunAction } from "@/lib/agent/eval/handler";
-import { common, send } from "@/lib/agent/eval/http";
+import { route } from "@/lib/agent/eval/http";
 import { closeEvalRun, discardEvalRun } from "@/lib/agent/eval/review-service";
 import { runEvalBatch } from "@/lib/agent/eval/run";
 import { buildAgentClient } from "@/lib/agent/model/client";
@@ -26,16 +26,12 @@ export const maxDuration = 300;
 
 export async function POST(req: NextRequest, { params }: { params: { runId: string } }) {
   const clock = () => new Date();
-  return send(await evalRunAction({
-    ...(await common(req, "runs/[runId]")),
+  return route("runs/[runId]", req, (c) => evalRunAction({
+    ...c,
     client: buildAgentClient,
     canRecord: () => canRecordModelCalls(prisma, "evaluacion"),
-    // La tanda corre sobre la corrida abierta: si el identificador es de otra, no corre nada.
-    batch: async (client, userId) => {
-      const open = await prisma.agentEvalRun.findFirst({ where: { id: params.runId, openSlot: "OPEN" }, select: { id: true } });
-      if (!open) return { ok: false, code: "no_run" };
-      return runEvalBatch({ prisma, client, loadKnowledge: () => loadTryKnowledge(prisma), actorUserId: userId, clock });
-    },
+    // La tanda toma el permiso de ESA corrida, y solo si es la abierta.
+    batch: (client, userId) => runEvalBatch({ prisma, client, loadKnowledge: () => loadTryKnowledge(prisma), runId: params.runId, actorUserId: userId, clock }),
     close: (userId) => closeEvalRun(prisma, { runId: params.runId, actorUserId: userId, now: clock() }),
     discard: (userId) => discardEvalRun(prisma, { runId: params.runId, actorUserId: userId, now: clock() }),
   }));

@@ -45,7 +45,7 @@ export default function Report({ report }: { report: ReportData }) {
         <Row label="Resúmenes sin errores de hecho (95% o más)" value={ratioText(stage0.summariesClean)} />
         <Row label="Aparte, sin umbral: resúmenes con algo que falta y no lo dice" value={String(stage0.omissionsUnmarked)} />
         <Row label="Aparte, sin umbral: resúmenes a los que les falta un ítem" value={String(stage0.missingItems)} />
-        <Row label="Casos en que el control final frenó un texto (no le llegó al modelo)" value={String(stage0.controlStops)} />
+        <Row label="Casos en que el control final frenó un texto, de la conversación o del modelo" value={String(stage0.controlStops)} />
       </Table>
 
       <Table title="Decisión y respuesta" note="En esta etapa informan y ayudan a elegir el modelo de cada tarea. El umbral formal se aplica antes de las etapas 2 y 3.">

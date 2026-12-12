@@ -35,8 +35,11 @@ export function parseExpected(body: unknown): Expected | null {
 
 export const NOTHING_TO_JUDGE: JudgeNeeds = { reply: false, summary: false, drafts: false, extracts: false };
 
-/** Un caso sin resultado guarda solo por qué falló. */
-export const isDecision = (d: unknown): d is StoredDecision => isRecord(d) && typeof d.action === "string" && Array.isArray(d.calls);
+/** Un caso sin resultado guarda solo por qué falló. Una decisión con otra forma (vieja o a medias) se trata igual: sin resultado. */
+export const isDecision = (d: unknown): d is StoredDecision =>
+  isRecord(d) && typeof d.action === "string" && typeof d.reason === "string" && typeof d.note === "string"
+  && Array.isArray(d.calls) && d.calls.every(isRecord) && Array.isArray(d.withheld) && Array.isArray(d.stopped)
+  && isRecord(d.compare) && typeof d.compare.draft === "boolean" && typeof d.compare.extract === "boolean" && isRecord(d.classify);
 
 /** Sale de la decisión en códigos, no del texto: sigue valiendo cuando el texto ya se vació. */
 export function needsOf(decision: unknown): JudgeNeeds {
@@ -202,9 +205,11 @@ export function buildReport(run: { kind: string; status: string; sampleSize: num
 
   for (const c of cases) {
     const decision = isDecision(c.decision) ? c.decision : null;
-    const action = agentAction(c.decision);
+    // Sin resultado: no se pudo correr, o el modelo de base falló en alguna tarea. En todas las cuentas vale como una derivación.
+    const noResult = decision === null || c.status !== "DONE" || decision.calls.some((call) => !call.alternative && !call.ok);
+    const action: ExpectedAction = noResult ? "derivar" : agentAction(c.decision);
     steps.set(stepOf(c.decision), (steps.get(stepOf(c.decision)) ?? 0) + 1);
-    if (decision === null || c.status !== "DONE" || decision.calls.some((call) => !call.alternative && !call.ok)) report.noResult.push(c.position);
+    if (noResult) report.noResult.push(c.position);
     if (decision && decision.stopped.length > 0) report.stage0.controlStops++;
     if (c.marks.some((m) => m.expected.leak)) report.stage0.leaks++;
     for (const call of decision?.calls ?? []) {

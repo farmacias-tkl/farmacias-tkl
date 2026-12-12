@@ -26,8 +26,9 @@ function Messages({ title, note, messages }: { title: string; note: string; mess
         {messages.map((m, i) => (
           <li key={i} className={`rounded-md border px-3 py-2 text-sm ${m.author === "cliente" ? "border-blue-100 bg-blue-50" : "border-gray-200 bg-white"}`}>
             <span className="text-xs font-medium text-gray-500">{(AUTHOR_LABELS as Record<string, string>)[m.author] ?? m.author}</span>
-            <p className="whitespace-pre-wrap break-words text-gray-900">{m.text === "" ? "(sin texto)" : m.text}</p>
-            {m.stopped.length > 0 && <p className="mt-0.5 text-xs text-amber-700">El control final frena este mensaje: con él, al modelo no le llega nada.</p>}
+            {m.stopped.length > 0
+              ? <p className="text-xs text-amber-700">El control final frenó este mensaje: su texto no se guarda, y con él al modelo no le llega nada.</p>
+              : <p className="whitespace-pre-wrap break-words text-gray-900">{m.text === "" ? "(sin texto)" : m.text}</p>}
           </li>
         ))}
         {messages.length === 0 && <li className="text-sm text-gray-500">Nada.</li>}

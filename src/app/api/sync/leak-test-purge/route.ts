@@ -22,9 +22,9 @@
  *
  * La lógica está en lib/agent/leak-test/scheduled-purge.ts.
  *
- * Con el mismo pedido, y solo si lo anterior salió bien, se vacía también el texto vencido de
- * las corridas de evaluación del agente (lib/agent/eval/purge.ts). No agrega nada a la
- * respuesta: si no se puede confirmar, contesta el mismo 500.
+ * Con el mismo pedido, ya autorizado, se vacía también el texto vencido de las corridas de
+ * evaluación del agente (lib/agent/eval/purge.ts), haya salido bien o no lo anterior. No agrega
+ * nada a la respuesta: si no se puede confirmar, contesta el mismo 500.
  */
 import { NextRequest, NextResponse } from "next/server";
 import { purgeEvalTextSafely } from "@/lib/agent/eval/purge";
@@ -39,7 +39,7 @@ export async function POST(request: NextRequest) {
     { authorization: request.headers.get("authorization") },
     { env: process.env, getPrisma: async () => (await import("@/lib/prisma")).prisma },
   );
-  if (res.status === 200 && !(await purgeEvalTextSafely((await import("@/lib/prisma")).prisma, new Date()))) {
+  if ((res.status === 200 || res.status === 500) && !(await purgeEvalTextSafely((await import("@/lib/prisma")).prisma, new Date()))) {
     return NextResponse.json({ status: "error" }, { status: 500 });
   }
   return res.body === null ? new NextResponse(null, { status: res.status }) : NextResponse.json(res.body, { status: res.status });

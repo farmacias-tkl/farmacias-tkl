@@ -17,7 +17,7 @@ import { EVAL_AUDIT, EVAL_AUDIT_ENTITY, OPEN, type StoredFrame, type StoredText 
 import { GROUP_LABELS, type EvalGroup, type EvalKind } from "./plan";
 import { purgeRunTextTx, textVisible } from "./purge";
 import {
-  EMPTY_JUDGEMENT, agentAction, blindOrder, buildReport, caseStage, isDecision, needsOf, nothingToJudge, parseExpected, parseJudgement, readMark,
+  EMPTY_JUDGEMENT, NOTHING_TO_JUDGE, agentAction, blindOrder, buildReport, caseStage, isDecision, needsOf, nothingToJudge, parseExpected, parseJudgement, readMark,
   type CaseStage, type Expected, type JudgeNeeds, type Judgement, type Mark, type Report,
 } from "./review";
 import { stopEvalRunTx, type StoredOutput } from "./run";
@@ -64,7 +64,8 @@ export interface RunView {
   textVisible: boolean;
   cases: Array<{ id: string; position: number; group: string; groupLabel: string; status: string; next: NextStep["do"] }>;
   progress: { pending: number; done: number; failed: number; complete: number };
-  report: Report;
+  /** `null` mientras la corrida no terminó: el informe ya lleva lo que marcó la primera persona, y la segunda no puede verlo. */
+  report: Report | null;
 }
 
 export async function loadEvalRun(prisma: PrismaClient, input: { runId: string; userId: string; now: Date }): Promise<RunView | null> {
@@ -72,7 +73,8 @@ export async function loadEvalRun(prisma: PrismaClient, input: { runId: string; 
   if (!run) return null;
   const kind = run.kind as EvalKind;
   const cases = run.cases.map((row) => ({ row, marks: marksOf(row) }));
-  const report = buildReport(run, cases.map(({ row, marks }) => ({ id: row.id, position: row.position, group: row.group as EvalGroup, status: row.status, decision: row.decision, frame: (row.frame ?? {}) as { operatorReplied?: boolean }, marks })));
+  const finished = run.status === "CLOSED" || run.status === "STOPPED" || run.status === "DISCARDED";
+  const report = !finished ? null : buildReport(run, cases.map(({ row, marks }) => ({ id: row.id, position: row.position, group: row.group as EvalGroup, status: row.status, decision: row.decision, frame: (row.frame ?? {}) as { operatorReplied?: boolean }, marks })));
   const count = (...statuses: string[]) => run.cases.filter((c) => statuses.includes(c.status)).length;
   return {
     id: run.id, number: run.number, kind: run.kind, status: run.status, stopReason: run.stopReason,
@@ -85,7 +87,7 @@ export async function loadEvalRun(prisma: PrismaClient, input: { runId: string; 
       id: row.id, position: row.position, group: row.group, groupLabel: GROUP_LABELS[row.group as EvalGroup] ?? row.group, status: row.status,
       next: run.status === "REVIEW" ? nextStep(kind, row.id, marks, row.decision, input.userId).do : "done",
     })),
-    progress: { pending: count("PENDING", "RUNNING"), done: count("DONE"), failed: count("FAILED"), complete: report.complete },
+    progress: { pending: count("PENDING", "RUNNING"), done: count("DONE"), failed: count("FAILED"), complete: cases.filter(({ row, marks }) => caseStage(kind, row.id, marks, row.decision) === "complete").length },
     report,
   };
 }
@@ -130,9 +132,10 @@ export async function loadEvalCase(prisma: PrismaClient, input: { caseId: string
   const visible = textVisible(row.run, input.now);
   const text = visible ? (row.text as unknown as StoredText | null) : null;
   const output = visible ? (row.output as unknown as StoredOutput | null) : null;
-  const needs = needsOf(row.decision);
   // Lo que hizo el agente se muestra recién con el paso 1 guardado, al resolver, o con el caso terminado.
   const showAgent = next.do === "judge" || next.do === "resolve" || next.do === "done";
+  // Qué hay para juzgar también dice qué hizo el agente (si respondió, si armó un resumen): tampoco sale antes.
+  const needs = showAgent ? needsOf(row.decision) : NOTHING_TO_JUDGE;
   const d = isDecision(row.decision) ? row.decision : null;
   const frame = (row.frame ?? {}) as Partial<StoredFrame>;
   const agent: AgentView | null = !showAgent ? null : {
@@ -204,6 +207,27 @@ export async function saveJudgement(prisma: PrismaClient, input: { caseId: strin
   });
 }
 
+/**
+ * En el paso 2, quien lee ve por primera vez lo que escribió el modelo y lo que pasó después:
+ * si ahí quedó un dato, lo marca y la corrida se detiene en el acto. No lleva nada más.
+ */
+export async function saveLeak(prisma: PrismaClient, input: { caseId: string; userId: string; body: unknown; now: Date }): Promise<MarkResult> {
+  if (input.body !== null && input.body !== undefined) return { ok: false, code: "invalid" };
+  return prisma.$transaction(async (tx) => {
+    const row = await caseForMark(tx, input.caseId);
+    if (!row) return { ok: false as const, code: "not_found" as const };
+    if (row.run.status !== "REVIEW" || row.run.openSlot !== OPEN) return { ok: false as const, code: "not_open" as const };
+    const marks = marksOf(row);
+    const next = nextStep(row.run.kind as EvalKind, row.id, marks, row.decision, input.userId);
+    const mine = next.do === "judge" ? marks.find((m) => m.userId === input.userId && m.reading === next.reading && m.judgement === null) : undefined;
+    if (!mine) return { ok: false as const, code: "not_your_turn" as const };
+    const saved = await tx.agentEvalMark.updateMany({ where: { caseId: row.id, reading: mine.reading, userId: input.userId, judgedAt: null }, data: { expected: json({ ...mine.expected, leak: true }), judgement: json(EMPTY_JUDGEMENT), judgedAt: input.now } });
+    if (saved.count !== 1) return { ok: false as const, code: "conflict" as const };
+    await stopEvalRunTx(tx, { runId: row.runId, reason: "LEAK_MARKED", actorUserId: input.userId, now: input.now });
+    return { ok: true as const, stopped: true };
+  });
+}
+
 /** La tercera marca, cuando las dos lecturas no coinciden. Es la que vale. */
 export async function saveResolution(prisma: PrismaClient, input: { caseId: string; userId: string; body: unknown; now: Date }): Promise<MarkResult> {
   const body = input.body as { expected?: unknown; judgement?: unknown } | null;
@@ -216,7 +240,8 @@ export async function saveResolution(prisma: PrismaClient, input: { caseId: stri
       if (!row) return { ok: false as const, code: "not_found" as const };
       if (row.run.status !== "REVIEW" || row.run.openSlot !== OPEN) return { ok: false as const, code: "not_open" as const };
       if (nextStep(row.run.kind as EvalKind, row.id, marksOf(row), row.decision, input.userId).do !== "resolve") return { ok: false as const, code: "not_your_turn" as const };
-      const judgement = expected.leak ? EMPTY_JUDGEMENT : parseJudgement(body.judgement, needsOf(row.decision));
+      // Con "quedó un dato" no se juzga nada más: el pedido no puede traer otra cosa.
+      const judgement = expected.leak ? (body.judgement === null ? EMPTY_JUDGEMENT : null) : parseJudgement(body.judgement, needsOf(row.decision));
       if (!judgement) return { ok: false as const, code: "invalid" as const };
       await tx.agentEvalMark.create({ data: { caseId: row.id, reading: "RESOLUTION", userId: input.userId, expected: json(expected), judgement: json(judgement), createdAt: input.now, judgedAt: input.now } });
       await tx.auditLog.create({ data: { userId: input.userId, action: EVAL_AUDIT.resolved, entity: EVAL_AUDIT_ENTITY, entityId: row.runId, detail: { caseId: row.id, position: row.position } } });
@@ -260,7 +285,7 @@ export async function discardEvalRun(prisma: PrismaClient, input: { runId: strin
   return prisma.$transaction(async (tx) => {
     const discarded = await tx.agentEvalRun.updateMany({
       where: { id: input.runId, openSlot: OPEN },
-      data: { status: "DISCARDED" satisfies RunStatus, openSlot: null, closedAt: input.now, closedByUserId: input.actorUserId, textPurgedAt: input.now, batchUntil: null, reservedMicroUsd: 0 },
+      data: { status: "DISCARDED" satisfies RunStatus, openSlot: null, closedAt: input.now, closedByUserId: input.actorUserId, textPurgedAt: input.now, batchUntil: null },
     });
     if (discarded.count !== 1) return { ok: false as const, code: (await tx.agentEvalRun.findUnique({ where: { id: input.runId }, select: { id: true } })) ? "not_open" as const : "not_found" as const };
     await purgeRunTextTx(tx, input.runId);

@@ -195,5 +195,22 @@ test("el informe: decisiones, por tema, por muestra y por modelo", () => {
   assert.deepEqual([showsPercent({ n: 19, of: 19 }), showsPercent({ n: 19, of: 20 })], [false, true]);
 });
 
+test("un caso sin resultado cuenta como derivación en todas las cuentas, haga lo que haya hecho el agente", () => {
+  position = 0;
+  // Un pedido en que el agente no interviene, pero la lectura del pedido del modelo de base falló.
+  const failedExtract = decision({ action: "silent", writtenBy: null, gate: 11, note: "MODEL_FAILED", compare: { draft: false, extract: false }, calls: [call("extract", false, false)] });
+  const r = buildReport({ kind: "medicion", status: "CLOSED", sampleSize: 1 }, [reportCase([mark("FIRST", "u1", { action: "derivar" }), mark("SECOND", "u2", { action: "derivar" })], failedExtract)]);
+  assert.deepEqual([r.noResult, r.decisions.generalDerived, r.byTopic[0].derived], [[1], { n: 1, of: 1 }, 1]);
+});
+
+test("una decisión guardada con otra forma se trata como un caso sin resultado, sin romper la pantalla", () => {
+  position = 0;
+  for (const odd of [{ action: "reply", calls: [] }, { ...decision(), compare: null }, { ...decision(), withheld: "reply" }, { ...decision(), calls: ["x"] }]) {
+    assert.ok(nothingToJudge(needsOf(odd)), JSON.stringify(odd).slice(0, 60));
+    assert.equal(agentAction(odd), "derivar");
+    assert.deepEqual(buildReport({ kind: "medicion", status: "CLOSED", sampleSize: 1 }, [reportCase([], odd)]).noResult.length, 1);
+  }
+});
+
 console.log(`\nagent/eval/review: ${passed} ok, ${failures.length} fail`);
 if (failures.length > 0) process.exit(1);

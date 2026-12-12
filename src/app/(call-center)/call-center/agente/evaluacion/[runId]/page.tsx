@@ -86,7 +86,8 @@ export default async function EvalRunPage({ params }: { params: { runId: string 
         </section>
       )}
 
-      {run.status !== "READY" && <Report report={run.report} />}
+      {run.report && <Report report={run.report} />}
+      {run.status === "REVIEW" && <p className="mt-6 text-xs text-gray-500">El informe aparece cuando la corrida se cierra: mientras se lee, mostraría lo que marcó la otra persona.</p>}
     </main>
   );
 }

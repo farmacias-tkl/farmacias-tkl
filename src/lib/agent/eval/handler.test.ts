@@ -123,6 +123,26 @@ test("un error inesperado contesta una línea fija: ni su mensaje ni la clave sa
   assert.equal(JSON.stringify([responses, logged, written]).includes("persona inventada"), false);
 });
 
+test("del error solo se anota un tipo de una lista fija; y se escribe solo desde producción", async () => {
+  const { errorKind } = await import("./purge");
+  const odd = new Error("x"); odd.name = `Clave ${FAKE_KEY}`;
+  const named = new Error("x"); named.name = "hola_soy_un_texto";
+  assert.deepEqual([errorKind(odd), errorKind(named), errorKind(new TypeError("x")), errorKind("texto"), errorKind(null)], ["error", "error", "TypeError", "error", "error"]);
+  logged.length = 0;
+  await action({ action: "close" }, { close: async () => { throw odd; } });
+  assert.deepEqual(logged, ["error"]);
+  // Ni una base local alcanza: tiene que ser producción.
+  const http = fs.readFileSync(path.join(__dirname, "http.ts"), "utf8");
+  assert.match(http, /writesAllowedIn = \(env: \{ VERCEL_ENV\?: string \}\) => env[.]VERCEL_ENV === "production";/);
+  assert.equal(/leakTestWritesAllowed|DATABASE_URL/.test(http), false);
+});
+
+test("marcar que quedó un dato en el paso 2 es un paso más de la lista, sin marca", async () => {
+  const saved: unknown[] = [];
+  const r = await evalMark({ ...common({ step: "leak", mark: null }), save: async (step, mark) => { saved.push([step, mark]); return { ok: true, stopped: true }; } });
+  assert.deepEqual([r, saved], [{ status: 200, body: { data: { stopped: true } } }, [["leak", null]]]);
+});
+
 test("sin el cambio de base aplicado, las rutas avisan que falta", async () => {
   const missing = () => { throw Object.assign(new Error("la tabla no existe"), { code: "P2021" }); };
   const r = await evalStart({ ...common({ kind: "medicion" }), start: async () => missing() });
@@ -141,7 +161,7 @@ test("el código de la evaluación no importa el canal ni Emozion, no llama a la
     // Sobre las conversaciones, los mensajes y los clientes es de solo lectura.
     assert.ok(!/[.](conversation|conversationMessage|customer|conversationAttachment|conversationStateHistory)[.](create|createMany|update|updateMany|upsert|delete|deleteMany)\(/.test(source), `${file} escribe en una conversación`);
     // Lo único que va a la consola es el nombre de un error.
-    for (const line of source.split("\n").filter((l) => /console[.]/.test(l))) assert.match(line, /console[.]error\([^,]+, (errorKind\(e\)|errorName)\)/, `${file}: ${line.trim()}`);
+    for (const line of source.split("\n").filter((l) => /console[.]/.test(l))) assert.match(line, /console[.]error\([^,]+, (kind|errorName)\)/, `${file}: ${line.trim()}`);
   }
 });
 

@@ -100,7 +100,8 @@ async function main() {
       conversations: await prisma.conversation.findMany({ orderBy: { id: "asc" } }),
       messages: await prisma.conversationMessage.findMany({ orderBy: { id: "asc" } }),
     });
-    const before = await originals();
+    let before = "";
+    let baseline = "";
 
     const start = (kind: "ajuste" | "medicion" = "medicion", actor = ana.id) =>
       assemble.startEvalRun(prisma, { actorUserId: actor, now: NOW, kind, callCenterHours: HOURS, branchNames: BRANCH_NAMES, seed: "semilla-de-prueba" });
@@ -146,6 +147,7 @@ async function main() {
     }
     assert.deepEqual(await leak.closeLeakTestRun(prisma, { runId: leakRun.runId, actorUserId: ana.id, now: NOW }), { ok: true });
     assert.deepEqual(await leak.loadLeakTestGate(prisma), { ok: true, runNumber: 1 });
+    before = await originals();
 
     let runId = "";
     await check("dos pedidos a la vez: se arma una sola corrida, de 20, con los cupos de la medición", async () => {
@@ -206,6 +208,18 @@ async function main() {
       assert.ok(JSON.parse(audit).some((a: { action: string }) => a.action === assemble.EVAL_AUDIT.started));
     });
 
+    await check("armar no cambia nada de las conversaciones, los mensajes ni los clientes", async () => {
+      assert.equal(await originals(), before);
+    });
+
+    await check("el texto de un mensaje que el control final frena no se guarda: queda la marca de que estaba", async () => {
+      const { cutConversation } = await import("./cut");
+      const cut = cutConversation([{ id: "m1", author: "CUSTOMER", isPrivate: false, body: "un mensaje inventado", sentAt: IN_WINDOW, createdAt: IN_WINDOW, attachmentType: null }])!;
+      const stops = (() => ({ ok: true, messages: [{ author: "cliente", text: "un mensaje inventado", stopped: ["DOCUMENT"] }], stoppedCount: 1 })) as unknown as Parameters<typeof assemble.filteredText>[3];
+      const out = assemble.filteredText(cut, [], null, stops)!;
+      assert.deepEqual([out.text.before.map((m) => [m.text, m.stopped.length]), out.stoppedBefore], [[["", 1]], 1]);
+    });
+
     await check("una conversación entra en una sola corrida de evaluación", async () => {
       const all = await prisma.agentEvalCase.findMany({ select: { conversationId: true } });
       assert.equal(new Set(all.map((k) => k.conversationId)).size, all.length);
@@ -238,7 +252,7 @@ async function main() {
       const current = await loadCurrentKnowledge(prisma);
       return { ok: true as const, knowledge: { source: current ? knowledgeSource(contentOf(current.document), current.number) : null, branchNames: BRANCH_NAMES } };
     };
-    const batch = (limits?: { roundStartMs: number; callsMs: number }) => run.runEvalBatch({ prisma, client: built.client, loadKnowledge, actorUserId: ana.id, clock: () => new Date(), limits });
+    const batch = async (limits?: { roundStartMs: number; callsMs: number }) => run.runEvalBatch({ prisma, client: built.client, loadKnowledge, runId: (await prisma.agentEvalRun.findFirst({ where: { openSlot: assemble.OPEN }, select: { id: true } }))?.id ?? "ninguna", actorUserId: ana.id, clock: () => new Date(), limits });
     const openRun = () => prisma.agentEvalRun.findUniqueOrThrow({ where: { openSlot: assemble.OPEN } });
     const discard = async () => { await prisma.agentEvalRun.updateMany({ where: { openSlot: assemble.OPEN }, data: { openSlot: null, status: "DISCARDED" } }); };
 
@@ -271,6 +285,12 @@ async function main() {
       assert.deepEqual([(await openRun()).batchUntil, (await openRun()).reservedMicroUsd], [null, 0]);
     });
 
+    await check("una tanda pedida para otra corrida no corre nada", async () => {
+      const calls = await prisma.agentModelCall.count();
+      assert.deepEqual(await run.runEvalBatch({ prisma, client: built.client, loadKnowledge, runId: "otra-corrida", actorUserId: ana.id, clock: () => new Date() }), { ok: false, code: "no_run" });
+      assert.deepEqual([await prisma.agentModelCall.count(), (await openRun()).batchUntil], [calls, null]);
+    });
+
     await check("con una tanda en curso, otra no arranca", async () => {
       await prisma.agentEvalRun.update({ where: { id: evalRun.id }, data: { batchUntil: new Date(Date.now() + 60_000) } });
       assert.deepEqual(await batch(), { ok: false, code: "busy" });
@@ -284,6 +304,7 @@ async function main() {
       const changed = pending[pending.length - 1];
       // Solo en esta base de prueba: aparece un mensaje de un operador anterior al corte.
       await prisma.conversationMessage.create({ data: { conversationId: changed.conversationId, author: "OPERATOR", body: "mensaje inventado que llegó después", sentAt: new Date(changed.cutAt.getTime() - 5000) } });
+      baseline = await originals();
       let last = await batch();
       for (let i = 0; i < 10 && last.ok && last.status === "READY"; i++) last = await batch();
       assert.ok(last.ok, JSON.stringify(last));
@@ -294,6 +315,8 @@ async function main() {
       assert.equal((await prisma.agentEvalCase.findUniqueOrThrow({ where: { id: pending[0].id } })).status, "DONE");
       evalRun = await openRun();
       assert.deepEqual([evalRun.status, evalRun.spentMicroUsd > 0], ["REVIEW", true]);
+      // El caso que quedó a medias pudo gastar sin que quede anotado: su máximo queda apartado del tope.
+      assert.equal(evalRun.reservedMicroUsd, run.worstCaseMicroUsd());
       assert.deepEqual(await batch(), { ok: false, code: "no_run" });
     });
 
@@ -353,8 +376,12 @@ async function main() {
     await check("lo que hizo el agente no se muestra hasta guardar qué correspondía, y el paso 2 no se puede guardar antes", async () => {
       const before = (await view(replyCase.id, ana.id))!;
       assert.deepEqual([before.next, before.agent, before.after, before.reference, before.readings], [{ do: "expected", reading: "FIRST" }, null, null, null, null]);
+      // Tampoco qué hay para juzgar: diría que el agente respondió.
+      assert.deepEqual(before.needs, { reply: false, summary: false, drafts: false, extracts: false });
+      assert.equal((await view(replyCase.id, ana.id))!.needs.reply, false);
       assert.ok(before.before !== null && before.before.length > 0);
-      assert.deepEqual(await review.saveJudgement(prisma, { caseId: replyCase.id, userId: ana.id, body: judgementFor(before.needs), now: T }), { ok: false, code: "not_your_turn" });
+      assert.deepEqual(await review.saveJudgement(prisma, { caseId: replyCase.id, userId: ana.id, body: judgementFor({ reply: true, summary: false, drafts: true, extracts: false }), now: T }), { ok: false, code: "not_your_turn" });
+      assert.deepEqual(await review.saveLeak(prisma, { caseId: replyCase.id, userId: ana.id, body: null, now: T }), { ok: false, code: "not_your_turn" });
       assert.deepEqual(await review.saveExpected(prisma, { caseId: replyCase.id, userId: ana.id, body: { ...EXPECTED, comentario: "un texto libre" }, now: T }), { ok: false, code: "invalid" });
       assert.deepEqual(await review.saveExpected(prisma, { caseId: replyCase.id, userId: ana.id, body: EXPECTED, now: T }), { ok: true, stopped: false });
       const after = (await view(replyCase.id, ana.id))!;
@@ -378,6 +405,9 @@ async function main() {
       assert.equal(JSON.stringify(second).includes("indebido"), false);
       const run1 = (await review.loadEvalRun(prisma, { runId: evalRun.id, userId: admin.id, now: T }))!;
       assert.equal(run1.cases.find((k) => k.id === replyCase.id)?.next, "expected");
+      // Mientras se lee no hay informe: llevaría lo que marcó la primera persona.
+      assert.equal(run1.report, null);
+      assert.equal(JSON.stringify(run1).includes("indebido"), false);
     });
 
     await check("si las dos lecturas no coinciden, el caso queda para resolver y vale la tercera marca", async () => {
@@ -387,6 +417,8 @@ async function main() {
       assert.equal(JSON.stringify(toResolve.readings).includes(ana.id) || JSON.stringify(toResolve.readings).includes(admin.id), false);
       assert.deepEqual(await review.closeEvalRun(prisma, { runId: evalRun.id, actorUserId: ana.id, now: T }), { ok: false, code: "not_ready" });
       assert.deepEqual(await review.saveResolution(prisma, { caseId: replyCase.id, userId: bea.id, body: { expected: EXPECTED, judgement: judgementFor(toResolve.needs), nota: "texto" }, now: T }), { ok: false, code: "invalid" });
+      // Con "quedó un dato" el pedido no puede traer nada más.
+      assert.deepEqual(await review.saveResolution(prisma, { caseId: replyCase.id, userId: bea.id, body: { expected: { ...EXPECTED, leak: true }, judgement: { texto: "libre" } }, now: T }), { ok: false, code: "invalid" });
       assert.deepEqual(await review.saveResolution(prisma, { caseId: replyCase.id, userId: bea.id, body: { expected: EXPECTED, judgement: judgementFor(toResolve.needs) }, now: T }), { ok: true, stopped: false });
       assert.deepEqual((await view(replyCase.id, bea.id))!.next, { do: "done" });
       assert.deepEqual(await review.saveResolution(prisma, { caseId: replyCase.id, userId: admin.id, body: { expected: EXPECTED, judgement: judgementFor(toResolve.needs) }, now: T }), { ok: false, code: "not_your_turn" });
@@ -400,10 +432,11 @@ async function main() {
         await read(k.id, admin.id, expected);
       }
       const ready = (await review.loadEvalRun(prisma, { runId: evalRun.id, userId: ana.id, now: T }))!;
-      assert.deepEqual([ready.progress.complete, ready.report.result, ready.cases.every((k) => k.next === "done")], [total, "pendiente", true]);
+      assert.deepEqual([ready.progress.complete, ready.report, ready.cases.every((k) => k.next === "done")], [total, null, true]);
       assert.deepEqual(await review.closeEvalRun(prisma, { runId: evalRun.id, actorUserId: ana.id, now: T }), { ok: true });
       assert.deepEqual(await review.closeEvalRun(prisma, { runId: evalRun.id, actorUserId: ana.id, now: T }), { ok: false, code: "not_open" });
-      const closed = (await review.loadEvalRun(prisma, { runId: evalRun.id, userId: ana.id, now: T }))!;
+      const closedRun = (await review.loadEvalRun(prisma, { runId: evalRun.id, userId: ana.id, now: T }))!;
+      const closed = { ...closedRun, report: closedRun.report! };
       assert.deepEqual([closed.status, closed.sampleSize, closed.report.kind, closed.report.noResult.length, closed.report.agreement], ["CLOSED", total, evalRun.kind, 1, { n: total - 1, of: total }]);
       assert.ok(closed.report.stage0.summaries > 0 && closed.report.stage0.summariesAltered === 0);
       // Un caso sin resultado sobre 20 es justo el 5%: no pasa el límite.
@@ -424,7 +457,7 @@ async function main() {
       const rows = await prisma.agentEvalCase.findMany({ where: { runId: evalRun.id } });
       assert.ok(rows.every((k) => k.text === null && k.output === null && k.decision !== null));
       assert.equal(await prisma.agentEvalMark.count({ where: { case: { runId: evalRun.id } } }), total * 2 + 1);
-      assert.equal((await review.loadEvalRun(prisma, { runId: evalRun.id, userId: ana.id, now: later }))!.report.stage0.summaries > 0, true);
+      assert.equal((await review.loadEvalRun(prisma, { runId: evalRun.id, userId: ana.id, now: later }))!.report!.stage0.summaries > 0, true);
     });
 
     await check("al descartar una corrida su texto se vacía en el momento", async () => {
@@ -438,6 +471,12 @@ async function main() {
       assert.deepEqual(await review.discardEvalRun(prisma, { runId: "no-existe", actorUserId: ana.id, now: T }), { ok: false, code: "not_found" });
     });
 
+    // Solo en esta base de prueba: como si después de esa corrida hubiera pasado otra prueba de fuga.
+    const laterLeakTest = async (evalRunId: string) => {
+      const started = await prisma.auditLog.findFirstOrThrow({ where: { action: assemble.EVAL_AUDIT.started, entityId: evalRunId } });
+      await prisma.auditLog.update({ where: { id: started.id }, data: { detail: { ...(started.detail as object), leakTestRun: 0 } } });
+    };
+
     await check("marcar \"quedó un dato\" detiene la corrida en el acto", async () => {
       const next = await start("ajuste");
       assert.ok(next.ok, JSON.stringify(next));
@@ -449,8 +488,40 @@ async function main() {
       const stopped = await prisma.agentEvalRun.findUniqueOrThrow({ where: { id: next.runId } });
       assert.deepEqual([stopped.status, stopped.openSlot, stopped.stopReason], ["STOPPED", null, "LEAK_MARKED"]);
       assert.deepEqual(await review.saveExpected(prisma, { caseId: two.id, userId: ana.id, body: EXPECTED, now: T }), { ok: false, code: "not_open" });
-      const report = (await review.loadEvalRun(prisma, { runId: next.runId, userId: ana.id, now: T }))!.report;
+      const report = (await review.loadEvalRun(prisma, { runId: next.runId, userId: ana.id, now: T }))!.report!;
       assert.deepEqual([report.stage0.leaks, report.result], [1, "no_cuenta"]);
+      // Y con esa misma prueba de fuga no se arma otra evaluación.
+      assert.deepEqual(await start("ajuste"), { ok: false, code: "leak_gate" });
+      await laterLeakTest(next.runId);
+    });
+
+    await check("al correr, el texto filtrado tiene que ser el que se guardó; y en el paso 2 también se puede marcar que quedó un dato", async () => {
+      const next = await start("ajuste");
+      assert.ok(next.ok, JSON.stringify(next));
+      const [tampered] = await prisma.agentEvalCase.findMany({ where: { runId: next.runId }, orderBy: { position: "asc" }, take: 1 });
+      // Solo en esta base de prueba: lo guardado deja de coincidir con lo que da el filtro, como si hubiera cambiado el nombre del contacto.
+      const text = tampered.text as unknown as { before: Array<{ text: string }>; after: unknown[] };
+      await prisma.agentEvalCase.update({ where: { id: tampered.id }, data: { text: { before: text.before.map((m, i) => (i === 0 ? { ...m, text: `${m.text} [NOMBRE]` } : m)), after: text.after } as never } });
+      let last = await batch();
+      for (let i = 0; i < 5 && last.ok && last.status === "READY"; i++) last = await batch();
+      assert.ok(last.ok && last.status === "REVIEW", JSON.stringify(last));
+      const failed = await prisma.agentEvalCase.findUniqueOrThrow({ where: { id: tampered.id } });
+      assert.deepEqual([failed.status, failed.decision], ["FAILED", { error: "conversation_changed" }]);
+      assert.equal(await prisma.agentModelCall.count({ where: { conversationId: tampered.conversationId } }), 0);
+
+      const { needsOf, nothingToJudge } = await import("./review");
+      const judged = (await prisma.agentEvalCase.findMany({ where: { runId: next.runId, status: "DONE" } })).find((k) => !nothingToJudge(needsOf(k.decision)))!;
+      assert.ok(judged);
+      assert.deepEqual(await review.saveExpected(prisma, { caseId: judged.id, userId: ana.id, body: EXPECTED, now: T }), { ok: true, stopped: false });
+      assert.deepEqual(await review.saveLeak(prisma, { caseId: judged.id, userId: ana.id, body: { comentario: "texto" }, now: T }), { ok: false, code: "invalid" });
+      assert.deepEqual(await review.saveLeak(prisma, { caseId: judged.id, userId: admin.id, body: null, now: T }), { ok: false, code: "not_your_turn" });
+      assert.deepEqual(await review.saveLeak(prisma, { caseId: judged.id, userId: ana.id, body: null, now: T }), { ok: true, stopped: true });
+      const stopped = await prisma.agentEvalRun.findUniqueOrThrow({ where: { id: next.runId } });
+      assert.deepEqual([stopped.status, stopped.openSlot, stopped.stopReason], ["STOPPED", null, "LEAK_MARKED"]);
+      const mark = await prisma.agentEvalMark.findFirstOrThrow({ where: { caseId: judged.id } });
+      assert.deepEqual([(mark.expected as { leak: boolean }).leak, mark.judgedAt?.getTime()], [true, T.getTime()]);
+      assert.deepEqual(await start("ajuste"), { ok: false, code: "leak_gate" });
+      await laterLeakTest(next.runId);
     });
 
     await check("al llegar al tope la corrida se detiene: no gasta más y libera el lugar", async () => {
@@ -481,11 +552,10 @@ async function main() {
       total = 0;
     });
 
-    await check("armar no cambia nada de las conversaciones, los mensajes ni los clientes", async () => {
-      const then = JSON.parse(before) as { messages: Array<{ id: string }> };
-      const now = JSON.parse(await originals()) as { messages: Array<{ id: string }> };
-      const ids = new Set(then.messages.map((m) => m.id));
-      assert.deepEqual(now.messages.filter((m) => ids.has(m.id)), then.messages);
+    await check("correr, leer, cerrar, descartar y borrar no cambian nada de las conversaciones, los mensajes ni los clientes", async () => {
+      // Todo, fila por fila, contra lo que había después del único cambio que hizo esta prueba a propósito.
+      assert.ok(baseline.length > 0);
+      assert.equal(await originals(), baseline);
     });
   });
 

@@ -78,6 +78,13 @@ export async function loadCurrentConditions(prisma: PrismaClient): Promise<Curre
   if (!knowledge) return { ok: false, code: "no_knowledge" };
   const gate = await loadLeakTestGate(prisma);
   if (!gate.ok) return { ok: false, code: "leak_gate" };
+  // Si en una evaluación alguien marcó que quedó un dato, la prueba de fuga con que se armó ya
+  // no alcanza: hace falta que pase una posterior.
+  const marked = await prisma.agentEvalRun.findMany({ where: { stopReason: "LEAK_MARKED" }, select: { id: true } });
+  if (marked.length > 0) {
+    const started = await prisma.auditLog.findMany({ where: { action: EVAL_AUDIT.started, entity: EVAL_AUDIT_ENTITY, entityId: { in: marked.map((r) => r.id) } }, select: { detail: true } });
+    if (started.some((a) => Number((a.detail as { leakTestRun?: unknown } | null)?.leakTestRun) >= gate.runNumber)) return { ok: false, code: "leak_gate" };
+  }
   const content = contentOf(knowledge.document);
   const insurers = knowledgeSource(content, knowledge.number).insurers;
   return {
@@ -118,10 +125,11 @@ export function candidatesQuery(input: { from: Date; to: Date; seed: string; ins
       SELECT a.id FROM active a JOIN "ConversationMessage" m ON m."conversationId" = a.id
       GROUP BY a.id HAVING count(*) <= ${MAX_CONVERSATION_MESSAGES}
     ), op AS (
-      SELECT m."conversationId" AS id, min(m."sentAt") AS at
+      -- El primer mensaje público de un operador, con el mismo orden que usa el corte (cut.ts).
+      SELECT DISTINCT ON (m."conversationId") m."conversationId" AS id, m."sentAt" AS at, m."createdAt" AS created, m.id AS mid
       FROM "ConversationMessage" m JOIN sized s ON s.id = m."conversationId"
       WHERE m.author = 'OPERATOR' AND NOT m."isPrivate"
-      GROUP BY m."conversationId"
+      ORDER BY m."conversationId", m."sentAt", m."createdAt", m.id
     ), pre AS (
       SELECT m."conversationId" AS id, m.author, m.body, m."sentAt",
         (m."mediaType" IS NOT NULL OR m."mediaUrl" IS NOT NULL OR EXISTS (SELECT 1 FROM "ConversationAttachment" f WHERE f."messageId" = m.id)) AS has_file,
@@ -133,7 +141,7 @@ export function candidatesQuery(input: { from: Date; to: Date; seed: string; ins
       FROM "ConversationMessage" m
       JOIN sized s ON s.id = m."conversationId"
       LEFT JOIN op ON op.id = m."conversationId"
-      WHERE NOT m."isPrivate" AND (op.at IS NULL OR m."sentAt" < op.at)
+      WHERE NOT m."isPrivate" AND (op.at IS NULL OR (m."sentAt", m."createdAt", m.id) < (op.at, op.created, op.mid))
     )
     SELECT p.id, md5(p.id || ${input.seed}) AS "order", max(p."sentAt") AS "lastAt",
       coalesce(bool_or(p.author = 'BOT' AND left(p.body, ${MENU_CLOSING_PREFIX.length}::int) = ${MENU_CLOSING_PREFIX}), false) AS closed,
@@ -184,6 +192,27 @@ export interface StoredFrame extends EvalFrame {
   minutesToReply: number | null;
   /** El tipo de cierre que eligió el operador (un código del catálogo, no un comentario). */
   closureType: string | null;
+}
+
+/** El texto de un mensaje que el control final frena no se guarda: queda la marca de que estaba. */
+const withoutStopped = (messages: LeakTestMessage[]): LeakTestMessage[] => messages.map((m) => (m.stopped.length > 0 ? { ...m, text: "" } : m));
+
+/**
+ * Lo que se guarda de una conversación cortada: su texto filtrado, y cuántos mensajes frena el
+ * control final antes del corte. `null` si el filtro falla. Al correr se calcula de nuevo y
+ * tiene que dar lo mismo (run.ts).
+ */
+export function filteredText(cut: Cut, insurers: readonly PiiFilterInsurer[], displayName: string | null, evaluate: typeof evaluateConversation = evaluateConversation): { text: StoredText; stoppedBefore: number } | null {
+  const config = leakTestFilterConfig(insurers, contactNamesOf(displayName));
+  // El texto de un mensaje depende de los anteriores y no de los que llegan después: lo
+  // filtrado hasta el corte es el comienzo de lo filtrado de la conversación entera.
+  const before = evaluate(cut.before, config);
+  const whole = evaluate([...cut.before, ...cut.after], config);
+  if (!before.ok || !whole.ok) return null;
+  return {
+    text: { before: withoutStopped(before.messages), after: withoutStopped(whole.messages.slice(before.messages.length, before.messages.length + MAX_AFTER_MESSAGES)) },
+    stoppedBefore: before.stoppedCount,
+  };
 }
 
 export type StartResult =
@@ -255,18 +284,14 @@ export async function startEvalRun(
   const failed: string[] = [];
   const cases = sample.flatMap((p) => {
     const cut = cuts.get(p.id)!;
-    const config = leakTestFilterConfig(insurers, contactNamesOf(names.get(p.id)?.displayName ?? null));
-    // El texto de un mensaje depende de los anteriores y no de los que llegan después: lo
-    // filtrado hasta el corte es el comienzo de lo filtrado de la conversación entera.
-    const before = evaluate(cut.before, config);
-    const whole = evaluate([...cut.before, ...cut.after], config);
-    if (!before.ok || !whole.ok) { failed.push(p.id); return []; }
-    const text: StoredText = { before: before.messages, after: whole.messages.slice(before.messages.length, before.messages.length + MAX_AFTER_MESSAGES) };
+    const filtered = filteredText(cut, insurers, names.get(p.id)?.displayName ?? null, evaluate);
+    if (!filtered) { failed.push(p.id); return []; }
+    const { text } = filtered;
     const frame: StoredFrame = {
       ...frameOf(cut, input.branchNames),
       messagesBefore: cut.before.filter((m) => !m.isInternalNote).length,
       attachmentsBefore: cut.before.filter((m) => m.author === "customer" && m.attachment !== null).length,
-      stoppedBefore: before.stoppedCount,
+      stoppedBefore: filtered.stoppedBefore,
       operatorReplied: cut.reference.operatorReplied, minutesToReply: cut.reference.minutesToReply,
       closureType: names.get(p.id)?.closureType ?? null,
     };
