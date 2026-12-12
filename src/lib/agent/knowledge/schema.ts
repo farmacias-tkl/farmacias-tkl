@@ -142,9 +142,14 @@ const rowSchemas = {
   /** Qué hace una sucursal en un feriado. Sin fila = sin dato, no "cerrado". */
   feriados: z.object({ fecha: day, branchId: id, franjas: dayRanges }).strict(),
 
+  /**
+   * Una obra social o un programa de descuento de un laboratorio (bonos y programas). `tipo` es
+   * la columna de la planilla; si no está, lo dice el identificador (ver `insurerKind`).
+   */
   obrasSociales: z.object({
     id,
     nombre: shortText,
+    tipo: z.enum(["obra_social", "programa"]).optional(),
     estado: z.enum(["se_trabaja", "suspendida", "no_se_trabaja"]),
     nota: longText.nullable(),
   }).strict(),
@@ -273,6 +278,36 @@ export function normalizeName(s: string): string {
 }
 
 /**
+ * Con qué textos se reconoce un programa de laboratorio en lo que escribe el cliente (12/12).
+ * El nombre suele ser "Programa X (Laboratorio)" o "Bonos X", y X o el laboratorio son también
+ * una marca: "quiero una crema X" no nombra el programa. Por eso:
+ *   - lo que va entre paréntesis no se usa;
+ *   - nunca vale una palabra suelta: un nombre de una sola palabra se reconoce solo con "bono"
+ *     o "programa" adelante ("el bono X", "programa de X");
+ *   - "bono" y "bonos", "programa" y "programas" valen igual, con o sin "de descuento" en el medio.
+ */
+export function programNames(loaded: string): string[] {
+  const name = programBaseName(loaded);
+  if (name === "") return [];
+  const lead = /^(bonos?|programas?)\s+(.+)$/i.exec(name);
+  if (!lead) {
+    if (name.includes(" ")) return [name];
+    return ["bono", "bonos", "programa", "programas"].flatMap((word) => ["", "de ", "del ", "de la ", "de descuento ", "de descuentos "].map((link) => `${word} ${link}${name}`));
+  }
+  const word = lead[1].toLowerCase().replace(/s$/, "");
+  const rest = lead[2].replace(/^de\s+descuentos?\s+/i, "");
+  if (rest === "") return [name];
+  return [word, `${word}s`].flatMap((w) => ["", "de descuento ", "de descuentos "].map((link) => `${w} ${link}${rest}`));
+}
+
+/** El nombre de un programa sin lo que va entre paréntesis, también si hay paréntesis adentro de otros. */
+export function programBaseName(loaded: string): string {
+  let name = loaded;
+  for (let previous = ""; previous !== name;) { previous = name; name = name.replace(/\([^()]*\)/g, " "); }
+  return name.replace(/\s+/g, " ").trim();
+}
+
+/**
  * Clave de una fila dentro de su sección. Las claves se citan, se muestran y se comparan, así
  * que no llevan texto libre de la planilla ni dicen qué obra social es: la sucursal y la
  * promoción van tal cual, y todo lo que sale de un nombre o de una obra social va como una
@@ -321,7 +356,7 @@ export const FIELD_DESTINATIONS: { [S in SectionName]: { [F in keyof Row<S>]-?: 
   horarios: { branchId: "codigo", dia: "modelo", franjas: "modelo" },
   feriados: { fecha: "modelo", branchId: "codigo", franjas: "modelo" },
   // La obra social del cliente no va al modelo: la respuesta sobre obras sociales la arma el código.
-  obrasSociales: { id: "codigo", nombre: "codigo", estado: "codigo", nota: "personas" },
+  obrasSociales: { id: "codigo", nombre: "codigo", tipo: "codigo", estado: "codigo", nota: "personas" },
   obrasSocialesAlias: { obraSocialId: "codigo", alias: "codigo" },
   obrasSocialesSiaf: { branchId: "codigo", codigoSiaf: "codigo", nombreSiaf: "codigo", obraSocialId: "codigo", seTrabaja: "codigo" },
   obrasSocialesManual: { branchId: "codigo", obraSocialId: "codigo", seTrabaja: "codigo" },
@@ -361,7 +396,7 @@ export type ParseContentResult = { ok: true; content: KnowledgeContent } | { ok:
 /** Un pedido de sucursal y obra social: de dónde sale y qué dice. */
 interface PairSource { path: string; branchId: string; obraSocialId: string; seTrabaja: boolean }
 
-function crossChecks(c: KnowledgeContent): string[] {
+function crossChecks(c: KnowledgeContent, checkPrograms: boolean): string[] {
   const errors: string[] = [];
 
   // Claves únicas dentro de cada sección.
@@ -407,6 +442,27 @@ function crossChecks(c: KnowledgeContent): string[] {
   c.obrasSociales.forEach((o, i) => claim(`obrasSociales.${i}.nombre`, o.nombre, o.id));
   c.obrasSocialesAlias.forEach((a, i) => claim(`obrasSocialesAlias.${i}.alias`, a.alias, a.obraSocialId));
   c.obrasSocialesSiaf.forEach((s, i) => claim(`obrasSocialesSiaf.${i}.nombreSiaf`, s.nombreSiaf, s.obraSocialId));
+  // Un programa de laboratorio se reconoce por su nombre sin lo que va entre paréntesis, con
+  // "bono" o "programa" en singular o plural (`programNames`). Ninguno de esos textos puede ser
+  // también el nombre o un alias de una obra social, ni de otro programa: el agente confirmaría
+  // una cosa cuando el cliente nombró la otra. Es un error: la planilla no se guarda (12/12).
+  const programIds = new Set(c.obrasSociales.filter((o) => insurerKind(o) === "programa").map((o) => o.id));
+  const claimProgram = (path: string, name: string, osId: string) => {
+    if (!checkPrograms || !programIds.has(osId)) return;
+    // Además de las formas con "bono" o "programa", el nombre limpio solo: "Tal (Laboratorio)" y una obra social "Tal" se confunden igual.
+    for (const text of [...programNames(name), programBaseName(name)]) {
+      const n = normalizeName(text);
+      const prev = owner.get(n);
+      if (n && prev !== undefined && prev !== osId) { errors.push(`${path}: sin lo que va entre paréntesis, el nombre del programa ya apunta a otra obra social o a otro programa`); return; }
+      if (n) owner.set(n, osId);
+    }
+  };
+  c.obrasSociales.forEach((o, i) => {
+    if (checkPrograms && programIds.has(o.id) && programNames(o.nombre).length === 0) errors.push(`obrasSociales.${i}.nombre: sin lo que va entre paréntesis, el nombre del programa queda vacío`);
+    claimProgram(`obrasSociales.${i}.nombre`, o.nombre, o.id);
+  });
+  c.obrasSocialesAlias.forEach((a, i) => claimProgram(`obrasSocialesAlias.${i}.alias`, a.alias, a.obraSocialId));
+  c.obrasSocialesSiaf.forEach((s, i) => claimProgram(`obrasSocialesSiaf.${i}.nombreSiaf`, s.nombreSiaf, s.obraSocialId));
 
   // Sucursal y obra social: las filas de SIAF y las manuales tienen que coincidir en "se trabaja".
   const pairs = new Map<string, boolean>();
@@ -454,11 +510,17 @@ function zodErrors(error: z.ZodError): string[] {
   });
 }
 
-export function parseKnowledgeContent(raw: unknown): ParseContentResult {
+/**
+ * Valida un contenido. `stored`: es una versión que ya está guardada. Las reglas de los
+ * programas de laboratorio (12/12) son de la importación: se aplican a lo que se va a guardar.
+ * Una versión anterior que no las cumpla se tiene que poder leer igual, porque el agente la
+ * está usando y porque hace falta para comparar y cargar la planilla que la corrige.
+ */
+export function parseKnowledgeContent(raw: unknown, options: { stored?: boolean } = {}): ParseContentResult {
   const r = contentShape.safeParse(raw);
   if (!r.success) return { ok: false, errors: zodErrors(r.error) };
   const content = r.data as KnowledgeContent;
-  const errors = crossChecks(content);
+  const errors = crossChecks(content, options.stored !== true);
   return errors.length > 0 ? { ok: false, errors } : { ok: true, content };
 }
 
@@ -539,7 +601,7 @@ export function parseKnowledgeDocument(raw: unknown, number?: number): ParseDocu
   const shape = documentShape.safeParse(raw);
   if (!shape.success) return { ok: false, errors: zodErrors(shape.error) };
   const rawContent = Object.fromEntries(SECTION_NAMES.map((s) => [s, shape.data.sections[s].map((e) => e.value)]));
-  const parsed = parseKnowledgeContent(rawContent);
+  const parsed = parseKnowledgeContent(rawContent, { stored: true });
   if (!parsed.ok) return parsed;
   const sections = {} as KnowledgeDocument["sections"];
   const errors: string[] = [];
@@ -589,6 +651,17 @@ export function arDayISO(at: Date): string {
 export function activePromotions(content: KnowledgeContent, at: Date): KnowledgeContent["promociones"] {
   const today = arDayISO(at);
   return content.promociones.filter((p) => p.desde <= today && today <= p.hasta).sort((a, b) => (a.id < b.id ? -1 : 1));
+}
+
+/** Con qué empieza el identificador de un programa de laboratorio cuando la fila no trae la columna "tipo". */
+export const PROGRAM_ID_PREFIX = "prog-";
+
+/**
+ * Si la fila es una obra social o un programa de descuento de un laboratorio. Manda la columna
+ * "tipo"; sin ella (una planilla anterior a la columna), lo dice el prefijo del identificador.
+ */
+export function insurerKind(row: Pick<KnowledgeContent["obrasSociales"][number], "id" | "tipo">): "obra_social" | "programa" {
+  return row.tipo ?? (row.id.toLowerCase().startsWith(PROGRAM_ID_PREFIX) ? "programa" : "obra_social");
 }
 
 /** Las sucursales de las que salen los envíos. Vacío si no está cargado. */

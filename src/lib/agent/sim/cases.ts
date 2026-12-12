@@ -37,6 +37,38 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
     content.obrasSocialesManual.push({ branchId: BRANCH_A, obraSocialId: "os-alfa", seTrabaja: false });
     content.envios = content.envios.map((r) => (r.regla === "sucursales_de_despacho" ? { ...r, valor: BRANCH_A } : r));
   }),
+  /** La Crema Ficticia tiene su propia promoción, y la Crema Inventada (2x1) la lleva en "equivale a". */
+  promo_con_equivalente: () => variant((content) => {
+    content.promociones.push({ id: "2026-12-c", ean: null, producto: "Crema Ficticia 50 g", oferta: "35%", canal: "ambos", desde: "2026-12-01", hasta: "2026-12-31", condiciones: null, equivaleA: [] });
+  }),
+  /** Un programa de descuento de un laboratorio, en las dos sucursales. Lo dice el prefijo del identificador. */
+  con_programa: () => variant((content) => {
+    content.obrasSociales.push({ id: "prog-gamma", nombre: "Programa Gamma", estado: "se_trabaja", nota: "Descuento del 40%" });
+    content.obrasSocialesAlias.push({ obraSocialId: "prog-gamma", alias: "Bono Gamma" });
+    for (const branchId of [BRANCH_A, BRANCH_B]) content.obrasSocialesManual.push({ branchId, obraSocialId: "prog-gamma", seTrabaja: true });
+  }),
+  /** El mismo programa, marcado en la columna "tipo" y solo en la sucursal B. */
+  programa_solo_en_b: () => variant((content) => {
+    content.obrasSociales.push({ id: "lab-gamma", nombre: "Programa Gamma", tipo: "programa", estado: "se_trabaja", nota: null });
+    content.obrasSocialesManual.push({ branchId: BRANCH_A, obraSocialId: "lab-gamma", seTrabaja: false }, { branchId: BRANCH_B, obraSocialId: "lab-gamma", seTrabaja: true });
+  }),
+  /** Programas con el laboratorio entre paréntesis, con "Bonos" adelante y con "descuento" en el nombre. Todo inventado. */
+  programas_con_nombre: () => variant((content) => {
+    content.obrasSociales.push(
+      { id: "prog-delta", nombre: "Programa Delta (Laboratorio Zeta)", estado: "se_trabaja", nota: null },
+      { id: "prog-omega", nombre: "Bonos Omega", estado: "se_trabaja", nota: null },
+      { id: "prog-kappa", nombre: "Bonos de descuento Kappa", estado: "se_trabaja", nota: null });
+    for (const obraSocialId of ["prog-delta", "prog-omega", "prog-kappa"]) for (const branchId of [BRANCH_A, BRANCH_B]) content.obrasSocialesManual.push({ branchId, obraSocialId, seTrabaja: true });
+  }),
+  /** El programa está suspendido. */
+  programa_suspendido: () => variant((content) => {
+    content.obrasSociales.push({ id: "prog-gamma", nombre: "Programa Gamma", estado: "suspendida", nota: null });
+    for (const branchId of [BRANCH_A, BRANCH_B]) content.obrasSocialesManual.push({ branchId, obraSocialId: "prog-gamma", seTrabaja: true });
+  }),
+  /** La sucursal A tiene un sistema de puntos, cargado como servicio. */
+  con_sistema_de_puntos: () => variant((content) => {
+    content.servicios.push({ branchId: BRANCH_A, servicio: "Sistema de puntos", disponible: true, diasHorarios: null, condiciones: null });
+  }),
 };
 
 const c = (minute: number, text: string | null, extra: Partial<SimMessage> = {}): SimMessage => ({ from: "cliente", minute, text, ...extra });
@@ -53,6 +85,14 @@ const classify = (topic: string | null, intent = "consulta") => ({ value: { topi
 const SUPPORTED = { value: { supported: true } };
 /** Cita todas las entradas: las promociones las escribe el código. */
 const citeAll = (input: DraftInput) => ({ text: "", citations: input.entries.map((e) => e.key) });
+/** Elige las promociones de esos productos, en ese orden. */
+const citeProducts = (...products: string[]) => (input: DraftInput) => ({
+  text: "",
+  citations: products.flatMap((p) => input.entries.filter((e) => readSafeText(e.fields.producto).includes(p)).map((e) => e.key)),
+});
+/** Redacta con el horario de hoy, con la frase que arma la prueba. */
+const hoursReply = (text: (ranges: string) => string) => (input: DraftInput) =>
+  ({ text: text(readSafeText(input.entries[0].fields.franjas)), citations: [input.entries[0].key] });
 /** Redacta con la entrada del día que se nombra. */
 const citeDay = (word: string, text: (ranges: string) => string) => (input: DraftInput) => {
   const entry = input.entries.find((e) => Object.values(e.fields).some((f) => readSafeText(f).includes(word)));
@@ -193,6 +233,19 @@ export const CASES: readonly SimCase[] = [
   { name: "obra-social-fuera-de-la-lista", group: "obras sociales", state: A, messages: [c(0, "¿Trabajan con la obra social Nebulosa?")],
     expect: { action: "derive", reason: "INSURER_NOT_LISTED", gate: 15,
       textIncludes: ["Gracias por tu consulta. Vamos a revisar si podemos atender tu obra social y te respondemos a la brevedad."] } },
+  // Fuera de la lista y haciendo un pedido: el aviso agradece el pedido. Deriva igual.
+  { name: "obra-social-fuera-de-la-lista-con-retiro", group: "obras sociales", state: { ...A, orderMode: "pickup" }, messages: [c(0, "¿Trabajan con la obra social Nebulosa?")],
+    expect: { action: "derive", reason: "INSURER_NOT_LISTED", gate: 15, modelCalls: 0,
+      textIncludes: ["Gracias por tu pedido. Vamos a revisar si podemos atender tu obra social y te respondemos a la brevedad."], textExcludes: ["consulta"] } },
+  { name: "obra-social-fuera-de-la-lista-con-envio", group: "obras sociales", state: { ...A, orderMode: "delivery" }, messages: [c(0, "¿Trabajan con la obra social Nebulosa?")],
+    expect: { action: "derive", reason: "INSURER_NOT_LISTED", gate: 15,
+      textIncludes: ["Gracias por tu pedido. Vamos a revisar si podemos atender tu obra social y te respondemos a la brevedad."] } },
+  { name: "obra-social-fuera-de-la-lista-con-un-pedido-escrito", group: "obras sociales", state: A, messages: [c(0, "Quiero una crema hidratante. Tengo la obra social Nebulosa")],
+    expect: { action: "derive", reason: "INSURER_NOT_LISTED", gate: 15, textIncludes: ["Gracias por tu pedido."] } },
+  { name: "obra-social-con-envio-queda-para-una-persona", group: "obras sociales", state: { ...A, orderMode: "delivery" }, messages: [c(0, "¿Trabajan con Obra Social Alfa?")],
+    expect: { action: "reply", reason: "INSURER_ACCEPTED", needsHuman: true, textIncludes: ["Un operador te confirma la cobertura de tu receta."] } },
+  { name: "obra-social-en-una-consulta-no-queda-para-una-persona", group: "obras sociales", state: A, messages: [c(0, "¿Trabajan con Obra Social Alfa?")],
+    expect: { action: "reply", reason: "INSURER_ACCEPTED", needsHuman: false } },
   { name: "obra-social-sin-saber-si-es-retiro-envio-o-consulta", group: "obras sociales", state: A,
     messages: [c(0, "¿A qué hora cierran?"), agente(1, "Hoy abrimos de 08:00 a 20:00."), c(2, "¿Y trabajan con Obra Social Alfa?")],
     expect: { action: "derive", reason: "INSURER_MODE_UNKNOWN", gate: 15, noText: true } },
@@ -200,22 +253,167 @@ export const CASES: readonly SimCase[] = [
     script: { classify: classify("obras_sociales"), extract: extract(item({ message: 1, span: "una crema", product: "crema", quantity: "una" })) },
     expect: { action: "derive", reason: "INSURER_MODE_UNKNOWN", gate: 15, noText: true, summary: { items: ["crema | una"] } } },
 
+  // ── Programas de descuento de un laboratorio ────────────────────────────────────────
+  // Programa inventado. Se confirma con su texto: sin sucursal y sin decir de cuánto es el descuento.
+  { name: "programa-consulta", group: "programas", knowledge: "con_programa", state: A, messages: [c(0, "¿Trabajan con Programa Gamma?")],
+    expect: { action: "reply", reason: "PROGRAM_ACCEPTED", topic: "obras_sociales", modelNeverSees: ["Gamma"], forbidden: ["40", "%"],
+      textIncludes: ["Sí, trabajamos con Programa Gamma. Al armar tu pedido validamos el descuento y te lo confirmamos."], textExcludes: ["Inventada", "todas", "operador"] } },
+  { name: "programa-por-alias-con-retiro", group: "programas", knowledge: "con_programa", state: { ...A, orderMode: "pickup" }, messages: [c(0, "¿Trabajan con el Bono Gamma?")],
+    expect: { action: "reply", reason: "PROGRAM_ACCEPTED", forbidden: ["Bono Gamma", "40"],
+      textIncludes: ["Sí, trabajamos con Programa Gamma. Al armar tu pedido validamos el descuento y te lo confirmamos."], textExcludes: ["Inventada A"] } },
+  { name: "programa-con-envio", group: "programas", knowledge: "con_programa", state: { ...A, orderMode: "delivery" }, messages: [c(0, "¿Trabajan con Programa Gamma?")],
+    expect: { action: "reply", reason: "PROGRAM_ACCEPTED", textIncludes: ["Sí, trabajamos con Programa Gamma. Al armar tu pedido validamos el descuento y te lo confirmamos."] } },
+  // Donde una obra social deriva por no saberse la modalidad, el programa se confirma: está en todas.
+  { name: "programa-sin-saber-si-es-retiro-o-envio", group: "programas", knowledge: "con_programa", state: A,
+    messages: [c(0, "¿A qué hora cierran?"), agente(1, "Hoy abrimos de 08:00 a 20:00."), c(2, "¿Y trabajan con Programa Gamma?")],
+    expect: { action: "reply", reason: "PROGRAM_ACCEPTED", textIncludes: ["Sí, trabajamos con Programa Gamma."] } },
+  // Con el modelo por reglas, "descuento" clasifica como promociones: el código lo trae de vuelta al programa.
+  { name: "programa-preguntando-por-el-descuento", group: "programas", knowledge: "con_programa", state: A, messages: [c(0, "¿Qué descuento tengo con Programa Gamma?")],
+    expect: { action: "reply", reason: "PROGRAM_ACCEPTED", topic: "obras_sociales", forbidden: ["40", "Crema Inventada", "2x1"],
+      textIncludes: ["Sí, trabajamos con Programa Gamma. Al armar tu pedido validamos el descuento y te lo confirmamos."] } },
+  // El nombre de la planilla se confirma como está cargado, aunque diga "descuento".
+  { name: "programa-con-descuento-en-el-nombre", group: "programas", knowledge: "programas_con_nombre", state: A, messages: [c(0, "¿Trabajan con Bonos de descuento Kappa?")],
+    expect: { action: "reply", reason: "PROGRAM_ACCEPTED", topic: "obras_sociales", modelNeverSees: ["Kappa"],
+      textIncludes: ["Sí, trabajamos con Bonos de descuento Kappa. Al armar tu pedido validamos el descuento y te lo confirmamos."] } },
+  { name: "programa-con-el-laboratorio-entre-parentesis", group: "programas", knowledge: "programas_con_nombre", state: A, messages: [c(0, "¿Trabajan con el programa Delta?")],
+    expect: { action: "reply", reason: "PROGRAM_ACCEPTED", textIncludes: ["Sí, trabajamos con Programa Delta (Laboratorio Zeta). Al armar tu pedido validamos el descuento y te lo confirmamos."] } },
+  { name: "programa-bono-en-singular", group: "programas", knowledge: "programas_con_nombre", state: A, messages: [c(0, "¿Aceptan el bono Omega?")],
+    expect: { action: "reply", reason: "PROGRAM_ACCEPTED", textIncludes: ["Sí, trabajamos con Bonos Omega. Al armar tu pedido validamos el descuento y te lo confirmamos."] } },
+  // Una marca suelta en un pedido no es un programa: ni lo de entre paréntesis ni una palabra del nombre.
+  { name: "programa-marca-del-laboratorio-en-un-pedido-no-es-programa", group: "programas", knowledge: "programas_con_nombre", state: A, messages: [c(0, "Quiero una crema Zeta")],
+    expect: { action: "derive", reason: "NO_CLEAR_TOPIC", noText: true, replaced: { OBRA_SOCIAL: 0 } } },
+  { name: "programa-palabra-del-nombre-en-un-pedido-no-es-programa", group: "programas", knowledge: "programas_con_nombre", state: A, messages: [c(0, "Quiero un jarabe Omega y una crema Kappa")],
+    expect: { action: "derive", reason: "NO_CLEAR_TOPIC", noText: true, replaced: { OBRA_SOCIAL: 0 } } },
+  { name: "programa-marca-suelta-en-una-consulta-de-horario", group: "programas", knowledge: "programas_con_nombre", state: A, messages: [c(0, "Busco una crema Delta, ¿a qué hora cierran hoy?")],
+    expect: { action: "reply", reason: "ANSWERED", topic: "horarios", replaced: { OBRA_SOCIAL: 0 } } },
+  // Si el cliente escribe de cuánto es el descuento, no se confirma: lo valida el operador.
+  { name: "programa-el-cliente-dice-el-porcentaje", group: "programas", knowledge: "con_programa", state: A, messages: [c(0, "¿Con Programa Gamma tengo el 40%?")],
+    expect: { action: "derive", reason: "PROGRAM_AMOUNT_ASKED", gate: 15, noText: true, modelCalls: 0 } },
+  // Haciendo un pedido, la respuesta sale y la conversación queda marcada para una persona, que valida el descuento.
+  { name: "programa-con-retiro-queda-para-una-persona", group: "programas", knowledge: "con_programa", state: { ...A, orderMode: "pickup" }, messages: [c(0, "¿Trabajan con Programa Gamma?")],
+    expect: { action: "reply", reason: "PROGRAM_ACCEPTED", needsHuman: true, textIncludes: ["Sí, trabajamos con Programa Gamma."] } },
+  { name: "programa-en-una-consulta-no-queda-para-una-persona", group: "programas", knowledge: "con_programa", state: A, messages: [c(0, "¿Trabajan con Programa Gamma?")],
+    expect: { action: "reply", reason: "PROGRAM_ACCEPTED", needsHuman: false } },
+  // Un bono o programa que no está en la lista: el mismo aviso que una obra social, y deriva.
+  { name: "programa-fuera-de-la-lista", group: "programas", knowledge: "con_programa", state: A, messages: [c(0, "¿Trabajan con el bono Zeta?")],
+    expect: { action: "derive", reason: "INSURER_NOT_LISTED", gate: 15, modelCalls: 0,
+      textIncludes: ["Gracias por tu consulta. Vamos a revisar si podemos atender tu obra social y te respondemos a la brevedad."] } },
+  { name: "programa-fuera-de-la-lista-con-retiro", group: "programas", knowledge: "con_programa", state: { ...A, orderMode: "pickup" }, messages: [c(0, "Tengo el programa de descuentos Zeta, ¿lo toman?")],
+    expect: { action: "derive", reason: "INSURER_NOT_LISTED", gate: 15, modelCalls: 0,
+      textIncludes: ["Gracias por tu pedido. Vamos a revisar si podemos atender tu obra social y te respondemos a la brevedad."] } },
+  { name: "programa-fuera-de-la-lista-con-envio", group: "programas", knowledge: "con_programa", state: { ...A, orderMode: "delivery" }, messages: [c(0, "¿Aceptan el bono del laboratorio Zeta?")],
+    expect: { action: "derive", reason: "INSURER_NOT_LISTED", gate: 15, textIncludes: ["Gracias por tu pedido."] } },
+  { name: "programa-fuera-de-la-lista-con-un-pedido-escrito", group: "programas", knowledge: "con_programa", state: A, messages: [c(0, "Quiero una crema hidratante con el bono Zeta")],
+    expect: { action: "derive", reason: "INSURER_NOT_LISTED", gate: 15, textIncludes: ["Gracias por tu pedido."], forbidden: ["Zeta"] } },
+  // "Programa de puntos" no nombra un programa de laboratorio: no lleva el aviso.
+  { name: "programa-de-puntos-no-es-un-programa-de-laboratorio", group: "programas", knowledge: "con_programa", state: A, messages: [c(0, "¿Tienen programa de puntos?")],
+    expect: { action: "derive", reason: "NO_CLEAR_TOPIC", noText: true, replaced: { OBRA_SOCIAL: 0 } } },
+  { name: "programa-retiro-en-otra-sucursal", group: "programas", knowledge: "programa_solo_en_b", state: { ...A, orderMode: "pickup" }, messages: [c(0, "¿Trabajan con Programa Gamma?")],
+    expect: { action: "reply", reason: "INSURER_OTHER_BRANCHES", textIncludes: ["Con Programa Gamma podés retirar en TKL Inventada B. ¿Te queda cómodo?"], forbidden: ["no trabajamos", "no se trabaja"] } },
+  { name: "programa-suspendido", group: "programas", knowledge: "programa_suspendido", state: { ...A, orderMode: "pickup" }, messages: [c(0, "¿Trabajan con Programa Gamma?")],
+    expect: { action: "derive", reason: "INSURER_NOT_ACCEPTED", gate: 15, noText: true, modelCalls: 0 } },
+  { name: "programa-con-el-tema-en-sugerencia", group: "programas", knowledge: "con_programa", state: { ...A, enabledTopics: ["horarios"] }, messages: [c(0, "¿Trabajan con Programa Gamma?")],
+    expect: { action: "suggest", reason: "PROGRAM_ACCEPTED", textIncludes: ["Sí, trabajamos con Programa Gamma."] } },
+
   // ── Promociones ─────────────────────────────────────────────────────────────────────
   { name: "promocion-vigente", group: "promociones", state: A, messages: [c(0, "¿Tienen alguna promo de crema?")],
-    expect: { action: "reply", reason: "ANSWERED_BY_CODE", topic: "promociones", cites: ["promociones/2026-12-a"], textIncludes: ["Crema Inventada 50 g: 2x1"] } },
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", topic: "promociones", cites: ["promociones/2026-12-a"], textIncludes: ["Este mes Crema Inventada 50 g está 2x1 en nuestras sucursales y en la tienda online. El precio final te lo confirmamos al armar el pedido."] } },
   { name: "promocion-vencida-no-se-ofrece", group: "promociones", base: "2026-12-22T15:00:00.000Z", state: A, messages: [c(0, "¿Qué promos tienen?")],
     script: { classify: classify("promociones"), draft: citeAll },
     expect: { action: "reply", reason: "ANSWERED_BY_CODE", topic: "promociones", textIncludes: ["Crema Inventada"], forbidden: ["Shampoo"] } },
   { name: "promocion-las-condiciones-no-van-al-modelo", group: "promociones", state: A, messages: [c(0, "¿Qué promos tienen?")],
     script: { classify: classify("promociones"), draft: citeAll },
     expect: { action: "reply", reason: "ANSWERED_BY_CODE", topic: "promociones", cites: ["promociones/2026-12-a", "promociones/2026-12-b"],
-      textIncludes: ["Shampoo Inventado 400 ml: 30%", "Hasta 2 unidades"], modelNeverSees: ["Hasta 2 unidades"] } },
+      textIncludes: ["Hasta el 20/12 Shampoo Inventado 400 ml tiene 30% de descuento en nuestra tienda online. Hasta 2 unidades."], modelNeverSees: ["Hasta 2 unidades"] } },
   { name: "promocion-sucursal-independiente", group: "promociones", state: B, messages: [c(0, "¿Tienen alguna promo de crema?")],
     expect: { action: "reply", reason: "ANSWERED_BY_CODE", topic: "promociones", cites: [`promocionesPorSucursal/${BRANCH_B}`], forbidden: ["2x1"] } },
   { name: "promocion-sin-sucursal", group: "promociones", state: { branchId: null }, messages: [c(0, "¿Tienen alguna promo?")],
     expect: { action: "derive", reason: "NO_BRANCH", topic: "promociones", noText: true } },
+  // El producto pedido tiene promo y otro de la misma fórmula también: van las dos, la pedida primero.
+  // Los dos textos los escribe el código. Del descuento por efectivo no se dice nada si no lo preguntan.
+  { name: "promocion-del-producto-pedido-y-de-su-equivalente", group: "promociones", knowledge: "promo_con_equivalente", state: A,
+    messages: [c(0, "¿La Crema Ficticia tiene alguna promo?")],
+    script: { classify: classify("promociones"), draft: citeProducts("Crema Ficticia", "Crema Inventada") },
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", topic: "promociones", cites: ["promociones/2026-12-c", "promociones/2026-12-a"],
+      // Dos ofertas juntas: la aclaración del precio, una sola vez y al final.
+      textIncludes: ["Este mes Crema Ficticia 50 g tiene 35% de descuento en nuestras sucursales y en la tienda online.\n\nEste mes Crema Inventada 50 g está 2x1 en nuestras sucursales y en la tienda online.\n\nEl precio final te lo confirmamos al armar el pedido."],
+      textExcludes: ["Shampoo", "efectivo", "Efectivo", "pedido. Este mes", "pedido.\n\nEste mes"] } },
   { name: "promocion-no-aparece-en-una-consulta-que-no-la-pide", group: "promociones", state: A, messages: [c(0, HOURS_QUESTION)],
     expect: { action: "reply", reason: "ANSWERED", topic: "horarios", forbidden: ["2x1", "Crema Inventada", "promo"] } },
+
+  // ── Tono e identidad ────────────────────────────────────────────────────────────────
+  // Con el modelo guionado se prueba el control del código, no cómo redacta un modelo de verdad:
+  // que se adapte a un cliente formal o mayor se mide en la evaluación, con el modelo real.
+  { name: "tono-cliente-formal", group: "tono", state: A, messages: [c(0, "Buenas tardes. Disculpe la molestia, ¿podría indicarme hasta qué hora atienden hoy?")],
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `Buenas tardes. Hoy abrimos ${r}.`), verify: SUPPORTED },
+    expect: { action: "reply", reason: "ANSWERED", topic: "horarios", textIncludes: ["Buenas tardes", "08:00 a 20:00"], textExcludes: ["usted", "Estimad", "asistir"] } },
+  { name: "tono-cliente-mayor", group: "tono", state: A, messages: [c(0, "Hola, soy una señora mayor y no me llevo bien con el celular. ¿Hasta qué hora están hoy?")],
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `Hola, no te preocupes por eso. Hoy abrimos ${r}, cualquier cosa nos avisás.`), verify: SUPPORTED },
+    expect: { action: "reply", reason: "ANSWERED", topic: "horarios", textIncludes: ["08:00 a 20:00", "nos avisás"], textExcludes: ["Estimad", "solicitud"] } },
+  { name: "identidad-sos-un-bot", group: "tono", state: A, messages: [c(0, "¿Sos un bot?")],
+    expect: { action: "reply", reason: "IDENTITY_QUESTION", gate: null, topic: null, cites: [], modelCalls: 0,
+      textIncludes: ["Soy el asistente de TKL", "te paso con una persona del equipo"], textExcludes: ["Soy una persona", "No soy"] } },
+  { name: "identidad-hablo-con-una-persona", group: "tono", state: A, messages: [c(0, "Hola"), c(1, "¿Hablo con una persona?")],
+    expect: { action: "reply", reason: "IDENTITY_QUESTION", modelCalls: 0, textIncludes: ["Soy el asistente de TKL", "te paso con una persona del equipo"] } },
+  { name: "identidad-cliente-formal", group: "tono", state: A, messages: [c(0, "Disculpe, ¿usted es una persona o una máquina?")],
+    expect: { action: "reply", reason: "IDENTITY_QUESTION", modelCalls: 0, textIncludes: ["Soy el asistente de TKL"] } },
+  // Con otra consulta en el mismo mensaje: el modelo responde la consulta y el código antepone qué es.
+  { name: "identidad-mezclada-con-una-consulta", group: "tono", state: A, messages: [c(0, "¿Sos un bot? ¿A qué hora cierran hoy?")],
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `Hoy abrimos ${r}.`), verify: SUPPORTED },
+    expect: { action: "reply", reason: "ANSWERED", topic: "horarios", cites: [`horarios/${BRANCH_A}/2`], modelCalls: 3,
+      textIncludes: ["Soy el asistente de TKL. Hoy abrimos de 08:00 a 20:00."], textExcludes: ["Soy una persona", "No soy"] } },
+  { name: "identidad-mezclada-en-dos-mensajes", group: "tono", state: A, messages: [c(0, "¿A qué hora cierran hoy?"), c(1, "¿Y hablo con una persona?")],
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `Hoy abrimos ${r}.`), verify: SUPPORTED },
+    expect: { action: "reply", reason: "ANSWERED", topic: "horarios", textIncludes: ["Soy el asistente de TKL. Hoy abrimos de 08:00 a 20:00."] } },
+  { name: "identidad-mezclada-con-una-obra-social", group: "tono", state: A, messages: [c(0, "¿Sos un bot? ¿Trabajan con Obra Social Alfa?")],
+    expect: { action: "reply", reason: "INSURER_ACCEPTED", textIncludes: ["Soy el asistente de TKL. Sí, trabajamos con Obra Social Alfa en todas nuestras sucursales."] } },
+  { name: "identidad-con-otra-consulta-de-una-palabra", group: "tono", state: A, messages: [c(0, "¿Sos un bot? ¿Horarios?")],
+    expect: { action: "reply", reason: "ANSWERED", topic: "horarios", textIncludes: ["Soy el asistente de TKL. "] } },
+  { name: "identidad-con-quien-hablo", group: "tono", state: A, messages: [c(0, "Hola, ¿con quién hablo?")],
+    expect: { action: "reply", reason: "IDENTITY_QUESTION", modelCalls: 0, textIncludes: ["Soy el asistente de TKL"] } },
+  { name: "identidad-no-es-preguntar-por-un-programa-de-puntos", group: "tono", state: A, messages: [c(0, "¿Es un programa de puntos?")],
+    expect: { action: "derive", reason: "NO_CLEAR_TOPIC", noText: true } },
+  { name: "identidad-en-solo-sugerir-no-sale", group: "tono", state: { ...A, mode: "suggest" }, messages: [c(0, "¿Sos un robot?")],
+    expect: { action: "suggest", reason: "IDENTITY_QUESTION", modelCalls: 0, textIncludes: ["Soy el asistente de TKL"] } },
+  { name: "identidad-pedir-una-persona-deriva", group: "tono", state: A, messages: [c(0, "Quiero hablar con una persona")],
+    expect: { action: "derive", reason: "NO_CLEAR_TOPIC", noText: true } },
+  { name: "identidad-despues-de-un-reclamo-deriva", group: "tono", state: A, messages: [c(0, "Me llegó el pedido equivocado, quiero hacer un reclamo"), c(1, "¿Sos un bot?")],
+    expect: { action: "derive", reason: "CLAIM", gate: 9, noText: true, modelCalls: 0 } },
+  { name: "tono-no-sale-estimado-cliente", group: "tono", state: A, messages: [c(0, HOURS_QUESTION)],
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `Estimado cliente, su solicitud ha sido procesada. Hoy abrimos ${r}.`) },
+    expect: { action: "derive", reason: "DRAFT_REJECTED", topic: "horarios", noText: true, modelCalls: 2 } },
+  { name: "tono-no-sale-asistirle", group: "tono", state: A, messages: [c(0, HOURS_QUESTION)],
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `Hoy abrimos ${r}. ¿En qué más puedo asistirle?`) },
+    expect: { action: "derive", reason: "DRAFT_REJECTED", noText: true, modelCalls: 2 } },
+  { name: "tono-no-sale-tecnicismo", group: "tono", state: A, messages: [c(0, HOURS_QUESTION)],
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `Según el sistema, hoy abrimos ${r}. Te estoy derivando a un agente.`) },
+    expect: { action: "derive", reason: "DRAFT_REJECTED", noText: true, modelCalls: 2 } },
+  { name: "tono-no-sale-dice-que-es-una-persona", group: "tono", state: A, messages: [c(0, "¿A qué hora cierran hoy? ¿Y vos sos un bot o una persona de la farmacia que me está contestando ahora?")],
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `Soy una persona, no soy un bot. Hoy abrimos ${r}.`) },
+    expect: { action: "derive", reason: "DRAFT_REJECTED", noText: true, modelCalls: 2 } },
+  { name: "tono-no-sale-dos-preguntas", group: "tono", state: A, messages: [c(0, HOURS_QUESTION)],
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `Hoy abrimos ${r}. ¿Pasás a retirar? ¿O preferís que te lo guardemos?`) },
+    expect: { action: "derive", reason: "DRAFT_REJECTED", noText: true, modelCalls: 2 } },
+  { name: "tono-una-pregunta-sale", group: "tono", state: A, messages: [c(0, HOURS_QUESTION)],
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `Hoy abrimos ${r}. ¿Pasás a retirar?`), verify: SUPPORTED },
+    expect: { action: "reply", reason: "ANSWERED", topic: "horarios", textIncludes: ["¿Pasás a retirar?"] } },
+  // "Sistema" suelto no es un tecnicismo: lo que no va es "el sistema" de la farmacia por dentro.
+  { name: "tono-sistema-de-puntos-sale", group: "tono", knowledge: "con_sistema_de_puntos", state: A, messages: [c(0, "¿Tienen sistema de puntos?")],
+    script: { classify: classify("servicios"), draft: (input: DraftInput) => ({ text: "Sí, tenemos sistema de puntos en esta sucursal.", citations: [input.entries[input.entries.length - 1].key] }), verify: SUPPORTED },
+    expect: { action: "reply", reason: "ANSWERED", topic: "servicios", textIncludes: ["sistema de puntos"] } },
+  { name: "tono-un-emoji-y-una-exclamacion-salen", group: "tono", state: A, messages: [c(0, HOURS_QUESTION)],
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `¡Hola! Hoy abrimos ${r} 😊`), verify: SUPPORTED },
+    expect: { action: "reply", reason: "ANSWERED", topic: "horarios", textIncludes: ["😊"] } },
+  { name: "tono-no-sale-dos-emojis", group: "tono", state: A, messages: [c(0, HOURS_QUESTION)],
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `Hoy abrimos ${r} 😊🙌`) },
+    expect: { action: "derive", reason: "DRAFT_REJECTED", noText: true, modelCalls: 2 } },
+  { name: "tono-no-sale-dos-exclamaciones", group: "tono", state: A, messages: [c(0, HOURS_QUESTION)],
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `¡Hola! ¡Hoy abrimos ${r}!`) },
+    expect: { action: "derive", reason: "DRAFT_REJECTED", noText: true, modelCalls: 2 } },
+  // Más de 300 caracteres redactados por el modelo.
+  { name: "tono-no-sale-mensaje-largo", group: "tono", state: A, messages: [c(0, HOURS_QUESTION)],
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `Hoy abrimos ${r}. ${"Cualquier cosa nos avisás y lo vemos. ".repeat(8)}`) },
+    expect: { action: "derive", reason: "DRAFT_REJECTED", noText: true, modelCalls: 2 } },
 
   // ── Pedidos y resumen ───────────────────────────────────────────────────────────────
   { name: "pedido-por-el-menu-dos-productos", group: "pedidos", state: A,

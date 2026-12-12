@@ -4,6 +4,7 @@
  *   npx tsx src/lib/agent/leak-test/review.test.ts
  */
 import assert from "node:assert/strict";
+import { requiredSample } from "./sample";
 import {
   LEAK_KINDS, MAX_FLAGS, buildFlags, confirmedSubset, gateRun, leakTestGate, parseConfirmInput, parseReviewInput, parseStoredFlags, parseStoredMessages,
   readItemState, runVerdict, sameFlags, summarizeRun, type Flag, type GateRun, type ItemState, type RunState, type StoredReview,
@@ -241,6 +242,23 @@ test("regla de paso: si el filtro, el control o la lista de obras sociales cambi
   assert.equal(runVerdict(run({ current: false }), summarizeRun([item(), item(), leak([passing])]), REQUIRED), "stale");
   assert.equal(runVerdict(run({ current: false, status: "REVIEW" }), clean3(), REQUIRED), "stale");
   assert.equal(runVerdict(run({ current: false, status: "DISCARDED" }), clean3(), REQUIRED), "discarded");
+});
+
+test("regla de paso: una corrida chica pasa con sus 20 conversaciones; con menos de 20 no pasa, y una de 200 sigue pidiendo 200", () => {
+  const clean = (n: number) => summarizeRun(Array.from({ length: n }, () => item()));
+  assert.equal(runVerdict(run({ sampleSize: 20 }), clean(20), requiredSample(20)), "passed");
+  assert.equal(runVerdict(run({ sampleSize: 20, status: "REVIEW" }), clean(20), requiredSample(20)), "open");
+  assert.equal(runVerdict(run({ sampleSize: 20, current: false }), clean(20), requiredSample(20)), "stale");
+  assert.equal(runVerdict(run({ sampleSize: 20 }), summarizeRun([...Array.from({ length: 19 }, () => item()), leak([passing])]), requiredSample(20)), "failed");
+  // Las 20, pero una no es del grupo que pide la corrida chica: no pasa.
+  assert.equal(runVerdict(run({ sampleSize: 20, offGroup: 1 }), clean(20), requiredSample(20)), "incomplete");
+  assert.equal(runVerdict(run({ sampleSize: 20, offGroup: 0 }), clean(20), requiredSample(20)), "passed");
+  // Tomó las que había (14): se puede revisar, pero no alcanza para la regla.
+  assert.equal(runVerdict(run({ sampleSize: 14 }), clean(14), requiredSample(20)), "incomplete");
+  // Una corrida que pidió 200 no pasa con 20, y una que pidió 20 no pasa con 200.
+  assert.equal(runVerdict(run({ sampleSize: 20 }), clean(20), requiredSample(200)), "incomplete");
+  assert.equal(runVerdict(run({ sampleSize: 200 }), clean(200), requiredSample(20)), "incomplete");
+  assert.equal(runVerdict(run({ sampleSize: 200 }), clean(200), requiredSample(200)), "passed");
 });
 
 test("regla de paso: la muestra tiene que ser exactamente la que pide la regla: ni menos ni más, ni lo que diga la corrida", () => {

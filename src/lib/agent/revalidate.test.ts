@@ -264,11 +264,52 @@ test("el aviso de obra social fuera de la lista: si el modo deja de permitirlo s
   assert.deepEqual([again.action, again.needsHuman, again.text], ["derive", true, null]);
 });
 
+test("una respuesta que ya salió no se manda otra vez: si el agente ya contestó ese mensaje, se descarta", async () => {
+  for (const [script, text] of [[HOURS, "¿A qué hora cierran hoy?"], [HOURS, "¿Sos un bot?"]] as const) {
+    const { decision, messages } = await answered(script, text);
+    assert.equal(check(decision, snap(messages)), "keep:UNCHANGED", text);
+    // La misma conversación, con la respuesta del agente ya publicada después del mensaje del cliente.
+    const sent = snap([...messages, msg("agent", 1, decision.text as string)], { now: at(2) });
+    assert.equal(check(decision, sent), "discard:ALREADY_ANSWERED", text);
+  }
+  // Y decidir sobre una conversación donde el agente ya contestó no arma otra respuesta.
+  const alreadyReplied = [msg("customer", 0, "¿A qué hora cierran hoy?"), msg("agent", 0.5, "Hoy abrimos de 08:00 a 20:00.")];
+  const second = await decide(snap(alreadyReplied), { model: scriptedModel(HOURS), knowledge: KNOWLEDGE });
+  assert.deepEqual([second.action, second.reason, second.text], ["silent", "NO_CUSTOMER_MESSAGE", null]);
+  // Un mensaje público que ya estaba cuando se decidió no es una respuesta nueva: la decisión se mantiene.
+  const kept = { ...second, action: "reply" as const, reason: "ANSWERED" as const, text: "Hoy abrimos de 08:00 a 20:00." };
+  assert.notEqual(check(kept, snap(alreadyReplied)), "discard:ALREADY_ANSWERED");
+});
+
+test("un aviso de obra social que ya salió: se decide de nuevo, y sale el pase a una persona sin repetir el aviso", async () => {
+  const config = { ...CONFIG, enabledTopics: ["horarios", "obras_sociales"] };
+  const messages = [msg("customer", 0, "¿Trabajan con la obra social Mutual de la Nube?")];
+  const decision = await decide(snap(messages, { config }), { model: scriptedModel({}), knowledge: KNOWLEDGE });
+  assert.deepEqual([decision.action, decision.reason, decision.text !== null], ["derive", "INSURER_NOT_LISTED", true]);
+  assert.equal(check(decision, snap(messages, { config })), "keep:UNCHANGED");
+  const sent = [...messages, msg("agent", 1, decision.text as string)];
+  assert.equal(check(decision, snap(sent, { config, now: at(2) })), "recalculate:ALREADY_ANSWERED");
+  const again = await decide(snap(sent, { config, now: at(2) }), { model: scriptedModel({}), knowledge: KNOWLEDGE });
+  assert.deepEqual([again.action, again.reason, again.text, again.needsHuman], ["derive", "INSURER_NOT_LISTED", null, true]);
+});
+
 test("la revalidación no devuelve texto", async () => {
   const { decision, messages } = await answered(HOURS, "Zarabanda ¿a qué hora cierran hoy?");
   const r = revalidate(decision, snap([...messages, msg("customer", 2, "Zarabanda de nuevo")], { now: at(3) }), { knowledge: KNOWLEDGE });
   assert.deepEqual(Object.keys(r).sort(), ["action", "reason"]);
   assert.ok(!JSON.stringify(r).includes("Zarabanda"));
+});
+
+test("identidad · la respuesta fija se mantiene; con el modo que ya no deja responder se descarta; sin conocimiento no se recalcula", async () => {
+  const messages = [msg("customer", 0, "¿Sos un bot?")];
+  const decision = await decide(snap(messages), { model: scriptedModel(HOURS), knowledge: KNOWLEDGE });
+  assert.deepEqual([decision.action, decision.reason], ["reply", "IDENTITY_QUESTION"]);
+  assert.deepEqual(revalidate(decision, snap(messages), { knowledge: KNOWLEDGE }), { action: "keep", reason: "UNCHANGED" });
+  assert.deepEqual(revalidate(decision, snap(messages, { config: { ...CONFIG, mode: "suggest" } }), { knowledge: KNOWLEDGE }), { action: "discard", reason: "MODE_NO_LONGER_ALLOWS" });
+  assert.deepEqual(revalidate(decision, snap(messages, { config: { ...CONFIG, enabledTopics: [] } }), { knowledge: KNOWLEDGE }), { action: "discard", reason: "MODE_NO_LONGER_ALLOWS" });
+  assert.deepEqual(revalidate(decision, snap([...messages, msg("customer", 1, "¿A qué hora cierran?")]), { knowledge: KNOWLEDGE }), { action: "recalculate", reason: "NEW_CUSTOMER_MESSAGE" });
+  const bare = await decide(snap(messages), { model: scriptedModel(HOURS), knowledge: null });
+  assert.deepEqual(revalidate(bare, snap(messages), { knowledge: null }), { action: "keep", reason: "UNCHANGED" });
 });
 
 Promise.all(pending).then(() => {

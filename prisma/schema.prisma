@@ -2182,3 +2182,44 @@ model AgentLeakTestConversation {
 
   @@unique([runId, position])
 }
+
+// ============================================================================
+// AGENTE IA — Registro de consumo del modelo
+//
+// Una fila por llamada a un modelo de lenguaje: modelo, tokens, conversación,
+// función, resultado, duración y costo estimado. Es el respaldo para facturar
+// el consumo (plan, "Cuenta del modelo y costo", 12/12).
+//
+// NO GUARDA TEXTO: ni del cliente, ni del modelo, ni el mensaje de un error.
+// Todas las columnas son números, un identificador o un valor de una lista
+// cerrada (src/lib/agent/usage/record.ts). Las filas no se editan ni se borran.
+// `conversationId` apunta a la conversación SIN clave foránea.
+// ============================================================================
+
+model AgentModelCall {
+  id               String   @id @default(cuid())
+  createdAt        DateTime @default(now())
+  /// La conversación por la que se llamó. Sin clave foránea. NULL: la llamada no es de una conversación.
+  conversationId   String?
+  /// classify | draft | verify | extract | other
+  task             String
+  /// Identificador del modelo.
+  model            String
+  /// ok | error
+  result           String
+  /// refusal | invalid_output | error. NULL si salió bien. Nunca el texto del error.
+  failure          String?
+  inputTokens      Int
+  outputTokens     Int
+  cacheReadTokens  Int      @default(0)
+  cacheWriteTokens Int      @default(0)
+  /// Duración de la llamada, en milisegundos.
+  ms               Int
+  /// Costo estimado en millonésimas de dólar. NULL: el modelo no tenía precio cargado.
+  costMicroUsd     Int?
+  /// Con qué fecha de precios se estimó (src/lib/agent/usage/pricing.ts).
+  pricesAsOf       String?
+
+  @@index([createdAt])
+  @@index([conversationId])
+}

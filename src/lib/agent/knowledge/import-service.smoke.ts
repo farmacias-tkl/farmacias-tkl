@@ -121,7 +121,7 @@ async function main() {
       // La 2026-12-b rige desde el 10/12: hoy (04/12) no está vigente.
       assert.deepEqual(p.promotions, [{
         id: "2026-12-a", hasta: "2026-12-31",
-        text: "Crema Inventada 50 g: 2x1. En sucursales y en la tienda online. El precio final lo confirma el operador.",
+        text: "Este mes Crema Inventada 50 g está 2x1 en nuestras sucursales y en la tienda online. El precio final te lo confirmamos al armar el pedido.",
       }]);
       assert.ok(p.warnings.some((w) => w.includes("mes en curso")));
     });

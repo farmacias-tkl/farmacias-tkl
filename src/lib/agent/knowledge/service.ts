@@ -250,6 +250,9 @@ export async function restoreKnowledgeVersion(
   if (!from) return { ok: false, code: "not_found" };
   if (from.contentHash !== input.expectedHash) return { ok: false, code: "hash_mismatch" };
   const content = contentOf(from.document);
+  // Lo que se vuelve a poner en uso pasa las reglas de hoy, aunque cuando se guardó no existieran.
+  const valid = parseKnowledgeContent(content);
+  if (!valid.ok) return { ok: false, code: "invalid", errors: valid.errors };
   return runOperation(prisma, {
     actorUserId: input.actorUserId, baseNumber: input.baseNumber, content, hash: from.contentHash, restoredFromNumber: input.fromNumber,
   });

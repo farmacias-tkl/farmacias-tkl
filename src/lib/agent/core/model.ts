@@ -101,8 +101,12 @@ export interface AgentModel {
 
 export type InsurerStatus = "se_trabaja" | "suspendida" | "no_se_trabaja";
 
+/** Una obra social, o un programa de descuento de un laboratorio (bonos y programas). */
+export type InsurerKind = "obra_social" | "programa";
+
 export interface KnowledgeInsurer {
   id: string;
+  kind: InsurerKind;
   /** Nombre y alias: los usa el filtro para reconocerla. */
   names: readonly string[];
   status: InsurerStatus;
@@ -172,4 +176,6 @@ export interface KnowledgeSource {
   stillHolds(keys: readonly string[], decidedAt: Date, now: Date): boolean;
   /** El texto aprobado entero de una entrada que escribe el código (una oferta, con su aclaración del precio). */
   approvedText(key: string, at: Date): string | null;
+  /** Varios de esos textos en una misma respuesta: la aclaración del precio va una sola vez, al final. */
+  joinApproved(texts: readonly string[]): string;
 }

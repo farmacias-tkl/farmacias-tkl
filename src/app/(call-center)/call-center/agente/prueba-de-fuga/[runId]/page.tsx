@@ -4,10 +4,10 @@ import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { formatDateTimeAR } from "@/lib/dates/format";
 import { leakTestAccess, leakTestWritesAllowed } from "@/lib/agent/leak-test/access";
-import { RUN_VERDICT_TEXT, itemStateLabel } from "@/lib/agent/leak-test/display";
+import { RUN_VERDICT_TEXT, itemStateLabel, sampleText } from "@/lib/agent/leak-test/display";
 import { purgeOnVisit } from "@/lib/agent/leak-test/purge";
 import { LEAK_KINDS, LEAK_KIND_LABELS } from "@/lib/agent/leak-test/review";
-import { SAMPLE_QUOTAS, SAMPLE_SIZE, STRATA, STRATUM_LABELS, type Stratum } from "@/lib/agent/leak-test/sample";
+import { STRATA, STRATUM_LABELS, requiredSample, samplePlan, type SampleSize, type Stratum } from "@/lib/agent/leak-test/sample";
 import { loadLeakTestRun, type LeakTestItemInfo } from "@/lib/agent/leak-test/service";
 import RunActions from "./RunActions";
 
@@ -52,9 +52,11 @@ export default async function LeakTestRunPage({ params, searchParams }: { params
   const canWrite = leakTestWritesAllowed(env);
   const kinds = LEAK_KINDS.filter((k) => s.byKind[k].passing + s.byKind[k].stopped > 0);
   // Cuántas quedaron en cada grupo y cuántas pedía. Lo que le falta a un grupo se completó al azar.
-  const byStratum = STRATA.map((stratum) => {
+  const required = requiredSample(run.sampleRequested);
+  const plan = samplePlan(required as SampleSize);
+  const byStratum = STRATA.filter((stratum) => plan.only === null || stratum === plan.only).map((stratum) => {
     const got = run.items.filter((i) => i.stratum === stratum).length;
-    return stratum === "azar" ? `${STRATUM_LABELS[stratum]}: ${got}` : `${STRATUM_LABELS[stratum]}: ${got} de ${SAMPLE_QUOTAS[stratum]}`;
+    return stratum === "azar" ? `${STRATUM_LABELS[stratum]}: ${got}` : `${STRATUM_LABELS[stratum]}: ${got} de ${plan.quotas[stratum]}`;
   }).join(" · ");
   const open = run.status === "REVIEW";
   const tone = run.verdict === "passed" ? "border-green-200 bg-green-50 text-green-900"
@@ -85,8 +87,9 @@ export default async function LeakTestRunPage({ params, searchParams }: { params
           <p className="mt-1 text-sm">En {s.unreadable} conversaciones la revisión guardada no se puede leer. Cuentan como dato y la corrida no se puede cerrar hasta corregirlas. Avisá a soporte.</p>
         )}
         {run.verdict === "incomplete" && (
-          <p className="mt-1 text-sm">Tiene {s.conversations} conversaciones y la regla pide {SAMPLE_SIZE}. Esta corrida no puede pasar.</p>
+          <p className="mt-1 text-sm">Tiene {s.conversations} conversaciones y la regla pide {required}. Esta corrida no puede pasar.</p>
         )}
+        <p className="mt-1 text-sm">Muestra: {sampleText(run.sampleRequested, run.sampleSize)}.</p>
         {run.textPurgedAt
           ? <p className="mt-1 text-xs">El texto filtrado de esta corrida ya se borró. Quedan las cantidades.</p>
           : run.textExpiresAt && <p className="mt-1 text-xs">El texto filtrado se borra el {formatDateTimeAR(run.textExpiresAt)}.</p>}

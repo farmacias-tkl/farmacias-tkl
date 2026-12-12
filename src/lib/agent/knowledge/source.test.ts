@@ -110,10 +110,24 @@ test("promociones: una sucursal sin las de la cadena da su texto aprobado; sin d
 
 test("el texto aprobado de una oferta va entero y con la aclaración del precio; vencida, no hay texto", () => {
   const text = source.approvedText("promociones/2026-12-b", TUESDAY);
-  assert.ok(text !== null && text.includes("Shampoo Inventado 400 ml: 30%") && text.includes("Hasta 2 unidades") && text.endsWith(PRICE_DISCLAIMER));
+  assert.ok(text !== null && text.startsWith("Hasta el 20/12 Shampoo Inventado 400 ml tiene 30% de descuento en nuestra tienda online.") && text.includes("Hasta 2 unidades") && text.endsWith(PRICE_DISCLAIMER));
   assert.equal(source.approvedText("promociones/2026-12-b", new Date("2026-12-21T15:00:00.000Z")), null);
   assert.equal(source.approvedText("no-existe", TUESDAY), null);
   assert.equal(source.approvedText(`promocionesPorSucursal/${BRANCH_A}`, TUESDAY), null);
+});
+
+test("una oferta citada deja de valer si vence o si su texto cambia al cambiar el mes", () => {
+  const key = "promociones/2026-12-a";
+  const content = sampleContent();
+  content.promociones[0] = { ...content.promociones[0], hasta: "2027-01-15" };
+  const twoMonths = knowledgeSource(content, 3);
+  const dec31 = new Date("2027-01-01T02:30:00.000Z"), jan1 = new Date("2027-01-01T03:10:00.000Z"), jan16 = new Date("2027-01-16T15:00:00.000Z");
+  assert.equal(twoMonths.stillHolds([key], TUESDAY, dec31), true);
+  // En diciembre decía "Este mes"; en enero dice "Hasta el 15/01": lo decidido antes no se manda.
+  assert.ok(twoMonths.approvedText(key, dec31)!.startsWith("Este mes ") && twoMonths.approvedText(key, jan1)!.startsWith("Hasta el 15/01 "));
+  assert.equal(twoMonths.stillHolds([key], dec31, jan1), false);
+  assert.equal(twoMonths.stillHolds([key], jan1, jan16), false);
+  assert.equal(source.stillHolds([`promocionesPorSucursal/${BRANCH_B}`], TUESDAY, jan1), true);
 });
 
 test("los demás temas: lo de la sucursal, o lo general", () => {

@@ -6,9 +6,9 @@
  */
 import assert from "node:assert/strict";
 import {
-  FIELD_DESTINATIONS, KNOWLEDGE_SCHEMA_VERSION, SECTION_NAMES,
+  FIELD_DESTINATIONS, KNOWLEDGE_SCHEMA_VERSION, PROGRAM_ID_PREFIX, SECTION_NAMES,
   activePromotions, arDayISO, branchCoverage, dispatchBranchIds, buildDocument, contentHash, contentOf, diffContent, entryKey,
-  fieldsWithDestination, normalizeName, parseKnowledgeContent, parseKnowledgeDocument, weekHoursOf,
+  fieldsWithDestination, insurerKind, normalizeName, parseKnowledgeContent, parseKnowledgeDocument, programNames, weekHoursOf,
   type KnowledgeContent,
 } from "./schema";
 import { BRANCH_A, BRANCH_B, BRANCH_DEPOSITO, sampleContent } from "./fixture";
@@ -106,11 +106,84 @@ test("una obra social nombrada en alias, SIAF o carga manual tiene que existir",
   assert.ok(errorsOf(change((c) => { c.obrasSocialesManual[0].obraSocialId = "os-nada"; })).length > 0);
 });
 
+test("obra social o programa de laboratorio: la columna 'tipo', y si falta, el prefijo del identificador", () => {
+  assert.equal(PROGRAM_ID_PREFIX, "prog-");
+  assert.equal(insurerKind({ id: "os-alfa" }), "obra_social");
+  assert.equal(insurerKind({ id: "prog-gamma" }), "programa");
+  assert.equal(insurerKind({ id: "PROG-Gamma" }), "programa");
+  assert.equal(insurerKind({ id: "programa-x" }), "obra_social");
+  assert.equal(insurerKind({ id: "lab-gamma", tipo: "programa" }), "programa");
+  assert.equal(insurerKind({ id: "prog-gamma", tipo: "obra_social" }), "obra_social");
+  // El campo es opcional (una versión guardada antes de la columna sigue siendo válida) y cerrado.
+  assert.deepEqual(errorsOf(change((c) => { c.obrasSociales[0].tipo = "programa"; })), []);
+  assert.ok(errorsOf(change((c) => { (c.obrasSociales[0] as { tipo?: string }).tipo = "bono"; })).length > 0);
+});
+
 test("un mismo nombre normalizado no puede apuntar a dos obras sociales", () => {
   // alias contra alias, alias contra nombre al cliente y nombre de SIAF contra alias.
   assert.ok(errorsOf(change((c) => { c.obrasSocialesAlias.push({ obraSocialId: "os-beta", alias: "alfa  SALUD." }); })).length > 0);
   assert.ok(errorsOf(change((c) => { c.obrasSocialesAlias.push({ obraSocialId: "os-beta", alias: "obra social alfa" }); })).length > 0);
   assert.ok(errorsOf(change((c) => { c.obrasSocialesSiaf.push({ branchId: BRANCH_B, codigoSiaf: "099", nombreSiaf: "Alfa Salud", obraSocialId: "os-beta", seTrabaja: true }); })).length > 0);
+});
+
+test("un programa no puede reconocerse con el mismo texto que una obra social: sin lo que va entre paréntesis, ni por un alias", () => {
+  const program = (nombre: string, alias?: string) => change((c) => {
+    c.obrasSociales.push({ id: "prog-delta", nombre, tipo: "programa", estado: "se_trabaja", nota: null });
+    if (alias) c.obrasSocialesAlias.push({ obraSocialId: "prog-delta", alias });
+  });
+  // El nombre del programa, sin el paréntesis, es un alias de una obra social ("Alfa Salud" es de os-alfa).
+  assert.ok(errorsOf(program("Alfa Salud (Laboratorio Zeta)")).some((e) => e.includes("obrasSociales.") && e.includes("otra obra social")));
+  // Un alias del programa, sin el paréntesis, es el nombre de una obra social.
+  assert.ok(errorsOf(program("Programa Delta", "Obra Social Alfa (bono)")).length > 0);
+  // Al revés: el alias de una obra social coincide con el nombre del programa sin el paréntesis.
+  assert.ok(errorsOf(change((c) => {
+    c.obrasSociales.push({ id: "prog-delta", nombre: "Programa Delta (Laboratorio Zeta)", tipo: "programa", estado: "se_trabaja", nota: null });
+    c.obrasSocialesAlias.push({ obraSocialId: "os-alfa", alias: "programa delta" });
+  })).length > 0);
+  // Y con "bono" en singular o en plural, que el programa reconoce igual.
+  assert.ok(errorsOf(change((c) => {
+    c.obrasSociales.push({ id: "prog-delta", nombre: "Bonos Delta", tipo: "programa", estado: "se_trabaja", nota: null });
+    c.obrasSocialesAlias.push({ obraSocialId: "os-alfa", alias: "Bono Delta" });
+  })).length > 0);
+  // Dos programas tampoco pueden compartir el nombre sin el paréntesis.
+  assert.ok(errorsOf(change((c) => {
+    c.obrasSociales.push({ id: "prog-delta", nombre: "Programa Delta (Laboratorio Zeta)", tipo: "programa", estado: "se_trabaja", nota: null },
+      { id: "prog-delta-2", nombre: "Programa Delta (Laboratorio Kappa)", tipo: "programa", estado: "se_trabaja", nota: null });
+  })).length > 0);
+  // Sin coincidencia, la planilla pasa: con paréntesis, con alias y por el prefijo del identificador.
+  assert.deepEqual(errorsOf(program("Programa Delta (Laboratorio Zeta)", "Bono Delta Plus")), []);
+  assert.deepEqual(errorsOf(change((c) => { c.obrasSociales.push({ id: "prog-omega", nombre: "Bonos Omega", estado: "se_trabaja", nota: null }); })), []);
+  // Una obra social con paréntesis sigue como antes: la regla es de los programas.
+  assert.deepEqual(errorsOf(change((c) => { c.obrasSociales.push({ id: "os-nueva", nombre: "Mutual Inventada (plan uno)", tipo: "obra_social", estado: "se_trabaja", nota: null }); })), []);
+});
+
+test("la regla de los programas es de la importación: una versión ya guardada con un choque se sigue leyendo, para poder corregirla", () => {
+  const clash = change((c) => {
+    c.obrasSociales.push({ id: "prog-delta", nombre: "Bono Delta (Laboratorio Zeta)", tipo: "programa", estado: "se_trabaja", nota: null });
+    c.obrasSocialesAlias.push({ obraSocialId: "os-alfa", alias: "bonos de descuentos delta" });
+  });
+  assert.ok(errorsOf(clash).length > 0);
+  const stored = parseKnowledgeContent(clash, { stored: true });
+  assert.ok(stored.ok);
+  // Un documento guardado con ese contenido se lee. Las otras reglas siguen valiendo al leer.
+  assert.ok(parseKnowledgeDocument(JSON.parse(JSON.stringify(buildDocument(stored.content, null, 1))), 1).ok);
+  const broken = change((c) => { c.obrasSocialesAlias.push({ obraSocialId: "os-beta", alias: "alfa  SALUD." }); });
+  assert.equal(parseKnowledgeContent(broken, { stored: true }).ok, false);
+});
+
+test("programas: el nombre de una palabra choca también solo, los paréntesis anidados se sacan enteros, y un nombre que queda vacío no se acepta", () => {
+  // "Delta (Laboratorio Zeta)" se reconoce como "bono Delta"; una obra social con el alias "Delta" se confundiría igual.
+  assert.ok(errorsOf(change((c) => {
+    c.obrasSociales.push({ id: "prog-delta", nombre: "Delta (Laboratorio Zeta)", tipo: "programa", estado: "se_trabaja", nota: null });
+    c.obrasSocialesAlias.push({ obraSocialId: "os-alfa", alias: "Delta" });
+  })).length > 0);
+  assert.deepEqual(programNames("Programa Delta (Zeta (sur) norte)"), programNames("Programa Delta"));
+  assert.ok(errorsOf(change((c) => {
+    c.obrasSociales.push({ id: "prog-delta", nombre: "Programa Delta (Zeta (sur) norte)", tipo: "programa", estado: "se_trabaja", nota: null });
+    c.obrasSocialesAlias.push({ obraSocialId: "os-alfa", alias: "Programa Delta" });
+  })).length > 0);
+  assert.ok(errorsOf(change((c) => { c.obrasSociales.push({ id: "prog-delta", nombre: "(Delta)", tipo: "programa", estado: "se_trabaja", nota: null }); }))
+    .some((e) => e.includes("paréntesis")));
 });
 
 test("el mismo nombre para la misma obra social no es una colisión", () => {

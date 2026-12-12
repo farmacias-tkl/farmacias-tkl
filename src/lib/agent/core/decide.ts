@@ -6,6 +6,9 @@
  *   2. Filtro de datos personales sobre la conversación.
  *   3. Compuerta 15: obra social que no está en la lista, sin conocimiento o sin sucursal.
  *      El agente nunca responde que una obra social no se trabaja: deriva.
+ *      Después, la pregunta por quién atiende ("¿sos un bot?"): la responde el código con un
+ *      texto fijo, sin modelo. Si viene junto con otra consulta, el modelo responde la consulta
+ *      y el código antepone "Soy el asistente de TKL." (paso 9).
  *   4. Control final sobre lo que se le va a mandar al modelo. Recién acá puede haber una
  *      llamada al modelo.
  *   5. Clasificar. El tema y la intención se validan contra las listas.
@@ -18,7 +21,7 @@
  * Cualquier falla, duda o rechazo deriva a una persona. No se reintenta nada.
  *
  * La decisión lleva códigos de listas cerradas, claves del conocimiento y cantidades. El único
- * texto es el de la respuesta, que salió del modelo y pasó las reglas. El resumen de un pedido
+ * texto es el de la respuesta, que salió del modelo y pasó las reglas, o que armó el código. El resumen de un pedido
  * es del 7b: acá queda anotado que corresponde (`orderSummary`), sin armarlo.
  *
  * PURO, salvo el modelo, que se pasa desde afuera.
@@ -32,12 +35,14 @@ import {
 import {
   DEFAULT_PII_FILTER_CONFIG, filterConversation, filterKnowledgeText, type FilteredMessage, type PiiCounts, type PiiFilterConfig,
   type SafeText,
+  readSafeText,
 } from "./pii-filter";
 import { joinKey } from "../channel/types";
 import { MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION } from "./gate-patterns";
-import { INSURER_UNDER_REVIEW_TEXT, insurerOutcome, type InsurerMode, type InsurerOutcome, type InsurerTemplate } from "./insurer-reply";
+import { INSURER_UNDER_REVIEW_ORDER_TEXT, INSURER_UNDER_REVIEW_TEXT, STATES_AN_AMOUNT, insurerOutcome, type InsurerMode, type InsurerOutcome, type InsurerTemplate } from "./insurer-reply";
 import { checkDraft, INSURER_DENIAL, MAX_REPLY_CHARS, type PostRule } from "./post-rules";
-import { asksForProduct, type ClaimSignals } from "./text-rules";
+import { asksForProduct, orderedInSegment, type ClaimSignals } from "./text-rules";
+import { ASSISTANT_IDENTITY_PREFIX, ASSISTANT_IDENTITY_TEXT, asksIdentity, isIdentityQuestion, statesIdentity } from "./tone-rules";
 import type { AgentMode, ConversationSnapshot, OrderMode } from "./types";
 
 export type DecisionAction = "reply" | "suggest" | "derive" | "silent";
@@ -45,24 +50,25 @@ export type DecisionAction = "reply" | "suggest" | "derive" | "silent";
 export type DecisionReason =
   | SilentReason | DeriveReason | "CLAIM" | "ORDER_FLOW_CLOSED" | "SHIPPING_QUERY"
   // Compuerta 15
-  | "INSURER_NOT_LISTED" | "INSURER_NO_DATA" | "INSURER_NOT_ACCEPTED" | "INSURER_MODE_UNKNOWN"
+  | "INSURER_NOT_LISTED" | "INSURER_NO_DATA" | "INSURER_NOT_ACCEPTED" | "INSURER_MODE_UNKNOWN" | "PROGRAM_AMOUNT_ASKED"
   // Antes del modelo
-  | "FINAL_CHECK" | "KNOWLEDGE_NOT_LOADED"
+  | "FINAL_CHECK" | "KNOWLEDGE_NOT_LOADED" | "IDENTITY_QUESTION"
   // El modelo
   | "MODEL_REFUSAL" | "MODEL_INVALID_OUTPUT" | "MODEL_ERROR" | "NO_CLEAR_TOPIC" | "INTENT_NOT_HANDLED"
   // El conocimiento
   | SelectFailure | "KNOWLEDGE_ENTRY_REJECTED" | "DAY_CHANGED"
   // La respuesta
-  | "DRAFT_REJECTED" | "NOT_SUPPORTED" | "INSURER_ACCEPTED" | "INSURER_OTHER_BRANCHES" | "ANSWERED" | "ANSWERED_BY_CODE";
+  | "DRAFT_REJECTED" | "NOT_SUPPORTED" | "INSURER_ACCEPTED" | "INSURER_OTHER_BRANCHES" | "PROGRAM_ACCEPTED" | "ANSWERED" | "ANSWERED_BY_CODE";
 
 /** Respuestas que arma el código con un texto fijo. El texto lo pone quien ejecuta la decisión, con la redacción aprobada. */
-export type DecisionTemplate = InsurerTemplate;
+export type DecisionTemplate = InsurerTemplate | "ASSISTANT_IDENTITY";
 
 export interface Decision {
   action: DecisionAction;
   reason: DecisionReason;
   /** La compuerta que frenó, si alguna. 0 es la foto mal armada. */
   gate: number | null;
+  /** Hay que avisarle a una persona. Siempre en una derivación; en una respuesta, cuando el cliente está haciendo un pedido. */
   needsHuman: boolean;
   topic: Topic | null;
   intent: Intent | null;
@@ -101,6 +107,8 @@ export interface Decision {
   decidedAt: Date;
   /** El último mensaje público del cliente que se tuvo en cuenta. */
   lastCustomerMessageId: string | null;
+  /** El último mensaje público, de quien sea, cuando se decidió. Si después aparece otro que no es del cliente, alguien ya contestó. */
+  lastPublicMessageId: string | null;
 }
 
 export interface DecideDeps {
@@ -131,12 +139,31 @@ export function effectiveAction(mode: AgentMode, topic: Topic, enabledTopics: re
   return enabledTopics.includes(topic) ? "reply" : "suggest";
 }
 
+/**
+ * Qué permite el modo con la respuesta a "¿sos un bot?". No es de ningún tema: sale como
+ * respuesta solo si el agente ya responde algún tema; si no, queda como sugerencia.
+ */
+export function identityAction(mode: AgentMode, enabledTopics: readonly string[]): "reply" | "suggest" | null {
+  if (mode === "off") return null;
+  return mode !== "suggest" && enabledTopics.length > 0 ? "reply" : "suggest";
+}
+
 /** El último mensaje público del cliente de la foto. Es un identificador opaco, no texto. */
 export function lastCustomerMessageId(s: ConversationSnapshot): string | null {
   if (!Array.isArray(s.messages)) return null;
   for (let i = s.messages.length - 1; i >= 0; i--) {
     const m = s.messages[i];
     if (m?.author === "customer" && !m.isInternalNote) return typeof m.id === "string" ? m.id : null;
+  }
+  return null;
+}
+
+/** El último mensaje público de la foto, de quien sea, y si es del cliente. */
+export function lastPublicMessage(s: ConversationSnapshot): { id: string | null; fromCustomer: boolean } | null {
+  if (!Array.isArray(s.messages)) return null;
+  for (let i = s.messages.length - 1; i >= 0; i--) {
+    const m = s.messages[i];
+    if (m && !m.isInternalNote) return { id: typeof m.id === "string" ? m.id : null, fromCustomer: m.author === "customer" };
   }
   return null;
 }
@@ -189,6 +216,7 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
     orderSummaryAllowed: false, claim: null, usedKeys: [], knowledgeVersion: knowledgeOrNull?.version ?? null,
     verification: { failedRule: null, secondReading: "not_run" }, modelUsage: [], replaced: null, leakCodes: [],
     branchId, orderMode, usedBranchNames: {}, branchSet: null, conversationKey: conversationKey(s), segmentStartAt: segmentMs(s), topicEnabled: null, metricsConfigVersion: s.metricsConfigVersion ?? null, decidedAt: now, lastCustomerMessageId: lastCustomerMessageId(s),
+    lastPublicMessageId: lastPublicMessage(s)?.id ?? null,
   };
   const derive = (reason: DecisionReason, extra: Partial<Decision> = {}): Decision => ({ ...base, action: "derive", reason, needsHuman: true, ...extra });
 
@@ -231,13 +259,46 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   const unanswered = publicMessages.slice(lastReply + 1).filter((m) => m.author === "customer");
   let asked;
   try { asked = filterConversation(unanswered, filterConfig); } catch { return invalid; }
+  // La pregunta por quién atiende junto con otra consulta: la consulta sigue su camino y, si tiene
+  // respuesta (la redacte el modelo o la arme el código), el código antepone qué es. El modelo no
+  // contesta esa pregunta. La frase es fija y va solo si el total entra en el largo de una respuesta.
+  const askedIdentity = unanswered.some((m) => m.text !== null && asksIdentity(m.text));
+  const withIdentity = (text: string) =>
+    (askedIdentity && !statesIdentity(text) && [...text].length + ASSISTANT_IDENTITY_PREFIX.length + 1 <= MAX_REPLY_CHARS ? `${ASSISTANT_IDENTITY_PREFIX} ${text}` : text);
 
   // 3. Compuerta 15. Sin conocimiento no hay lista: no se puede decir ni que está ni que no está.
   if (filtered.unlistedInsurer && !knowledgeOrNull) return derive("INSURER_NO_DATA", { gate: 15, topic: "obras_sociales" });
   // Fuera de la lista: el aviso de que se va a revisar, y pasa a una persona.
   // El texto va solo si el modo deja responder ese tema: en "solo sugerir" o con el tema apagado, deriva sin texto.
   const mayReplyInsurer = effectiveAction(mode, "obras_sociales", enabledTopics) === "reply";
-  const underReview = () => derive("INSURER_NOT_LISTED", { gate: 15, topic: "obras_sociales", template: "INSURER_UNDER_REVIEW", text: mayReplyInsurer ? INSURER_UNDER_REVIEW_TEXT : null });
+  const segmentStart = segmentMs(s);
+  const orderStarted = s.messages.some((m) => !m.isInternalNote && m.text !== null && (segmentStart === null || m.at.getTime() >= segmentStart) && (
+    (m.author === "customer" && m.text.trim() === MENU_ORDER_OPTION) || (m.author === "bot" && m.text.includes(MENU_ORDER_FLOW_FRAGMENT))));
+  // El aviso agradece el pedido si el cliente está haciendo uno: ya eligió retiro o envío, entró
+  // al pedido por el menú en este tramo, o pide un producto en lo que está sin contestar. Si no
+  // se puede saber, es una consulta.
+  const ordering = orderMode !== null || orderStarted || asksForProduct(s.messages, s.segmentStartAt);
+  // Para marcar la conversación alcanza con que haya pedido un producto en este tramo, aunque ese mensaje ya tenga respuesta.
+  const orderInProgress = ordering || orderedInSegment(s.messages, s.segmentStartAt);
+  // Un pedido siempre termina en manos de una persona, que valida la cobertura o el descuento
+  // (12/12): si el cliente está pidiendo, lo que el agente responda sale igual y la conversación
+  // queda marcada. En una consulta sin pedido no hace falta.
+  const handoff = { needsHuman: orderInProgress };
+  // El aviso se da una vez: si ya está en la conversación, deriva sin repetirlo. Se mira la
+  // conversación entera, como al buscar qué nombró: lo de un tramo anterior ya tuvo su aviso.
+  const notices: readonly string[] = [INSURER_UNDER_REVIEW_TEXT, INSURER_UNDER_REVIEW_ORDER_TEXT];
+  const alreadyNotified = publicMessages.some((m) => m.author === "agent" && m.text !== null && notices.some((n) => (m.text as string).includes(n)));
+  const notice = (text: string) => (mayReplyInsurer && !alreadyNotified ? withIdentity(text) : null);
+  // Lo último que hay es la respuesta del agente y el cliente no escribió después: no hay nada
+  // que contestar. Sin esto, una segunda corrida sobre la misma conversación respondería otra vez.
+  // Si lo último es el aviso de revisión, sigue: el pase a una persona tiene que quedar hecho.
+  const lastAgentText = lastReply !== -1 && publicMessages[lastReply].author === "agent" ? publicMessages[lastReply].text ?? "" : null;
+  if (lastAgentText !== null && unanswered.length === 0 && !notices.some((n) => lastAgentText.includes(n))) {
+    return { ...base, action: "silent", reason: "NO_CUSTOMER_MESSAGE" };
+  }
+  const underReview = () => derive("INSURER_NOT_LISTED", ordering
+    ? { gate: 15, topic: "obras_sociales", template: "INSURER_UNDER_REVIEW_ORDER", text: notice(INSURER_UNDER_REVIEW_ORDER_TEXT) }
+    : { gate: 15, topic: "obras_sociales", template: "INSURER_UNDER_REVIEW", text: notice(INSURER_UNDER_REVIEW_TEXT) });
   if (filtered.unlistedInsurer) return underReview();
   // Las que nombró en toda la conversación y las del mensaje sin contestar, mirado solo: una
   // respuesta a una pregunta del menú se reemplaza entera y no deja ver qué obra social nombra.
@@ -249,18 +310,28 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   // menú, el cliente no escribió nada más que esa consulta (un "quiero una crema" anterior es
   // un pedido que el código no sabe leer) y el modelo, después, dice que la intención es una
   // consulta. Si no, no se sabe cuál de las tres es: deriva.
-  const segmentStart = segmentMs(s);
   const inThisSegment = (m: { at: Date }) => segmentStart === null || m.at.getTime() >= segmentStart;
   const segmentCustomer = s.messages.filter((m) => m.author === "customer" && !m.isInternalNote && inThisSegment(m));
   // Un saludo no es otra cosa que escribió. Y un mensaje que pide algo ("quiero una crema. ¿trabajan con…?") es un pedido.
   const onlyThisQuestion = segmentCustomer.filter((m) => m.text === null || !GREETING_ONLY.test(m.text)).length <= 1
     && !segmentCustomer.some((m) => m.text !== null && ASKS_FOR_SOMETHING.test(m.text));
-  const orderStarted = s.messages.some((m) => !m.isInternalNote && m.text !== null && (segmentStart === null || m.at.getTime() >= segmentStart) && (
-    (m.author === "customer" && m.text.trim() === MENU_ORDER_OPTION) || (m.author === "bot" && m.text.includes(MENU_ORDER_FLOW_FRAGMENT))));
   const insurerMode: InsurerMode | null = orderMode ?? (orderStarted || !onlyThisQuestion ? null : "inquiry");
+  // El cliente pregunta si lo atiende un bot o una persona, y es lo único que está sin contestar
+  // (un saludo aparte no cuenta): la verdad, con un texto fijo, y el ofrecimiento de pasarlo.
+  // No depende del conocimiento ni de la sucursal, y no llama al modelo. Una obra social nombrada
+  // antes y ya contestada no la frena; si la nombra la misma pregunta, no es solo la pregunta.
+  const pendingTexts = unanswered.filter((m) => m.text === null || !GREETING_ONLY.test(m.text));
+  if (asked.insurerIds.length === 0 && pendingTexts.length === 1 && pendingTexts[0].text !== null && isIdentityQuestion(pendingTexts[0].text)) {
+    const identity = identityAction(mode, enabledTopics);
+    if (identity !== null) return { ...base, ...handoff, action: identity, reason: "IDENTITY_QUESTION", template: "ASSISTANT_IDENTITY", text: ASSISTANT_IDENTITY_TEXT };
+  }
   const outcomes = new Map<string, Extract<InsurerOutcome, { ok: true }>>();
   if (namedInsurers.length > 0) {
     if (!knowledgeOrNull) return derive("INSURER_NO_DATA", { gate: 15, topic: "obras_sociales" });
+    // Nombra un programa y escribe de cuánto es el descuento: confirmar el programa se leería
+    // como confirmar ese número. Lo valida el operador.
+    const asksProgram = asked.insurerIds.some((id) => knowledgeOrNull.insurers.find((i) => i.id === id)?.kind === "programa");
+    if (asksProgram && asked.messages.some((m) => STATES_AN_AMOUNT.test(readSafeText(m.text)))) return derive("PROGRAM_AMOUNT_ASKED", { gate: 15, topic: "obras_sociales" });
     for (const id of namedInsurers) {
       const outcome = insurerOutcome(id, { knowledge: knowledgeOrNull, mode: insurerMode, branchId, branchNames });
       if (!outcome.ok) return derive(outcome.reason, { gate: 15, topic: "obras_sociales" });
@@ -300,8 +371,23 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   if (!classified.ok) return derive(FAILURE_REASON[classified.failure], { modelUsage: usage });
   const c = classified.value;
   const intent = (INTENTS as readonly string[]).includes(c?.intent) ? (c.intent as Intent) : null;
-  const topic = c?.topic === null ? null : (TOPICS as readonly string[]).includes(c?.topic as string) ? (c.topic as Topic) : undefined;
-  if (intent === null || topic === undefined || typeof c.clear !== "boolean") return derive("MODEL_INVALID_OUTPUT", { modelUsage: usage });
+  const classifiedTopic = c?.topic === null ? null : (TOPICS as readonly string[]).includes(c?.topic as string) ? (c.topic as Topic) : undefined;
+  if (intent === null || classifiedTopic === undefined || typeof c.clear !== "boolean") return derive("MODEL_INVALID_OUTPUT", { modelUsage: usage });
+  // "¿Qué descuento tengo con el programa…?" puede salir clasificado como promociones. Si lo que
+  // está sin contestar nombra un programa de laboratorio, es del tema obras sociales: la respuesta
+  // es el texto del programa, que arma el código, y no una oferta que no tiene nada que ver.
+  const namesProgram = asked.insurerIds.some((id) => knowledge.insurers.find((i) => i.id === id)?.kind === "programa");
+  const topic: Topic | null = classifiedTopic === "promociones" && namesProgram ? "obras_sociales" : classifiedTopic;
+  // Solo si lo que está sin contestar es esa pregunta y nada más. Con otra frase al lado ("No
+  // tengo el programa. ¿Qué promos hay?") no se sabe cuál de las dos cosas pide: ni el texto del
+  // programa ni una oferta. Deriva.
+  // Una coma también separa ("No tengo el programa, ¿qué promos hay?"); un saludo adelante no es otra frase; y un "no" o un "sin" cambian el sentido.
+  const oneSentence = unanswered.length === 1 && unanswered[0].text !== null
+    && unanswered[0].text.split(/[.?!;,\n¿¡]+/).filter((part) => /\p{L}/u.test(part) && !GREETING_ONLY.test(part)).length === 1
+    && !/(?<!\p{L})(?:no|sin|ni|nunca|tampoco)(?!\p{L})/iu.test(unanswered[0].text);
+  if (classifiedTopic === "promociones" && namesProgram && !oneSentence) {
+    return derive("TOPIC_NOT_DRAFTED", { topic, intent, modelUsage: usage, topicEnabled: topic === null ? null : enabledTopics.includes(topic) });
+  }
   const known = { topic, intent, modelUsage: usage, topicEnabled: topic === null ? null : enabledTopics.includes(topic) };
   if (!c.clear || topic === null) return derive("NO_CLEAR_TOPIC", known);
   if (intent !== "consulta") return derive("INTENT_NOT_HANDLED", known);
@@ -316,13 +402,13 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
     if (unanswered.length !== 1 || asked.insurerIds.length !== 1) return derive("TOPIC_NOT_DRAFTED", known);
     const outcome = outcomes.get(asked.insurerIds[0]);
     if (!outcome) return derive("TOPIC_NOT_DRAFTED", known);
-    const reason = outcome.template === "INSURER_OTHER_BRANCHES" ? "INSURER_OTHER_BRANCHES" : "INSURER_ACCEPTED";
+    const reason = outcome.template === "INSURER_OTHER_BRANCHES" ? "INSURER_OTHER_BRANCHES" : outcome.template === "PROGRAM_ACCEPTED" ? "PROGRAM_ACCEPTED" : "INSURER_ACCEPTED";
     // Con qué nombres se armó el texto: si una sucursal cambia de nombre, la revalidación lo ve.
     // Solo los que figuran en el texto, que ya pasaron el control de nombres.
     const usedBranchNames = Object.fromEntries(outcome.named.map((id) => [id, branchNames[id]]));
     // "Todas": con qué lista de sucursales se dijo. Si aparece una nueva, deja de valer.
     const branchSet = outcome.all ? Object.keys(branchNames).sort().join("|") : null;
-    return { ...base, ...known, action, reason, template: outcome.template, text: outcome.text, usedBranchNames, branchSet };
+    return { ...base, ...known, ...handoff, action, reason, template: outcome.template, text: withIdentity(outcome.text), usedBranchNames, branchSet };
   }
 
   // 6. El conocimiento de ese tema, para esa sucursal y esa fecha.
@@ -394,9 +480,9 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
     if (chosen.length > MAX_CODE_ENTRIES) return rejected("TOO_LONG");
     const keys = chosen.map((key) => realKey.get(key) as string);
     // El texto aprobado va entero o no va.
-    const text = keys.map((key) => approved.get(key) as string).join("\n\n");
+    const text = knowledge.joinApproved(keys.map((key) => approved.get(key) as string));
     if (text.length > MAX_REPLY_CHARS) return rejected("TOO_LONG");
-    return { ...base, ...known, action, reason: "ANSWERED_BY_CODE", text, usedKeys: keys };
+    return { ...base, ...known, ...handoff, action, reason: "ANSWERED_BY_CODE", text: withIdentity(text), usedKeys: keys };
   }
 
   const rule = checkDraft(draft, sentKeys);
@@ -419,9 +505,10 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   if (!verified.ok) return derive(FAILURE_REASON[verified.failure], { ...known, verification: { failedRule: null, secondReading: "failed" } });
   if (verified.value?.supported !== true) return derive("NOT_SUPPORTED", { ...known, verification: { failedRule: null, secondReading: "unsupported" } });
 
-  // 9. Lo que el modo deja hacer. El texto es el que se verificó.
+  // 9. Lo que el modo deja hacer. El texto es el que se verificó; adelante, si el cliente lo
+  // preguntó, va la frase fija que dice qué es. Esa frase no la redacta el modelo ni cuenta para su largo.
   return {
-    ...base, ...known, action, reason: "ANSWERED", text: draft.text, usedKeys: cited.map((e) => realKey.get(e.key) as string),
+    ...base, ...known, ...handoff, action, reason: "ANSWERED", text: withIdentity(draft.text), usedKeys: cited.map((e) => realKey.get(e.key) as string),
     verification: { failedRule: null, secondReading: "supported" },
   };
 }

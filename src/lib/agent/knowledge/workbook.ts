@@ -52,8 +52,8 @@ export const SHEETS: readonly SheetDef[] = [
     fields: { branchId: "sucursal id", dia: "día", franjas: "abre 1" } },
   { section: "feriados", name: "Feriados", columns: ["fecha", "feriado", ...BRANCH, "abre", "cierra", "cerrado"], prefilled: ["fecha", "feriado", ...BRANCH],
     fields: { fecha: "fecha", branchId: "sucursal id", franjas: "abre" } },
-  { section: "obrasSociales", name: "Obras sociales", columns: ["identificador", "nombre", "estado", "nota para el operador"], prefilled: [],
-    fields: { id: "identificador", nombre: "nombre", estado: "estado", nota: "nota para el operador" } },
+  { section: "obrasSociales", name: "Obras sociales", columns: ["identificador", "nombre", "tipo", "estado", "nota para el operador"], prefilled: [], optional: ["tipo"],
+    fields: { id: "identificador", nombre: "nombre", tipo: "tipo", estado: "estado", nota: "nota para el operador" } },
   { section: "obrasSocialesAlias", name: "Alias de obras sociales", columns: ["obra social", "alias"], prefilled: [],
     fields: { obraSocialId: "obra social", alias: "alias" } },
   { section: "obrasSocialesSiaf", name: "Obras sociales en SIAF", columns: [...BRANCH, "código siaf", "nombre en siaf", "obra social", "se trabaja"],
@@ -97,6 +97,9 @@ const TIENDA_TEMAS: Array<[label: string, value: KnowledgeContent["tiendaOnline"
 ];
 const OS_ESTADOS: Array<[string, KnowledgeContent["obrasSociales"][number]["estado"]]> = [
   ["se trabaja", "se_trabaja"], ["suspendida", "suspendida"], ["no se trabaja", "no_se_trabaja"],
+];
+const OS_TIPOS: Array<[string, NonNullable<KnowledgeContent["obrasSociales"][number]["tipo"]>]> = [
+  ["obra social", "obra_social"], ["programa de laboratorio", "programa"], ["programa", "programa"],
 ];
 const VALE_EN: Array<[string, KnowledgeContent["mediosDePago"][number]["valeEn"][number]]> = [
   ["sucursal", "sucursal"], ["envío", "envio"], ["tienda online", "tienda_online"],
@@ -142,6 +145,7 @@ const README = [
   ["Envíos, \"punto de salida\": en \"valor\" va el id de la sucursal."],
   ["Envíos, \"sucursales de despacho\": en \"valor\" van los ids de las sucursales de las que salen los envíos, separados por coma."],
   ["Obras sociales: en la hoja \"Obras sociales\" va una fila por obra social, con el identificador que elijas (por ejemplo os-alfa)."],
+  ["Los bonos y programas de descuento de un laboratorio van en la misma hoja, con \"programa de laboratorio\" en la columna \"tipo\". En una obra social, \"tipo\" va en \"obra social\" o vacío. Si la planilla no tiene la columna, es un programa la fila cuyo identificador empieza con prog-."],
   ["Obras sociales en SIAF: sale de las ventas de los últimos 90 días, una fila por sucursal, código y nombre. Escribir en \"obra social\" el identificador que le corresponde."],
   ["Dos filas son la misma obra social solo si les escribís el mismo identificador. La plataforma no une nombres por su cuenta."],
   ["\"se trabaja\" viene en \"sí\" si hubo al menos un día con venta. Si viene vacío, decidirlo. Una fila sin obra social o sin \"se trabaja\" no se importa."],
@@ -473,7 +477,9 @@ export function importWorkbook(file: Uint8Array, input: { branches: TemplateBran
     const id = r.required("identificador");
     const nombre = r.text("nombre", true);
     const estado = r.choice("estado", OS_ESTADOS, "tiene que ser: se trabaja, suspendida o no se trabaja");
-    push("obrasSociales", r, { id: id!, nombre: nombre!, estado: estado!, nota: r.text("nota para el operador") });
+    // Vacío no es un error: la fila queda sin tipo y lo decide el identificador.
+    const tipo = r.plain("tipo") === null ? undefined : r.choice("tipo", OS_TIPOS, "tiene que ser: obra social o programa de laboratorio");
+    push("obrasSociales", r, { id: id!, nombre: nombre!, ...(tipo ? { tipo } : {}), estado: estado!, nota: r.text("nota para el operador") });
   });
 
   eachRow("obrasSocialesAlias", (r) => {

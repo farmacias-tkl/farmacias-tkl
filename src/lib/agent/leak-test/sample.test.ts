@@ -4,7 +4,7 @@
  *   npx tsx src/lib/agent/leak-test/sample.test.ts
  */
 import assert from "node:assert/strict";
-import { SAMPLE_QUOTAS, SAMPLE_SIZE, STRATA, pickSample, type Candidate, type Stratum } from "./sample";
+import { SAMPLE_QUOTAS, SAMPLE_SIZE, SAMPLE_SIZES, STRATA, parseStartBody, pickSample, pickSampleFor, requiredSample, samplePlan, type Candidate, type Stratum } from "./sample";
 
 let passed = 0;
 const failures: string[] = [];
@@ -22,6 +22,35 @@ const count = (picked: { stratum: string }[]) => Object.fromEntries(STRATA.map((
 test("la muestra es de 200 y los cupos suman eso", () => {
   assert.equal(SAMPLE_SIZE, 200);
   assert.equal(STRATA.reduce((n, s) => n + SAMPLE_QUOTAS[s], 0), SAMPLE_SIZE);
+});
+
+test("el tamaño se elige de una lista: 20, solo del grupo de pedido de datos, o 200 con los cinco grupos", () => {
+  assert.deepEqual([...SAMPLE_SIZES], [20, 200]);
+  assert.deepEqual(samplePlan(20), { size: 20, only: "menu", minimum: 1, quotas: { menu: 20, obra_social: 0, receta: 0, largo: 0, azar: 0 } });
+  assert.deepEqual(samplePlan(200), { size: 200, only: null, minimum: 200, quotas: SAMPLE_QUOTAS });
+  // Lo que llega de afuera: el pedido tiene que decir un tamaño de la lista. Sin tamaño, o con otro valor, no se arma nada.
+  assert.deepEqual([parseStartBody({ sampleSize: 20 }), parseStartBody({ sampleSize: 200 })], [{ sampleSize: 20 }, { sampleSize: 200 }]);
+  for (const bad of [0, 1, 19, 80, 1000, -20, 20.5, "20", "veinte", {}, [], true, NaN, null, undefined]) assert.equal(parseStartBody({ sampleSize: bad }), null, String(bad));
+  for (const bad of [null, undefined, 20, "20", [], [20], {}, { size: 20 }, { sampleSize: 20, otro: 1 }]) assert.equal(parseStartBody(bad), null, JSON.stringify(bad));
+  // Cuántas conversaciones pide la regla a una corrida: 20 si se armó chica; si no, 200.
+  assert.deepEqual([requiredSample(20), requiredSample(200), requiredSample(10), requiredSample(0), requiredSample(80)], [20, 200, 200, 200, 200]);
+});
+
+test("la corrida chica toma hasta 20, todas del grupo de pedido de datos, y nunca completa con otras", () => {
+  const others = [...many("o", 60, { insurer: true }), ...many("r", 60, { prescription: true }), ...many("l", 60, { long: true }), ...many("x", 300)];
+  const picked = pickSampleFor([...many("m", 60, { menu: true }), ...others], 20);
+  assert.deepEqual([picked.length, count(picked).menu], [20, 20]);
+  assert.ok(picked.every((p) => p.id.startsWith("m-")));
+  // Con menos de 20 en la ventana, las que haya. Sin ninguna, ninguna.
+  const few = pickSampleFor([...many("m", 7, { menu: true }), ...others], 20);
+  assert.deepEqual([few.length, count(few).menu, count(few).azar], [7, 7, 0]);
+  assert.deepEqual(pickSampleFor(others, 20), []);
+  // Una que además entra en otro grupo sirve igual, y sale como pedido de datos.
+  const mixed = pickSampleFor([...many("mo", 3, { menu: true, insurer: true, long: true }), ...others], 20);
+  assert.deepEqual(mixed.map((p) => p.stratum), ["menu", "menu", "menu"]);
+  // La de 200 no cambia.
+  const all = [...many("m", 60, { menu: true }), ...others];
+  assert.deepEqual(pickSampleFor(all, 200), pickSample(all));
 });
 
 test("con conversaciones de sobra, cada grupo se lleva su cupo", () => {

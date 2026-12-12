@@ -15,8 +15,8 @@
 import { AR_HOLIDAYS_2026 } from "../../holidays/ar-2026";
 import { AR_HOLIDAYS_2027 } from "../../holidays/ar-2027";
 import type { InsurerAtBranch, KnowledgeInsurer, KnowledgeSource, RawEntry, SelectResult, Topic } from "../core/model";
-import { promotionOfferText } from "./offer-text";
-import { activePromotions, arDayISO, dispatchBranchIds, entryKey, type DayRanges, type KnowledgeContent } from "./schema";
+import { joinOfferTexts, promotionOfferText } from "./offer-text";
+import { activePromotions, arDayISO, dispatchBranchIds, entryKey, insurerKind, programNames, type DayRanges, type KnowledgeContent } from "./schema";
 
 /** Qué días son feriado, y para qué años se sabe. Un año sin lista NO es un año sin feriados. */
 export interface HolidayCalendar {
@@ -56,15 +56,15 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
   const publicBranch = (branchId: string | null) =>
     branchId !== null && content.sucursales.some((s) => s.branchId === branchId && s.atiendePublico) ? branchId : null;
 
-  const insurers: KnowledgeInsurer[] = content.obrasSociales.map((o) => ({
-    id: o.id,
-    status: o.estado,
-    names: [
+  const insurers: KnowledgeInsurer[] = content.obrasSociales.map((o) => {
+    const kind = insurerKind(o);
+    const loaded = [
       o.nombre,
       ...content.obrasSocialesAlias.filter((a) => a.obraSocialId === o.id).map((a) => a.alias),
       ...content.obrasSocialesSiaf.filter((a) => a.obraSocialId === o.id).map((a) => a.nombreSiaf),
-    ],
-  }));
+    ];
+    return { id: o.id, kind, status: o.estado, names: kind === "programa" ? [...new Set(loaded.flatMap(programNames))] : loaded };
+  });
 
   /** Lo cargado a mano manda sobre lo que sale de las ventas. Sin fila: sin dato. */
   function insurerAtBranch(insurerId: string, branchId: string): InsurerAtBranch {
@@ -114,6 +114,18 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
       if (branch.texto === null) return { ok: false, reason: "NO_ENTRY" };
       return { ok: true, writtenByCode: true, entries: [{ key: entryKey("promocionesPorSucursal", branch), typedKey: "", fields: { texto: branch.texto }, optional: [] }] };
     }
+    // Esto responde cuando el cliente pregunta por promociones. El ofrecimiento por iniciativa del
+    // agente todavía no existe. REGLA PARA CUANDO SE IMPLEMENTE (Dirección y Supervisión, 11/12):
+    //  - una sola oferta por conversación;
+    //  - excepción: si el producto pedido tiene su promoción y otra promoción vigente lo lleva en
+    //    "equivale a" (misma fórmula), pueden ir las dos en el mismo mensaje. Nunca más de dos: la
+    //    del producto pedido y una equivalente;
+    //  - las dos las elige el modelo por identificador y el texto lo arma el código. La segunda solo
+    //    vale si su `equivaleA` incluye el producto de la primera: eso lo comprueba el código;
+    //  - no se ofrece en un reclamo o una urgencia, no se repite si el cliente dijo que no, con
+    //    medicamentos la equivalente es solo informativa y no se afirma stock;
+    //  - el descuento por pago en efectivo no se suma a ninguna promoción: no se aclara al ofrecer,
+    //    solo se responde si el cliente pregunta.
     const entries = activePromotions(content, at).map((p): RawEntry => ({
       key: entryKey("promociones", p), typedKey: p.id,
       fields: { producto: p.producto, oferta: p.oferta, canal: p.canal, condiciones: p.condiciones },
@@ -173,7 +185,7 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
 
   function approvedText(key: string, at: Date): string | null {
     const promotion = activePromotions(content, at).find((p) => entryKey("promociones", p) === key);
-    if (promotion) return promotionOfferText(promotion);
+    if (promotion) return promotionOfferText(promotion, at);
     const branch = content.promocionesPorSucursal.find((p) => entryKey("promocionesPorSucursal", p) === key);
     return branch && !branch.tienePromociones ? branch.texto : null;
   }
@@ -185,7 +197,8 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
   function stillHolds(keys: readonly string[], decidedAt: Date, now: Date): boolean {
     return keys.every((key) => {
       const section = key.split("/")[0];
-      if (section === "promociones" || section === "promocionesPorSucursal") return approvedText(key, now) !== null;
+      // Sigue vigente y dice lo mismo: al cambiar el mes, "Este mes" puede pasar a "Hasta el dd/mm".
+      if (section === "promociones" || section === "promocionesPorSucursal") { const text = approvedText(key, now); return text !== null && text === approvedText(key, decidedAt); }
       if (section !== "horarios" && section !== "feriados") return true;
       // "Hoy" y "mañana" dejan de ser los mismos días.
       if (arDayISO(decidedAt) !== arDayISO(now)) return false;
@@ -210,5 +223,5 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
 
   const allBranchIds = content.sucursales.map((s) => s.branchId).sort();
 
-  return { version, insurers, insurerAtBranch, insurerDisplayName, branchesAccepting, allBranchIds, publicBranchIds, dispatchBranchIds: dispatch, select, approvedText, stillHolds };
+  return { version, insurers, insurerAtBranch, insurerDisplayName, branchesAccepting, allBranchIds, publicBranchIds, dispatchBranchIds: dispatch, select, approvedText, joinApproved: joinOfferTexts, stillHolds };
 }

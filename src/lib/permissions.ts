@@ -163,6 +163,22 @@ export function canReviewAgentLeakTest(u: { role: UserRole } | null | undefined)
   return !!u && AGENT_LEAK_TEST_ROLES.includes(u.role);
 }
 
+// ---------------------------------------------------------------------------
+// Consumo del modelo del agente IA (/call-center/agente/consumo)
+//
+// Decisión del 12/12/2026: lo ven Supervisión, Administrador y Dirección, como el resto del
+// agente. Es de solo lectura y no muestra texto de ninguna conversación: son totales de
+// llamadas, tokens y costo estimado. La pantalla vuelve a leer al usuario de la base
+// (src/lib/agent/usage/access.ts).
+// ---------------------------------------------------------------------------
+
+export const AGENT_USAGE_ROLES: readonly UserRole[] = ["OWNER", "ADMIN", "SUPERVISOR"];
+
+/** ¿Puede ver el consumo del modelo del agente? */
+export function canViewAgentUsage(u: { role: UserRole } | null | undefined): boolean {
+  return !!u && AGENT_USAGE_ROLES.includes(u.role);
+}
+
 /** Ruta de entrada de la plataforma operativa: adonde lleva "Volver a la plataforma". */
 export const PLATFORM_HOME_ROUTE = "/dashboard";
 

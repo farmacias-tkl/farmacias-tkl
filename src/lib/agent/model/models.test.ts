@@ -14,7 +14,8 @@ import { DEFAULT_PII_FILTER_CONFIG, filterConversation, filterKnowledgeText, typ
 import type { ConversationSnapshot, SnapshotMessage } from "../core/types";
 import { BRANCH_A, sampleContent } from "../knowledge/fixture";
 import { knowledgeSource } from "../knowledge/source";
-import { anthropicModel, DEFAULT_TASKS, SYSTEM_PROMPTS, type ParseClient, type ParseParams, type ParseResponse } from "./anthropic";
+import { anthropicModel, DEFAULT_TASKS, SYSTEM_PROMPTS, TONE_GUIDE, type ParseClient, type ParseParams, type ParseResponse } from "./anthropic";
+import { checkDraft } from "../core/post-rules";
 import { rulesModel } from "./rules";
 import { scriptedModel } from "./scripted";
 
@@ -51,12 +52,15 @@ function fakeClient(respond: (params: ParseParams) => ParseResponse | Promise<Pa
 }
 const response = (parsed_output: unknown, stop_reason: string | null = "end_turn"): ParseResponse => ({ parsed_output, stop_reason, usage: { input_tokens: 120, output_tokens: 30 } });
 
+/** Estas pruebas no miran el registro de consumo (usage/usage.test.ts): se descarta. */
+const NO_LOG = { conversationId: null, record: async () => {} };
+
 // ── Anthropic, con cliente falso ─────────────────────────────────────────────────────
 
 test("clasificar: arma el pedido con el texto ya filtrado, la lista de temas y salida estructurada", async () => {
   const { client, requests, options } = fakeClient(() => response({ topic: "horarios", intent: "consulta", clear: true }));
   let clock = 1000;
-  const model = anthropicModel({ client, now: () => (clock += 250) });
+  const model = anthropicModel({ ...NO_LOG, client, now: () => (clock += 250) });
   const r = await model.classify({ messages: safeMessages("Hola, mi dni es 30.555.000. ¿A qué hora cierran?"), topics: TOPICS });
   assert.deepEqual(r, { ok: true, value: { topic: "horarios", intent: "consulta", clear: true }, usage: { task: "classify", model: DEFAULT_TASKS.classify.model, inputTokens: 120, outputTokens: 30, ms: 250 } });
   assert.equal(requests.length, 1);
@@ -76,14 +80,14 @@ test("clasificar: arma el pedido con el texto ya filtrado, la lista de temas y s
 
 test("redactar y verificar: mandan las entradas con su clave; verificar no manda la conversación", async () => {
   const draft = fakeClient(() => response({ text: "Hoy abrimos de 08:00 a 20:00.", citations: [ENTRY.key] }));
-  const d = await anthropicModel({ client: draft.client }).draft({ messages: safeMessages("¿A qué hora cierran?"), topic: "horarios", entries: [ENTRY] });
+  const d = await anthropicModel({ ...NO_LOG, client: draft.client }).draft({ messages: safeMessages("¿A qué hora cierran?"), topic: "horarios", entries: [ENTRY] });
   assert.equal(d.ok && d.value.text, "Hoy abrimos de 08:00 a 20:00.");
   const draftData = JSON.parse(draft.requests[0].messages[0].content);
   assert.deepEqual(draftData.entradas, [{ clave: ENTRY.key, campos: { dia: "hoy, martes", franjas: "de 08:00 a 20:00" } }]);
   assert.equal(draft.requests[0].model, DEFAULT_TASKS.draft.model);
 
   const verify = fakeClient(() => response({ supported: true }));
-  const v = await anthropicModel({ client: verify.client }).verify({ text: safe("Hoy abrimos de 08:00 a 20:00."), entries: [ENTRY] });
+  const v = await anthropicModel({ ...NO_LOG, client: verify.client }).verify({ text: safe("Hoy abrimos de 08:00 a 20:00."), entries: [ENTRY] });
   assert.deepEqual(v.ok && v.value, { supported: true });
   assert.deepEqual(Object.keys(JSON.parse(verify.requests[0].messages[0].content)).sort(), ["entradas", "texto"]);
 });
@@ -91,12 +95,12 @@ test("redactar y verificar: mandan las entradas con su clave; verificar no manda
 test("extraer el pedido: manda solo los mensajes, y una respuesta fuera del esquema no da un valor", async () => {
   const items = [{ message: 1, span: "dos ibuprofeno", product: "ibuprofeno", presentation: null, concentration: null, quantity: "dos", kind: "item" }];
   const { client, requests } = fakeClient(() => response({ items }));
-  const r = await anthropicModel({ client }).extract({ messages: safeMessages("quiero dos ibuprofeno") });
+  const r = await anthropicModel({ ...NO_LOG, client }).extract({ messages: safeMessages("quiero dos ibuprofeno") });
   assert.deepEqual(r.ok && r.value, { items });
   assert.deepEqual([requests[0].model, requests[0].system], [DEFAULT_TASKS.extract.model, SYSTEM_PROMPTS.extract]);
   assert.deepEqual(JSON.parse(requests[0].messages[0].content), { mensajes: [{ n: 1, autor: "cliente", texto: "quiero dos ibuprofeno" }] });
   for (const bad of [{ items: [{ ...items[0], kind: "otra" }] }, { items: [{ ...items[0], quantity: 2 }] }, { items: "no" }, {}]) {
-    const res = await anthropicModel({ client: fakeClient(() => response(bad)).client }).extract({ messages: safeMessages("quiero dos ibuprofeno") });
+    const res = await anthropicModel({ ...NO_LOG, client: fakeClient(() => response(bad)).client }).extract({ messages: safeMessages("quiero dos ibuprofeno") });
     assert.deepEqual([res.ok, !res.ok && res.failure], [false, "invalid_output"]);
   }
   // El modelo por reglas no entiende un pedido: no inventa ítems.
@@ -114,33 +118,33 @@ test("una negativa, una respuesta cortada, vacía o que no cumple el esquema no 
     [response("horarios"), "invalid_output"],
   ];
   for (const [res, failure] of cases) {
-    const r = await anthropicModel({ client: fakeClient(() => res).client }).classify({ messages: safeMessages("¿A qué hora cierran?"), topics: TOPICS });
+    const r = await anthropicModel({ ...NO_LOG, client: fakeClient(() => res).client }).classify({ messages: safeMessages("¿A qué hora cierran?"), topics: TOPICS });
     assert.deepEqual([r.ok, !r.ok && r.failure, r.usage?.inputTokens], [false, failure, 120], JSON.stringify(res));
   }
 });
 
 test("si el cliente tira, es un error: no se propaga ni se guarda el mensaje", async () => {
   const { client } = fakeClient(() => { throw new Error("el pedido decía: texto del cliente"); });
-  const r = await anthropicModel({ client }).classify({ messages: safeMessages("¿A qué hora cierran?"), topics: TOPICS });
+  const r = await anthropicModel({ ...NO_LOG, client }).classify({ messages: safeMessages("¿A qué hora cierran?"), topics: TOPICS });
   assert.deepEqual(r, { ok: false, failure: "error", usage: null });
 });
 
 test("un texto que no salió del filtro no se puede mandar", async () => {
   const { client, requests } = fakeClient(() => response({ supported: true }));
-  await assert.rejects(async () => anthropicModel({ client }).verify({ text: { text: "sin filtrar" } as never, entries: [] }), /no salió del filtro/);
+  await assert.rejects(async () => anthropicModel({ ...NO_LOG, client }).verify({ text: { text: "sin filtrar" } as never, entries: [] }), /no salió del filtro/);
   assert.equal(requests.length, 0);
 });
 
 test("el control final corre también en el adaptador: un texto con forma de dato no llega al cliente", async () => {
   const { client, requests } = fakeClient(() => response({ supported: true }));
-  const r = await anthropicModel({ client }).verify({ text: safe("Código 12345."), entries: [] });
+  const r = await anthropicModel({ ...NO_LOG, client }).verify({ text: safe("Código 12345."), entries: [] });
   assert.deepEqual(r, { ok: false, failure: "error", usage: null });
   assert.equal(requests.length, 0);
 });
 
 test("el modelo y el esfuerzo de cada tarea se pueden cambiar", async () => {
   const { client, requests } = fakeClient(() => response({ supported: false }));
-  await anthropicModel({ client, tasks: { verify: { model: "modelo-de-prueba", effort: "medium", maxTokens: 500 } } }).verify({ text: safe("Hola."), entries: [] });
+  await anthropicModel({ ...NO_LOG, client, tasks: { verify: { model: "modelo-de-prueba", effort: "medium", maxTokens: 500 } } }).verify({ text: safe("Hola."), entries: [] });
   assert.deepEqual([requests[0].model, requests[0].output_config.effort, requests[0].max_tokens], ["modelo-de-prueba", "medium", 500]);
 });
 
@@ -232,6 +236,25 @@ test("guionado: una tarea que el guion no espera tira, y queda anotada", async (
   const model = scriptedModel({});
   await assert.rejects(async () => model.classify({ messages: [], topics: TOPICS }), /no se esperaba/);
   assert.deepEqual(model.calls.map((call) => call.task), ["classify"]);
+});
+
+test("la guía de tono va en las instrucciones de quien redacta, y en ninguna otra", async () => {
+  assert.ok(SYSTEM_PROMPTS.draft.includes(TONE_GUIDE));
+  for (const task of ["classify", "verify", "extract"] as const) assert.ok(!SYSTEM_PROMPTS[task].includes(TONE_GUIDE), task);
+  // Cada punto de la guía está dicho.
+  for (const part of [
+    "De vos", "rioplatense", "mostrador", "primera persona del plural", "una o dos oraciones", "una sola pregunta", "un emoji", "un signo de exclamación",
+    "estimado cliente", "su solicitud", "asistirle", "el sistema", "base de datos", "procesando", "derivando a un agente",
+    "más formal, sin dejar el voseo", "Nunca digas que sos una persona", "no lo contestes",
+  ]) assert.ok(TONE_GUIDE.includes(part), part);
+  // Los ejemplos de la guía pasan el control: no se le pide al modelo una frase que después no sale.
+  const examples = [...TONE_GUIDE.matchAll(/\"([^\"]+)\"/g)].map((m) => m[1]).filter((e) => /[.?]$|^Dale/.test(e));
+  assert.ok(examples.length >= 2, String(examples.length));
+  for (const example of examples) assert.equal(checkDraft({ text: example, citations: ["e1"] }, ["e1"]), null, example);
+  // Y llega al servicio tal cual.
+  const { client, requests } = fakeClient(() => response({ text: "Hoy abrimos de 08:00 a 20:00.", citations: [ENTRY.key] }));
+  await anthropicModel({ ...NO_LOG, client }).draft({ messages: safeMessages("¿A qué hora cierran?"), topic: "horarios", entries: [ENTRY] });
+  assert.ok(requests[0].system.includes(TONE_GUIDE));
 });
 
 Promise.all(pending).then(() => {

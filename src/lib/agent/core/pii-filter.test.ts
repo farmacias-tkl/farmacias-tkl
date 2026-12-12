@@ -9,6 +9,7 @@ import {
   type PiiFilterConfig, type SafeText,
 } from "./pii-filter";
 import type { MessageAuthor, SnapshotMessage } from "./types";
+import { leakCodes } from "./final-check";
 
 let passed = 0;
 const failures: string[] = [];
@@ -234,6 +235,105 @@ test("una respuesta de cobertura repartida en dos mensajes", () => {
   assert.equal(out.unlistedInsurer, false);
 });
 
+test("un bono o programa que no está en la lista: 'bono', 'programa', 'cupón' o 'beneficio' y un nombre", () => {
+  for (const [text, safe] of [
+    ["¿Trabajan con el bono Zeta?", "¿Trabajan con el bono [OBRA SOCIAL]?"],
+    ["Tengo el programa de descuentos Zeta Vital, ¿lo toman?", "Tengo el programa de descuentos [OBRA SOCIAL], ¿lo toman?"],
+    ["tengo un bono del laboratorio zeta", "tengo un bono del laboratorio [OBRA SOCIAL]"],
+    ["¿Aceptan cupones Zeta?", "¿Aceptan cupones [OBRA SOCIAL]?"],
+    ["Me dieron el voucher Zeta para la crema", "Me dieron el voucher [OBRA SOCIAL] para la crema"],
+    // Entre comillas, con "salud" en el nombre, con un "de" en el medio, y después de otro programa que no lo es.
+    ["¿Aceptan el bono «Zeta Vital»?", "¿Aceptan el bono «[OBRA SOCIAL]»?"],
+    ["¿Aceptan el programa Salud Plena?", "¿Aceptan el programa [OBRA SOCIAL]?"],
+    ["Quiero una crema con el bono Unión de Laboratorios del Sur", "Quiero una crema con el bono [OBRA SOCIAL]"],
+    ["Tengo el programa de puntos y el bono Zeta", "Tengo el programa de puntos y el bono [OBRA SOCIAL]"],
+  ]) {
+    const out = run([msg("customer", text)]);
+    assert.deepEqual([T(out.messages[0].text), out.unlistedInsurer, out.unlistedProgram], [safe, true, true], text);
+  }
+  // Sin un nombre no es un programa de laboratorio: un sistema de puntos, un bono de regalo, una pregunta general.
+  for (const text of [
+    "¿Tienen programa de puntos?", "¿Tienen algún programa de descuentos?", "¿Qué beneficio tengo con la tarjeta?", "Tengo un bono, ¿lo toman?",
+    "El programa que me dio el médico", "¿Tienen bonos de regalo?", "¿Hay algún beneficio para jubilados?", "Tengo un bono de descuento del laboratorio",
+    "¿Qué programas tienen?", "Quiero un bono por favor", "¿El programa de la farmacia sigue?", "¿Tienen programa de fidelidad?",
+    // "Beneficio" es una palabra de todos los días: no alcanza.
+    "¿Qué beneficios ofrece la crema hidratante?", "Me dieron el beneficio Zeta para la crema",
+  ]) {
+    const out = run([msg("customer", text)]);
+    assert.deepEqual([T(out.messages[0].text), out.unlistedInsurer, out.unlistedProgram], [text, false, false], text);
+  }
+  // Lo que escribe la farmacia no se mira así.
+  const bot = run([msg("bot", "Sumate al programa Zeta"), msg("customer", "Dale")]);
+  assert.deepEqual([T(bot.messages[0].text), bot.unlistedInsurer, bot.unlistedProgram], ["Sumate al programa Zeta", false, false]);
+  // Una obra social fuera de la lista no es un programa.
+  const insurer = run([msg("customer", "Tengo la obra social Nebulosa")]);
+  assert.deepEqual([insurer.unlistedInsurer, insurer.unlistedProgram], [true, false]);
+  // Contestando la pregunta de la cobertura.
+  const reply = run([msg("bot", "¿Cuál es tu obra social?"), msg("customer", "Solo tengo el bono Zeta")]);
+  assert.deepEqual([T(reply.messages[1].text), reply.unlistedInsurer, reply.unlistedProgram], ["[COBERTURA]", true, true]);
+  // Junto con una obra social de la lista, o diciendo que paga particular: el bono se ve igual.
+  for (const text of ["Tengo Alfa Salud y el bono Zeta", "Particular, pero tengo el bono Zeta"]) {
+    const mixed = run([msg("bot", "¿Cuál es tu obra social?"), msg("customer", text)]);
+    assert.deepEqual([mixed.unlistedInsurer, mixed.unlistedProgram], [true, true], text);
+  }
+});
+
+test("reemplazar un bono no esconde un dato: lo que el control final frenaba antes, lo sigue frenando", () => {
+  // Con una palabra que no dispara la regla del bono en su lugar, el mensaje es el mismo sin el reemplazo.
+  let proven = 0;
+  for (const text of [
+    "Quiero una crema con el bono Zeta piso: 4B", "con el bono Zeta depto 12", "bono Zeta calle Inventada 742",
+    "Tengo el bono Zeta credencial 4382", "bono Zeta afiliada 4382", "bono Zeta d.n.i 4382", "bono Zeta DNI 4382", "el bono Zeta departamento 3",
+    "Tengo el bono 48213", "bono Zeta 48213", "el cupón Zeta48213", "programa Zeta dpto 2", "bono: piso 4",
+  ]) {
+    const before = leakCodes(T(run([msg("customer", text.replace(/bono|cupón|programa/, "papel"))]).messages[0].text));
+    const after = leakCodes(T(run([msg("customer", text)]).messages[0].text));
+    // Si el filtro ya tapó el dato por otra regla, el caso no prueba esta.
+    if (before.length === 0) continue;
+    proven++;
+    for (const code of before) assert.ok(after.includes(code), `${text}: ${T(run([msg("customer", text)]).messages[0].text)}`);
+  }
+  assert.ok(proven >= 5, `casos que prueban algo: ${proven}`);
+  // Un número no es el nombre de un bono.
+  for (const text of ["Tengo el bono de descuento del 15%", "Tengo el bono 4B", "¿El cupón 2 sirve?"]) {
+    const out = run([msg("customer", text)]);
+    assert.deepEqual([T(out.messages[0].text), out.unlistedProgram], [text, false], text);
+  }
+});
+
+test("un bono con el nombre del contacto adentro: lo que sigue a la marca también se tapa", () => {
+  const c = { ...config, contactNames: ["Inventina"] };
+  const out = run([msg("customer", "Tengo el bono Inventina Brumosa")], c);
+  assert.deepEqual([T(out.messages[0].text), out.unlistedProgram], ["Tengo el bono [NOMBRE] [OBRA SOCIAL]", true]);
+});
+
+test("un bono nombrado después de dos puntos se ve; una pregunta sobre el bono, sin nombre, no", () => {
+  for (const [text, safe] of [
+    ["Tengo el bono: Zeta", "Tengo el bono: [OBRA SOCIAL]"],
+    ["Programa: Zeta Vital", "Programa: [OBRA SOCIAL]"],
+  ]) {
+    const out = run([msg("customer", text)]);
+    assert.deepEqual([T(out.messages[0].text), out.unlistedProgram], [safe, true], text);
+  }
+  for (const text of [
+    "¿El cupón vence mañana?", "¿El bono sirve para la crema?", "El bono ya venció", "¿El programa vale para jubilados?", "¿El bono tiene vencimiento?",
+    "Tengo un bono pero no lo encuentro", "¿El bono funciona con tarjeta?", "El cupón todavía sirve?", "¿Con el bono cuánto sale?", "El bono para la crema",
+  ]) {
+    const out = run([msg("customer", text)]);
+    assert.deepEqual([T(out.messages[0].text), out.unlistedInsurer, out.unlistedProgram], [text, false, false], text);
+  }
+});
+
+test("un bono fuera de la lista en la respuesta de la cobertura se anota aparte, y se ve aunque esté al final de una respuesta larga", () => {
+  // Lo nombró antes, y a la pregunta contestó otra cosa: en la respuesta de la cobertura no hay bono.
+  const earlier = run([msg("customer", "Tengo el bono Zeta"), msg("bot", "¿Cuál es tu obra social?"), msg("customer", "Tengo obra social")]);
+  assert.deepEqual([earlier.unlistedProgram, earlier.coverageReplyUnlistedProgram, earlier.coverage], [true, false, "obra_social"]);
+  const inReply = run([msg("bot", "¿Cuál es tu obra social?"), msg("customer", "Solo tengo el bono Zeta")]);
+  assert.deepEqual([inReply.unlistedProgram, inReply.coverageReplyUnlistedProgram], [true, true]);
+  const long = run([msg("bot", "¿Cuál es tu obra social?"), msg("customer", `Particular. ${"Compro siempre en la misma farmacia y ".repeat(15)}también tengo el bono Zeta`)]);
+  assert.deepEqual([long.coverage, long.unlistedProgram, long.coverageReplyUnlistedProgram], ["particular", true, true]);
+});
+
 test("una obra social desconocida en el turno de cobertura queda marcada, sin su nombre", () => {
   const out = run([msg("bot", "¿Cuál es tu obra social?"), msg("customer", "Cobertura Fantasma")]);
   assert.equal(T(out.messages[1].text), "[COBERTURA]");
@@ -406,6 +506,13 @@ test("un número con guiones seguido de una unidad no es una concentración", ()
 test("un correo con www y un dominio con puerto no dejan nada a la vista", () => {
   assert.equal(one("bruma@www.example.invalid"), "[CORREO]");
   assert.equal(one("turnos.example.com:8443/r/brumalia"), "[LINK]");
+});
+
+test("el titular nombrado con una fórmula también es un nombre", () => {
+  assert.equal(one("Bono Zeta, titular: Tivra Nuvarel"), "Bono [OBRA SOCIAL], titular: [NOMBRE]");
+  assert.equal(one("la titular es Tivra Nuvarel y quiero una crema"), "la titular es [NOMBRE] y quiero una crema");
+  // Sin un nombre detrás no se toca.
+  for (const text of ["el titular es mi marido", "soy el titular", "¿tiene que venir el titular?"]) assert.equal(one(text), text, text);
 });
 
 test("me llamo, con el nombre del contacto conocido, se lleva también el apellido", () => {

@@ -646,6 +646,44 @@ async function main() {
       assert.deepEqual(await gate(), { ok: false, reason: "stale", runNumber: 5 });
     });
 
+    // ── La corrida chica: hasta 20, todas del grupo de pedido de datos ───────────────────
+    await check("la corrida chica toma 20 del grupo de pedido de datos, queda guardada con ese tamaño y, cerrada y limpia, cumple la regla", async () => {
+      // 22 conversaciones donde el menú pide un dato. Las comunes que quedaron de antes no entran.
+      for (let i = 0; i < 22; i++) {
+        await conversation(`Persona Menu ${i}`, [{ author: "BOT", body: "Para seguir, ¿cuál es tu número de DNI?" }, { author: "CUSTOMER", body: "prefiero no decirlo" }]);
+      }
+      const menuIds = new Set((await prisma.conversation.findMany({ where: { customer: { displayName: { startsWith: "Persona Menu " } } }, select: { id: true } })).map((x) => x.id));
+      // Comunes y sin usar, disponibles al mismo tiempo: no entran en la corrida chica.
+      await plain(5, "F");
+      const small = (actor = ana.id) => quiet(() => service.startLeakTestRun(prisma, { actorUserId: actor, now: NOW, seed: "semilla-de-prueba", sampleSize: 20 }));
+      const r = await small();
+      assert.ok(r.ok);
+      assert.equal(r.sampleSize, 20);
+      const run = await prisma.agentLeakTestRun.findUniqueOrThrow({ where: { id: r.runId } });
+      assert.deepEqual([run.sampleRequested, run.sampleSize], [20, 20]);
+      const rows = await items(r.runId);
+      assert.deepEqual([rows.length, rows.every((row) => row.stratum === "menu"), rows.every((row) => menuIds.has(row.conversationId))], [20, true, true]);
+      assert.equal(await verdictOf(r.runId), "open");
+      for (const row of rows) assert.deepEqual(await review(row.id, ana.id, { verdict: "CLEAN" }), { ok: true });
+      assert.deepEqual(await close(r.runId), { ok: true });
+      assert.equal(await verdictOf(r.runId), "passed");
+      assert.deepEqual(await gate(), { ok: true, runNumber: r.number });
+
+      // Quedan 2 del grupo: la corrida se arma con esas, se puede revisar y cerrar, y no alcanza para la regla.
+      const few = await small();
+      assert.ok(few.ok);
+      assert.equal(few.sampleSize, 2);
+      const fewRun = await prisma.agentLeakTestRun.findUniqueOrThrow({ where: { id: few.runId } });
+      assert.deepEqual([fewRun.sampleRequested, fewRun.sampleSize], [20, 2]);
+      for (const row of await items(few.runId)) assert.deepEqual(await review(row.id, ana.id, { verdict: "CLEAN" }), { ok: true });
+      assert.deepEqual(await close(few.runId), { ok: true });
+      assert.equal(await verdictOf(few.runId), "incomplete");
+      // La que pasó sigue valiendo.
+      assert.deepEqual(await gate(), { ok: true, runNumber: r.number });
+      // Sin ninguna del grupo, no se arma, aunque queden conversaciones de otros grupos.
+      assert.deepEqual(await small(), { ok: false, code: "not_enough_conversations" });
+    });
+
     await check("en todo el recorrido el servicio no escribió texto en el registro (a lo sumo, el aviso de Prisma por los dos pedidos a la vez), y la auditoría no lleva texto", async () => {
       // El cliente de Prisma avisa cuando la base rechaza la segunda corrida abierta. En
       // desarrollo ese aviso trae un recorte del código; fuera de desarrollo, una línea fija

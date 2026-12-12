@@ -7,10 +7,12 @@
 import assert from "node:assert/strict";
 import { decide, effectiveAction, type Decision } from "./core/decide";
 import { DEFAULT_PRESCRIPTION_DOMAINS } from "./core/gate-patterns";
-import type { DraftInput, KnowledgeSource } from "./core/model";
+import type { ClassifyInput, DraftInput, KnowledgeSource } from "./core/model";
+import type { KnowledgeContent } from "./knowledge/schema";
 import { readSafeText } from "./core/pii-filter";
 import type { AgentConfig, ConversationSnapshot, MessageAuthor, SnapshotMessage } from "./core/types";
-import { INSURER_UNDER_REVIEW_TEXT, insurerTexts } from "./core/insurer-reply";
+import { INSURER_UNDER_REVIEW_ORDER_TEXT, INSURER_UNDER_REVIEW_TEXT, insurerTexts, programTexts } from "./core/insurer-reply";
+import { ASSISTANT_IDENTITY_PREFIX, ASSISTANT_IDENTITY_TEXT } from "./core/tone-rules";
 import { BRANCH_A, BRANCH_B, BRANCH_DEPOSITO, sampleContent } from "./knowledge/fixture";
 
 const BRANCH_C = "suc-inventada-c";
@@ -55,6 +57,7 @@ const namesFor = (knowledge: KnowledgeSource | null) => Object.fromEntries(Objec
 const PICKUP = { orderMode: "pickup" } as const;
 const DELIVERY = { orderMode: "delivery" } as const;
 const CLASSIFY_INSURER = { value: { topic: "obras_sociales", intent: "consulta", clear: true } };
+const CLASSIFY_PROMO = { value: { topic: "promociones", intent: "consulta", clear: true } };
 const ASK_ALFA = () => [c(0, "¿Trabajan con Obra Social Alfa?")];
 const HOURS_KEY = `horarios/${BRANCH_A}/2`; // martes
 const CLASSIFY_HOURS = { value: { topic: "horarios", intent: "consulta", clear: true } };
@@ -69,6 +72,116 @@ async function run(messages: SnapshotMessage[], script: Script, o: Partial<Conve
   return { decision, model, tasks: model.calls.map((call) => call.task) };
 }
 const short = (d: Decision) => `${d.action}:${d.reason}`;
+
+// ── Tono e identidad ─────────────────────────────────────────────────────────────────
+
+test("identidad · mezclada con otra consulta: el código antepone qué es a la respuesta del modelo", async () => {
+  const answer = "Hoy abrimos de 08:00 a 20:00.";
+  assert.equal(ASSISTANT_IDENTITY_PREFIX, "Soy el asistente de TKL.");
+  for (const messages of [
+    [c(0, "¿Sos un bot? ¿A qué hora cierran hoy?")], [c(0, "¿A qué hora cierran hoy?"), c(1, "¿Sos un bot?")], [c(0, "¿Hablo con una persona?"), c(1, "¿A qué hora cierran hoy?")],
+    [c(0, "Hola, antes que nada quería saber si estoy hablando con una persona o con una máquina, y después si me pueden decir a qué hora cierran hoy")],
+  ]) {
+    const { decision: d, tasks } = await run(messages, HAPPY);
+    assert.deepEqual([short(d), d.text, d.usedKeys, d.verification.secondReading], ["reply:ANSWERED", `Soy el asistente de TKL. ${answer}`, [HOURS_KEY], "supported"], messages[0].text ?? "");
+    assert.deepEqual(tasks, ["classify", "draft", "verify"]);
+  }
+  // Sin la pregunta no se antepone nada, y una pregunta ya contestada no cuenta.
+  assert.equal((await run(QUESTION(), HAPPY)).decision.text, answer);
+  const answered = await run([c(0, "¿Sos un bot?"), msg("agent", 1, ASSISTANT_IDENTITY_TEXT), c(2, "¿A qué hora cierran hoy?")], HAPPY);
+  assert.equal(answered.decision.text, answer);
+  // Lo que se revisa es lo que redactó el modelo: si no pasa, no sale nada, tampoco la frase del código.
+  const rejected = await run([c(0, "¿Sos un bot? ¿A qué hora cierran hoy?")], { ...HAPPY, draft: { value: { text: "Soy una persona. Hoy abrimos de 08:00 a 20:00.", citations: ["e1"] } } });
+  assert.deepEqual([short(rejected.decision), rejected.decision.text], ["derive:DRAFT_REJECTED", null]);
+  // Si el modelo ya lo dijo, no se repite.
+  const said = await run([c(0, "¿Sos un bot? ¿A qué hora cierran hoy?")], { ...HAPPY, draft: { value: { text: "Soy el asistente de TKL. Hoy abrimos de 08:00 a 20:00.", citations: ["e1"] } } });
+  assert.equal(said.decision.text, "Soy el asistente de TKL. Hoy abrimos de 08:00 a 20:00.");
+  // Con un espacio de más no se duplica.
+  const spaced = await run([c(0, "¿Sos un bot? ¿A qué hora cierran hoy?")], { ...HAPPY, draft: { value: { text: "Soy  el asistente de TKL. Hoy abrimos de 08:00 a 20:00.", citations: ["e1"] } } });
+  assert.equal(spaced.decision.text, "Soy  el asistente de TKL. Hoy abrimos de 08:00 a 20:00.");
+  // Negarlo, o decir que es la operadora, no sale.
+  for (const text of ["No soy el asistente de TKL. Hoy abrimos de 08:00 a 20:00.", "Soy la operadora de la farmacia. Hoy abrimos de 08:00 a 20:00."]) {
+    const d = (await run([c(0, "¿Sos un bot? ¿A qué hora cierran hoy?")], { ...HAPPY, draft: { value: { text, citations: ["e1"] } } })).decision;
+    assert.deepEqual([short(d), d.text, d.verification.failedRule], ["derive:DRAFT_REJECTED", null, "IDENTITY_CLAIM"], text);
+  }
+  // Una segunda consulta de una palabra no se pierde: no es solo la pregunta.
+  assert.equal(short((await run([c(0, "¿Sos un bot? ¿Horarios?")], HAPPY)).decision), "reply:ANSWERED");
+  // El largo de lo que redacta el modelo se mide sin la frase del código.
+  const long = `Hoy abrimos de 08:00 a 20:00.${" Te esperamos.".repeat(19)}`;
+  const atLimit = await run([c(0, "¿Sos un bot? ¿A qué hora cierran hoy?")], { ...HAPPY, draft: { value: { text: long, citations: ["e1"] } } });
+  assert.ok(long.length > 270 && long.length <= 300);
+  assert.equal(atLimit.decision.text, `Soy el asistente de TKL. ${long}`);
+});
+
+test("tono · una respuesta con una frase que no va, o con dos preguntas, no se envía: deriva", async () => {
+  for (const [text, rule] of [
+    ["Estimado cliente, hoy abrimos de 08:00 a 20:00.", "TONE_PHRASE"], ["Según el sistema, hoy abrimos de 08:00 a 20:00.", "TONE_PHRASE"],
+    ["Soy una persona. Hoy abrimos de 08:00 a 20:00.", "IDENTITY_CLAIM"], ["Hoy abrimos de 08:00 a 20:00. ¿Venís hoy? ¿Te lo guardo?", "MULTIPLE_QUESTIONS"],
+  ] as const) {
+    const { decision: d, tasks } = await run(QUESTION(), { ...HAPPY, draft: { value: { text, citations: ["e1"] } } });
+    assert.deepEqual([short(d), d.text, d.needsHuman, d.verification.failedRule], ["derive:DRAFT_REJECTED", null, true, rule], text);
+    // No llega a la segunda lectura.
+    assert.deepEqual(tasks, ["classify", "draft"]);
+  }
+});
+
+test("identidad · '¿sos un bot?' se responde con el texto fijo, sin llamar al modelo", async () => {
+  for (const text of ["¿Sos un bot?", "Hola, ¿hablo con una persona?", "Disculpe, ¿usted es una persona o una máquina?"]) {
+    const { decision: d, tasks } = await run([c(0, text)], HAPPY);
+    assert.deepEqual([short(d), d.text, d.template, d.topic, d.needsHuman], ["reply:IDENTITY_QUESTION", ASSISTANT_IDENTITY_TEXT, "ASSISTANT_IDENTITY", null, false], text);
+    assert.deepEqual([tasks, d.usedKeys], [[], []]);
+  }
+  // Un saludo antes no cambia nada.
+  const greeted = await run([c(0, "Hola"), c(1, "¿Sos un robot?")], HAPPY);
+  assert.equal(short(greeted.decision), "reply:IDENTITY_QUESTION");
+  // Tampoco hace falta el conocimiento ni la sucursal.
+  const bare = await run([c(0, "¿Sos un bot?")], HAPPY, { branchId: null }, null);
+  assert.equal(short(bare.decision), "reply:IDENTITY_QUESTION");
+});
+
+test("identidad · en 'solo sugerir', o sin ningún tema habilitado, queda como sugerencia", async () => {
+  const suggest = await run([c(0, "¿Sos un bot?")], HAPPY, { config: { ...CONFIG, mode: "suggest" } });
+  assert.deepEqual([short(suggest.decision), suggest.decision.text], ["suggest:IDENTITY_QUESTION", ASSISTANT_IDENTITY_TEXT]);
+  const noTopics = await run([c(0, "¿Sos un bot?")], HAPPY, { config: { ...CONFIG, enabledTopics: [] } });
+  assert.equal(short(noTopics.decision), "suggest:IDENTITY_QUESTION");
+  const extended = await run([c(0, "¿Sos un bot?")], HAPPY, { config: { ...CONFIG, mode: "extended" } });
+  assert.equal(short(extended.decision), "reply:IDENTITY_QUESTION");
+});
+
+test("identidad · junto con una consulta que responde el código, la frase también va adelante", async () => {
+  const insurer = await run([c(0, "¿Sos un bot? ¿Trabajan con Obra Social Alfa?")], { classify: CLASSIFY_INSURER });
+  assert.deepEqual([short(insurer.decision), insurer.decision.text], ["reply:INSURER_ACCEPTED", "Soy el asistente de TKL. Sí, trabajamos con Obra Social Alfa en todas nuestras sucursales."]);
+  const promo = await run([c(0, "¿Hablo con una persona? ¿Tienen alguna promo de cremas?")], { classify: CLASSIFY_PROMO, draft: { value: { text: "", citations: ["e1"] } } });
+  assert.equal(short(promo.decision), "reply:ANSWERED_BY_CODE");
+  assert.ok(promo.decision.text!.startsWith("Soy el asistente de TKL. Este mes Crema Inventada 50 g está 2x1"));
+  // Sin la pregunta, nada adelante.
+  assert.equal((await run([c(0, "¿Trabajan con Obra Social Alfa?")], { classify: CLASSIFY_INSURER })).decision.text, "Sí, trabajamos con Obra Social Alfa en todas nuestras sucursales.");
+});
+
+test("identidad · una obra social ya contestada no frena la pregunta por quién atiende", async () => {
+  const { decision: d, tasks } = await run([c(0, "¿Trabajan con Obra Social Alfa?"), msg("agent", 1, "Sí, trabajamos con Obra Social Alfa en todas nuestras sucursales."), c(2, "¿Sos un bot?")], HAPPY);
+  assert.deepEqual([short(d), d.text, tasks.length], ["reply:IDENTITY_QUESTION", ASSISTANT_IDENTITY_TEXT, 0]);
+  // Si la pregunta nombra una obra social, no es solo la pregunta: sigue el camino de la obra social, con la frase adelante.
+  const named = await run([c(0, "¿Sos un bot? ¿Trabajan con Obra Social Alfa?")], { classify: CLASSIFY_INSURER });
+  assert.deepEqual([short(named.decision), named.decision.text], ["reply:INSURER_ACCEPTED", "Soy el asistente de TKL. Sí, trabajamos con Obra Social Alfa en todas nuestras sucursales."]);
+});
+
+test("identidad · las compuertas van antes, y con otra consulta en el medio sigue el camino normal", async () => {
+  // Un reclamo deriva aunque después pregunte si es un bot.
+  const claim = await run([c(0, "Me llegó el pedido equivocado, quiero hacer un reclamo"), c(1, "¿Sos un bot?")], HAPPY);
+  assert.deepEqual([claim.decision.action, claim.decision.reason, claim.decision.text], ["derive", "CLAIM", null]);
+  // Dos mensajes sin contestar: la consulta de horarios y la pregunta. No es solo la pregunta.
+  const both = await run([c(0, "¿A qué hora cierran hoy?"), c(1, "¿Sos un bot?")], HAPPY);
+  assert.equal(short(both.decision), "reply:ANSWERED");
+  const bothReversed = await run([c(0, "¿Sos un bot?"), c(1, "¿A qué hora cierran hoy?")], HAPPY);
+  assert.equal(short(bothReversed.decision), "reply:ANSWERED");
+  // Pedir una persona no es preguntar quién atiende.
+  const asks = await run([c(0, "Quiero hablar con una persona")], { classify: { value: { topic: null, intent: "otro", clear: false } } });
+  assert.equal(short(asks.decision), "derive:NO_CLEAR_TOPIC");
+  // Una pregunta ya contestada por el agente no se vuelve a contestar.
+  const answered = await run([c(0, "¿Sos un bot?"), msg("agent", 1, ASSISTANT_IDENTITY_TEXT), c(2, "¿A qué hora cierran hoy?")], HAPPY);
+  assert.equal(short(answered.decision), "reply:ANSWERED");
+});
 
 // ── El camino completo ───────────────────────────────────────────────────────────────
 
@@ -144,10 +257,257 @@ test("14 · 'quiero X a domicilio' frena la respuesta al cliente y deja armar el
 test("15 · una obra social que no está en la lista deriva con el aviso de revisión, sin modelo", async () => {
   const { decision: d, tasks } = await run([c(0, "¿Trabajan con la obra social Mutual de la Nube?")], {});
   assert.deepEqual([short(d), d.gate, d.template, d.needsHuman, tasks.length], ["derive:INSURER_NOT_LISTED", 15, "INSURER_UNDER_REVIEW", true, 0]);
-  // El aviso es el texto aprobado, igual en cualquier modalidad.
+  // Una consulta sin pedido: el texto aprobado para la consulta.
   assert.equal(d.text, "Gracias por tu consulta. Vamos a revisar si podemos atender tu obra social y te respondemos a la brevedad.");
   assert.equal(d.text, INSURER_UNDER_REVIEW_TEXT);
-  for (const o of [PICKUP, DELIVERY]) assert.equal((await run([c(0, "¿Trabajan con la obra social Mutual de la Nube?")], {}, o)).decision.text, INSURER_UNDER_REVIEW_TEXT);
+});
+
+test("15 · el aviso de revisión no se repite si ya está en la conversación: deriva sin texto", async () => {
+  const ask = c(0, "¿Trabajan con la obra social Mutual de la Nube?");
+  for (const notice of [INSURER_UNDER_REVIEW_TEXT, INSURER_UNDER_REVIEW_ORDER_TEXT]) {
+    // Ya se mandó, y el cliente pregunta otra cosa o lo mismo.
+    for (const next of ["¿Sos un bot?", "¿Y entonces?", "¿Trabajan con la obra social Mutual de la Nube?"]) {
+      const { decision: d } = await run([ask, msg("agent", 1, notice), c(2, next)], {});
+      assert.deepEqual([short(d), d.gate, d.text, d.needsHuman], ["derive:INSURER_NOT_LISTED", 15, null, true], next);
+    }
+  }
+  // Tampoco después de una reapertura: lo nombró en el tramo anterior y ya tuvo su aviso.
+  const reopened = await run([msg("customer", -700, "¿Aceptan el bono Zeta?"), msg("agent", -699, INSURER_UNDER_REVIEW_TEXT), c(0, "¿A qué hora cierran hoy?")], HAPPY);
+  assert.deepEqual([short(reopened.decision), reopened.decision.text], ["derive:INSURER_NOT_LISTED", null]);
+  // Con la pregunta por quién atiende en el mismo mensaje, la frase va adelante; y así tampoco se repite.
+  const identity = await run([c(0, "¿Sos un bot? ¿Aceptan el bono Zeta?")], {});
+  assert.deepEqual([short(identity.decision), identity.decision.text], ["derive:INSURER_NOT_LISTED", `Soy el asistente de TKL. ${INSURER_UNDER_REVIEW_TEXT}`]);
+  const repeated = await run([c(0, "¿Sos un bot? ¿Aceptan el bono Zeta?"), msg("agent", 1, `Soy el asistente de TKL. ${INSURER_UNDER_REVIEW_TEXT}`), c(2, "¿Y entonces?")], {});
+  assert.deepEqual([short(repeated.decision), repeated.decision.text], ["derive:INSURER_NOT_LISTED", null]);
+  // Otro mensaje del agente no es el aviso.
+  const other = await run([c(-5, "Hola"), msg("agent", -4, "Hola, ¿en qué te ayudamos?"), ask], {});
+  assert.equal(other.decision.text, INSURER_UNDER_REVIEW_TEXT);
+});
+
+test("un pedido siempre termina en manos de una persona: si el cliente está pidiendo, la respuesta sale y la conversación queda marcada", async () => {
+  const promo = { classify: CLASSIFY_PROMO, draft: { value: { text: "", citations: ["e1"] } } };
+  const insurer = { classify: CLASSIFY_INSURER };
+  const cases: [string, SnapshotMessage[], Script, Partial<ConversationSnapshot>, string, boolean][] = [
+    // Eligió retiro o envío en el menú.
+    ["obra social, retiro", [c(0, "¿Trabajan con Obra Social Alfa?")], insurer, PICKUP, "reply:INSURER_ACCEPTED", true],
+    ["obra social, envío", [c(0, "¿Trabajan con Obra Social Alfa?")], insurer, { orderMode: "delivery" }, "reply:INSURER_ACCEPTED", true],
+    ["programa, retiro", [c(0, "¿Trabajan con Programa Gamma?")], insurer, PICKUP, "reply:PROGRAM_ACCEPTED", true],
+    ["programa, envío", [c(0, "¿Trabajan con Programa Gamma?")], insurer, { orderMode: "delivery" }, "reply:PROGRAM_ACCEPTED", true],
+    ["horario, retiro", [c(0, "¿A qué hora cierran hoy?")], HAPPY, PICKUP, "reply:ANSWERED", true],
+    ["promoción, retiro", [c(0, "¿Tienen alguna promo de cremas?")], promo, PICKUP, "reply:ANSWERED_BY_CODE", true],
+    ["quién atiende, retiro", [c(0, "¿Sos un bot?")], {}, PICKUP, "reply:IDENTITY_QUESTION", true],
+    // Escribió el pedido, sin pasar por el menú.
+    ["programa, pedido escrito", [c(0, "Quiero una crema hidratante. ¿Trabajan con Programa Gamma?")], insurer, {}, "reply:PROGRAM_ACCEPTED", true],
+    ["horario, pedido escrito", [c(0, "Quiero una crema hidratante. ¿A qué hora cierran hoy?")], HAPPY, {}, "reply:ANSWERED", true],
+    ["programa, pedido con 'guardame'", [c(0, "Guardame una crema, ¿trabajan con Programa Gamma?")], insurer, {}, "reply:PROGRAM_ACCEPTED", true],
+    // El pedido quedó unos mensajes atrás, ya con una respuesta en el medio.
+    ["programa, pedido de varios mensajes", [c(0, "Quiero una crema"), msg("agent", 1, "¿Cuál crema querés?"), c(2, "La hidratante. ¿Trabajan con Programa Gamma?")], insurer, {}, "reply:PROGRAM_ACCEPTED", true],
+    // Entró al pedido por el menú y todavía no eligió cómo lo recibe.
+    ["programa, pedido por el menú", [c(0, "Pedir medicamentos"), msg("bot", 1, "¿Qué necesitás?"), c(2, "¿Trabajan con Programa Gamma?")], insurer, {}, "reply:PROGRAM_ACCEPTED", true],
+    // Una consulta sin pedido no hace falta marcarla.
+    ["obra social, consulta", [c(0, "¿Trabajan con Obra Social Alfa?")], insurer, {}, "reply:INSURER_ACCEPTED", false],
+    ["programa, consulta", [c(0, "¿Trabajan con Programa Gamma?")], insurer, {}, "reply:PROGRAM_ACCEPTED", false],
+    ["horario, consulta", [c(0, "¿A qué hora cierran hoy?")], HAPPY, {}, "reply:ANSWERED", false],
+    ["promoción, consulta", [c(0, "¿Tienen alguna promo de cremas?")], promo, {}, "reply:ANSWERED_BY_CODE", false],
+    ["quién atiende, consulta", [c(0, "¿Sos un bot?")], {}, {}, "reply:IDENTITY_QUESTION", false],
+  ];
+  for (const [name, messages, script, o, outcome, needsHuman] of cases) {
+    const { decision: d } = await run(messages, script, o, withProgram());
+    assert.deepEqual([short(d), d.needsHuman, d.text !== null], [outcome, needsHuman, true], name);
+  }
+});
+
+test("si lo último que hay es la respuesta del agente, no hay nada que contestar: no responde otra vez", async () => {
+  const { decision: d, tasks } = await run([c(0, "¿A qué hora cierran hoy?"), msg("agent", 1, "Hoy abrimos de 08:00 a 20:00.")], HAPPY);
+  assert.deepEqual([short(d), d.text, d.needsHuman, tasks], ["silent:NO_CUSTOMER_MESSAGE", null, false, []]);
+  // Con un mensaje nuevo del cliente, sí.
+  assert.equal(short((await run([c(0, "¿A qué hora cierran hoy?"), msg("agent", 1, "Hoy abrimos de 08:00 a 20:00."), c(2, "¿Y mañana a qué hora abren?")], HAPPY)).decision), "reply:ANSWERED");
+});
+
+test("15 · un bono o programa fuera de la lista: el mismo aviso que una obra social, y deriva", async () => {
+  for (const text of ["¿Trabajan con el bono Zeta?", "Tengo el programa de descuentos Zeta, ¿lo toman?", "tengo un bono del laboratorio zeta"]) {
+    const { decision: d, tasks } = await run([c(0, text)], {}, {}, withProgram());
+    assert.deepEqual([short(d), d.gate, d.text, d.needsHuman, tasks], ["derive:INSURER_NOT_LISTED", 15, INSURER_UNDER_REVIEW_TEXT, true, []], text);
+    const order = await run([c(0, text)], {}, PICKUP, withProgram());
+    assert.deepEqual([short(order.decision), order.decision.text], ["derive:INSURER_NOT_LISTED", INSURER_UNDER_REVIEW_ORDER_TEXT], text);
+  }
+  const written = await run([c(0, "Quiero una crema hidratante con el bono Zeta")], {}, {}, withProgram());
+  assert.deepEqual([short(written.decision), written.decision.text], ["derive:INSURER_NOT_LISTED", INSURER_UNDER_REVIEW_ORDER_TEXT]);
+  // Uno que sí está en la lista se confirma, también dicho con "bono" adelante.
+  assert.equal(short((await run([c(0, "¿Trabajan con el bono del Programa Gamma?")], { classify: CLASSIFY_INSURER }, {}, withProgram())).decision), "reply:PROGRAM_ACCEPTED");
+  // Sin un nombre no hay aviso: sigue el camino normal.
+  for (const text of ["¿Tienen programa de puntos?", "¿Tienen algún programa de descuentos?"]) {
+    assert.notEqual((await run([c(0, text)], HAPPY, {}, withProgram())).decision.reason, "INSURER_NOT_LISTED", text);
+  }
+});
+
+test("15 · fuera de la lista y haciendo un pedido: el aviso agradece el pedido, y deriva igual", async () => {
+  const ORDER = "Gracias por tu pedido. Vamos a revisar si podemos atender tu obra social y te respondemos a la brevedad.";
+  assert.equal(INSURER_UNDER_REVIEW_ORDER_TEXT, ORDER);
+  const ask = "¿Trabajan con la obra social Mutual de la Nube?";
+  const closing = msg("bot", 3, "✅ ¡Listo! En breve te atiende una persona");
+  const cases: [string, SnapshotMessage[], Partial<ConversationSnapshot>][] = [
+    // Ya eligió retiro o envío.
+    ["retiro", [c(0, ask)], PICKUP], ["envío", [c(0, ask)], DELIVERY],
+    // Pide un producto en el mismo mensaje, o en uno anterior sin contestar.
+    ["pedido en el mensaje", [c(0, "Quiero una crema hidratante. Tengo la obra social Mutual de la Nube")], {}],
+    ["pedido antes", [c(0, "Quiero un ibuprofeno 600"), c(1, ask)], {}],
+    // Entró al pedido por el menú en este tramo.
+    ["pedido por el menú", [c(0, "Pedir medicamentos"), c(1, "una crema"), closing, c(5, ask)], {}],
+  ];
+  for (const [name, messages, o] of cases) {
+    const { decision: d, tasks } = await run(messages, {}, o);
+    assert.deepEqual([short(d), d.gate, d.template, d.text, d.needsHuman, tasks.length], ["derive:INSURER_NOT_LISTED", 15, "INSURER_UNDER_REVIEW_ORDER", ORDER, true, 0], name);
+  }
+  // Nombrar un producto sin pedirlo sigue siendo una consulta.
+  for (const text of ["Quiero saber si trabajan con la obra social Mutual de la Nube", "¿Puedo comprar una crema con la obra social Mutual de la Nube?"]) {
+    const { decision: d } = await run([c(0, text)], {});
+    assert.deepEqual([short(d), d.template, d.text], ["derive:INSURER_NOT_LISTED", "INSURER_UNDER_REVIEW", INSURER_UNDER_REVIEW_TEXT], text);
+  }
+  // Sin permiso para responder el tema, deriva sin texto, también con pedido.
+  const silent = await run([c(0, ask)], {}, { ...PICKUP, config: { ...CONFIG, mode: "suggest" as const } });
+  assert.deepEqual([short(silent.decision), silent.decision.template, silent.decision.text], ["derive:INSURER_NOT_LISTED", "INSURER_UNDER_REVIEW_ORDER", null]);
+});
+
+// ── Programas de descuento de un laboratorio ─────────────────────────────────────────
+
+/** Un programa inventado, cargado en la lista de obras sociales. `only`: las sucursales que lo tienen. */
+function withProgram(only: string[] = [BRANCH_A, BRANCH_B], row: Partial<KnowledgeContent["obrasSociales"][number]> = {}) {
+  const content = sampleContent();
+  content.obrasSociales.push({ id: "prog-gamma", nombre: "Programa Gamma", estado: "se_trabaja", nota: "Descuento del 40%", ...row });
+  const id = row.id ?? "prog-gamma";
+  for (const branchId of [BRANCH_A, BRANCH_B]) content.obrasSocialesManual.push({ branchId, obraSocialId: id, seTrabaja: only.includes(branchId) });
+  return knowledgeSource(content, 7);
+}
+const PROGRAM_TEXT = "Sí, trabajamos con Programa Gamma. Al armar tu pedido validamos el descuento y te lo confirmamos.";
+const ASK_PROGRAM = () => [c(0, "¿Trabajan con Programa Gamma?")];
+
+test("programa · se confirma con su texto, sin sucursal y sin porcentaje, en retiro, envío o consulta", async () => {
+  assert.equal(programTexts.accepted("Programa Gamma"), PROGRAM_TEXT);
+  for (const o of [{}, PICKUP, DELIVERY, { ...PICKUP, branchId: BRANCH_B }]) {
+    const { decision: d, tasks } = await run(ASK_PROGRAM(), { classify: CLASSIFY_INSURER }, o, withProgram());
+    assert.deepEqual([short(d), d.template, d.text, d.topic, tasks], ["reply:PROGRAM_ACCEPTED", "PROGRAM_ACCEPTED", PROGRAM_TEXT, "obras_sociales", ["classify"]], JSON.stringify(o));
+    // No nombra sucursales ni dice "todas": no depende de sus nombres.
+    assert.deepEqual([d.usedBranchNames, d.branchSet], [{}, null]);
+    // Ni el porcentaje ni la nota para el operador.
+    assert.equal(/\p{Nd}|%/u.test(d.text ?? ""), false);
+  }
+});
+
+test("programa · no hace falta saber si es retiro o envío: donde una obra social deriva, el programa se confirma", async () => {
+  const messages = () => [c(0, "¿A qué hora cierran?"), msg("agent", 1, "Hoy abrimos de 08:00 a 20:00."), c(2, "¿Y trabajan con Programa Gamma?")];
+  const program = await run(messages(), { classify: CLASSIFY_INSURER }, {}, withProgram());
+  assert.deepEqual([short(program.decision), program.decision.text], ["reply:PROGRAM_ACCEPTED", PROGRAM_TEXT]);
+  const insurer = await run([c(0, "¿A qué hora cierran?"), msg("agent", 1, "Hoy abrimos de 08:00 a 20:00."), c(2, "¿Y trabajan con Obra Social Alfa?")], { classify: CLASSIFY_INSURER }, {}, withProgram());
+  assert.equal(short(insurer.decision), "derive:INSURER_MODE_UNKNOWN");
+});
+
+test("programa · si la sucursal de retiro no lo tiene, se ofrecen las otras; suspendido o sin ninguna, deriva", async () => {
+  const onlyB = withProgram([BRANCH_B]);
+  const other = await run(ASK_PROGRAM(), { classify: CLASSIFY_INSURER }, PICKUP, onlyB);
+  assert.deepEqual([short(other.decision), other.decision.template, other.decision.text],
+    ["reply:INSURER_OTHER_BRANCHES", "INSURER_OTHER_BRANCHES", "Con Programa Gamma podés retirar en TKL Inventada B. ¿Te queda cómodo?"]);
+  // En una consulta, si no están todas, dice en cuáles.
+  const some = await run(ASK_PROGRAM(), { classify: CLASSIFY_INSURER }, {}, onlyB);
+  assert.deepEqual([short(some.decision), some.decision.text, some.decision.usedBranchNames],
+    ["reply:PROGRAM_ACCEPTED", "Sí, trabajamos con Programa Gamma en TKL Inventada B. Al armar tu pedido validamos el descuento y te lo confirmamos.", { [BRANCH_B]: "TKL Inventada B" }]);
+  for (const knowledge of [withProgram([]), withProgram([BRANCH_A, BRANCH_B], { estado: "suspendida" })]) {
+    const { decision: d, tasks } = await run(ASK_PROGRAM(), { classify: CLASSIFY_INSURER }, PICKUP, knowledge);
+    assert.deepEqual([short(d), d.gate, d.text, d.needsHuman, tasks.length], ["derive:INSURER_NOT_ACCEPTED", 15, null, true, 0]);
+  }
+});
+
+test("programa · lo dice la columna 'tipo'; sin ella, el prefijo del identificador", async () => {
+  const kind = (k: KnowledgeSource, id: string) => k.insurers.find((i) => i.id === id)?.kind;
+  assert.deepEqual([kind(withProgram(), "prog-gamma"), kind(withProgram(), "os-alfa")], ["programa", "obra_social"]);
+  // Con la columna, el identificador no importa.
+  const byColumn = withProgram([BRANCH_A, BRANCH_B], { id: "lab-gamma", tipo: "programa" });
+  assert.equal(kind(byColumn, "lab-gamma"), "programa");
+  assert.equal((await run(ASK_PROGRAM(), { classify: CLASSIFY_INSURER }, PICKUP, byColumn)).decision.text, PROGRAM_TEXT);
+  // Y manda sobre el prefijo: una obra social cuyo identificador empieza con prog- se trata como obra social.
+  const insurer = withProgram([BRANCH_A, BRANCH_B], { tipo: "obra_social" });
+  assert.equal(kind(insurer, "prog-gamma"), "obra_social");
+  assert.equal((await run(ASK_PROGRAM(), { classify: CLASSIFY_INSURER }, PICKUP, insurer)).decision.text, insurerTexts.pickup("Inventada A", "Programa Gamma"));
+});
+
+test("programa · preguntar por el descuento no trae una promoción ajena: responde el texto del programa", async () => {
+  // El modelo lo pone en promociones; el cliente nombró un programa.
+  const { decision: d, tasks } = await run([c(0, "¿Qué descuento tengo con Programa Gamma?")], { classify: CLASSIFY_PROMO, draft: { value: { text: "", citations: ["e1"] } } }, {}, withProgram());
+  assert.deepEqual([short(d), d.topic, d.text, tasks], ["reply:PROGRAM_ACCEPTED", "obras_sociales", PROGRAM_TEXT, ["classify"]]);
+  // Solo si el mensaje es esa pregunta y nada más. Con otra frase al lado no se sabe cuál de las dos
+  // cosas pide: ni el texto del programa ni una oferta. Deriva.
+  for (const text of ["No tengo Programa Gamma. ¿Qué promociones tienen en cremas?", "Tengo Programa Gamma. ¿Qué descuento me hacen?", "No tengo Programa Gamma, ¿qué promociones tienen en cremas?", "Sin Programa Gamma qué descuento hay"]) {
+    const mixed = await run([c(0, text)], { classify: CLASSIFY_PROMO, draft: { value: { text: "", citations: ["e1"] } } }, {}, withProgram());
+    assert.deepEqual([short(mixed.decision), mixed.decision.text, mixed.tasks], ["derive:TOPIC_NOT_DRAFTED", null, ["classify"]], text);
+  }
+  // Un saludo adelante no es otra frase.
+  const greeted = await run([c(0, "Hola. ¿Qué descuento tengo con Programa Gamma?")], { classify: CLASSIFY_PROMO, draft: { value: { text: "", citations: ["e1"] } } }, {}, withProgram());
+  assert.deepEqual([short(greeted.decision), greeted.decision.text], ["reply:PROGRAM_ACCEPTED", PROGRAM_TEXT]);
+  // Con una obra social no cambia nada: una consulta de promociones sigue siéndolo.
+  const insurer = await run([c(0, "Tengo Obra Social Alfa, ¿qué promos tienen?")], { classify: CLASSIFY_PROMO, draft: { value: { text: "", citations: ["e1"] } } }, PICKUP, withProgram());
+  assert.equal(short(insurer.decision), "reply:ANSWERED_BY_CODE");
+});
+
+test("programa · el nombre de la planilla se confirma tal cual, aunque diga 'descuento'", async () => {
+  for (const nombre of ["Bonos Gamma Descuento", "Programa de descuentos Gamma", "Bonos de descuento Gamma", "Programa Gamma 40"]) {
+    const knowledge = withProgram([BRANCH_A, BRANCH_B], { nombre });
+    const { decision: d } = await run([c(0, `¿Trabajan con ${nombre}?`)], { classify: CLASSIFY_INSURER }, PICKUP, knowledge);
+    assert.deepEqual([short(d), d.text], ["reply:PROGRAM_ACCEPTED", `Sí, trabajamos con ${nombre}. Al armar tu pedido validamos el descuento y te lo confirmamos.`], nombre);
+  }
+});
+
+test("programa · si el cliente escribe de cuánto es el descuento, no se confirma: deriva sin texto y sin llamar al modelo", async () => {
+  for (const text of ["¿Con Programa Gamma tengo el 40%?", "¿Programa Gamma me da 40 por ciento?", "¿Con Programa Gamma sale a mitad de precio?", "Con Programa Gamma es gratis, ¿no?",
+    "¿Con Programa Gamma me descuentan 500 pesos?", "¿Con Programa Gamma me hacen $500 menos?"]) {
+    const { decision: d, tasks } = await run([c(0, text)], { classify: CLASSIFY_INSURER }, {}, withProgram());
+    assert.deepEqual([short(d), d.gate, d.text, tasks], ["derive:PROGRAM_AMOUNT_ASKED", 15, null, []], text);
+  }
+  // Preguntar qué descuento tiene, sin decir cuánto, se confirma. Y con una obra social la regla no corre.
+  assert.equal(short((await run([c(0, "¿Qué descuento tengo con Programa Gamma?")], { classify: CLASSIFY_INSURER }, {}, withProgram())).decision), "reply:PROGRAM_ACCEPTED");
+  assert.equal(short((await run([c(0, "¿Con Obra Social Alfa tengo el 40%?")], { classify: CLASSIFY_INSURER }, {}, withProgram())).decision), "reply:INSURER_ACCEPTED");
+});
+
+test("programa · se reconoce por el nombre sin lo que va entre paréntesis; una palabra suelta del nombre no alcanza", async () => {
+  const content = sampleContent();
+  content.obrasSociales.push(
+    { id: "prog-delta", nombre: "Programa Delta (Laboratorio Zeta)", estado: "se_trabaja", nota: null },
+    { id: "prog-omega", nombre: "Bonos Omega", estado: "se_trabaja", nota: null },
+    { id: "prog-kappa", nombre: "Bonos de descuento Kappa", estado: "se_trabaja", nota: null },
+    { id: "prog-sigma", nombre: "Sigma", estado: "se_trabaja", nota: null });
+  for (const obraSocialId of ["prog-delta", "prog-omega", "prog-kappa", "prog-sigma"]) for (const branchId of [BRANCH_A, BRANCH_B]) content.obrasSocialesManual.push({ branchId, obraSocialId, seTrabaja: true });
+  const knowledge = knowledgeSource(content, 7);
+  const text = (name: string) => `Sí, trabajamos con ${name}. Al armar tu pedido validamos el descuento y te lo confirmamos.`;
+  for (const [asked, name] of [
+    ["¿Trabajan con el Programa Delta?", "Programa Delta (Laboratorio Zeta)"], ["¿Trabajan con programa delta?", "Programa Delta (Laboratorio Zeta)"],
+    ["¿Aceptan Bonos Omega?", "Bonos Omega"], ["¿Aceptan el bono Omega?", "Bonos Omega"],
+    ["¿Toman los bonos de descuento Kappa?", "Bonos de descuento Kappa"], ["¿Toman el bono Kappa?", "Bonos de descuento Kappa"],
+    // "De descuento" vale en los dos sentidos: aunque el nombre cargado no lo diga.
+    ["¿Trabajan con el programa de descuento Delta?", "Programa Delta (Laboratorio Zeta)"], ["¿Sirve el bono de descuentos Omega?", "Bonos Omega"], ["¿Sirve el bono de descuento Sigma?", "Sigma"],
+    // Un nombre de una sola palabra vale solo con "bono" o "programa" adelante.
+    ["¿Trabajan con el programa Sigma?", "Sigma"], ["¿Tienen el bono de Sigma?", "Sigma"],
+  ]) {
+    const { decision: d } = await run([c(0, asked)], { classify: CLASSIFY_INSURER }, {}, knowledge);
+    assert.deepEqual([short(d), d.text], ["reply:PROGRAM_ACCEPTED", text(name)], asked);
+  }
+  // Una marca suelta en un pedido o en una consulta no es un programa: sigue su camino y el modelo la ve.
+  for (const loose of ["¿Tienen la crema Zeta?", "¿Tienen jarabe Omega?", "¿Tienen crema Kappa?", "¿Tienen protector Sigma?", "¿Tienen algo del Laboratorio Zeta?", "¿Tienen crema Delta?"]) {
+    const { decision: d, model } = await run([c(0, loose)], HAPPY, {}, knowledge);
+    assert.deepEqual([short(d), d.replaced?.OBRA_SOCIAL], ["reply:ANSWERED", 0], loose);
+    assert.ok(readSafeText((model.calls[0].input as ClassifyInput).messages[0].text).includes(loose.split(" ").pop()!.replace("?", "")), loose);
+  }
+});
+
+test("programa · el texto no nombra la sucursal de retiro: no depende de su nombre", async () => {
+  const d = await decide(snap(ASK_PROGRAM(), PICKUP), { model: scriptedModel({ classify: CLASSIFY_INSURER }), knowledge: withProgram(), branchNames: {} });
+  assert.deepEqual([short(d), d.text], ["reply:PROGRAM_ACCEPTED", PROGRAM_TEXT]);
+  // Una sucursal nueva, todavía sin cargar en la planilla, no cambia el texto: decidir de nuevo da lo mismo que mantener.
+  const more = await decide(snap(ASK_PROGRAM()), { model: scriptedModel({ classify: CLASSIFY_INSURER }), knowledge: withProgram(), branchNames: { ...ALL_NAMES } });
+  assert.deepEqual([short(more), more.text, more.branchSet], ["reply:PROGRAM_ACCEPTED", PROGRAM_TEXT, null]);
+});
+
+test("programa · con el tema apagado o en solo sugerir no sale como respuesta", async () => {
+  const suggest = await run(ASK_PROGRAM(), { classify: CLASSIFY_INSURER }, { config: { ...CONFIG, mode: "suggest" as const } }, withProgram());
+  assert.deepEqual([short(suggest.decision), suggest.decision.text], ["suggest:PROGRAM_ACCEPTED", PROGRAM_TEXT]);
 });
 
 test("15 · si no se sabe si pide retiro, envío o solo consulta, deriva sin modelo", async () => {
@@ -222,9 +582,9 @@ test("15 · un nombre cargado que no es solo un nombre no sale en la respuesta: 
   const noMap = await decide(snap(ASK_ALFA()), { model: scriptedModel({}), knowledge: KNOWLEDGE });
   assert.deepEqual([short(noMap), noMap.text], ["derive:INSURER_NO_DATA", null]);
   // Un nombre con número de local sí es un nombre.
-  const ok = await decide(snap(ASK_ALFA(), PICKUP), { model: scriptedModel({ classify: CLASSIFY_INSURER }), knowledge: KNOWLEDGE, branchNames: { ...NAMES, [BRANCH_A]: "Av. 9 de Julio" } });
-  assert.equal(ok.text, "Sí, en TKL Av. 9 de Julio trabajamos con Obra Social Alfa. Un operador te confirma la cobertura de tu receta.");
-  assert.deepEqual(ok.usedBranchNames, { [BRANCH_A]: "Av. 9 de Julio" });
+  const ok = await decide(snap(ASK_ALFA(), PICKUP), { model: scriptedModel({ classify: CLASSIFY_INSURER }), knowledge: KNOWLEDGE, branchNames: { ...NAMES, [BRANCH_A]: "Av. 12 de Ficticia" } });
+  assert.equal(ok.text, "Sí, en TKL Av. 12 de Ficticia trabajamos con Obra Social Alfa. Un operador te confirma la cobertura de tu receta.");
+  assert.deepEqual(ok.usedBranchNames, { [BRANCH_A]: "Av. 12 de Ficticia" });
 });
 
 test("15 · el aviso de revisión lleva texto solo si el modo deja responder ese tema", async () => {
@@ -511,16 +871,23 @@ test("una fecha de un año sin calendario de feriados deriva", async () => {
 
 // ── Promociones: elige el modelo, escribe el código ──────────────────────────────────
 
-const CLASSIFY_PROMO = { value: { topic: "promociones", intent: "consulta", clear: true } };
 const PROMO_QUESTION = () => [c(0, "¿Tienen alguna promo de cremas?")];
 
 test("una promoción la escribe el código con el texto aprobado entero; lo que redacte el modelo se descarta", async () => {
   const { decision: d, tasks } = await run(PROMO_QUESTION(), { classify: CLASSIFY_PROMO, draft: { value: { text: "Crema Inventada 2x1, sin condiciones.", citations: ["e1"] } } });
   assert.equal(short(d), "reply:ANSWERED_BY_CODE");
-  assert.ok(d.text !== null && d.text.includes("Crema Inventada 50 g: 2x1") && d.text.endsWith(PRICE_DISCLAIMER));
+  assert.ok(d.text !== null && d.text.startsWith("Este mes Crema Inventada 50 g está 2x1 en nuestras sucursales") && d.text.endsWith(PRICE_DISCLAIMER));
   assert.ok(!d.text.includes("sin condiciones"));
   assert.deepEqual(d.usedKeys, ["promociones/2026-12-a"]);
   assert.deepEqual(tasks, ["classify", "draft"]);
+});
+
+test("dos promociones juntas: la aclaración del precio va una sola vez, al final", async () => {
+  const { decision: d } = await run([c(0, "¿Qué promos tienen?")], { classify: CLASSIFY_PROMO, draft: { value: { text: "", citations: ["e1", "e2"] } } });
+  assert.equal(short(d), "reply:ANSWERED_BY_CODE");
+  assert.equal(d.text, "Este mes Crema Inventada 50 g está 2x1 en nuestras sucursales y en la tienda online.\n\n"
+    + `Hasta el 20/12 Shampoo Inventado 400 ml tiene 30% de descuento en nuestra tienda online. Hasta 2 unidades.\n\n${PRICE_DISCLAIMER}`);
+  assert.deepEqual(d.usedKeys, ["promociones/2026-12-a", "promociones/2026-12-b"]);
 });
 
 test("una promoción cuyas condiciones nombran una obra social se puede ofrecer: al modelo no le llegan las condiciones, al cliente sí", async () => {

@@ -3,7 +3,9 @@
  *
  * Sin cita no se envía. Se rechaza un importe, una dosis, una indicación, una promesa de
  * entrega o de cobertura, un texto demasiado largo, una marca del filtro repetida por el
- * modelo, y cualquier cosa con forma de dato personal.
+ * modelo, y cualquier cosa con forma de dato personal. Al final, el tono (tone-rules.ts): una
+ * frase que no va, decir que es una persona, o más de una pregunta, de un emoji o de un signo
+ * de exclamación.
  *
  * Son reglas gruesas: rechazan de más. Un rechazo deriva a una persona; no se reintenta.
  * Devuelven el código de la regla, nunca el texto.
@@ -12,15 +14,18 @@
  */
 import { leakCodes } from "./final-check";
 import type { DraftOutput } from "./model";
+import { TONE_RULES, toneViolation } from "./tone-rules";
 
 export const POST_RULES = [
   "EMPTY", "TOO_LONG", "NO_CITATION", "UNKNOWN_CITATION", "PLACEHOLDER", "PERSONAL_DATA_SHAPE", "AMOUNT", "DOSE", "INDICATION", "DELIVERY_PROMISE",
-  "COVERAGE_PROMISE", "INSURER_CLAIM",
+  "COVERAGE_PROMISE", "INSURER_CLAIM", ...TONE_RULES,
 ] as const;
 export type PostRule = (typeof POST_RULES)[number];
 
-/** Largo máximo de una respuesta al cliente, en caracteres. */
+/** Largo máximo de una respuesta al cliente, en caracteres. Vale para los textos que arma el código. */
 export const MAX_REPLY_CHARS = 600;
+/** Largo máximo de lo que redacta el modelo. Definido por Dirección y Supervisión (11/12). */
+export const MAX_DRAFT_CHARS = 300;
 
 const L = "\\p{L}";
 const word = (source: string) => new RegExp(`(?<![${L}])(?:${source})(?![${L}])`, "iu");
@@ -46,11 +51,13 @@ const PATTERNS: [PostRule, RegExp][] = [
 /** La primera regla que no cumple, o `null`. `sentKeys`: las claves de las entradas que se le mandaron al modelo. */
 export function checkDraft(draft: DraftOutput, sentKeys: readonly string[]): PostRule | null {
   if (typeof draft.text !== "string" || draft.text.trim() === "") return "EMPTY";
-  if (draft.text.length > MAX_REPLY_CHARS) return "TOO_LONG";
+  // Caracteres, no unidades: un emoji cuenta uno.
+  if ([...draft.text].length > MAX_DRAFT_CHARS) return "TOO_LONG";
   if (!Array.isArray(draft.citations) || draft.citations.length === 0) return "NO_CITATION";
   if (draft.citations.some((key) => typeof key !== "string" || !sentKeys.includes(key))) return "UNKNOWN_CITATION";
   for (const [rule, rx] of PATTERNS.slice(0, 1)) if (rx.test(draft.text)) return rule;
   if (leakCodes(draft.text).length > 0) return "PERSONAL_DATA_SHAPE";
   for (const [rule, rx] of PATTERNS.slice(1)) if (rx.test(draft.text)) return rule;
-  return null;
+  // El tono va último: primero lo que el texto afirma, después cómo lo dice.
+  return toneViolation(draft.text);
 }

@@ -29,7 +29,7 @@ export function sampleContent(): KnowledgeContent {
       { fecha: "2026-12-25", branchId: BRANCH_B, franjas: [{ from: "09:00", to: "13:00" }] },
     ],
     obrasSociales: [
-      { id: "os-alfa", nombre: "Obra Social Alfa", estado: "se_trabaja", nota: "Pedir credencial" },
+      { id: "os-alfa", nombre: "Obra Social Alfa", tipo: "obra_social", estado: "se_trabaja", nota: "Pedir credencial" },
       { id: "os-beta", nombre: "Obra Social Beta", estado: "suspendida", nota: null },
     ],
     obrasSocialesAlias: [

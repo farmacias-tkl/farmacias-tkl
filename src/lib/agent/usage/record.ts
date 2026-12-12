@@ -1,0 +1,85 @@
+/**
+ * Registro de cada llamada al modelo (plan, "Cuenta del modelo y costo", 12/12). Es el respaldo
+ * para facturar el consumo.
+ *
+ * Qué se guarda: modelo, tokens, conversación, función, resultado, duración y costo estimado.
+ * Qué NO se guarda: ningún texto. Ni el del cliente, ni el del modelo, ni el mensaje de un
+ * error. Todos los campos son números, un identificador o un valor de una lista cerrada.
+ *
+ * Quien hace la llamada (model/anthropic.ts) arma el registro y lo escribe en el mismo lugar:
+ * no se puede construir el modelo sin decirle dónde registrar.
+ */
+import type { ModelFailure, ModelTask } from "../core/model";
+import { PRICES_AS_OF, estimateCostMicroUsd } from "./pricing";
+
+export const MODEL_CALL_TASKS = ["classify", "draft", "verify", "extract", "other"] as const;
+export type ModelCallTask = (typeof MODEL_CALL_TASKS)[number];
+export const MODEL_CALL_RESULTS = ["ok", "error"] as const;
+export type ModelCallResult = (typeof MODEL_CALL_RESULTS)[number];
+const FAILURES: readonly ModelFailure[] = ["refusal", "invalid_output", "error"];
+
+/** Lo que informa quien hizo la llamada. */
+export interface ModelCallRecord {
+  /** La conversación por la que se llamó. `null`: una llamada que no es de una conversación. */
+  conversationId: string | null;
+  task: ModelTask | "other";
+  model: string;
+  result: ModelCallResult;
+  /** Por qué no sirvió, de una lista cerrada. Nunca el texto del error. */
+  failure: ModelFailure | null;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  ms: number;
+  /**
+   * El servicio falló sin decir cuánto consumió (los tokens van en cero). Puede haberse
+   * facturado igual: la fila queda sin costo estimado, no con costo cero.
+   */
+  tokensUnknown?: boolean;
+}
+
+export type ModelCallRecorder = (call: ModelCallRecord) => Promise<void>;
+
+/** La fila de la tabla `AgentModelCall`. */
+export interface ModelCallRow extends Omit<ModelCallRecord, "task" | "tokensUnknown"> {
+  task: ModelCallTask;
+  /** Costo estimado, en millonésimas de dólar. `null`: el modelo no tiene precio cargado, o no se supo cuánto consumió la llamada. */
+  costMicroUsd: number | null;
+  /** Con qué fecha de precios se estimó. */
+  pricesAsOf: string | null;
+}
+
+const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:@/-]*$/;
+const CONVERSATION_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const count = (n: number) => (Number.isFinite(n) && n > 0 ? Math.floor(n) : 0);
+
+/** La fila que se guarda. Lo que no es de la lista o no es un número no entra tal cual. */
+export function modelCallRow(call: ModelCallRecord): ModelCallRow {
+  const result: ModelCallResult = call.result === "ok" ? "ok" : "error";
+  const tokens = {
+    inputTokens: count(call.inputTokens), outputTokens: count(call.outputTokens),
+    cacheReadTokens: count(call.cacheReadTokens), cacheWriteTokens: count(call.cacheWriteTokens),
+  };
+  // Un identificador de modelo o de conversación tiene forma de identificador. Lo que no la tiene no se guarda: podría ser un texto.
+  const model = typeof call.model === "string" && MODEL_ID.test(call.model) ? call.model.slice(0, 80) : "unknown";
+  const costMicroUsd = call.tokensUnknown === true ? null : estimateCostMicroUsd({ model, ...tokens });
+  return {
+    conversationId: typeof call.conversationId === "string" && CONVERSATION_ID.test(call.conversationId) ? call.conversationId : null,
+    task: (MODEL_CALL_TASKS as readonly string[]).includes(call.task) ? (call.task as ModelCallTask) : "other",
+    model, result,
+    failure: result === "ok" ? null : FAILURES.includes(call.failure as ModelFailure) ? call.failure : "error",
+    ...tokens, ms: count(call.ms),
+    costMicroUsd, pricesAsOf: costMicroUsd === null ? null : PRICES_AS_OF,
+  };
+}
+
+/** Lo que este archivo usa de Prisma. */
+export interface ModelCallStore {
+  agentModelCall: { create(args: { data: ModelCallRow }): PromiseLike<unknown> };
+}
+
+/** El que escribe en la base. Si la escritura falla, tira: quien llama decide qué hacer. */
+export function modelCallRecorder(store: ModelCallStore): ModelCallRecorder {
+  return async (call) => { await store.agentModelCall.create({ data: modelCallRow(call) }); };
+}

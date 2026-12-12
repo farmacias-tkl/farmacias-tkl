@@ -12,18 +12,26 @@
  *   Consulta sin pedido      el cliente pregunta si se atiende, sin pedir retiro ni envío. Se
  *                            miran todas las sucursales que atienden público. Si alguna la
  *                            trabaja, se responde nombrando cuáles, o "todas". Si ninguna, deriva.
- *   Fuera de la lista        el aviso de que se va a revisar, y deriva.
+ *   Fuera de la lista        el aviso de que se va a revisar, y deriva. El aviso agradece la
+ *                            consulta o, si el cliente está haciendo un pedido, el pedido (11/12).
  *   No se sabe cuál de las tres   (hay un pedido en curso sin modalidad) deriva.
+ *
+ * PROGRAMAS DE LABORATORIO (bonos y programas de descuento; Dirección y Supervisión, 11/12).
+ * Están cargados en la misma lista, marcados como programa. Se confirman con otro texto, que no
+ * nombra la sucursal ni dice de cuánto es el descuento: lo valida el operador al armar el pedido.
+ * Como están en todas las sucursales, no hace falta saber si es retiro o envío: sin modalidad se
+ * mira como una consulta. Si la sucursal de retiro no lo tiene, vale la misma regla de ofrecer
+ * las otras.
  *
  * Los nombres de la sucursal y de la obra social los inserta el código; el modelo no participa.
  * Los textos son los aprobados: no se cambian sin aprobación.
  *
  * PURO.
  */
-import type { KnowledgeSource } from "./model";
+import type { InsurerAtBranch, KnowledgeSource } from "./model";
 import type { OrderMode } from "./types";
 
-export type InsurerTemplate = "INSURER_ACCEPTED_PICKUP" | "INSURER_OTHER_BRANCHES" | "INSURER_ACCEPTED_DELIVERY" | "INSURER_ACCEPTED_CHAIN" | "INSURER_UNDER_REVIEW";
+export type InsurerTemplate = "INSURER_ACCEPTED_PICKUP" | "INSURER_OTHER_BRANCHES" | "INSURER_ACCEPTED_DELIVERY" | "INSURER_ACCEPTED_CHAIN" | "PROGRAM_ACCEPTED" | "INSURER_UNDER_REVIEW" | "INSURER_UNDER_REVIEW_ORDER";
 
 /** Retiro, envío, o una consulta sin pedido. `null`: no se sabe cuál de las tres. */
 export type InsurerMode = OrderMode | "inquiry";
@@ -37,10 +45,14 @@ export type InsurerDeriveReason =
 
 export type InsurerOutcome =
   /** `named`: las sucursales cuyo nombre figura en el texto. `all`: el texto dice "todas nuestras sucursales". */
-  | { ok: true; template: Exclude<InsurerTemplate, "INSURER_UNDER_REVIEW">; text: string; branchIds: string[]; named: string[]; all: boolean }
+  | { ok: true; template: Exclude<InsurerTemplate, "INSURER_UNDER_REVIEW" | "INSURER_UNDER_REVIEW_ORDER">; text: string; branchIds: string[]; named: string[]; all: boolean }
   | { ok: false; reason: InsurerDeriveReason };
 
-export const INSURER_UNDER_REVIEW_TEXT = "Gracias por tu consulta. Vamos a revisar si podemos atender tu obra social y te respondemos a la brevedad.";
+const UNDER_REVIEW = "Vamos a revisar si podemos atender tu obra social y te respondemos a la brevedad.";
+/** Consulta sin pedido. */
+export const INSURER_UNDER_REVIEW_TEXT = `Gracias por tu consulta. ${UNDER_REVIEW}`;
+/** El cliente está haciendo un pedido, para retirar o con envío. */
+export const INSURER_UNDER_REVIEW_ORDER_TEXT = `Gracias por tu pedido. ${UNDER_REVIEW}`;
 const OPERATOR_CONFIRMS = "Un operador te confirma la cobertura de tu receta.";
 
 /** "TKL Centro", venga el nombre con o sin "TKL" adelante. */
@@ -54,6 +66,12 @@ export const insurerTexts = {
   delivery: (insurer: string) => `Sí, trabajamos con ${insurer}. ${OPERATOR_CONFIRMS}`,
   someBranches: (branches: string[], insurer: string) => `Sí, trabajamos con ${insurer} en ${list(branches.map(tkl), "y")}.`,
   allBranches: (insurer: string) => `Sí, trabajamos con ${insurer} en todas nuestras sucursales.`,
+};
+
+const PROGRAM_VALIDATES = "Al armar tu pedido validamos el descuento y te lo confirmamos.";
+export const programTexts = {
+  accepted: (program: string) => `Sí, trabajamos con ${program}. ${PROGRAM_VALIDATES}`,
+  someBranches: (branches: string[], program: string) => `Sí, trabajamos con ${program} en ${list(branches.map(tkl), "y")}. ${PROGRAM_VALIDATES}`,
 };
 
 /**
@@ -80,7 +98,68 @@ export interface InsurerContext {
   branchNames: Readonly<Record<string, string>>;
 }
 
+/**
+ * El nombre de un programa, tal como está en la planilla: puede llevar el laboratorio entre
+ * paréntesis ("Programa X (Laboratorio)") y la palabra "descuento". Se publica como está cargado.
+ */
+export function isProgramName(name: string): boolean {
+  const parts = /^([^()]+?)(?:\s*\(([^()]+)\))?$/.exec(name.trim());
+  return parts !== null && isPlainName(parts[1]) && (parts[2] === undefined || isPlainName(parts[2]));
+}
+
+/**
+ * El cliente escribe de cuánto es el descuento ("¿con el bono tengo el 40%?", "mitad de precio",
+ * "gratis"). Confirmar el programa se leería como confirmar ese número: no se confirma, deriva.
+ * La regla mira lo que escribe el cliente, no el nombre cargado en la planilla (12/12).
+ */
+export const STATES_AN_AMOUNT = /%|\$|(?<!\p{L})(?:por\s+ciento|mitad|medio\s+precio|gratis|gratuit[oa]s?|pesos?)(?!\p{L})/iu;
+
 export function insurerOutcome(insurerId: string, c: InsurerContext): InsurerOutcome {
+  const insurer = c.knowledge.insurers.find((i) => i.id === insurerId);
+  return insurer?.kind === "programa" ? programOutcome(insurerId, c) : coverageOutcome(insurerId, c);
+}
+
+/**
+ * Un programa de laboratorio. El texto que lo confirma no nombra sucursales ni dice "todas": no
+ * depende de sus nombres ni de que la planilla las tenga todas cargadas. Solo hacen falta los
+ * nombres cuando hay que decir en cuáles sí.
+ */
+function programOutcome(insurerId: string, c: InsurerContext): InsurerOutcome {
+  const insurer = c.knowledge.insurers.find((i) => i.id === insurerId);
+  const name = c.knowledge.insurerDisplayName(insurerId);
+  if (!insurer || !name || !isProgramName(name)) return { ok: false, reason: "INSURER_NO_DATA" };
+  if (insurer.status !== "se_trabaja") return { ok: false, reason: "INSURER_NOT_ACCEPTED" };
+  const branchName = (id: string) => (Object.hasOwn(c.branchNames, id) && isPlainName(String(c.branchNames[id])) ? c.branchNames[id] : null);
+  const accepted = (branchIds: string[]): InsurerOutcome => ({ ok: true, template: "PROGRAM_ACCEPTED", text: programTexts.accepted(name), branchIds, named: [], all: false });
+  const none = (states: InsurerAtBranch[]): InsurerOutcome => ({ ok: false, reason: states.every((state) => state === "no_se_trabaja") ? "INSURER_NOT_ACCEPTED" : "INSURER_NO_DATA" });
+
+  if (c.mode === "pickup") {
+    if (c.branchId === null) return { ok: false, reason: "INSURER_NO_DATA" };
+    const here = c.knowledge.insurerAtBranch(insurerId, c.branchId);
+    if (here === "sin_dato") return { ok: false, reason: "INSURER_NO_DATA" };
+    if (here === "se_trabaja") return accepted([c.branchId]);
+    // La sucursal de retiro no lo tiene: la misma regla de ofrecer las otras.
+    const others = c.knowledge.branchesAccepting(insurerId).filter((id) => id !== c.branchId);
+    if (others.length === 0) return { ok: false, reason: "INSURER_NOT_ACCEPTED" };
+    const names = others.map(branchName);
+    if (names.some((n) => n === null)) return { ok: false, reason: "INSURER_NO_DATA" };
+    return { ok: true, template: "INSURER_OTHER_BRANCHES", text: insurerTexts.otherBranches(names as string[], name), branchIds: others, named: others, all: false };
+  }
+
+  // Envío: las sucursales de despacho. Consulta, o sin modalidad: todas las que atienden público.
+  const branches = c.mode === "delivery" ? c.knowledge.dispatchBranchIds : c.knowledge.publicBranchIds;
+  if (branches.length === 0) return { ok: false, reason: "INSURER_NO_DATA" };
+  const states = branches.map((id) => c.knowledge.insurerAtBranch(insurerId, id));
+  const accepting = branches.filter((_, i) => states[i] === "se_trabaja");
+  if (accepting.length === 0) return none(states);
+  if (c.mode === "delivery" || accepting.length === branches.length) return accepted(accepting);
+  // Una consulta y no están todas: se dice en cuáles.
+  const names = accepting.map(branchName);
+  if (names.some((n) => n === null)) return { ok: false, reason: "INSURER_NO_DATA" };
+  return { ok: true, template: "PROGRAM_ACCEPTED", text: programTexts.someBranches(names as string[], name), branchIds: accepting, named: accepting, all: false };
+}
+
+function coverageOutcome(insurerId: string, c: InsurerContext): InsurerOutcome {
   const insurer = c.knowledge.insurers.find((i) => i.id === insurerId);
   const name = c.knowledge.insurerDisplayName(insurerId);
   if (!insurer || !name || !isPlainName(name)) return { ok: false, reason: "INSURER_NO_DATA" };

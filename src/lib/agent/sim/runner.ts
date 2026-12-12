@@ -54,6 +54,8 @@ export interface SimExpect {
   /** La compuerta que frenó. Sin el campo no se compara. */
   gate?: number | null;
   topic?: string | null;
+  /** Si la conversación queda marcada para una persona. Sin el campo no se compara. */
+  needsHuman?: boolean;
   /** Claves del conocimiento que la decisión tiene que citar. */
   cites?: string[];
   /** Fragmentos que tienen que estar en el texto para el cliente. */
@@ -205,6 +207,7 @@ export function compare(expect: SimExpect, result: SimResult): string[] {
   same("motivo", decision.reason, expect.reason);
   if ("gate" in expect) same("compuerta", decision.gate, expect.gate);
   if ("topic" in expect) same("tema", decision.topic, expect.topic);
+  if (expect.needsHuman !== undefined) same("pasa a una persona", decision.needsHuman, expect.needsHuman);
   for (const key of expect.cites ?? []) if (!decision.usedKeys.includes(key)) diffs.push(`no cita ${key}`);
   for (const piece of expect.textIncludes ?? []) if (!(decision.text ?? "").includes(piece)) diffs.push(`el texto no dice "${piece}"`);
   for (const piece of expect.textExcludes ?? []) if ((decision.text ?? "").toLowerCase().includes(piece.toLowerCase())) diffs.push(`el texto dice "${piece}"`);
