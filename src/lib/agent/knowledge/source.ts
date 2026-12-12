@@ -65,11 +65,12 @@ export function programNames(loaded: string): string[] {
   const lead = /^(bonos?|programas?)\s+(.+)$/i.exec(name);
   if (!lead) {
     if (name.includes(" ")) return [name];
-    return ["bono", "bonos", "programa", "programas"].flatMap((word) => ["", "de ", "del ", "de la "].map((link) => `${word} ${link}${name}`));
+    return ["bono", "bonos", "programa", "programas"].flatMap((word) => ["", "de ", "del ", "de la ", "de descuento ", "de descuentos "].map((link) => `${word} ${link}${name}`));
   }
   const word = lead[1].toLowerCase().replace(/s$/, "");
-  const rests = [...new Set([lead[2], lead[2].replace(/^de\s+descuentos?\s+/i, "")])].filter((rest) => rest !== "");
-  return rests.flatMap((rest) => [`${word} ${rest}`, `${word}s ${rest}`]);
+  const rest = lead[2].replace(/^de\s+descuentos?\s+/i, "");
+  if (rest === "") return [name];
+  return [word, `${word}s`].flatMap((w) => ["", "de descuento ", "de descuentos "].map((link) => `${w} ${link}${rest}`));
 }
 
 type HoursDay = { ok: true; entry: RawEntry } | { ok: false; reason: "NO_ENTRY" | "OUT_OF_CALENDAR" | "HOLIDAY_WITHOUT_ROW" };

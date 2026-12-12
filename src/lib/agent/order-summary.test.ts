@@ -94,6 +94,24 @@ test("un programa de laboratorio figura en la nota como programa de descuento, n
   const unlisted = await noteOf(c(2.5, "Tengo el bono Zeta para la crema"), ask, c(4, "Particular"));
   assert.ok(unlisted.includes("Cobertura: particular — nombró un bono o programa que no está en la lista\n"), unlisted);
   assert.ok(!/zeta/i.test(unlisted), unlisted);
+  // Lo nombró al contestar la cobertura, pagando particular o junto con una obra social.
+  assert.ok((await noteOf(ask, c(4, "Particular, pero tengo Programa Gamma"))).includes("Cobertura: particular — Programa de descuento (nombró: Programa Gamma)\n"));
+  assert.ok((await noteOf(ask, c(4, "Tengo Alfa Salud y el bono Zeta"))).includes("Cobertura: obra social (nombró: Obra Social Alfa) — nombró un bono o programa que no está en la lista\n"));
+  // Nombró el programa antes y después contestó que tiene obra social: la obra social no se pierde.
+  const later = await noteOf(c(2.5, "Tengo Programa Gamma"), ask, c(4, "Tengo obra social"));
+  assert.ok(later.includes("Cobertura: obra social — Programa de descuento (nombró: Programa Gamma)\n"), later);
+  // Contestó la cobertura solo con un bono que no está en la lista: no se le inventa una obra social.
+  const onlyUnlisted = await noteOf(ask, c(4, "Tengo el bono Zeta"));
+  assert.ok(onlyUnlisted.includes("Cobertura: nombró un bono o programa que no está en la lista\n"), onlyUnlisted);
+  // Un nombre cargado con forma de dato no se escribe en la nota.
+  const bad = sampleContent();
+  bad.obrasSociales.push({ id: "prog-aurora", nombre: "Programa Aurora (DNI 12345678)", estado: "se_trabaja", nota: null });
+  bad.obrasSocialesAlias.push({ obraSocialId: "prog-aurora", alias: "Bono Aurora" });
+  const badKnowledge = knowledgeSource(bad, 7);
+  const badResult = await summarizeOrder(snap(flow(c(2, ORDER_TEXT), c(2.5, "Tengo el Bono Aurora"), ask, c(4, "Particular"))), { model: scriptedModel({ extract: { value: { items: [IBU] } } }), knowledge: badKnowledge, branchNames: NAMES });
+  assert.ok(badResult.ok);
+  const badNote = renderOrderNote(badResult.summary, { knowledge: badKnowledge, branchNames: NAMES });
+  assert.ok(badNote.includes("Cobertura: particular — Programa de descuento (nombró: programa sin nombre cargado)\n") && !badNote.includes("12345678"), badNote);
   // Sin contestar la cobertura.
   const pending = await noteOf(c(2.5, "Tengo el Bono Gamma para la crema"));
   assert.ok(pending.includes(`Cobertura: ${PENDING_TEXT} — Programa de descuento (nombró: Programa Gamma)\n`), pending);

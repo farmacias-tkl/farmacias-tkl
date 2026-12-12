@@ -65,7 +65,7 @@ test("ni el EAN, ni la fecha de inicio, ni los equivalentes entran en el texto",
 
 test("una oferta que es solo un porcentaje: 'tiene N% de descuento'; cualquier otra, 'está …'", () => {
   const text = (oferta: string) => promotionOfferText({ ...a, oferta, canal: "tiendas" }, DEC_15);
-  for (const [oferta, said] of [["30%", "30%"], ["30 %", "30%"], [" 12,5% ", "12,5%"], ["30%.", "30%"]]) {
+  for (const [oferta, said] of [["30%", "30%"], ["30 %", "30%"], [" 12,5% ", "12,5%"], ["30%.", "30%"], ["12,375%", "12,375%"]]) {
     assert.equal(text(oferta), `Este mes Crema Inventada 50 g tiene ${said} de descuento en nuestras sucursales. ${DISCLAIMER}`, oferta);
   }
   for (const oferta of ["2x1", "3x2", "30% en la segunda unidad", "con 30% de descuento", "2x1 y 30%"]) {

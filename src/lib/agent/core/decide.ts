@@ -41,7 +41,7 @@ import { joinKey } from "../channel/types";
 import { MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION } from "./gate-patterns";
 import { INSURER_UNDER_REVIEW_ORDER_TEXT, INSURER_UNDER_REVIEW_TEXT, STATES_AN_AMOUNT, insurerOutcome, type InsurerMode, type InsurerOutcome, type InsurerTemplate } from "./insurer-reply";
 import { checkDraft, INSURER_DENIAL, MAX_REPLY_CHARS, type PostRule } from "./post-rules";
-import { asksForProduct, type ClaimSignals } from "./text-rules";
+import { asksForProduct, orderedInSegment, type ClaimSignals } from "./text-rules";
 import { ASSISTANT_IDENTITY_PREFIX, ASSISTANT_IDENTITY_TEXT, asksIdentity, isIdentityQuestion, statesIdentity } from "./tone-rules";
 import type { AgentMode, ConversationSnapshot, OrderMode } from "./types";
 
@@ -259,6 +259,12 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   const unanswered = publicMessages.slice(lastReply + 1).filter((m) => m.author === "customer");
   let asked;
   try { asked = filterConversation(unanswered, filterConfig); } catch { return invalid; }
+  // La pregunta por quién atiende junto con otra consulta: la consulta sigue su camino y, si tiene
+  // respuesta (la redacte el modelo o la arme el código), el código antepone qué es. El modelo no
+  // contesta esa pregunta. La frase es fija y va solo si el total entra en el largo de una respuesta.
+  const askedIdentity = unanswered.some((m) => m.text !== null && asksIdentity(m.text));
+  const withIdentity = (text: string) =>
+    (askedIdentity && !statesIdentity(text) && [...text].length + ASSISTANT_IDENTITY_PREFIX.length + 1 <= MAX_REPLY_CHARS ? `${ASSISTANT_IDENTITY_PREFIX} ${text}` : text);
 
   // 3. Compuerta 15. Sin conocimiento no hay lista: no se puede decir ni que está ni que no está.
   if (filtered.unlistedInsurer && !knowledgeOrNull) return derive("INSURER_NO_DATA", { gate: 15, topic: "obras_sociales" });
@@ -272,14 +278,24 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   // al pedido por el menú en este tramo, o pide un producto en lo que está sin contestar. Si no
   // se puede saber, es una consulta.
   const ordering = orderMode !== null || orderStarted || asksForProduct(s.messages, s.segmentStartAt);
+  // Para marcar la conversación alcanza con que haya pedido un producto en este tramo, aunque ese mensaje ya tenga respuesta.
+  const orderInProgress = ordering || orderedInSegment(s.messages, s.segmentStartAt);
   // Un pedido siempre termina en manos de una persona, que valida la cobertura o el descuento
   // (12/12): si el cliente está pidiendo, lo que el agente responda sale igual y la conversación
   // queda marcada. En una consulta sin pedido no hace falta.
-  const handoff = { needsHuman: ordering };
-  // El aviso se da una vez: si ya está en este tramo de la conversación, deriva sin repetirlo.
+  const handoff = { needsHuman: orderInProgress };
+  // El aviso se da una vez: si ya está en la conversación, deriva sin repetirlo. Se mira la
+  // conversación entera, como al buscar qué nombró: lo de un tramo anterior ya tuvo su aviso.
   const notices: readonly string[] = [INSURER_UNDER_REVIEW_TEXT, INSURER_UNDER_REVIEW_ORDER_TEXT];
-  const alreadyNotified = publicMessages.some((m) => m.author === "agent" && m.text !== null && (segmentStart === null || m.at.getTime() >= segmentStart) && notices.includes(m.text.trim()));
-  const notice = (text: string) => (mayReplyInsurer && !alreadyNotified ? text : null);
+  const alreadyNotified = publicMessages.some((m) => m.author === "agent" && m.text !== null && notices.some((n) => (m.text as string).includes(n)));
+  const notice = (text: string) => (mayReplyInsurer && !alreadyNotified ? withIdentity(text) : null);
+  // Lo último que hay es la respuesta del agente y el cliente no escribió después: no hay nada
+  // que contestar. Sin esto, una segunda corrida sobre la misma conversación respondería otra vez.
+  // Si lo último es el aviso de revisión, sigue: el pase a una persona tiene que quedar hecho.
+  const lastAgentText = lastReply !== -1 && publicMessages[lastReply].author === "agent" ? publicMessages[lastReply].text ?? "" : null;
+  if (lastAgentText !== null && unanswered.length === 0 && !notices.some((n) => lastAgentText.includes(n))) {
+    return { ...base, action: "silent", reason: "NO_CUSTOMER_MESSAGE" };
+  }
   const underReview = () => derive("INSURER_NOT_LISTED", ordering
     ? { gate: 15, topic: "obras_sociales", template: "INSURER_UNDER_REVIEW_ORDER", text: notice(INSURER_UNDER_REVIEW_ORDER_TEXT) }
     : { gate: 15, topic: "obras_sociales", template: "INSURER_UNDER_REVIEW", text: notice(INSURER_UNDER_REVIEW_TEXT) });
@@ -326,12 +342,6 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
       outcomes.set(id, outcome);
     }
   }
-  // La misma pregunta junto con otra consulta: la consulta sigue su camino y, si tiene respuesta
-  // (la redacte el modelo o la arme el código), el código antepone qué es. El modelo no contesta
-  // esa pregunta. La frase es fija y va solo si el total entra en el largo de una respuesta.
-  const askedIdentity = unanswered.some((m) => m.text !== null && asksIdentity(m.text));
-  const withIdentity = (text: string) =>
-    (askedIdentity && !statesIdentity(text) && [...text].length + ASSISTANT_IDENTITY_PREFIX.length + 1 <= MAX_REPLY_CHARS ? `${ASSISTANT_IDENTITY_PREFIX} ${text}` : text);
   if (!knowledgeOrNull) return derive("KNOWLEDGE_NOT_LOADED");
   const knowledge = knowledgeOrNull;
 
@@ -371,7 +381,10 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   // Solo si lo que está sin contestar es esa pregunta y nada más. Con otra frase al lado ("No
   // tengo el programa. ¿Qué promos hay?") no se sabe cuál de las dos cosas pide: ni el texto del
   // programa ni una oferta. Deriva.
-  const oneSentence = unanswered.length === 1 && unanswered[0].text !== null && unanswered[0].text.split(/[.?!;\n]+/).filter((part) => /\p{L}/u.test(part)).length === 1;
+  // Una coma también separa ("No tengo el programa, ¿qué promos hay?"); un saludo adelante no es otra frase; y un "no" o un "sin" cambian el sentido.
+  const oneSentence = unanswered.length === 1 && unanswered[0].text !== null
+    && unanswered[0].text.split(/[.?!;,\n¿¡]+/).filter((part) => /\p{L}/u.test(part) && !GREETING_ONLY.test(part)).length === 1
+    && !/(?<!\p{L})(?:no|sin|ni|nunca|tampoco)(?!\p{L})/iu.test(unanswered[0].text);
   if (classifiedTopic === "promociones" && namesProgram && !oneSentence) {
     return derive("TOPIC_NOT_DRAFTED", { topic, intent, modelUsage: usage, topicEnabled: topic === null ? null : enabledTopics.includes(topic) });
   }

@@ -53,7 +53,7 @@ const SAYS_ASSISTANT = "soy\\s+el\\s+asistente\\s+de\\s+tkl";
 // Lo único que el agente dice de sí mismo es "Soy el asistente de TKL.", y ahí termina la frase:
 // cualquier otro "soy…" (una persona, la operadora, un nombre) no sale, y tampoco un "no soy…".
 const IDENTITY_CLAIM = word(
-  `no\\s+soy|soy(?!\\s+el\\s+asistente\\s+de\\s+tkl\\s*(?:[.!]|$))`
+  `no\\s+soy|soy(?!\\s+el\\s+asistente\\s+de\\s+tkl\\s*(?:[.!](?![.!])|$))`
   + `|(?:hablas|estas\\s+hablando|estas\\s+chateando)\\s+con\\s+(?:un|una|el|la)\\s+(?:${STAFF})`
   + `|te\\s+esta\\s+atendiendo\\s+(?:un|una|el|la)\\s+(?:${STAFF})`);
 
@@ -91,7 +91,9 @@ export function emojiCount(text: string): number {
 
 /** Cuántos signos de exclamación: "¡Hola!" es uno, "!!" son dos. */
 export function exclamationCount(text: string): number {
-  return units(marks(text), /¡+/g, /!/g);
+  const t = marks(text);
+  // Cada signo cuenta, el de apertura también: "¡¡Dale" son dos.
+  return Math.max(units(t, /¡+/g, /!/g), count(t, /¡/g), count(t, /!/g));
 }
 
 /** La primera regla de tono que no cumple, o `null`. */
@@ -117,7 +119,7 @@ const IDENTITY_QUESTION_ALL = new RegExp(IDENTITY_QUESTION.source, "gu");
 /** Lo que puede acompañar a la pregunta sin ser otra consulta: un saludo, una disculpa, "o una máquina", "de verdad". */
 const IDENTITY_FILLER_ALL = new RegExp(word(
   `${HUMAN}|${MACHINE}|hola|buenas|buenos|buen|dia|dias|tardes|noches|disculpe|disculpa|disculpame|perdon|perdona|che|por\\s+favor|gracias|muchas`
-  + "|una\\s+pregunta|una\\s+consulta|real|reales|realmente|de\\s+verdad|en\\s+serio|posta|acaso|ahora|entonces|pero|usted|vos|quien|que|no|eh|o|u|y|con|un|una|es|esto|me").source, "gu");
+  + "|una\\s+pregunta|una\\s+consulta|real|reales|realmente|de\\s+verdad|en\\s+serio|posta|acaso|ahora|entonces|pero|usted|vos|quien|que|no|eh|o|u|y|con|un|una|es|esto|me|cierto|verdad|tkl|la\\s+farmacia|de(?=\\s+(?:tkl|la\\s+farmacia))").source, "gu");
 /**
  * Cuántas palabras más puede traer la pregunta y seguir siendo solo esa pregunta. Ninguna: una
  * sola palabra ya puede ser otra consulta ("¿sos un bot, horarios?", "¿es una máquina de afeitar?").

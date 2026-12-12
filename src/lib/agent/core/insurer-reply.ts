@@ -112,7 +112,7 @@ export function isProgramName(name: string): boolean {
  * "gratis"). Confirmar el programa se leería como confirmar ese número: no se confirma, deriva.
  * La regla mira lo que escribe el cliente, no el nombre cargado en la planilla (12/12).
  */
-export const STATES_AN_AMOUNT = /%|(?<!\p{L})(?:por\s+ciento|mitad|medio\s+precio|gratis|gratuit[oa]s?)(?!\p{L})/iu;
+export const STATES_AN_AMOUNT = /%|\$|(?<!\p{L})(?:por\s+ciento|mitad|medio\s+precio|gratis|gratuit[oa]s?|pesos?)(?!\p{L})/iu;
 
 export function insurerOutcome(insurerId: string, c: InsurerContext): InsurerOutcome {
   const insurer = c.knowledge.insurers.find((i) => i.id === insurerId);

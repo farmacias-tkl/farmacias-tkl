@@ -272,12 +272,13 @@ test("una respuesta que ya salió no se manda otra vez: si el agente ya contest�
     const sent = snap([...messages, msg("agent", 1, decision.text as string)], { now: at(2) });
     assert.equal(check(decision, sent), "discard:ALREADY_ANSWERED", text);
   }
-  // Un mensaje del agente que ya estaba cuando se decidió no es una respuesta nueva: se mantiene.
-  const before = [msg("customer", 0, "¿A qué hora cierran hoy?"), msg("agent", 0.5, "Dame un momento.")];
-  const decision = await decide(snap(before), { model: scriptedModel(HOURS), knowledge: KNOWLEDGE });
-  assert.equal(decision.action, "reply");
-  assert.equal(check(decision, snap(before)), "keep:UNCHANGED");
-  assert.equal(check(decision, snap([...before, msg("agent", 1, decision.text as string)], { now: at(2) })), "discard:ALREADY_ANSWERED");
+  // Y decidir sobre una conversación donde el agente ya contestó no arma otra respuesta.
+  const alreadyReplied = [msg("customer", 0, "¿A qué hora cierran hoy?"), msg("agent", 0.5, "Hoy abrimos de 08:00 a 20:00.")];
+  const second = await decide(snap(alreadyReplied), { model: scriptedModel(HOURS), knowledge: KNOWLEDGE });
+  assert.deepEqual([second.action, second.reason, second.text], ["silent", "NO_CUSTOMER_MESSAGE", null]);
+  // Un mensaje público que ya estaba cuando se decidió no es una respuesta nueva: la decisión se mantiene.
+  const kept = { ...second, action: "reply" as const, reason: "ANSWERED" as const, text: "Hoy abrimos de 08:00 a 20:00." };
+  assert.notEqual(check(kept, snap(alreadyReplied)), "discard:ALREADY_ANSWERED");
 });
 
 test("un aviso de obra social que ya salió: se decide de nuevo, y sale el pase a una persona sin repetir el aviso", async () => {

@@ -40,7 +40,7 @@ const bare = (s: string) => s.replace(/[\s.]+$/, "");
 /** Solo un porcentaje: "tiene 30% de descuento". Cualquier otra cosa (2x1, 3x2): "está 2x1". */
 function offer(oferta: string): string {
   const text = bare(oferta.trim());
-  const percent = /^(\d{1,3}(?:[.,]\d{1,2})?)\s*%$/.exec(text);
+  const percent = /^(\d{1,3}(?:[.,]\d{1,3})?)\s*%$/.exec(text);
   return percent ? `tiene ${percent[1]}% de descuento` : `está ${text}`;
 }
 const sentence = (s: string) => (/[.!?]$/.test(s) ? s : `${s}.`);

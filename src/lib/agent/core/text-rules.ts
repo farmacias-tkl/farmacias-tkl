@@ -97,7 +97,8 @@ export const isMenuClosing = (m: SnapshotMessage): boolean =>
  * me mandás" seguido de algo que no es una consulta ("quiero saber", "necesito hablar con alguien").
  * Solo abre la puerta al resumen: si de verdad hay un producto lo comprueba el resumen, tramo por tramo.
  */
-const WANTS = "quiero|quisiera|necesito|necesitar[ií]a|pedir|pido|pedirte|pedirles|encargar|comprar|me mand[aá]s|mandame|m[aá]ndame|me env[ií]as|env[ií]ame";
+const WANTS = "quiero|quisiera|necesito|necesitar[ií]a|pedir|pido|pedirte|pedirles|encargar|comprar|me mand[aá]s|mandame|m[aá]ndame|me env[ií]as|env[ií]ame"
+  + "|guardame|gu[aá]rdame|me guard[aá]s|reservame|res[eé]rvame|me reserv[aá]s|separame|sep[aá]rame";
 const NOT_A_PRODUCT = "saber|hablar|consultar|consultarte|consultarles|preguntar|preguntarte|hacer|ayuda|informaci[oó]n|info|que|si|ver|conocer|averiguar|cancelar|devolver|reclamar|quejarme|comunicarme|contactar|contactarme"
   + "|un turno|una consulta|una pregunta|un reclamo|una queja|un operador|una persona|un asesor|una asesora|el horario|los horarios|la direcci[oó]n|el tel[eé]fono|atenci[oó]n|disculpas|perd[oó]n";
 const PRODUCT_REQUEST = new RegExp(`(?<!\\p{L})(?:${WANTS})\\s+(?!(?:${NOT_A_PRODUCT})(?!\\p{L}))[\\p{L}\\p{Nd}]`, "iu");
@@ -125,6 +126,16 @@ export function asksForProduct(messages: readonly SnapshotMessage[], segmentStar
   let from = 0;
   visible.forEach((m, i) => { if (m.author !== "customer") from = i + 1; });
   return visible.slice(from).some((m) => m.text !== null && !NOT_A_REQUEST.test(m.text) && PRODUCT_REQUEST.test(m.text));
+}
+
+/**
+ * El cliente pidió un producto en algún mensaje de este tramo, esté o no contestado. Sirve para
+ * saber que hay un pedido en marcha ("Quiero una crema" — "¿Cuál?" — "La hidratante"), no para
+ * armar su resumen.
+ */
+export function orderedInSegment(messages: readonly SnapshotMessage[], segmentStart: Date | null): boolean {
+  return messages.some((m) => m.author === "customer" && !m.isInternalNote && m.text !== null && (segmentStart === null || m.at >= segmentStart)
+    && !NOT_A_REQUEST.test(m.text) && PRODUCT_REQUEST.test(m.text));
 }
 
 export function isInsisting(messages: readonly SnapshotMessage[]): boolean {
