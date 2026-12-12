@@ -10,7 +10,7 @@ import { DEFAULT_PRESCRIPTION_DOMAINS } from "./core/gate-patterns";
 import type { DraftInput, KnowledgeSource } from "./core/model";
 import { readSafeText } from "./core/pii-filter";
 import type { AgentConfig, ConversationSnapshot, MessageAuthor, SnapshotMessage } from "./core/types";
-import { INSURER_UNDER_REVIEW_TEXT, insurerTexts } from "./core/insurer-reply";
+import { INSURER_UNDER_REVIEW_ORDER_TEXT, INSURER_UNDER_REVIEW_TEXT, insurerTexts } from "./core/insurer-reply";
 import { ASSISTANT_IDENTITY_PREFIX, ASSISTANT_IDENTITY_TEXT } from "./core/tone-rules";
 import { BRANCH_A, BRANCH_B, BRANCH_DEPOSITO, sampleContent } from "./knowledge/fixture";
 
@@ -227,10 +227,37 @@ test("14 · 'quiero X a domicilio' frena la respuesta al cliente y deja armar el
 test("15 · una obra social que no está en la lista deriva con el aviso de revisión, sin modelo", async () => {
   const { decision: d, tasks } = await run([c(0, "¿Trabajan con la obra social Mutual de la Nube?")], {});
   assert.deepEqual([short(d), d.gate, d.template, d.needsHuman, tasks.length], ["derive:INSURER_NOT_LISTED", 15, "INSURER_UNDER_REVIEW", true, 0]);
-  // El aviso es el texto aprobado, igual en cualquier modalidad.
+  // Una consulta sin pedido: el texto aprobado para la consulta.
   assert.equal(d.text, "Gracias por tu consulta. Vamos a revisar si podemos atender tu obra social y te respondemos a la brevedad.");
   assert.equal(d.text, INSURER_UNDER_REVIEW_TEXT);
-  for (const o of [PICKUP, DELIVERY]) assert.equal((await run([c(0, "¿Trabajan con la obra social Mutual de la Nube?")], {}, o)).decision.text, INSURER_UNDER_REVIEW_TEXT);
+});
+
+test("15 · fuera de la lista y haciendo un pedido: el aviso agradece el pedido, y deriva igual", async () => {
+  const ORDER = "Gracias por tu pedido. Vamos a revisar si podemos atender tu obra social y te respondemos a la brevedad.";
+  assert.equal(INSURER_UNDER_REVIEW_ORDER_TEXT, ORDER);
+  const ask = "¿Trabajan con la obra social Mutual de la Nube?";
+  const closing = msg("bot", 3, "✅ ¡Listo! En breve te atiende una persona");
+  const cases: [string, SnapshotMessage[], Partial<ConversationSnapshot>][] = [
+    // Ya eligió retiro o envío.
+    ["retiro", [c(0, ask)], PICKUP], ["envío", [c(0, ask)], DELIVERY],
+    // Pide un producto en el mismo mensaje, o en uno anterior sin contestar.
+    ["pedido en el mensaje", [c(0, "Quiero una crema hidratante. Tengo la obra social Mutual de la Nube")], {}],
+    ["pedido antes", [c(0, "Quiero un ibuprofeno 600"), c(1, ask)], {}],
+    // Entró al pedido por el menú en este tramo.
+    ["pedido por el menú", [c(0, "Pedir medicamentos"), c(1, "una crema"), closing, c(5, ask)], {}],
+  ];
+  for (const [name, messages, o] of cases) {
+    const { decision: d, tasks } = await run(messages, {}, o);
+    assert.deepEqual([short(d), d.gate, d.template, d.text, d.needsHuman, tasks.length], ["derive:INSURER_NOT_LISTED", 15, "INSURER_UNDER_REVIEW_ORDER", ORDER, true, 0], name);
+  }
+  // Nombrar un producto sin pedirlo sigue siendo una consulta.
+  for (const text of ["Quiero saber si trabajan con la obra social Mutual de la Nube", "¿Puedo comprar una crema con la obra social Mutual de la Nube?"]) {
+    const { decision: d } = await run([c(0, text)], {});
+    assert.deepEqual([short(d), d.template, d.text], ["derive:INSURER_NOT_LISTED", "INSURER_UNDER_REVIEW", INSURER_UNDER_REVIEW_TEXT], text);
+  }
+  // Sin permiso para responder el tema, deriva sin texto, también con pedido.
+  const silent = await run([c(0, ask)], {}, { ...PICKUP, config: { ...CONFIG, mode: "suggest" as const } });
+  assert.deepEqual([short(silent.decision), silent.decision.template, silent.decision.text], ["derive:INSURER_NOT_LISTED", "INSURER_UNDER_REVIEW_ORDER", null]);
 });
 
 test("15 · si no se sabe si pide retiro, envío o solo consulta, deriva sin modelo", async () => {

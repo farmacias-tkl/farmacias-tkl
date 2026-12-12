@@ -38,7 +38,7 @@ import {
 } from "./pii-filter";
 import { joinKey } from "../channel/types";
 import { MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION } from "./gate-patterns";
-import { INSURER_UNDER_REVIEW_TEXT, insurerOutcome, type InsurerMode, type InsurerOutcome, type InsurerTemplate } from "./insurer-reply";
+import { INSURER_UNDER_REVIEW_ORDER_TEXT, INSURER_UNDER_REVIEW_TEXT, insurerOutcome, type InsurerMode, type InsurerOutcome, type InsurerTemplate } from "./insurer-reply";
 import { checkDraft, INSURER_DENIAL, MAX_REPLY_CHARS, type PostRule } from "./post-rules";
 import { asksForProduct, type ClaimSignals } from "./text-rules";
 import { ASSISTANT_IDENTITY_PREFIX, ASSISTANT_IDENTITY_TEXT, asksIdentity, isIdentityQuestion, statesIdentity } from "./tone-rules";
@@ -250,7 +250,16 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   // Fuera de la lista: el aviso de que se va a revisar, y pasa a una persona.
   // El texto va solo si el modo deja responder ese tema: en "solo sugerir" o con el tema apagado, deriva sin texto.
   const mayReplyInsurer = effectiveAction(mode, "obras_sociales", enabledTopics) === "reply";
-  const underReview = () => derive("INSURER_NOT_LISTED", { gate: 15, topic: "obras_sociales", template: "INSURER_UNDER_REVIEW", text: mayReplyInsurer ? INSURER_UNDER_REVIEW_TEXT : null });
+  const segmentStart = segmentMs(s);
+  const orderStarted = s.messages.some((m) => !m.isInternalNote && m.text !== null && (segmentStart === null || m.at.getTime() >= segmentStart) && (
+    (m.author === "customer" && m.text.trim() === MENU_ORDER_OPTION) || (m.author === "bot" && m.text.includes(MENU_ORDER_FLOW_FRAGMENT))));
+  // El aviso agradece el pedido si el cliente está haciendo uno: ya eligió retiro o envío, entró
+  // al pedido por el menú en este tramo, o pide un producto en lo que está sin contestar. Si no
+  // se puede saber, es una consulta.
+  const ordering = orderMode !== null || orderStarted || asksForProduct(s.messages, s.segmentStartAt);
+  const underReview = () => derive("INSURER_NOT_LISTED", ordering
+    ? { gate: 15, topic: "obras_sociales", template: "INSURER_UNDER_REVIEW_ORDER", text: mayReplyInsurer ? INSURER_UNDER_REVIEW_ORDER_TEXT : null }
+    : { gate: 15, topic: "obras_sociales", template: "INSURER_UNDER_REVIEW", text: mayReplyInsurer ? INSURER_UNDER_REVIEW_TEXT : null });
   if (filtered.unlistedInsurer) return underReview();
   // Las que nombró en toda la conversación y las del mensaje sin contestar, mirado solo: una
   // respuesta a una pregunta del menú se reemplaza entera y no deja ver qué obra social nombra.
@@ -262,14 +271,11 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   // menú, el cliente no escribió nada más que esa consulta (un "quiero una crema" anterior es
   // un pedido que el código no sabe leer) y el modelo, después, dice que la intención es una
   // consulta. Si no, no se sabe cuál de las tres es: deriva.
-  const segmentStart = segmentMs(s);
   const inThisSegment = (m: { at: Date }) => segmentStart === null || m.at.getTime() >= segmentStart;
   const segmentCustomer = s.messages.filter((m) => m.author === "customer" && !m.isInternalNote && inThisSegment(m));
   // Un saludo no es otra cosa que escribió. Y un mensaje que pide algo ("quiero una crema. ¿trabajan con…?") es un pedido.
   const onlyThisQuestion = segmentCustomer.filter((m) => m.text === null || !GREETING_ONLY.test(m.text)).length <= 1
     && !segmentCustomer.some((m) => m.text !== null && ASKS_FOR_SOMETHING.test(m.text));
-  const orderStarted = s.messages.some((m) => !m.isInternalNote && m.text !== null && (segmentStart === null || m.at.getTime() >= segmentStart) && (
-    (m.author === "customer" && m.text.trim() === MENU_ORDER_OPTION) || (m.author === "bot" && m.text.includes(MENU_ORDER_FLOW_FRAGMENT))));
   const insurerMode: InsurerMode | null = orderMode ?? (orderStarted || !onlyThisQuestion ? null : "inquiry");
   const outcomes = new Map<string, Extract<InsurerOutcome, { ok: true }>>();
   if (namedInsurers.length > 0) {

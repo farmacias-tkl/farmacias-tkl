@@ -12,7 +12,8 @@
  *   Consulta sin pedido      el cliente pregunta si se atiende, sin pedir retiro ni envío. Se
  *                            miran todas las sucursales que atienden público. Si alguna la
  *                            trabaja, se responde nombrando cuáles, o "todas". Si ninguna, deriva.
- *   Fuera de la lista        el aviso de que se va a revisar, y deriva.
+ *   Fuera de la lista        el aviso de que se va a revisar, y deriva. El aviso agradece la
+ *                            consulta o, si el cliente está haciendo un pedido, el pedido (11/12).
  *   No se sabe cuál de las tres   (hay un pedido en curso sin modalidad) deriva.
  *
  * Los nombres de la sucursal y de la obra social los inserta el código; el modelo no participa.
@@ -23,7 +24,7 @@
 import type { KnowledgeSource } from "./model";
 import type { OrderMode } from "./types";
 
-export type InsurerTemplate = "INSURER_ACCEPTED_PICKUP" | "INSURER_OTHER_BRANCHES" | "INSURER_ACCEPTED_DELIVERY" | "INSURER_ACCEPTED_CHAIN" | "INSURER_UNDER_REVIEW";
+export type InsurerTemplate = "INSURER_ACCEPTED_PICKUP" | "INSURER_OTHER_BRANCHES" | "INSURER_ACCEPTED_DELIVERY" | "INSURER_ACCEPTED_CHAIN" | "INSURER_UNDER_REVIEW" | "INSURER_UNDER_REVIEW_ORDER";
 
 /** Retiro, envío, o una consulta sin pedido. `null`: no se sabe cuál de las tres. */
 export type InsurerMode = OrderMode | "inquiry";
@@ -37,10 +38,14 @@ export type InsurerDeriveReason =
 
 export type InsurerOutcome =
   /** `named`: las sucursales cuyo nombre figura en el texto. `all`: el texto dice "todas nuestras sucursales". */
-  | { ok: true; template: Exclude<InsurerTemplate, "INSURER_UNDER_REVIEW">; text: string; branchIds: string[]; named: string[]; all: boolean }
+  | { ok: true; template: Exclude<InsurerTemplate, "INSURER_UNDER_REVIEW" | "INSURER_UNDER_REVIEW_ORDER">; text: string; branchIds: string[]; named: string[]; all: boolean }
   | { ok: false; reason: InsurerDeriveReason };
 
-export const INSURER_UNDER_REVIEW_TEXT = "Gracias por tu consulta. Vamos a revisar si podemos atender tu obra social y te respondemos a la brevedad.";
+const UNDER_REVIEW = "Vamos a revisar si podemos atender tu obra social y te respondemos a la brevedad.";
+/** Consulta sin pedido. */
+export const INSURER_UNDER_REVIEW_TEXT = `Gracias por tu consulta. ${UNDER_REVIEW}`;
+/** El cliente está haciendo un pedido, para retirar o con envío. */
+export const INSURER_UNDER_REVIEW_ORDER_TEXT = `Gracias por tu pedido. ${UNDER_REVIEW}`;
 const OPERATOR_CONFIRMS = "Un operador te confirma la cobertura de tu receta.";
 
 /** "TKL Centro", venga el nombre con o sin "TKL" adelante. */
