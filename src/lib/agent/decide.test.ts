@@ -11,7 +11,7 @@ import type { DraftInput, KnowledgeSource } from "./core/model";
 import { readSafeText } from "./core/pii-filter";
 import type { AgentConfig, ConversationSnapshot, MessageAuthor, SnapshotMessage } from "./core/types";
 import { INSURER_UNDER_REVIEW_TEXT, insurerTexts } from "./core/insurer-reply";
-import { ASSISTANT_IDENTITY_TEXT } from "./core/tone-rules";
+import { ASSISTANT_IDENTITY_PREFIX, ASSISTANT_IDENTITY_TEXT } from "./core/tone-rules";
 import { BRANCH_A, BRANCH_B, BRANCH_DEPOSITO, sampleContent } from "./knowledge/fixture";
 
 const BRANCH_C = "suc-inventada-c";
@@ -72,6 +72,34 @@ async function run(messages: SnapshotMessage[], script: Script, o: Partial<Conve
 const short = (d: Decision) => `${d.action}:${d.reason}`;
 
 // ── Tono e identidad ─────────────────────────────────────────────────────────────────
+
+test("identidad · mezclada con otra consulta: el código antepone qué es a la respuesta del modelo", async () => {
+  const answer = "Hoy abrimos de 08:00 a 20:00.";
+  assert.equal(ASSISTANT_IDENTITY_PREFIX, "Soy el asistente de TKL.");
+  for (const messages of [
+    [c(0, "¿Sos un bot? ¿A qué hora cierran hoy?")], [c(0, "¿A qué hora cierran hoy?"), c(1, "¿Sos un bot?")], [c(0, "¿Hablo con una persona?"), c(1, "¿A qué hora cierran hoy?")],
+    [c(0, "Hola, antes que nada quería saber si estoy hablando con una persona o con una máquina, y después si me pueden decir a qué hora cierran hoy")],
+  ]) {
+    const { decision: d, tasks } = await run(messages, HAPPY);
+    assert.deepEqual([short(d), d.text, d.usedKeys, d.verification.secondReading], ["reply:ANSWERED", `Soy el asistente de TKL. ${answer}`, [HOURS_KEY], "supported"], messages[0].text ?? "");
+    assert.deepEqual(tasks, ["classify", "draft", "verify"]);
+  }
+  // Sin la pregunta no se antepone nada, y una pregunta ya contestada no cuenta.
+  assert.equal((await run(QUESTION(), HAPPY)).decision.text, answer);
+  const answered = await run([c(0, "¿Sos un bot?"), msg("agent", 1, ASSISTANT_IDENTITY_TEXT), c(2, "¿A qué hora cierran hoy?")], HAPPY);
+  assert.equal(answered.decision.text, answer);
+  // Lo que se revisa es lo que redactó el modelo: si no pasa, no sale nada, tampoco la frase del código.
+  const rejected = await run([c(0, "¿Sos un bot? ¿A qué hora cierran hoy?")], { ...HAPPY, draft: { value: { text: "Soy una persona. Hoy abrimos de 08:00 a 20:00.", citations: ["e1"] } } });
+  assert.deepEqual([short(rejected.decision), rejected.decision.text], ["derive:DRAFT_REJECTED", null]);
+  // Si el modelo ya lo dijo, no se repite.
+  const said = await run([c(0, "¿Sos un bot? ¿A qué hora cierran hoy?")], { ...HAPPY, draft: { value: { text: "Soy el asistente de TKL. Hoy abrimos de 08:00 a 20:00.", citations: ["e1"] } } });
+  assert.equal(said.decision.text, "Soy el asistente de TKL. Hoy abrimos de 08:00 a 20:00.");
+  // El largo de lo que redacta el modelo se mide sin la frase del código.
+  const long = `Hoy abrimos de 08:00 a 20:00.${" Te esperamos.".repeat(19)}`;
+  const atLimit = await run([c(0, "¿Sos un bot? ¿A qué hora cierran hoy?")], { ...HAPPY, draft: { value: { text: long, citations: ["e1"] } } });
+  assert.ok(long.length > 270 && long.length <= 300);
+  assert.equal(atLimit.decision.text, `Soy el asistente de TKL. ${long}`);
+});
 
 test("tono · una respuesta con una frase que no va, o con dos preguntas, no se envía: deriva", async () => {
   for (const [text, rule] of [

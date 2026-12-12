@@ -7,7 +7,8 @@
  *   3. Compuerta 15: obra social que no está en la lista, sin conocimiento o sin sucursal.
  *      El agente nunca responde que una obra social no se trabaja: deriva.
  *      Después, la pregunta por quién atiende ("¿sos un bot?"): la responde el código con un
- *      texto fijo, sin modelo.
+ *      texto fijo, sin modelo. Si viene junto con otra consulta, el modelo responde la consulta
+ *      y el código antepone "Soy el asistente de TKL." (paso 9).
  *   4. Control final sobre lo que se le va a mandar al modelo. Recién acá puede haber una
  *      llamada al modelo.
  *   5. Clasificar. El tema y la intención se validan contra las listas.
@@ -20,7 +21,7 @@
  * Cualquier falla, duda o rechazo deriva a una persona. No se reintenta nada.
  *
  * La decisión lleva códigos de listas cerradas, claves del conocimiento y cantidades. El único
- * texto es el de la respuesta, que salió del modelo y pasó las reglas. El resumen de un pedido
+ * texto es el de la respuesta, que salió del modelo y pasó las reglas, o que armó el código. El resumen de un pedido
  * es del 7b: acá queda anotado que corresponde (`orderSummary`), sin armarlo.
  *
  * PURO, salvo el modelo, que se pasa desde afuera.
@@ -40,7 +41,7 @@ import { MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION } from "./gate-patterns";
 import { INSURER_UNDER_REVIEW_TEXT, insurerOutcome, type InsurerMode, type InsurerOutcome, type InsurerTemplate } from "./insurer-reply";
 import { checkDraft, INSURER_DENIAL, MAX_REPLY_CHARS, type PostRule } from "./post-rules";
 import { asksForProduct, type ClaimSignals } from "./text-rules";
-import { ASSISTANT_IDENTITY_TEXT, isIdentityQuestion } from "./tone-rules";
+import { ASSISTANT_IDENTITY_PREFIX, ASSISTANT_IDENTITY_TEXT, asksIdentity, isIdentityQuestion, statesIdentity } from "./tone-rules";
 import type { AgentMode, ConversationSnapshot, OrderMode } from "./types";
 
 export type DecisionAction = "reply" | "suggest" | "derive" | "silent";
@@ -291,6 +292,9 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
     const identity = identityAction(mode, enabledTopics);
     if (identity !== null) return { ...base, action: identity, reason: "IDENTITY_QUESTION", template: "ASSISTANT_IDENTITY", text: ASSISTANT_IDENTITY_TEXT };
   }
+  // La misma pregunta junto con otra consulta: la consulta sigue su camino y, si el modelo la
+  // responde, el código antepone qué es. El modelo no contesta esa pregunta.
+  const askedIdentity = unanswered.some((m) => m.text !== null && asksIdentity(m.text));
   if (!knowledgeOrNull) return derive("KNOWLEDGE_NOT_LOADED");
   const knowledge = knowledgeOrNull;
 
@@ -439,9 +443,11 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   if (!verified.ok) return derive(FAILURE_REASON[verified.failure], { ...known, verification: { failedRule: null, secondReading: "failed" } });
   if (verified.value?.supported !== true) return derive("NOT_SUPPORTED", { ...known, verification: { failedRule: null, secondReading: "unsupported" } });
 
-  // 9. Lo que el modo deja hacer. El texto es el que se verificó.
+  // 9. Lo que el modo deja hacer. El texto es el que se verificó; adelante, si el cliente lo
+  // preguntó, va la frase fija que dice qué es. Esa frase no la redacta el modelo ni cuenta para su largo.
+  const text = askedIdentity && !statesIdentity(draft.text) ? `${ASSISTANT_IDENTITY_PREFIX} ${draft.text}` : draft.text;
   return {
-    ...base, ...known, action, reason: "ANSWERED", text: draft.text, usedKeys: cited.map((e) => realKey.get(e.key) as string),
+    ...base, ...known, action, reason: "ANSWERED", text, usedKeys: cited.map((e) => realKey.get(e.key) as string),
     verification: { failedRule: null, secondReading: "supported" },
   };
 }

@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { PRICE_DISCLAIMER } from "../knowledge/offer-text";
 import { INSURER_UNDER_REVIEW_TEXT, insurerTexts } from "./insurer-reply";
 import {
-  ASSISTANT_IDENTITY_TEXT, emojiCount, exclamationCount, isIdentityQuestion, MAX_EMOJIS, MAX_EXCLAMATIONS, MAX_QUESTIONS, questionCount, toneViolation,
+  ASSISTANT_IDENTITY_PREFIX, ASSISTANT_IDENTITY_TEXT, asksIdentity, emojiCount, exclamationCount, isIdentityQuestion, MAX_EMOJIS, MAX_EXCLAMATIONS, MAX_QUESTIONS, questionCount, toneViolation,
 } from "./tone-rules";
 
 let passed = 0;
@@ -95,10 +95,21 @@ test("la pregunta del cliente por quién lo atiende", () => {
 test("pedir una persona, o preguntar otra cosa, no es esa pregunta", () => {
   for (const t of [
     "Quiero hablar con una persona.", "¿Me pasás con una persona?", "Necesito un operador.", "¿A qué hora abren?", "Soy una persona mayor, ¿me ayudan?",
+    // Corto, pero con otra consulta: no es solo la pregunta.
+    "¿Sos un bot? ¿A qué hora cierran hoy?", "Sos un bot? necesito el horario de hoy", "¿Hablo con una persona? Quiero una crema",
     "¿Tienen robots de cocina?", "",
     // Con otra consulta adentro sigue el camino normal.
     "¿Sos un bot? Igual necesito saber a qué hora abren hoy y si puedo pasar a retirar un pedido que dejé encargado ayer a la tarde.",
   ]) assert.equal(isIdentityQuestion(t), false, t);
+});
+
+test("la pregunta por quién atiende, también dentro de un mensaje con otra consulta", () => {
+  for (const t of [
+    "¿Sos un bot?", "¿Sos un bot? ¿A qué hora cierran hoy?",
+    "¿Sos un bot? Igual necesito saber a qué hora abren hoy y si puedo pasar a retirar un pedido que dejé encargado ayer a la tarde.",
+  ]) assert.equal(asksIdentity(t), true, t);
+  for (const t of ["¿A qué hora cierran hoy?", "Quiero hablar con una persona.", "Soy una persona mayor, ¿me ayudan con el pedido de ayer?", ""]) assert.equal(asksIdentity(t), false, t);
+  assert.ok(ASSISTANT_IDENTITY_TEXT.startsWith(`${ASSISTANT_IDENTITY_PREFIX} `));
 });
 
 test("la respuesta fija dice qué es, ofrece una persona y cumple la guía", () => {

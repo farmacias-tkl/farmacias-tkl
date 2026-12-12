@@ -27,7 +27,8 @@ export const MAX_EMOJIS = 1;
 export const MAX_EXCLAMATIONS = 1;
 
 /** Lo que responde el agente cuando le preguntan si es un bot o una persona. Texto fijo, definido por Dirección. */
-export const ASSISTANT_IDENTITY_TEXT = "Soy el asistente de TKL. Si preferís, te paso con una persona del equipo.";
+export const ASSISTANT_IDENTITY_PREFIX = "Soy el asistente de TKL.";
+export const ASSISTANT_IDENTITY_TEXT = `${ASSISTANT_IDENTITY_PREFIX} Si preferís, te paso con una persona del equipo.`;
 
 /** Hasta qué largo un mensaje del cliente se toma como esa pregunta y nada más. */
 export const IDENTITY_QUESTION_MAX_CHARS = 80;
@@ -81,17 +82,42 @@ export function toneViolation(text: string): ToneRule | null {
 }
 
 // "¿Es una persona mayor?" habla de otro: con "es" a secas solo cuentan las palabras de máquina.
-const IDENTITY_QUESTION = word(
+const IDENTITY_QUESTION_SOURCE =
   "(?:sos|eres|es\\s+usted|usted\\s+es|hablo\\s+con|estoy\\s+hablando\\s+con|estoy\\s+chateando\\s+con|me\\s+atiende|me\\s+esta\\s+atendiendo|me\\s+responde|me\\s+contesta)"
   + `\\s+(?:un\\s+|una\\s+)?(?:${HUMAN}|${MACHINE})`
-  + `|(?:esto\\s+es|es)\\s+(?:un\\s+|una\\s+)?(?:${MACHINE})`);
+  + `|(?:esto\\s+es|es)\\s+(?:un\\s+|una\\s+)?(?:${MACHINE})`;
+const IDENTITY_QUESTION = word(IDENTITY_QUESTION_SOURCE);
+const IDENTITY_QUESTION_ALL = new RegExp(IDENTITY_QUESTION.source, "gu");
+/** Lo que puede acompañar a la pregunta sin ser otra consulta: un saludo, una disculpa, "o una máquina", "de verdad". */
+const IDENTITY_FILLER = word(
+  `${HUMAN}|${MACHINE}|hola|buenas|buenos|buen|dia|dias|tardes|noches|disculpe|disculpa|disculpame|perdon|che|por\\s+favor|una\\s+pregunta|una\\s+consulta`
+  + "|real|reales|de\\s+verdad|en\\s+serio|acaso|ahora|usted|vos|quien|o|u|y|con|un|una|es|esto|me|de");
+const IDENTITY_FILLER_ALL = new RegExp(IDENTITY_FILLER.source, "gu");
+/** Cuántas palabras más puede traer el mensaje y seguir siendo solo esa pregunta. */
+const IDENTITY_EXTRA_WORDS = 1;
 
 /**
- * El cliente pregunta si lo atiende un bot o una persona, y el mensaje es corto: esa pregunta y
- * poco más. Un mensaje largo trae otra consulta y sigue su camino normal. Pedir que lo pasen con
- * una persona no es esta pregunta.
+ * El cliente pregunta si lo atiende un bot o una persona, y el mensaje es esa pregunta y poco
+ * más: corto, y sin otra consulta al lado (sacada la pregunta, un saludo o una disculpa, quedan
+ * como mucho una palabra). Si trae otra consulta sigue su camino normal. Pedir que lo pasen
+ * con una persona no es esta pregunta.
  */
 export function isIdentityQuestion(text: string): boolean {
-  const t = text.trim();
-  return t.length > 0 && t.length <= IDENTITY_QUESTION_MAX_CHARS && IDENTITY_QUESTION.test(plain(t));
+  const t = plain(text.trim());
+  if (t.length === 0 || t.length > IDENTITY_QUESTION_MAX_CHARS || !IDENTITY_QUESTION.test(t)) return false;
+  const rest = t.replace(IDENTITY_QUESTION_ALL, " ").replace(IDENTITY_FILLER_ALL, " ");
+  return (rest.match(/\p{L}+/gu)?.length ?? 0) <= IDENTITY_EXTRA_WORDS;
+}
+
+/**
+ * El mensaje trae esa pregunta, sola o junto con otra consulta. Cuando viene con otra consulta,
+ * el modelo responde la consulta y el código antepone qué es (`ASSISTANT_IDENTITY_PREFIX`).
+ */
+export function asksIdentity(text: string): boolean {
+  return IDENTITY_QUESTION.test(plain(text));
+}
+
+/** El texto ya dice que es el asistente: no hace falta anteponerlo. */
+export function statesIdentity(text: string): boolean {
+  return plain(text).includes(plain(ASSISTANT_IDENTITY_PREFIX).replace(/\.$/, ""));
 }
