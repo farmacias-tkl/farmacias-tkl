@@ -7,7 +7,14 @@
  *
  * Salida estructurada con `client.messages.parse()` y un esquema de zod. Una respuesta vacía,
  * cortada o que no cumple el esquema se descarta; una negativa del modelo se informa como tal.
- * En los dos casos el núcleo deriva. No se reintenta y no se escribe nada en ningún registro.
+ * En los dos casos el núcleo deriva. No se reintenta.
+ *
+ * REGISTRO DE CONSUMO (12/12). Cada llamada al servicio deja un registro: modelo, tokens,
+ * conversación, función, resultado y duración. Nunca un texto: ni el pedido, ni la respuesta,
+ * ni el mensaje de un error. Se escribe acá, en el único lugar donde se llama al servicio, y
+ * `record` es obligatorio: no se puede construir este modelo sin decirle dónde registrar. Si la
+ * escritura falla, la respuesta se usa igual y la llamada no se repite; se avisa por
+ * `onRecordError` (por defecto, una línea fija en la consola).
  *
  * Acá es donde un `SafeText` se convierte en texto: todo lo que sale hacia el modelo pasó por
  * el filtro y por el control final.
@@ -15,11 +22,12 @@
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import * as z from "zod/v4";
 import {
-  INTENTS, TOPICS, type AgentModel, type ClassifyOutput, type DraftOutput, type ExtractOutput, type ModelEntry, type ModelMessage, type ModelResult, type ModelTask,
+  INTENTS, TOPICS, type AgentModel, type ModelFailure, type ClassifyOutput, type DraftOutput, type ExtractOutput, type ModelEntry, type ModelMessage, type ModelResult, type ModelTask,
   type VerifyOutput,
 } from "../core/model";
 import { finalCheck } from "../core/final-check";
 import { readSafeText, type SafeText } from "../core/pii-filter";
+import type { ModelCallRecord, ModelCallRecorder } from "../usage/record";
 
 /** Lo que este archivo usa del cliente del SDK. El cliente real y el falso de las pruebas tienen esta forma. */
 export interface ParseClient {
@@ -39,13 +47,19 @@ export interface ParseParams {
 export interface ParseResponse {
   parsed_output: unknown;
   stop_reason: string | null;
-  usage: { input_tokens: number; output_tokens: number };
+  usage: { input_tokens: number; output_tokens: number; cache_read_input_tokens?: number | null; cache_creation_input_tokens?: number | null };
 }
 
 export type Effort = "low" | "medium" | "high";
 
 export interface AnthropicModelConfig {
   client: ParseClient;
+  /** La conversación por la que se llama, para el registro de consumo. `null`: no es de una conversación. */
+  conversationId: string | null;
+  /** Dónde se registra cada llamada (usage/record.ts). Obligatorio. */
+  record: ModelCallRecorder;
+  /** Aviso de que una llamada no se pudo registrar. Recibe la tarea y nada más. */
+  onRecordError?: (task: ModelTask) => void;
   /** Qué modelo y cuánto esfuerzo usa cada tarea. */
   tasks?: Partial<Record<ModelTask, { model: string; effort: Effort; maxTokens: number }>>;
   /** Reloj, para medir la duración. Las pruebas pasan el suyo. */
@@ -127,6 +141,11 @@ const entriesData = (entries: readonly ModelEntry[]) =>
 
 const entryTexts = (entries: readonly ModelEntry[]) => entries.flatMap((e) => Object.values(e.fields));
 
+/** Línea fija: sin el error, que puede traer datos de la base o del pedido. */
+function reportRecordError(task: ModelTask): void {
+  console.error(`[agente] no se pudo registrar una llamada al modelo (${task})`);
+}
+
 export function anthropicModel(config: AnthropicModelConfig): AgentModel {
   const now = config.now ?? (() => Date.now());
 
@@ -137,6 +156,14 @@ export function anthropicModel(config: AnthropicModelConfig): AgentModel {
     const settings = { ...DEFAULT_TASKS[task], ...config.tasks?.[task] };
     const schema = SCHEMAS[task];
     const started = now();
+    /** Se llamó al servicio: queda anotado, haya salido bien o mal. Un error al anotar no cambia el resultado. */
+    const log = async (call: Pick<ModelCallRecord, "result" | "failure" | "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWriteTokens" | "ms">) => {
+      try {
+        await config.record({ conversationId: config.conversationId, task, model: settings.model, ...call });
+      } catch {
+        try { (config.onRecordError ?? reportRecordError)(task); } catch { /* el aviso tampoco puede frenar la respuesta */ }
+      }
+    };
     let response: ParseResponse;
     try {
       response = await config.client.messages.parse({
@@ -147,18 +174,23 @@ export function anthropicModel(config: AnthropicModelConfig): AgentModel {
         output_config: { effort: settings.effort, format: zodOutputFormat(schema) },
       }, { maxRetries: 0 }); // No se reintenta: ante una falla el agente deriva.
     } catch {
-      // El error puede traer el pedido adentro: no se guarda ni se muestra.
+      // El error puede traer el pedido adentro: no se guarda ni se muestra. La llamada se hizo: se anota, sin tokens.
+      await log({ result: "error", failure: "error", inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, ms: now() - started });
       return { ok: false, failure: "error", usage: null };
     }
     const usage = {
       task, model: settings.model, ms: now() - started,
       inputTokens: Number(response?.usage?.input_tokens) || 0, outputTokens: Number(response?.usage?.output_tokens) || 0,
     };
-    if (response?.stop_reason === "refusal") return { ok: false, failure: "refusal", usage };
-    // Cortada por largo, o con cualquier otro final que no sea el normal: no se usa a medias.
-    if (response?.stop_reason !== "end_turn") return { ok: false, failure: "invalid_output", usage };
-    const parsed = schema.safeParse(response.parsed_output);
-    if (!parsed.success) return { ok: false, failure: "invalid_output", usage };
+    const parsed = schema.safeParse(response?.parsed_output);
+    const failure: ModelFailure | null = response?.stop_reason === "refusal" ? "refusal"
+      // Cortada por largo, o con cualquier otro final que no sea el normal: no se usa a medias.
+      : response?.stop_reason !== "end_turn" || !parsed.success ? "invalid_output" : null;
+    await log({
+      result: failure === null ? "ok" : "error", failure, inputTokens: usage.inputTokens, outputTokens: usage.outputTokens,
+      cacheReadTokens: Number(response?.usage?.cache_read_input_tokens) || 0, cacheWriteTokens: Number(response?.usage?.cache_creation_input_tokens) || 0, ms: usage.ms,
+    });
+    if (failure !== null || !parsed.success) return { ok: false, failure: failure ?? "invalid_output", usage };
     return { ok: true, value: parsed.data as T, usage };
   }
 
