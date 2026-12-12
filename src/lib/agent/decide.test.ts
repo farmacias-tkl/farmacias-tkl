@@ -813,8 +813,30 @@ test("sin tema claro o con una intención que no es consulta, deriva", async () 
   assert.equal(short(unclear.decision), "derive:NO_CLEAR_TOPIC");
   const order = await run([c(0, "Quiero un ibuprofeno")], { classify: { value: { topic: null, intent: "pedido", clear: true } } });
   assert.equal(short(order.decision), "derive:NO_CLEAR_TOPIC");
-  const greeting = await run([c(0, "Hola")], { classify: { value: { topic: "horarios", intent: "saludo", clear: true } } });
+  // Lo que el modelo clasifica como saludo y el código no reconoce como solo un saludo.
+  const greeting = await run([c(0, "Hola, gracias por todo")], { classify: { value: { topic: "horarios", intent: "saludo", clear: true } } });
   assert.equal(short(greeting.decision), "derive:INTENT_NOT_HANDLED");
+});
+
+test("solo un saludo: el agente saluda con el texto fijo, una vez, sin llamar al modelo", async () => {
+  const hello = await run([c(0, "Hola")], {});
+  assert.deepEqual([short(hello.decision), hello.decision.template, hello.decision.text, hello.decision.needsHuman, hello.tasks.length],
+    ["reply:GREETING", "GREETING", "¡Hola! ¿En qué te puedo ayudar?", false, 0]);
+  // No depende del conocimiento ni de la sucursal.
+  const bare = await run([c(0, "Buen día, una consulta")], {}, { branchId: null }, null);
+  assert.equal(short(bare.decision), "reply:GREETING");
+  // Ya saludó: si el cliente sigue sin un tema, deriva como antes.
+  const again = await run([c(0, "Hola"), msg("agent", 1, "¡Hola! ¿En qué te puedo ayudar?"), c(2, "Hola?")], { classify: { value: { topic: null, intent: "saludo", clear: false } } });
+  assert.equal(short(again.decision), "derive:NO_CLEAR_TOPIC");
+  // Con una consulta al lado, o en otro mensaje sin contestar, no saluda aparte.
+  const withQuestion = await run([c(0, "Hola"), c(1, "¿A qué hora cierran hoy?")], { classify: CLASSIFY_HOURS, draft: { value: { text: "Hoy abrimos de 08:00 a 20:00.", citations: ["e1"] } }, verify: { value: { supported: true } } });
+  assert.equal(short(withQuestion.decision), "reply:ANSWERED");
+  // Con un pedido en marcha el cliente espera a una persona: no se le pregunta en qué se lo ayuda.
+  const ordering = await run([c(0, "Hola")], { classify: { value: { topic: null, intent: "saludo", clear: false } } }, PICKUP);
+  assert.equal(short(ordering.decision), "derive:NO_CLEAR_TOPIC");
+  // Apagado no dice nada; en "solo sugerir" queda como sugerencia.
+  const suggest = await run([c(0, "Hola")], {}, { config: { ...snap([]).config, mode: "suggest" } });
+  assert.equal(short(suggest.decision), "suggest:GREETING");
 });
 
 // ── Reglas sobre la respuesta ────────────────────────────────────────────────────────

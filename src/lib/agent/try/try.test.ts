@@ -236,6 +236,13 @@ test("sin sucursal elegida: pregunta cuál con el texto del código, y con la re
   assert.equal(third.transport.requests.length, 0);
 });
 
+test("en una conversación nueva (sin bot) un saludo solo recibe el saludo del código, sin llamar al modelo", async () => {
+  const { transport, deps } = setup();
+  const turn = turnOf(await runTryTurn(request({ ...NEW, branchId: null }, [msg("Buenas")]), deps));
+  assert.deepEqual([turn.action, turn.reason, turn.writtenBy, turn.reply], ["reply", "GREETING", "codigo", "¡Hola! ¿En qué te puedo ayudar?"]);
+  assert.equal(transport.requests.length, 0);
+});
+
 test("todos los motivos de una decisión tienen su explicación", () => {
   for (const [code, label] of Object.entries(REASON_LABELS)) assert.ok(label.length > 5 && !/[A-Z]{4,}_/.test(label), code);
 });

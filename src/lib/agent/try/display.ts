@@ -48,6 +48,7 @@ export const REASON_LABELS: Readonly<Record<DecisionReason, string>> = {
   MODEL_ERROR: "La llamada al modelo falló",
   NO_CLEAR_TOPIC: "No hay un tema claro, o hay más de uno",
   INTENT_NOT_HANDLED: "No es una consulta que el agente responda",
+  GREETING: "Solo saluda, sin decir qué necesita: el agente saluda y pregunta en qué puede ayudar, una sola vez",
   NO_BRANCH: "El tema depende de la sucursal y no se sabe cuál es",
   BRANCH_ASKED: "El tema depende de la sucursal y no se sabe cuál es: le pregunta al cliente, una sola vez",
   BRANCH_NOT_IDENTIFIED: "Se le preguntó la sucursal y lo que contestó no identifica ninguna",

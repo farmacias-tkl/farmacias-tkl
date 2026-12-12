@@ -116,6 +116,7 @@ const HOURS_QUESTION = "Hola, ¿a qué hora cierran hoy?";
 const ASK_AB = "¿De qué sucursal? Tenemos TKL Inventada A y TKL Inventada B.";
 const ASK_AMONG_AB = "¿Cuál de ellas? Tenemos TKL Inventada A y TKL Inventada B.";
 const NO_BRANCH = { branchId: null };
+const GREETING = "¡Hola! ¿En qué te puedo ayudar?";
 const HOURS_SCRIPT = { classify: classify("horarios"), draft: hoursReply((ranges) => `Hoy abrimos de ${ranges}.`), verify: SUPPORTED };
 
 export const CASES: readonly SimCase[] = [
@@ -268,7 +269,30 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "derive", reason: "KNOWLEDGE_NOT_LOADED", noText: true } },
   { name: "consulta-sin-tema-claro", group: "temas", state: A, messages: [c(0, "¿Me recomendás algo para la tos?")],
     expect: { action: "derive", reason: "NO_CLEAR_TOPIC", topic: null, noText: true } },
-  { name: "saludo-solo", group: "temas", state: A, messages: [c(0, "Hola, buenas tardes")],
+  // ── El saludo (12/12) ─────────────────────────────────────────────────────────────────
+  { name: "saludo-solo", group: "saludo", state: A, messages: [c(0, "Hola, buenas tardes")],
+    expect: { action: "reply", reason: "GREETING", gate: null, topic: null, needsHuman: false, cites: [], modelCalls: 0, textIncludes: [GREETING] } },
+  { name: "saludo-una-consulta-sin-la-consulta", group: "saludo", state: NO_BRANCH, messages: [c(0, "Hola"), c(1, "una consulta")],
+    expect: { action: "reply", reason: "GREETING", modelCalls: 0, textIncludes: [GREETING] } },
+  // Con una consulta al lado no saluda aparte: responde la consulta.
+  { name: "saludo-con-consulta-responde-la-consulta", group: "saludo", state: A, messages: [c(0, HOURS_QUESTION)], script: HOURS_SCRIPT,
+    expect: { action: "reply", reason: "ANSWERED", topic: "horarios", textExcludes: ["¿En qué te puedo ayudar?"] } },
+  // Después del saludo, la consulta sigue su camino.
+  { name: "saludo-y-despues-la-consulta", group: "saludo", state: A, messages: [c(0, "Buen día"), agente(1, GREETING), c(2, "¿A qué hora cierran hoy?")], script: HOURS_SCRIPT,
+    expect: { action: "reply", reason: "ANSWERED", topic: "horarios", textIncludes: ["08:00 a 20:00"] } },
+  // Una sola vez: si sigue sin decir qué necesita, deriva como antes.
+  { name: "saludo-no-saluda-dos-veces", group: "saludo", state: A, messages: [c(0, "Hola"), agente(1, GREETING), c(2, "Buenas")],
+    expect: { action: "derive", reason: "NO_CLEAR_TOPIC", noText: true } },
+  { name: "saludo-sin-respuesta-no-repite", group: "saludo", state: A, messages: [c(0, "Hola"), agente(1, GREETING)],
+    expect: { action: "silent", reason: "NO_CUSTOMER_MESSAGE", noText: true, modelCalls: 0 } },
+  // Con el menú en curso el saludo lo da el menú: el agente calla.
+  { name: "saludo-con-el-menu-en-curso-calla", group: "saludo", state: A, messages: [c(0, "Hola"), menu(1, "¡Hola! Elegí una opción")],
+    expect: { action: "silent", reason: "MENU_ACTIVE", gate: 11, noText: true, modelCalls: 0 } },
+  { name: "saludo-conversacion-pendiente-del-menu-calla", group: "saludo", state: { ...A, status: "pending" }, messages: [c(0, "Hola")],
+    expect: { action: "silent", reason: "MENU_ACTIVE", gate: 11, noText: true, modelCalls: 0 } },
+  { name: "saludo-en-modo-sugerir-es-una-sugerencia", group: "saludo", state: { ...A, mode: "suggest" }, messages: [c(0, "Buenas")],
+    expect: { action: "suggest", reason: "GREETING", modelCalls: 0, textIncludes: [GREETING] } },
+  { name: "saludo-un-gracias-no-es-un-saludo", group: "saludo", state: A, messages: [c(0, "Gracias")],
     expect: { action: "derive", reason: "NO_CLEAR_TOPIC", noText: true } },
 
   // ── Obras sociales (compuerta 15) ───────────────────────────────────────────────────

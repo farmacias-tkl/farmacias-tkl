@@ -32,6 +32,7 @@
  */
 import { askBranchAmongText, askBranchText, readBranchDialog, type BranchDialog, type KnownBranch } from "./branch-question";
 import { finalCheck, leakCodes, type LeakCode } from "./final-check";
+import { GREETING_TEXT, isGreetingOnly } from "./greeting";
 import { runGates, type DeriveReason, type SilentReason } from "./gates";
 import {
   INTENTS, TOPICS, type AgentModel, type Intent, type KnowledgeSource, type ModelEntry, type ModelFailure, type ModelMessage, type ModelResult,
@@ -58,6 +59,8 @@ export type DecisionReason =
   | "INSURER_NOT_LISTED" | "INSURER_NO_DATA" | "INSURER_NOT_ACCEPTED" | "INSURER_MODE_UNKNOWN" | "PROGRAM_AMOUNT_ASKED"
   // Antes del modelo
   | "FINAL_CHECK" | "KNOWLEDGE_NOT_LOADED" | "IDENTITY_QUESTION"
+  // Solo un saludo: el agente saluda y pregunta en qué puede ayudar, una vez
+  | "GREETING"
   // La sucursal: el agente la preguntó, o lo que contestó el cliente no identifica una
   | "BRANCH_ASKED" | "BRANCH_NOT_IDENTIFIED"
   // El modelo
@@ -68,7 +71,7 @@ export type DecisionReason =
   | "DRAFT_REJECTED" | "NOT_SUPPORTED" | "INSURER_ACCEPTED" | "INSURER_OTHER_BRANCHES" | "PROGRAM_ACCEPTED" | "ANSWERED" | "ANSWERED_BY_CODE";
 
 /** Respuestas que arma el código con un texto fijo. El texto lo pone quien ejecuta la decisión, con la redacción aprobada. */
-export type DecisionTemplate = InsurerTemplate | "ASSISTANT_IDENTITY" | "ASK_BRANCH" | "ASK_BRANCH_AMONG";
+export type DecisionTemplate = InsurerTemplate | "ASSISTANT_IDENTITY" | "GREETING" | "ASK_BRANCH" | "ASK_BRANCH_AMONG";
 
 export interface Decision {
   action: DecisionAction;
@@ -386,6 +389,15 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   // (un saludo aparte no cuenta): la verdad, con un texto fijo, y el ofrecimiento de pasarlo.
   // No depende del conocimiento ni de la sucursal, y no llama al modelo. Una obra social nombrada
   // antes y ya contestada no la frena; si la nombra la misma pregunta, no es solo la pregunta.
+  // Solo un saludo, o "una consulta" sin la consulta (12/12): un texto fijo, una vez por
+  // conversación, sin llamar al modelo. Con el menú en curso no se llega hasta acá (compuerta 11):
+  // ahí saluda el menú. Con un pedido en marcha el cliente espera a una persona: sigue como antes.
+  // Si ya saludó y el cliente sigue sin decir qué necesita, también sigue como antes (deriva).
+  const greeted = publicMessages.some((m) => m.author === "agent" && m.text !== null && m.text.includes(GREETING_TEXT));
+  if (!greeted && !orderInProgress && unanswered.length > 0 && unanswered.every((m) => m.text !== null && isGreetingOnly(m.text))) {
+    const allowed = identityAction(mode, enabledTopics);
+    if (allowed !== null) return { ...base, action: allowed, reason: "GREETING", template: "GREETING", text: GREETING_TEXT };
+  }
   const pendingTexts = unanswered.filter((m) => m.text === null || !GREETING_ONLY.test(m.text));
   if (asked.insurerIds.length === 0 && pendingTexts.length === 1 && pendingTexts[0].text !== null && isIdentityQuestion(pendingTexts[0].text)) {
     const identity = identityAction(mode, enabledTopics);

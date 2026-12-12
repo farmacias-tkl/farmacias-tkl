@@ -52,7 +52,7 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
   if (decision.action === "reply" || decision.action === "suggest") {
     // La respuesta a "¿sos un bot?" no es de ningún tema: tiene su propio permiso.
     // Tampoco la pregunta entre las sucursales de una localidad, que se hace sin saber todavía el tema.
-    const allowed = decision.reason === "IDENTITY_QUESTION" || (decision.reason === "BRANCH_ASKED" && decision.topic === null) ? identityAction(s.config.mode, s.config.enabledTopics)
+    const allowed = decision.reason === "IDENTITY_QUESTION" || decision.reason === "GREETING" || (decision.reason === "BRANCH_ASKED" && decision.topic === null) ? identityAction(s.config.mode, s.config.enabledTopics)
       : decision.topic === null ? null : effectiveAction(s.config.mode, decision.topic, s.config.enabledTopics);
     const disabled = decision.topicEnabled === true && decision.topic !== null && !s.config.enabledTopics.includes(decision.topic);
     if (allowed === null || disabled || (decision.action === "reply" && allowed !== "reply")) return { action: "discard", reason: "MODE_NO_LONGER_ALLOWS" };
@@ -103,7 +103,7 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
   if (decision.action !== "reply" && decision.action !== "suggest") return { action: "keep", reason: "UNCHANGED" };
 
   // Un texto fijo que no cita nada del conocimiento no se vence con él.
-  if (decision.reason === "IDENTITY_QUESTION") return { action: "keep", reason: "UNCHANGED" };
+  if (decision.reason === "IDENTITY_QUESTION" || decision.reason === "GREETING") return { action: "keep", reason: "UNCHANGED" };
   // La pregunta por la sucursal no cita el conocimiento, pero nombra las sucursales: con otra versión se arma de nuevo (más arriba).
   if (decision.reason === "BRANCH_ASKED") return { action: "keep", reason: "UNCHANGED" };
 

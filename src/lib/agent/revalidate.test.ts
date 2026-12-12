@@ -312,6 +312,17 @@ test("identidad · la respuesta fija se mantiene; con el modo que ya no deja res
   assert.deepEqual(revalidate(bare, snap(messages), { knowledge: null }), { action: "keep", reason: "UNCHANGED" });
 });
 
+test("el saludo: se mantiene si nada cambió; con otro mensaje se decide de nuevo, y sin permiso del modo no sale", async () => {
+  const messages = [msg("customer", 0, "Hola")];
+  const decision = await decide(snap(messages), { model: scriptedModel({}), knowledge: KNOWLEDGE });
+  assert.equal(`${decision.action}:${decision.reason}`, "reply:GREETING");
+  assert.equal(check(decision, snap(messages)), "keep:UNCHANGED");
+  assert.equal(check(decision, snap([...messages, msg("customer", 1, "¿A qué hora cierran?")])), "recalculate:NEW_CUSTOMER_MESSAGE");
+  assert.equal(check(decision, snap(messages, { config: { ...CONFIG, mode: "suggest" } })), "discard:MODE_NO_LONGER_ALLOWS");
+  // El menú tomó la palabra mientras tanto: el saludo lo da el menú.
+  assert.equal(check(decision, snap([...messages, msg("bot", 1, "¡Hola! Elegí una opción")])), "discard:MENU_ACTIVE");
+});
+
 test("la pregunta por la sucursal: se mantiene si nada cambió, y se rehace si cambia un nombre o el modo", async () => {
   const names = { [BRANCH_A]: "Inventada A", [BRANCH_B]: "Inventada B" };
   const messages = [msg("customer", 0, "¿A qué hora cierran hoy?")];
