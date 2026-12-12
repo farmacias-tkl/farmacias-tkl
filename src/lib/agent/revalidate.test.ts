@@ -312,6 +312,34 @@ test("identidad · la respuesta fija se mantiene; con el modo que ya no deja res
   assert.deepEqual(revalidate(bare, snap(messages), { knowledge: null }), { action: "keep", reason: "UNCHANGED" });
 });
 
+test("la pregunta por la sucursal: se mantiene si nada cambió, y se rehace si cambia un nombre o el modo", async () => {
+  const names = { [BRANCH_A]: "Inventada A", [BRANCH_B]: "Inventada B" };
+  const messages = [msg("customer", 0, "¿A qué hora cierran hoy?")];
+  const none = { branchId: null };
+  const decision = await decide(snap(messages, none), { model: scriptedModel(HOURS), knowledge: KNOWLEDGE, branchNames: names });
+  assert.equal(`${decision.action}:${decision.reason}`, "reply:BRANCH_ASKED");
+  const r = (s: ConversationSnapshot, branchNames: Record<string, string> | null = names, knowledge: KnowledgeSource | null = KNOWLEDGE) => { const v = revalidate(decision, s, { knowledge, branchNames: branchNames ?? undefined }); return `${v.action}:${v.reason}`; };
+  assert.equal(r(snap(messages, none)), "keep:UNCHANGED");
+  assert.equal(r(snap(messages, none), { ...names, [BRANCH_B]: "Otro Nombre" }), "recalculate:BRANCH_NAME_CHANGED");
+  assert.equal(r(snap(messages, none), null), "recalculate:BRANCH_NAME_CHANGED");
+  assert.equal(r(snap(messages, none), names, knowledgeSource(sampleContent(), 8)), "recalculate:KNOWLEDGE_VERSION_CHANGED");
+  assert.equal(r(snap(messages, { ...none, config: { ...CONFIG, mode: "suggest" } })), "discard:MODE_NO_LONGER_ALLOWS");
+  // Mientras tanto la conversación quedó con sucursal: ya no hay que preguntar.
+  assert.equal(r(snap(messages)), "recalculate:BRANCH_CHANGED");
+});
+
+test("una respuesta dada con la sucursal que contestó el cliente se mantiene: la sucursal sale de la conversación", async () => {
+  const names = { [BRANCH_A]: "Inventada A", [BRANCH_B]: "Inventada B" };
+  const none = { branchId: null };
+  const messages = [msg("customer", 0, "¿A qué hora cierran hoy?"), msg("agent", 1, "¿De qué sucursal? Tenemos TKL Inventada A y TKL Inventada B."), msg("customer", 2, "la inventada a")];
+  const decision = await decide(snap(messages, none), { model: scriptedModel(HOURS), knowledge: KNOWLEDGE, branchNames: names });
+  assert.deepEqual([`${decision.action}:${decision.reason}`, decision.branchId], ["reply:ANSWERED", BRANCH_A]);
+  const r = (s: ConversationSnapshot, branchNames: Record<string, string> = names) => { const v = revalidate(decision, s, { knowledge: KNOWLEDGE, branchNames }); return `${v.action}:${v.reason}`; };
+  assert.equal(r(snap(messages, none)), "keep:UNCHANGED");
+  // Si la sucursal cambia de nombre, lo que dijo el cliente ya no la identifica: se decide de nuevo.
+  assert.equal(r(snap(messages, none), { ...names, [BRANCH_A]: "Otro Nombre" }), "recalculate:BRANCH_CHANGED");
+});
+
 Promise.all(pending).then(() => {
   console.log(`\nrevalidate: ${passed} ok, ${failures.length} fail`);
   if (failures.length) process.exit(1);

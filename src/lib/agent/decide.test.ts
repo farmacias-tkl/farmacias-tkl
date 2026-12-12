@@ -717,7 +717,10 @@ test("15 · sin conocimiento cargado o sin sucursal, una obra social nombrada de
   const noKnowledge = await run([c(0, "¿Trabajan con la obra social Mutual de la Nube?")], {}, {}, null);
   assert.deepEqual([short(noKnowledge.decision), noKnowledge.decision.gate, noKnowledge.decision.template, noKnowledge.tasks.length], ["derive:INSURER_NO_DATA", 15, null, 0]);
   const noBranch = await run([c(0, "¿Trabajan con Obra Social Alfa?")], {}, { ...PICKUP, branchId: null });
-  assert.deepEqual([short(noBranch.decision), noBranch.decision.gate, noBranch.tasks.length], ["derive:INSURER_NO_DATA", 15, 0]);
+  // Para retirar y sin sucursal: pregunta cuál, sin llamar al modelo (12/12). Si ya la preguntó en esta conversación, deriva como antes.
+  assert.deepEqual([short(noBranch.decision), noBranch.decision.gate, noBranch.decision.template, noBranch.tasks.length], ["reply:BRANCH_ASKED", 15, "ASK_BRANCH", 0]);
+  const again = await run([c(0, "hola"), msg("agent", 1, noBranch.decision.text), c(2, "no sé"), msg("bot", 3, "¿En qué te ayudo?"), c(4, "¿Trabajan con Obra Social Alfa?")], {}, { ...PICKUP, branchId: null });
+  assert.deepEqual([short(again.decision), again.decision.gate, again.tasks.length], ["derive:INSURER_NO_DATA", 15, 0]);
   // La sucursal existe pero no tiene fila para esa obra social: sin dato, no "no se trabaja".
   const content = sampleContent();
   content.obrasSocialesSiaf = content.obrasSocialesSiaf.filter((r) => r.branchId !== BRANCH_A);
@@ -840,8 +843,25 @@ test("la segunda lectura recibe solo el texto y las entradas citadas", async () 
 
 // ── Sucursal y fecha ─────────────────────────────────────────────────────────────────
 
-test("sin sucursal, o con una que no atiende público, una consulta de horarios deriva", async () => {
-  for (const branchId of [null, "suc-inventada-deposito", "no-existe"]) {
+test("sin sucursal, una consulta de horarios pregunta cuál; sin los nombres de las sucursales, deriva", async () => {
+  const asked = await run(QUESTION(), { classify: CLASSIFY_HOURS }, { branchId: null });
+  assert.deepEqual([short(asked.decision), asked.decision.template, asked.decision.topic, asked.decision.needsHuman], ["reply:BRANCH_ASKED", "ASK_BRANCH", "horarios", false]);
+  assert.match(asked.decision.text ?? "", /^¿De qué sucursal\? Tenemos TKL .+ y TKL .+\.$/);
+  assert.doesNotMatch(asked.decision.text ?? "", /dep[oó]sito/i);
+  assert.deepEqual(asked.tasks, ["classify"]);
+  // Los nombres que escribió quedan anotados, para rehacer la pregunta si cambian.
+  assert.deepEqual(Object.keys(asked.decision.usedBranchNames).sort(), [...KNOWLEDGE.publicBranchIds]);
+  // Sin el nombre de alguna sucursal no se arma una lista a medias: deriva como antes.
+  const model = scriptedModel({ classify: CLASSIFY_HOURS });
+  const noNames = await decide(snap(QUESTION(), { branchId: null }), { model, knowledge: KNOWLEDGE, branchNames: { [BRANCH_A]: "Inventada A" } });
+  assert.equal(short(noNames), "derive:NO_BRANCH");
+  // En "solo sugerir" la pregunta es una sugerencia; con el tema sin habilitar, no se pregunta.
+  const suggest = await run(QUESTION(), { classify: CLASSIFY_HOURS }, { branchId: null, config: { ...snap([]).config, mode: "suggest" } });
+  assert.equal(short(suggest.decision), "suggest:BRANCH_ASKED");
+});
+
+test("con una sucursal que no atiende público o que no existe, una consulta de horarios deriva", async () => {
+  for (const branchId of ["suc-inventada-deposito", "no-existe"]) {
     const { decision: d, tasks } = await run(QUESTION(), { classify: CLASSIFY_HOURS }, { branchId });
     assert.equal(short(d), "derive:NO_BRANCH", String(branchId));
     assert.deepEqual(tasks, ["classify"]);

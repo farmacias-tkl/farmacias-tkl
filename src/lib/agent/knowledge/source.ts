@@ -223,5 +223,7 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
 
   const allBranchIds = content.sucursales.map((s) => s.branchId).sort();
 
-  return { version, insurers, insurerAtBranch, insurerDisplayName, branchesAccepting, allBranchIds, publicBranchIds, dispatchBranchIds: dispatch, select, approvedText, joinApproved: joinOfferTexts, stillHolds };
+  const branchLocality = (branchId: string) => content.sucursales.find((s) => s.branchId === branchId)?.localidad ?? null;
+
+  return { version, insurers, insurerAtBranch, insurerDisplayName, branchesAccepting, allBranchIds, publicBranchIds, branchLocality, dispatchBranchIds: dispatch, select, approvedText, joinApproved: joinOfferTexts, stillHolds };
 }

@@ -13,7 +13,7 @@
  *
  * PURO.
  */
-import { conversationKey, effectiveAction, identityAction, lastCustomerMessageId, lastPublicMessage, looseOrderSummaryAllowed, segmentMs, type Decision } from "./decide";
+import { conversationKey, effectiveAction, effectiveBranchId, identityAction, lastCustomerMessageId, lastPublicMessage, looseOrderSummaryAllowed, segmentMs, type Decision } from "./decide";
 import { runGates, type SilentReason } from "./gates";
 import type { KnowledgeSource } from "./model";
 import type { ConversationSnapshot } from "./types";
@@ -51,7 +51,8 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
   // El modo y los temas también son frenos: van antes que el mensaje nuevo.
   if (decision.action === "reply" || decision.action === "suggest") {
     // La respuesta a "¿sos un bot?" no es de ningún tema: tiene su propio permiso.
-    const allowed = decision.reason === "IDENTITY_QUESTION" ? identityAction(s.config.mode, s.config.enabledTopics)
+    // Tampoco la pregunta entre las sucursales de una localidad, que se hace sin saber todavía el tema.
+    const allowed = decision.reason === "IDENTITY_QUESTION" || (decision.reason === "BRANCH_ASKED" && decision.topic === null) ? identityAction(s.config.mode, s.config.enabledTopics)
       : decision.topic === null ? null : effectiveAction(s.config.mode, decision.topic, s.config.enabledTopics);
     const disabled = decision.topicEnabled === true && decision.topic !== null && !s.config.enabledTopics.includes(decision.topic);
     if (allowed === null || disabled || (decision.action === "reply" && allowed !== "reply")) return { action: "discard", reason: "MODE_NO_LONGER_ALLOWS" };
@@ -85,7 +86,8 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
   if (gate.action === "pass" && decision.orderSummaryAllowed !== looseOrderSummaryAllowed(s)) return { action: "recalculate", reason: "ORDER_SUMMARY_CHANGED" };
 
   // 4. Con qué se decidió.
-  if ((s.branchId ?? null) !== decision.branchId) return { action: "recalculate", reason: "BRANCH_CHANGED" };
+  // La sucursal con que se decide puede ser la que el cliente contestó cuando el agente se la preguntó.
+  if (effectiveBranchId(s, deps) !== decision.branchId) return { action: "recalculate", reason: "BRANCH_CHANGED" };
   // Leída igual que al decidir: un valor que no es ninguna de las dos modalidades es "no se sabe".
   const orderMode = s.orderMode === "pickup" || s.orderMode === "delivery" ? s.orderMode : null;
   if (orderMode !== decision.orderMode) return { action: "recalculate", reason: "ORDER_MODE_CHANGED" };
@@ -102,6 +104,8 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
 
   // Un texto fijo que no cita nada del conocimiento no se vence con él.
   if (decision.reason === "IDENTITY_QUESTION") return { action: "keep", reason: "UNCHANGED" };
+  // La pregunta por la sucursal no cita el conocimiento, pero nombra las sucursales: con otra versión se arma de nuevo (más arriba).
+  if (decision.reason === "BRANCH_ASKED") return { action: "keep", reason: "UNCHANGED" };
 
   // 5. Una respuesta lista: lo que cita tiene que seguir valiendo, y el modo la tiene que permitir.
   if (!deps.knowledge) return { action: "recalculate", reason: "KNOWLEDGE_NOT_LOADED" };
