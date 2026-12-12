@@ -1,0 +1,83 @@
+/**
+ * Página "Agente IA → Probar": los textos con que se explica una decisión.
+ *
+ * PURO.
+ */
+import type { DecisionAction, DecisionReason } from "../core/decide";
+
+export const ACTION_LABELS: Readonly<Record<DecisionAction, string>> = {
+  reply: "Responde",
+  suggest: "Sugiere (no le escribe al cliente)",
+  derive: "Deriva a una persona",
+  silent: "No interviene",
+};
+
+export const REASON_LABELS: Readonly<Record<DecisionReason, string>> = {
+  INVALID_SNAPSHOT: "La conversación llegó mal armada",
+  MASTER_SWITCH_OFF: "El agente está apagado (interruptor general)",
+  MODE_OFF: "El agente está en modo apagado",
+  OUT_OF_SCOPE: "La conversación es de otro canal o bandeja",
+  PAUSED: "La conversación tiene la etiqueta de pausa",
+  RESOLVED: "La conversación está resuelta",
+  UNKNOWN_PARTY: "Hay un mensaje de un autor que no se reconoce",
+  ERROR_FLAGGED: "Un operador marcó un error del agente en esta conversación",
+  HUMAN_ASSIGNED: "La conversación está asignada a una persona",
+  HUMAN_WROTE: "Ya escribió una persona del equipo",
+  PAYMENT_LINK: "Hay un link de pago: es una venta en curso",
+  UNCONFIRMED_SEND: "Hay un envío del agente sin confirmar",
+  MENU_ACTIVE: "El menú del bot todavía está en curso",
+  NO_CUSTOMER_MESSAGE: "No hay un mensaje del cliente para responder",
+  URGENT: "El cliente dice que es urgente o pide por una persona",
+  INSISTING: "El cliente está insistiendo",
+  WINDOW_CLOSED: "La ventana de WhatsApp está cerrada",
+  PRESCRIPTION_LINK: "Mandó un link de receta electrónica",
+  ATTACHMENT: "Mandó un adjunto",
+  CLAIM: "Es un reclamo",
+  ORDER_FLOW_CLOSED: "Terminó el recorrido del menú con un pedido: corresponde el resumen para el operador",
+  SHIPPING_QUERY: "Pregunta por un envío en curso",
+  INSURER_NOT_LISTED: "Nombra una obra social o un programa que no está en la lista",
+  INSURER_NO_DATA: "No hay dato cargado de esa obra social para esa sucursal",
+  INSURER_NOT_ACCEPTED: "Esa obra social no se trabaja: lo contesta una persona",
+  INSURER_MODE_UNKNOWN: "No se sabe si retira o es con envío",
+  PROGRAM_AMOUNT_ASKED: "Pregunta cuánto descuenta un programa",
+  FINAL_CHECK: "El control final encontró algo con forma de dato: no se le manda nada al modelo",
+  KNOWLEDGE_NOT_LOADED: "No hay conocimiento cargado",
+  IDENTITY_QUESTION: "Pregunta si habla con un bot o con una persona",
+  MODEL_REFUSAL: "El modelo se negó a responder",
+  MODEL_INVALID_OUTPUT: "La respuesta del modelo llegó cortada o no cumple el formato",
+  MODEL_ERROR: "La llamada al modelo falló",
+  NO_CLEAR_TOPIC: "No hay un tema claro, o hay más de uno",
+  INTENT_NOT_HANDLED: "No es una consulta que el agente responda",
+  NO_BRANCH: "El tema depende de la sucursal y no se sabe cuál es",
+  NO_ENTRY: "No hay nada cargado de ese tema para esa sucursal",
+  OUT_OF_CALENDAR: "La fecha cae en un año sin feriados cargados",
+  HOLIDAY_WITHOUT_ROW: "Es feriado y la sucursal no tiene su horario cargado",
+  TOPIC_NOT_DRAFTED: "Ese tema no lo redacta el agente",
+  KNOWLEDGE_ENTRY_REJECTED: "Una entrada del conocimiento no pasó el filtro",
+  DAY_CHANGED: "Cambió el día mientras se decidía",
+  DRAFT_REJECTED: "El texto del modelo no pasó las reglas",
+  NOT_SUPPORTED: "La segunda lectura no encontró respaldo en el conocimiento",
+  INSURER_ACCEPTED: "La obra social se trabaja",
+  INSURER_OTHER_BRANCHES: "La obra social se trabaja en otras sucursales",
+  PROGRAM_ACCEPTED: "El programa se trabaja",
+  ANSWERED: "Respondió con el conocimiento cargado",
+  ANSWERED_BY_CODE: "Respondió con un texto aprobado del conocimiento",
+};
+
+export const SUMMARY_REASON_LABELS: Readonly<Record<string, string>> = {
+  NOT_DUE: "No corresponde un resumen de pedido",
+  NO_ORDER: "No se encontró ningún producto pedido",
+  INVALID_SNAPSHOT: "La conversación llegó mal armada",
+  KNOWLEDGE_NOT_LOADED: "No hay conocimiento cargado",
+  EXTRACTION_FAILED: "El modelo no pudo leer el pedido",
+  FINAL_CHECK: "El control final encontró algo con forma de dato: no se le manda nada al modelo",
+};
+
+export const SECOND_READING_LABELS: Readonly<Record<string, string>> = {
+  supported: "la segunda lectura encontró respaldo",
+  unsupported: "la segunda lectura no encontró respaldo",
+  failed: "la segunda lectura falló",
+  not_run: "no hubo segunda lectura",
+};
+
+export const TASK_LABELS: Readonly<Record<string, string>> = { classify: "Clasificar", draft: "Redactar", verify: "Verificar", extract: "Leer el pedido" };

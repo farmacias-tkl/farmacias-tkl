@@ -164,24 +164,32 @@ function recording(model: AgentModel, calls: ModelCall[]): AgentModel {
   };
 }
 
-export async function simulate(
-  input: { messages: readonly SimMessage[]; state?: SimState; script?: Script }, knowledge: SimKnowledge, options: SimOptions,
-): Promise<SimResult> {
-  const snapshot = buildSnapshot(input.messages, input.state ?? {}, options.base);
+/**
+ * Corre la decisión y, si corresponde, el resumen del pedido sobre una foto, con el modelo que
+ * se le pase. Es el camino que comparten el simulador (modelo de reglas o guionado) y la página
+ * Probar (el modelo real, que arma quien llama: este archivo no lo importa).
+ */
+export async function runSnapshot(snapshot: ConversationSnapshot, knowledge: SimKnowledge, model: AgentModel): Promise<SimResult> {
   // Una foto no trae mensajes del futuro: un caso así pasaría por el motivo equivocado.
   if (snapshot.messages.some((m) => m.at > snapshot.now)) throw new Error("un mensaje es posterior a la hora de la simulación");
   // El conocimiento es el de este momento, para la decisión, el resumen y la nota.
   const source = knowledge.source;
   const branchNames = { ...knowledge.branchNames };
   const modelCalls: ModelCall[] = [];
-  // Solo el modelo guionado o el de reglas: acá no entra ningún otro.
-  const model = recording(input.script ? scriptedModel(input.script) : rulesModel(), modelCalls);
-  const deps = { model, knowledge: source, branchNames };
+  const deps = { model: recording(model, modelCalls), knowledge: source, branchNames };
   const decision = await decide(snapshot, deps);
   // El resumen se arma cuando la decisión lo deja, como va a hacer quien ejecute las decisiones.
   const summary = decision.orderSummaryAllowed ? await summarizeOrder(snapshot, deps) : null;
   const note = summary?.ok ? renderOrderNote(summary.summary, { knowledge: source, branchNames }) : null;
   return { decision, summary, note, modelCalls };
+}
+
+export async function simulate(
+  input: { messages: readonly SimMessage[]; state?: SimState; script?: Script }, knowledge: SimKnowledge, options: SimOptions,
+): Promise<SimResult> {
+  const snapshot = buildSnapshot(input.messages, input.state ?? {}, options.base);
+  // Solo el modelo guionado o el de reglas: acá no entra ningún otro.
+  return runSnapshot(snapshot, knowledge, input.script ? scriptedModel(input.script) : rulesModel());
 }
 
 /** Lo que reemplazó el filtro: el de la decisión, o el del resumen si la decisión no llegó a filtrar. */

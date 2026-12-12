@@ -1,0 +1,151 @@
+/**
+ * Página "Agente IA → Probar": procesa un mensaje de la prueba.
+ *
+ * Es el mismo camino que una conversación real: compuertas, filtro de datos, control final,
+ * modelo, reglas sobre el texto y resumen del pedido (order-summary). Lo corre el motor del
+ * simulador (sim/runner.ts); acá solo cambia el modelo, que es el real y lo arma quien llama.
+ *
+ *  - No hay canal: nada de esto le escribe a un cliente ni toca Emozion. Este archivo no importa
+ *    ningún adaptador de canal.
+ *  - No guarda nada de lo que se escribe. Lo único que queda en la base es el registro de cada
+ *    llamada al modelo (sin texto), marcado como prueba.
+ *  - No escribe en ningún registro: devuelve datos a quien lo llamó.
+ *  - Antes de procesar un mensaje comprueba el tope de gasto del día (budget.ts).
+ *
+ * Lo que devuelve lo ve quien escribió la prueba, que ya vio su propio texto. Lo que recibió el
+ * modelo se devuelve solo si el control final no le encontró nada con forma de dato.
+ */
+import { leakCodes, type LeakCode } from "../core/final-check";
+import type { AgentModel } from "../core/model";
+import { PLACEHOLDER_KINDS, PLACEHOLDER_LABELS } from "../core/pii-filter";
+import { ASSISTANT_IDENTITY_PREFIX } from "../core/tone-rules";
+import { buildSnapshot, replacedCounts, runSnapshot, type SimKnowledge } from "../sim/runner";
+import { modelCallRow, type ModelCallRecord, type ModelCallRecorder } from "../usage/record";
+import { tryBudget, type TryBudget, type TrySpend } from "./budget";
+import { ACTION_LABELS, REASON_LABELS, SECOND_READING_LABELS, SUMMARY_REASON_LABELS } from "./display";
+import { buildTryConversation, parseTryRequest, type ParseFailure, type TryOptions } from "./scenario";
+
+export interface TryModelCall {
+  task: string;
+  model: string;
+  ok: boolean;
+  inputTokens: number;
+  outputTokens: number;
+  /** `null`: la llamada falló sin informar cuánto consumió, o el modelo no tiene precio. */
+  costMicroUsd: number | null;
+  ms: number;
+}
+
+export interface TryTurn {
+  action: string;
+  actionLabel: string;
+  reason: string;
+  reasonLabel: string;
+  /** La compuerta que frenó, si alguna. */
+  gate: number | null;
+  needsHuman: boolean;
+  topic: string | null;
+  intent: string | null;
+  /** Lo que le llegaría al cliente. `null` si el agente no le escribe. */
+  reply: string | null;
+  /** Lo que quedaría como sugerencia interna, sin mandarse. */
+  suggestion: string | null;
+  /** Quién escribió ese texto. */
+  writtenBy: "codigo" | "modelo" | "modelo_con_comienzo_del_codigo" | null;
+  /** Las entradas del conocimiento que respaldan la respuesta. */
+  usedKeys: string[];
+  knowledgeVersion: number | null;
+  failedRule: string | null;
+  secondReading: string;
+  /** Qué reemplazó el filtro, por tipo. `null`: el filtro no llegó a correr. */
+  replaced: Array<{ label: string; count: number }> | null;
+  /** Qué formas de dato encontró el control final. */
+  stopped: LeakCode[];
+  /** La nota que quedaría para el operador con el resumen del pedido. */
+  note: string | null;
+  /** Por qué no hay nota, si no la hay. */
+  noteState: string;
+  modelCalls: TryModelCall[];
+  /** Lo que recibió el modelo en cada llamada. `null`: no se muestra, porque el control final le encontró algo. */
+  modelInput: Array<{ task: string; texts: string[] }> | null;
+  /** Alguna llamada al modelo no se pudo registrar: el tope de gasto puede estar contando de menos. */
+  recordFailed: boolean;
+}
+
+export interface TryDeps {
+  knowledge: SimKnowledge;
+  options: TryOptions;
+  /** Arma el modelo con ese registrador. */
+  model: (record: ModelCallRecorder) => AgentModel;
+  /** Dónde queda cada llamada (marcada como prueba). */
+  record: ModelCallRecorder;
+  loadSpend: () => Promise<TrySpend>;
+  now: Date;
+}
+
+/** Lo que se puede elegir en la situación de partida, del conocimiento vigente: las sucursales que atienden público y las obras sociales y programas cargados. */
+export function tryOptionsOf(knowledge: SimKnowledge): TryOptions {
+  const source = knowledge.source;
+  if (!source) return { branches: [], insurers: [] };
+  const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name, "es");
+  return {
+    branches: source.publicBranchIds.map((id) => ({ id, name: knowledge.branchNames[id] ?? id })).sort(byName),
+    insurers: source.insurers.map((i) => ({ id: i.id, name: source.insurerDisplayName(i.id) ?? i.names[0] ?? i.id })).sort(byName),
+  };
+}
+
+export type TryResult =
+  | { ok: true; turn: TryTurn; budget: TryBudget }
+  | { ok: false; code: ParseFailure }
+  | { ok: false; code: "budget"; budget: TryBudget };
+
+export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResult> {
+  const parsed = parseTryRequest(body, deps.options, deps.now);
+  if (!parsed.ok) return parsed;
+  const before = tryBudget(await deps.loadSpend());
+  if (!before.canRun) return { ok: false, code: "budget", budget: before };
+
+  const { base, messages, state } = buildTryConversation(parsed.request, deps.options, deps.now);
+  const snapshot = buildSnapshot(messages, state, base);
+  const calls: ModelCallRecord[] = [];
+  let recordFailed = false;
+  const record: ModelCallRecorder = async (call) => {
+    calls.push(call);
+    // Un error al registrar no frena la respuesta, y no se muestra: puede traer datos de la base.
+    try { await deps.record(call); } catch { recordFailed = true; }
+  };
+  const result = await runSnapshot(snapshot, deps.knowledge, deps.model(record));
+  const { decision, summary, note } = result;
+
+  const replaced = replacedCounts(result);
+  const text = decision.text;
+  const byCode = decision.template !== null || decision.reason === "ANSWERED_BY_CODE";
+  const received = result.modelCalls.map((c) => ({ task: c.task, texts: [...c.received] }));
+  const stopped = [...new Set([...decision.leakCodes, ...(summary !== null && !summary.ok && summary.reason === "FINAL_CHECK" ? summary.leakCodes : [])])];
+  const inputHasData = stopped.length > 0 || received.some((c) => c.texts.some((t) => leakCodes(t).length > 0));
+
+  const turn: TryTurn = {
+    action: decision.action, actionLabel: ACTION_LABELS[decision.action],
+    reason: decision.reason, reasonLabel: REASON_LABELS[decision.reason] ?? decision.reason,
+    gate: decision.gate, needsHuman: decision.needsHuman, topic: decision.topic, intent: decision.intent,
+    reply: decision.action === "reply" ? text : null,
+    suggestion: decision.action === "suggest" ? text : null,
+    writtenBy: text === null ? null : byCode ? "codigo" : text.startsWith(ASSISTANT_IDENTITY_PREFIX) ? "modelo_con_comienzo_del_codigo" : "modelo",
+    usedKeys: [...decision.usedKeys], knowledgeVersion: decision.knowledgeVersion,
+    failedRule: decision.verification.failedRule, secondReading: SECOND_READING_LABELS[decision.verification.secondReading] ?? decision.verification.secondReading,
+    replaced: replaced === null ? null : PLACEHOLDER_KINDS.filter((k) => replaced[k] > 0).map((k) => ({ label: PLACEHOLDER_LABELS[k], count: replaced[k] })),
+    stopped,
+    note,
+    noteState: summary === null ? "La decisión no deja armar un resumen de pedido" : summary.ok ? "Hay resumen" : SUMMARY_REASON_LABELS[summary.reason] ?? summary.reason,
+    modelCalls: calls.map((c) => {
+      const row = modelCallRow(c, "probar");
+      return { task: row.task, model: row.model, ok: row.result === "ok", inputTokens: row.inputTokens, outputTokens: row.outputTokens, costMicroUsd: row.costMicroUsd, ms: row.ms };
+    }),
+    modelInput: inputHasData ? null : received,
+    recordFailed,
+  };
+  // El gasto de después se lee de nuevo: es lo que quedó registrado. Si la lectura falla, se informa el de antes.
+  let budget = before;
+  try { budget = tryBudget(await deps.loadSpend()); } catch { /* queda el de antes */ }
+  return { ok: true, turn, budget };
+}

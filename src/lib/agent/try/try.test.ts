@@ -1,0 +1,340 @@
+/**
+ * Página "Agente IA → Probar": la situación de partida, el tope de gasto y un mensaje entero,
+ * con el cliente REAL del SDK y un transporte falso (sin red) y con conocimiento inventado.
+ *
+ *   npx tsx src/lib/agent/try/try.test.ts
+ */
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { UserRole } from "@prisma/client";
+import { canTryAgent } from "../../permissions";
+import { BRANCH_A } from "../knowledge/fixture";
+import { anthropicModel } from "../model/anthropic";
+import { API_KEY_ENV, buildAgentClient } from "../model/client";
+import { fakeTransport, type FakeReply, type FakeRequest } from "../model/fake-transport";
+import { KNOWLEDGE } from "../sim/cases";
+import { modelCallRecorder, type ModelCallRow } from "../usage/record";
+import { tryAccess } from "./access";
+import { TRY_DAILY_CAP_MICRO_USD, arDayStart, loadTrySpend, tryBudget, worstCallMicroUsd, worstSingleCallMicroUsd, worstTurnMicroUsd, type TrySpend } from "./budget";
+import { REASON_LABELS } from "./display";
+import { MAX_CHAT_MESSAGES, MAX_MESSAGE_CHARS, MAX_SESSION_MS, MENU_TEXTS, parseTryRequest, presetMessages, type TryOptions } from "./scenario";
+import { runTryTurn, tryOptionsOf, type TryDeps, type TryResult } from "./service";
+
+let passed = 0;
+const failures: string[] = [];
+let chain: Promise<void> = Promise.resolve();
+function test(name: string, fn: () => Promise<void> | void) {
+  chain = chain.then(fn).then(
+    () => { passed++; console.log(`  ✓ ${name}`); },
+    (e) => { failures.push(name); console.error(`  ✗ ${name}: ${e instanceof Error ? e.message : String(e)}`); },
+  );
+}
+
+const FAKE_KEY = "zq9-KLAVEFALSADEPRUEBA-0123456789-abcdefXYZ77";
+/** Martes 15/12/2026, 12:00 de Argentina. */
+const NOW = new Date("2026-12-15T15:00:00.000Z");
+const STARTED = NOW.getTime() - 60_000;
+const knowledge = KNOWLEDGE.muestra();
+const OPTIONS: TryOptions = tryOptionsOf(knowledge);
+const NEW = { kind: "nueva", branchId: BRANCH_A, coverage: { type: "sin_contestar" }, order: null };
+const msg = (text: string | null, extra: Record<string, unknown> = {}) => ({ from: "cliente", text, attachment: null, at: STARTED + 30_000, ...extra });
+const request = (scenario: unknown, messages: unknown[]) => ({ startedAt: STARTED, scenario, messages });
+
+/** El modelo falso: clasifica horarios, redacta con el horario de la entrada, verifica que sí y lee un pedido de un ítem. */
+const goodReply = (q: FakeRequest): FakeReply => {
+  if (q.task === "classify") return { output: { topic: "horarios", intent: "consulta", clear: true } };
+  if (q.task === "verify") return { output: { supported: true } };
+  const data = JSON.parse(String((q.body.messages as Array<{ content: string }>)[0].content));
+  if (q.task === "draft") {
+    const entry = data.entradas.find((e: { campos: Record<string, string> }) => typeof e.campos.franjas === "string") ?? data.entradas[0];
+    return { output: { text: `Hoy abrimos de ${entry.campos.franjas}.`, citations: [entry.clave] } };
+  }
+  const first = data.mensajes.find((m: { texto: string }) => m.texto.includes("crema"));
+  return { output: { items: first ? [{ message: first.n, span: "una crema hidratante", product: "crema hidratante", presentation: null, concentration: null, quantity: "una", kind: "item" }] : [] } };
+};
+
+function setup(reply: (q: FakeRequest) => FakeReply = goodReply, spend: TrySpend = { pricedMicroUsd: 0, unpricedCalls: 0 }) {
+  const transport = fakeTransport(reply);
+  const built = buildAgentClient({ VERCEL_ENV: "production", [API_KEY_ENV]: FAKE_KEY }, transport.fetch);
+  assert.ok(built.ok);
+  const rows: ModelCallRow[] = [];
+  const recorder = modelCallRecorder({ agentModelCall: { create: async ({ data }) => { rows.push(data); return {}; } } }, "probar");
+  const deps: TryDeps = {
+    knowledge, options: OPTIONS, now: NOW,
+    model: (record) => anthropicModel({ client: built.client, conversationId: null, record }),
+    record: recorder,
+    // Lo gastado hoy es lo que había más lo que esta prueba fue registrando.
+    loadSpend: async () => ({ pricedMicroUsd: spend.pricedMicroUsd + rows.reduce((sum, r) => sum + (r.costMicroUsd ?? 0), 0), unpricedCalls: spend.unpricedCalls + rows.filter((r) => r.costMicroUsd === null).length }),
+  };
+  return { transport, rows, deps };
+}
+const sent = (transport: { requests: FakeRequest[] }) => JSON.stringify(transport.requests.map((q) => q.body));
+function turnOf(r: TryResult) { assert.ok(r.ok, JSON.stringify(r)); return r.turn; }
+
+// ── Lo que manda la pantalla ─────────────────────────────────────────────────────────
+
+test("las opciones salen del conocimiento: sucursales que atienden público y obras sociales cargadas", () => {
+  assert.ok(OPTIONS.branches.some((b) => b.id === BRANCH_A));
+  assert.ok(OPTIONS.insurers.some((i) => i.id === "os-alfa" && i.name === "Obra Social Alfa"));
+  assert.deepEqual(tryOptionsOf(KNOWLEDGE.ninguno()), { branches: [], insurers: [] });
+});
+
+test("un pedido bien armado se acepta; lo que no es de la forma esperada, no", () => {
+  const ok = parseTryRequest(request(NEW, [msg("Hola")]), OPTIONS, NOW);
+  assert.ok(ok.ok);
+  const bad: unknown[] = [
+    null, "texto", [], {}, { ...request(NEW, [msg("Hola")]), extra: 1 },
+    request({ ...NEW, kind: "otra" }, [msg("Hola")]),
+    request({ ...NEW, branchId: "suc-que-no-existe" }, [msg("Hola")]),
+    request({ ...NEW, order: "una crema" }, [msg("Hola")]),
+    request({ ...NEW, coverage: { type: "particular" } }, [msg("Hola")]),
+    request({ kind: "retiro", branchId: null, coverage: { type: "particular" }, order: "una crema" }, []),
+    request({ kind: "envio", branchId: BRANCH_A, coverage: { type: "particular" }, order: "una crema" }, []),
+    request({ kind: "envio", branchId: null, coverage: { type: "particular" }, order: null }, []),
+    request({ kind: "envio", branchId: null, coverage: { type: "obra_social", insurerId: "os-que-no-existe" }, order: "una crema" }, []),
+    request({ kind: "envio", branchId: null, coverage: { type: "particular", insurerId: "os-alfa" }, order: "una crema" }, []),
+    request(NEW, []),
+    request(NEW, [msg("Hola"), { from: "agente", text: "Hola, ¿en qué te ayudo?", attachment: null, at: STARTED + 40_000 }]),
+    request(NEW, [msg(null)]),
+    request(NEW, [msg("   ")]),
+    request(NEW, [msg("x".repeat(MAX_MESSAGE_CHARS + 1))]),
+    request(NEW, [msg("Hola", { attachment: "video" })]),
+    request(NEW, [msg("Hola", { from: "operador" })]),
+    request(NEW, [msg("Hola", { at: STARTED - 1 })]),
+    request(NEW, [msg("Hola", { at: NOW.getTime() + 600_000 })]),
+    request(NEW, [msg("Hola", { at: "ahora" })]),
+    request(NEW, [msg("Hola", { nota: true })]),
+    request(NEW, [{ from: "agente", text: "Hola", attachment: "image", at: STARTED + 1 }, msg("Hola")]),
+    request(NEW, [msg("segundo"), msg("primero", { at: STARTED + 10_000 })]),
+    { startedAt: NOW.getTime() + 600_000, scenario: NEW, messages: [msg("Hola")] },
+  ];
+  for (const body of bad) assert.deepEqual(parseTryRequest(body, OPTIONS, NOW), { ok: false, code: "invalid" }, JSON.stringify(body)?.slice(0, 120));
+  assert.deepEqual(parseTryRequest({ startedAt: NOW.getTime() - MAX_SESSION_MS - 1, scenario: NEW, messages: [msg("Hola", { at: NOW.getTime() - 1000 })] }, OPTIONS, NOW), { ok: false, code: "expired" });
+  const many = Array.from({ length: MAX_CHAT_MESSAGES + 1 }, (_, i) => msg("Hola", { at: STARTED + i }));
+  assert.deepEqual(parseTryRequest(request(NEW, many), OPTIONS, NOW), { ok: false, code: "too_long" });
+  // Un adjunto sin texto vale: es un mensaje del cliente.
+  assert.ok(parseTryRequest(request(NEW, [msg(null, { attachment: "file" })]), OPTIONS, NOW).ok);
+});
+
+test("la situación de partida arma el recorrido del menú con las frases que el agente reconoce", () => {
+  const envio = presetMessages({ kind: "envio", branchId: null, coverage: { type: "obra_social", insurerId: "os-alfa" }, order: "una crema hidratante" }, OPTIONS);
+  assert.deepEqual(envio.map((m) => `${m.from}: ${m.text}`), [
+    "cliente: Pedir medicamentos", `menu: ${MENU_TEXTS.askOrder}`, "cliente: una crema hidratante", `menu: ${MENU_TEXTS.askCoverage}`, "cliente: Tengo Obra Social Alfa",
+    `menu: ${MENU_TEXTS.askMode}`, "cliente: A mi domicilio", `menu: ${MENU_TEXTS.closing}`,
+  ]);
+  // Todo el menú es anterior al comienzo de la prueba, en orden.
+  assert.ok(envio.every((m, i) => m.minute < 0 && (i === 0 || m.minute > envio[i - 1].minute)));
+  const retiro = presetMessages({ kind: "retiro", branchId: BRANCH_A, coverage: { type: "particular" }, order: "una crema hidratante" }, OPTIONS);
+  assert.deepEqual(retiro.slice(3).map((m) => m.text), [MENU_TEXTS.askCoverage, "Particular", MENU_TEXTS.askMode, "Retiro en sucursal", MENU_TEXTS.askBranch, "Inventada A", MENU_TEXTS.closing]);
+  assert.deepEqual(presetMessages({ kind: "nueva", branchId: null, coverage: { type: "sin_contestar" }, order: null }, OPTIONS), []);
+});
+
+// ── Un mensaje entero ────────────────────────────────────────────────────────────────
+
+test("una consulta de horarios: el modelo real clasifica, redacta y verifica, y el detalle dice qué pasó", async () => {
+  const { transport, rows, deps } = setup();
+  const r = await runTryTurn(request(NEW, [msg("Hola, ¿a qué hora cierran hoy?")]), deps);
+  const turn = turnOf(r);
+  assert.equal(turn.action, "reply");
+  assert.equal(turn.reason, "ANSWERED");
+  assert.equal(turn.topic, "horarios");
+  assert.match(turn.reply ?? "", /08:00 a 20:00/);
+  assert.equal(turn.suggestion, null);
+  assert.equal(turn.writtenBy, "modelo");
+  assert.deepEqual(turn.usedKeys, [`horarios/${BRANCH_A}/2`]);
+  assert.deepEqual(transport.requests.map((q) => q.task), ["classify", "draft", "verify"]);
+  assert.deepEqual(turn.modelCalls.map((c) => [c.task, c.ok]), [["classify", true], ["draft", true], ["verify", true]]);
+  assert.ok(turn.modelCalls.every((c) => (c.costMicroUsd ?? 0) > 0));
+  // Cada llamada quedó en el registro de consumo, marcada como prueba y sin conversación.
+  assert.deepEqual(rows.map((row) => [row.task, row.source, row.conversationId]), [["classify", "probar", null], ["draft", "probar", null], ["verify", "probar", null]]);
+  // Lo que recibió el modelo se muestra: no tenía nada frenado.
+  assert.ok(turn.modelInput && turn.modelInput.length === 3);
+  assert.ok(r.ok && r.budget.spentMicroUsd === rows.reduce((sum, row) => sum + (row.costMicroUsd ?? 0), 0) && r.budget.canRun);
+});
+
+test("un dato escrito en la prueba pasa por el filtro igual: el modelo no lo recibe", async () => {
+  const { transport, deps } = setup();
+  const turn = turnOf(await runTryTurn(request(NEW, [msg("Mi DNI es 30111222, ¿a qué hora cierran hoy?")]), deps));
+  assert.equal(turn.action, "reply");
+  assert.deepEqual(turn.replaced, [{ label: "DNI", count: 1 }]);
+  assert.ok(transport.requests.length > 0);
+  assert.ok(!sent(transport).includes("30111222"));
+  assert.ok(!JSON.stringify(turn.modelInput).includes("30111222"));
+});
+
+test("si el control final frena algo, no hay ninguna llamada y no se muestra lo que iba al modelo", async () => {
+  const { transport, rows, deps } = setup();
+  const turn = turnOf(await runTryTurn(request(NEW, [msg("Mi código es 12345, ¿a qué hora cierran hoy?")]), deps));
+  assert.equal(turn.reason, "FINAL_CHECK");
+  assert.equal(turn.reply, null);
+  assert.deepEqual(turn.stopped, ["DIGITS"]);
+  assert.equal(turn.modelInput, null);
+  assert.equal(transport.requests.length, 0);
+  assert.equal(rows.length, 0);
+});
+
+test("un adjunto o un link de receta derivan sin llamar al modelo, y el archivo nunca llega al servidor", async () => {
+  const a = setup();
+  const attachment = turnOf(await runTryTurn(request(NEW, [msg(null, { attachment: "image" })]), a.deps));
+  assert.deepEqual([attachment.action, attachment.reason, a.transport.requests.length], ["derive", "ATTACHMENT", 0]);
+  const b = setup();
+  const pdf = turnOf(await runTryTurn(request(NEW, [msg("Te mando la receta", { attachment: "file" })]), b.deps));
+  assert.deepEqual([pdf.action, pdf.reason, b.transport.requests.length], ["derive", "ATTACHMENT", 0]);
+  // El pedido solo admite el tipo de adjunto: no hay dónde mandar el contenido ni el nombre del archivo.
+  assert.deepEqual(parseTryRequest(request(NEW, [msg("x", { attachment: "image", file: "AAAA", name: "receta.pdf" })]), OPTIONS, NOW), { ok: false, code: "invalid" });
+});
+
+test("terminó el bot con un pedido de envío: sin escribir nada sale la nota para el operador", async () => {
+  const { transport, deps } = setup();
+  const scenario = { kind: "envio", branchId: null, coverage: { type: "obra_social", insurerId: "os-alfa" }, order: "una crema hidratante" };
+  const turn = turnOf(await runTryTurn(request(scenario, []), deps));
+  assert.equal(turn.reason, "ORDER_FLOW_CLOSED");
+  assert.equal(turn.reply, null);
+  assert.ok(turn.note && turn.note.includes("crema hidratante"), turn.noteState);
+  assert.deepEqual(transport.requests.map((q) => q.task), ["extract"]);
+});
+
+test("terminó el bot con retiro en una sucursal: la nota sale con esa sucursal", async () => {
+  const { deps } = setup();
+  const scenario = { kind: "retiro", branchId: BRANCH_A, coverage: { type: "particular" }, order: "una crema hidratante" };
+  const turn = turnOf(await runTryTurn(request(scenario, []), deps));
+  assert.equal(turn.reason, "ORDER_FLOW_CLOSED");
+  assert.ok(turn.note && turn.note.includes("Inventada A") && turn.note.includes("particular"), turn.note ?? turn.noteState);
+});
+
+test("una respuesta que escribe el código se informa como tal", async () => {
+  const { deps } = setup();
+  const turn = turnOf(await runTryTurn(request(NEW, [msg("¿Sos un bot?")]), deps));
+  assert.equal(turn.reason, "IDENTITY_QUESTION");
+  assert.equal(turn.writtenBy, "codigo");
+  assert.match(turn.reply ?? "", /asistente de TKL/);
+});
+
+test("todos los motivos de una decisión tienen su explicación", () => {
+  for (const [code, label] of Object.entries(REASON_LABELS)) assert.ok(label.length > 5 && !/[A-Z]{4,}_/.test(label), code);
+});
+
+// ── El tope de gasto ─────────────────────────────────────────────────────────────────
+
+test("el día del tope es el calendario de Argentina", () => {
+  assert.equal(arDayStart(new Date("2026-12-15T02:59:00.000Z")).toISOString(), "2026-12-14T03:00:00.000Z");
+  assert.equal(arDayStart(new Date("2026-12-15T03:00:00.000Z")).toISOString(), "2026-12-15T03:00:00.000Z");
+});
+
+test("el máximo de un mensaje es chico frente al tope, y un modelo sin precio no deja correr", () => {
+  assert.equal(TRY_DAILY_CAP_MICRO_USD, 2_000_000);
+  assert.ok(worstTurnMicroUsd() > 0 && worstTurnMicroUsd() < TRY_DAILY_CAP_MICRO_USD / 5, String(worstTurnMicroUsd()));
+  assert.ok(worstSingleCallMicroUsd() >= worstCallMicroUsd("classify"));
+  assert.equal(worstCallMicroUsd("draft", {}), Number.POSITIVE_INFINITY);
+  assert.equal(tryBudget({ pricedMicroUsd: 0, unpricedCalls: 0 }, {}).canRun, false);
+});
+
+test("el tope: corre mientras lo gastado más el máximo de un mensaje no lo pase; una llamada sin costo cuenta por su máximo", () => {
+  const worst = worstTurnMicroUsd();
+  assert.equal(tryBudget({ pricedMicroUsd: 0, unpricedCalls: 0 }).canRun, true);
+  assert.equal(tryBudget({ pricedMicroUsd: TRY_DAILY_CAP_MICRO_USD - worst, unpricedCalls: 0 }).canRun, true);
+  assert.equal(tryBudget({ pricedMicroUsd: TRY_DAILY_CAP_MICRO_USD - worst + 1, unpricedCalls: 0 }).canRun, false);
+  assert.equal(tryBudget({ pricedMicroUsd: 0, unpricedCalls: 3 }).spentMicroUsd, 3 * worstSingleCallMicroUsd());
+  assert.equal(tryBudget({ pricedMicroUsd: 0, unpricedCalls: 1000 }).canRun, false);
+});
+
+test("pasado el tope el mensaje no se procesa: ninguna llamada", async () => {
+  const { transport, deps } = setup(goodReply, { pricedMicroUsd: TRY_DAILY_CAP_MICRO_USD, unpricedCalls: 0 });
+  const r = await runTryTurn(request(NEW, [msg("Hola, ¿a qué hora cierran hoy?")]), deps);
+  assert.ok(!r.ok && r.code === "budget" && r.budget.canRun === false);
+  assert.equal(transport.requests.length, 0);
+});
+
+test("un pedido mal armado no consulta el gasto ni llama al modelo", async () => {
+  const { transport, deps } = setup();
+  let asked = 0;
+  const r = await runTryTurn({ cualquier: "cosa" }, { ...deps, loadSpend: async () => { asked++; return { pricedMicroUsd: 0, unpricedCalls: 0 }; } });
+  assert.deepEqual(r, { ok: false, code: "invalid" });
+  assert.deepEqual([asked, transport.requests.length], [0, 0]);
+});
+
+test("lo gastado se lee de las llamadas de hoy marcadas como prueba", async () => {
+  const asked: unknown[] = [];
+  const spend = await loadTrySpend({
+    agentModelCall: {
+      aggregate: async (args) => { asked.push(args.where); return { _sum: { costMicroUsd: 1234 } }; },
+      count: async (args) => { asked.push(args.where); return 2; },
+    },
+  }, NOW);
+  assert.deepEqual(spend, { pricedMicroUsd: 1234, unpricedCalls: 2 });
+  const from = arDayStart(NOW);
+  assert.deepEqual(asked, [{ source: "probar", createdAt: { gte: from } }, { source: "probar", createdAt: { gte: from }, costMicroUsd: null }]);
+});
+
+// ── La clave ─────────────────────────────────────────────────────────────────────────
+
+async function capturing<T>(fn: () => Promise<T>): Promise<{ value: T; written: string }> {
+  const methods = ["log", "info", "warn", "error", "debug", "trace"] as const;
+  const saved = methods.map((m) => console[m]);
+  const out: string[] = [];
+  const show = (a: unknown) => (typeof a === "string" ? a : a instanceof Error ? `${a.name} ${a.message} ${a.stack ?? ""}` : JSON.stringify(a));
+  for (const m of methods) console[m] = (...args: unknown[]) => { out.push(args.map(show).join(" ")); };
+  try { return { value: await fn(), written: out.join("\n") }; } finally { methods.forEach((m, i) => { console[m] = saved[i]; }); }
+}
+function assertNoKey(text: string, where: string) {
+  for (let i = 0; i + 8 <= FAKE_KEY.length; i++) assert.ok(!text.includes(FAKE_KEY.slice(i, i + 8)), `${where}: aparece un tramo de la clave`);
+}
+
+const KEY_REPLIES: Array<[string, (q: FakeRequest) => FakeReply]> = [
+  ["todo sale bien", goodReply],
+  ["el servicio contesta 401 con la clave en el mensaje", () => ({ status: 401, message: `invalid key ${FAKE_KEY}` })],
+  ["el servicio contesta 500 con la clave en el mensaje", () => ({ status: 500, message: `fallo ${FAKE_KEY}` })],
+  ["se corta la conexión con la clave en el error", () => ({ throws: `ECONNRESET ${FAKE_KEY}` })],
+];
+for (const [name, reply] of KEY_REPLIES) {
+  test(`la clave no aparece en la respuesta de la página ni en la consola: ${name}`, async () => {
+    const { rows, deps } = setup(reply);
+    const { value, written } = await capturing(() => runTryTurn(request(NEW, [msg("Hola, ¿a qué hora cierran hoy?")]), deps));
+    assert.ok(value.ok);
+    assertNoKey(JSON.stringify(value), "la respuesta");
+    assertNoKey(written, "la consola");
+    assertNoKey(JSON.stringify(rows), "el registro de consumo");
+  });
+}
+
+test("si no se puede registrar una llamada, la respuesta lo avisa sin mostrar el error", async () => {
+  const { deps } = setup();
+  const { value, written } = await capturing(() => runTryTurn(request(NEW, [msg("Hola, ¿a qué hora cierran hoy?")]), { ...deps, record: async () => { throw new Error(`no se pudo guardar ${FAKE_KEY}`); } }));
+  assert.ok(value.ok && value.turn.recordFailed === true);
+  assertNoKey(JSON.stringify(value), "la respuesta");
+  assertNoKey(written, "la consola");
+});
+
+// ── Quién entra y qué toca el código ─────────────────────────────────────────────────
+
+test("entran Supervisión, Administrador y Dirección, con el usuario leído de la base", async () => {
+  const allowed = Object.values(UserRole).filter((role) => canTryAgent({ role }));
+  assert.deepEqual([...allowed].sort(), ["ADMIN", "OWNER", "SUPERVISOR"].filter((r) => (Object.values(UserRole) as string[]).includes(r)).sort());
+  const prisma = (user: unknown) => ({ user: { findUnique: async () => user } }) as never;
+  assert.deepEqual(await tryAccess(prisma(null), "u1"), { status: 401 });
+  assert.deepEqual(await tryAccess(prisma({ id: "u1", active: true, role: allowed[0] }), null), { status: 401 });
+  assert.deepEqual(await tryAccess(prisma({ id: "u1", active: false, role: allowed[0] }), "u1"), { status: 401 });
+  assert.deepEqual(await tryAccess(prisma({ id: "u1", active: true, role: allowed[0] }), "u1"), { status: 200, userId: "u1" });
+  const other = Object.values(UserRole).find((role) => !canTryAgent({ role }));
+  if (other) assert.deepEqual(await tryAccess(prisma({ id: "u1", active: true, role: other }), "u1"), { status: 403 });
+});
+
+test("el código de la página no importa el canal ni Emozion, no guarda la conversación y no escribe en la consola", () => {
+  const dir = __dirname;
+  const files = fs.readdirSync(dir).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"));
+  assert.ok(files.includes("service.ts") && files.includes("scenario.ts"));
+  for (const file of files) {
+    const source = fs.readFileSync(path.join(dir, file), "utf8");
+    const imports = [...source.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1]);
+    for (const spec of imports) assert.ok(!/channel|emozion|chatwoot|leak-test|call-center|node:https?|undici|axios/i.test(spec), `${file} importa ${spec}`);
+    assert.ok(!/console[.]|auditLog|syncLog|process[.]std(out|err)|fetch\(/.test(source), `${file} escribe en un registro o llama a la red`);
+    // Lo único que se escribe en la base es el registro de consumo, y no desde acá.
+    assert.ok(!/[.](create|createMany|update|updateMany|upsert|delete|deleteMany|[$]executeRaw)\(/.test(source), `${file} escribe en la base`);
+  }
+});
+
+chain.then(() => {
+  console.log(`\nagent/try: ${passed} ok, ${failures.length} fail`);
+  if (failures.length) process.exit(1);
+});
