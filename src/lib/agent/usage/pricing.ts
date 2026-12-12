@@ -7,10 +7,14 @@
  * `PRICES_AS_OF`. Cada registro guarda con qué fecha de precios se calculó; los registros
  * anteriores no se recalculan.
  *
- * Los precios son en dólares por millón de tokens, tomados de la documentación de Anthropic.
- * A CONFIRMAR contra la página de precios antes de facturar: los de caché de Haiku no figuran
- * en la documentación consultada y están puestos con la proporción habitual (lectura 0,1×,
- * escritura 1,25× del precio de entrada).
+ * Los precios son en dólares por millón de tokens. Verificados el 12/12/2026 contra la página
+ * de precios de Anthropic (platform.claude.com/docs/en/about-claude/pricing).
+ *
+ * CACHÉ. El agente no usa caché de instrucciones: ningún pedido lleva marca de caché, y una
+ * prueba lo comprueba (model/client.test.ts). `cacheWrite` es la escritura de 5 minutos. La
+ * escritura de 1 hora NO está en la tabla porque no se usa; el día que se use hay que cargarla
+ * (al 12/12: Sonnet 5.5, 4; Haiku 5.5, 0,20 hasta 100 mil tokens de entrada y 1 por encima) y
+ * registrar aparte los tokens de cada tipo de escritura.
  *
  * PURO.
  */
