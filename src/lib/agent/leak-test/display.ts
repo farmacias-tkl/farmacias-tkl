@@ -32,7 +32,8 @@ export function sampleText(sampleRequested: number, sampleSize: number): string 
   const required = requiredSample(sampleRequested);
   const only = samplePlan(required as SampleSize).only;
   const count = sampleSize === required ? `${required} conversaciones` : `${sampleSize} de ${required} conversaciones`;
-  return only === null ? `${count} de los cinco grupos` : `${count}, todas del grupo «${STRATUM_LABELS[only]}»`;
+  // La de 200 busca cinco grupos, pero lo que le falta a uno se completa al azar: no se afirma que estén los cinco.
+  return only === null ? `${count}, muestra general` : `${count}, todas del grupo «${STRATUM_LABELS[only]}»`;
 }
 
 const escape = (s: string) => s.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&");

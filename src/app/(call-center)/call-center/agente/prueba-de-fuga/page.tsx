@@ -59,8 +59,7 @@ export default async function LeakTestPage() {
       <h1 className="mt-3 text-xl font-bold text-gray-900">Prueba de fuga</h1>
       <p className="mt-1 text-sm text-gray-500">
         Antes de que el agente le mande una conversación real a un modelo hay que comprobar que el filtro saca los datos
-        personales. Cada corrida toma conversaciones de los últimos {SAMPLE_WINDOW_DAYS} días ({SAMPLE_SIZE} de los cinco
-        grupos, o hasta {SMALL_SAMPLE_SIZE} del grupo «Pedido de datos»), las pasa por el
+        personales. Cada corrida toma conversaciones de los últimos {SAMPLE_WINDOW_DAYS} días ({SAMPLE_SIZE} de muestra general, o hasta {SMALL_SAMPLE_SIZE} del grupo «Pedido de datos»), las pasa por el
         filtro y guarda el resultado para revisarlo acá. No se llama a ningún modelo y nada sale de la plataforma.
       </p>
 
@@ -71,7 +70,7 @@ export default async function LeakTestPage() {
         {passedWith && <p className="mt-0.5 text-sm text-green-900">Se cumplió con {sampleText(passedWith.sampleRequested, passedWith.sampleSize)}.</p>}
         {!gate.ok && <p className="mt-0.5 text-sm text-amber-900">{gateText(gate)}</p>}
         <p className={`mt-1 text-xs ${gate.ok ? "text-green-800" : "text-amber-800"}`}>
-          Hace falta una corrida cerrada, con todas sus conversaciones revisadas ({SAMPLE_SIZE} de los cinco grupos, o las {SMALL_SAMPLE_SIZE} del
+          Hace falta una corrida cerrada, con todas sus conversaciones revisadas ({SAMPLE_SIZE} de muestra general, o las {SMALL_SAMPLE_SIZE} del
           grupo «Pedido de datos»), hecha con el filtro que está en uso
           (el código del filtro y del control, y la lista de obras sociales), y sin ningún dato en un mensaje que el control
           final deje pasar. Un dato confirmado con ese mismo filtro, en cualquier corrida, la deja sin cumplir. La corrida

@@ -250,6 +250,9 @@ test("regla de paso: una corrida chica pasa con sus 20 conversaciones; con menos
   assert.equal(runVerdict(run({ sampleSize: 20, status: "REVIEW" }), clean(20), requiredSample(20)), "open");
   assert.equal(runVerdict(run({ sampleSize: 20, current: false }), clean(20), requiredSample(20)), "stale");
   assert.equal(runVerdict(run({ sampleSize: 20 }), summarizeRun([...Array.from({ length: 19 }, () => item()), leak([passing])]), requiredSample(20)), "failed");
+  // Las 20, pero una no es del grupo que pide la corrida chica: no pasa.
+  assert.equal(runVerdict(run({ sampleSize: 20, offGroup: 1 }), clean(20), requiredSample(20)), "incomplete");
+  assert.equal(runVerdict(run({ sampleSize: 20, offGroup: 0 }), clean(20), requiredSample(20)), "passed");
   // Tomó las que había (14): se puede revisar, pero no alcanza para la regla.
   assert.equal(runVerdict(run({ sampleSize: 14 }), clean(14), requiredSample(20)), "incomplete");
   // Una corrida que pidió 200 no pasa con 20, y una que pidió 20 no pasa con 200.

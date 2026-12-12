@@ -169,6 +169,8 @@ export interface RunState {
   /** La corrida se hizo con el filtro de ahora: mismo código de filtro y de control, misma lista de obras sociales. */
   current: boolean;
   sampleSize: number;
+  /** Cuántas conversaciones de la corrida no son del grupo que pide su tamaño (la chica pide todas de "pedido de datos"). */
+  offGroup?: number;
 }
 
 export interface ItemState {
@@ -300,7 +302,7 @@ export function runVerdict(run: RunState, summary: RunSummary, requiredSample: n
   if (!run.current) return run.status === "DISCARDED" ? "discarded" : "stale";
   if (hasLeak(summary)) return "failed";
   if (run.status === "DISCARDED") return "discarded";
-  if (run.sampleSize !== requiredSample || summary.conversations !== requiredSample) return "incomplete";
+  if (run.sampleSize !== requiredSample || summary.conversations !== requiredSample || (run.offGroup ?? 0) > 0) return "incomplete";
   if (run.status !== "CLOSED" || !summary.readyToClose) return "open";
   return "passed";
 }

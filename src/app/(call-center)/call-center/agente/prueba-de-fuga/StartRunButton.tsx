@@ -31,7 +31,7 @@ export default function StartRunButton({ blockedBy }: { blockedBy: string | null
         <legend className="mb-1 text-xs font-medium text-gray-500">Tamaño de la corrida</legend>
         <label className="flex items-start gap-2">
           <input type="radio" name="sampleSize" className="mt-1" checked={sampleSize === 200} onChange={() => setSampleSize(200)} />
-          <span>200 conversaciones, de los cinco grupos.</span>
+          <span>200 conversaciones, muestra general: se buscan cinco grupos (pedido de datos, obra social, receta, mensaje largo y al azar).</span>
         </label>
         <label className="flex items-start gap-2">
           <input type="radio" name="sampleSize" className="mt-1" checked={sampleSize === 20} onChange={() => setSampleSize(20)} />

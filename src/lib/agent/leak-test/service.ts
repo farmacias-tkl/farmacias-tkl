@@ -461,12 +461,15 @@ export interface LeakTestRunInfo extends Omit<RunRow, "status"> {
 
 const statusOf = (value: string): RunStatus => (value === "CLOSED" || value === "DISCARDED" ? value : "REVIEW");
 
-function runInfo(row: RunRow, states: readonly ItemState[], now: { code: string; insurers: string | null }): LeakTestRunInfo {
+function runInfo(row: RunRow, items: ReadonlyArray<{ state: ItemState; stratum: string }>, now: { code: string; insurers: string | null }): LeakTestRunInfo {
   const status = statusOf(row.status);
-  const summary = summarizeRun(states);
+  const summary = summarizeRun(items.map((i) => i.state));
+  const required = requiredSample(row.sampleRequested);
+  const only = samplePlan(required as SampleSize).only;
+  const offGroup = only === null ? 0 : items.filter((i) => i.stratum !== only).length;
   const current = sameIdentity({ code: row.filterFingerprint, insurers: row.insurersFingerprint }, now);
   // La medida la pone la regla: 20 para una corrida chica, 200 para cualquier otra (sample.ts).
-  const gate = gateRun(row.number, { status, current, sampleSize: row.sampleSize }, summary, requiredSample(row.sampleRequested));
+  const gate = gateRun(row.number, { status, current, sampleSize: row.sampleSize, offGroup }, summary, required);
   return {
     ...row, status, summary, current, gate, verdict: gate.verdict,
     textExpiresAt: row.textPurgedAt === null && status === "CLOSED" && row.closedAt ? textExpiresAt(row.closedAt) : null,
@@ -476,8 +479,8 @@ function runInfo(row: RunRow, states: readonly ItemState[], now: { code: string;
 /** Las corridas, de la más nueva a la más vieja, con sus cantidades. Sin texto. */
 export async function listLeakTestRuns(prisma: PrismaClient): Promise<LeakTestRunInfo[]> {
   const now = await currentIdentity(prisma);
-  const runs = await prisma.agentLeakTestRun.findMany({ orderBy: { number: "desc" }, select: { ...RUN, items: { select: STATE } } });
-  return runs.map(({ items, ...row }) => runInfo(row, items.map(toState), now));
+  const runs = await prisma.agentLeakTestRun.findMany({ orderBy: { number: "desc" }, select: { ...RUN, items: { select: { ...STATE, stratum: true } } } });
+  return runs.map(({ items, ...row }) => runInfo(row, items.map((i) => ({ state: toState(i), stratum: i.stratum })), now));
 }
 
 /** La regla de paso con el código de ahora (review.ts). */
@@ -506,7 +509,7 @@ export async function loadLeakTestRun(prisma: PrismaClient, runId: string): Prom
     id: i.id, position: i.position, conversationId: i.conversationId, stratum: i.stratum, state: toState(i),
     reviewedByUserId: i.reviewedByUserId, confirmedByUserId: i.confirmedByUserId,
   }));
-  return { ...runInfo(row, list.map((i) => i.state), await currentIdentity(prisma)), items: list };
+  return { ...runInfo(row, list, await currentIdentity(prisma)), items: list };
 }
 
 export interface LeakTestItemDetail extends LeakTestItemInfo {

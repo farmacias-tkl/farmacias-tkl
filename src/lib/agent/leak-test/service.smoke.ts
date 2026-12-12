@@ -652,6 +652,9 @@ async function main() {
       for (let i = 0; i < 22; i++) {
         await conversation(`Persona Menu ${i}`, [{ author: "BOT", body: "Para seguir, ¿cuál es tu número de DNI?" }, { author: "CUSTOMER", body: "prefiero no decirlo" }]);
       }
+      const menuIds = new Set((await prisma.conversation.findMany({ where: { customer: { displayName: { startsWith: "Persona Menu " } } }, select: { id: true } })).map((x) => x.id));
+      // Comunes y sin usar, disponibles al mismo tiempo: no entran en la corrida chica.
+      await plain(5, "F");
       const small = (actor = ana.id) => quiet(() => service.startLeakTestRun(prisma, { actorUserId: actor, now: NOW, seed: "semilla-de-prueba", sampleSize: 20 }));
       const r = await small();
       assert.ok(r.ok);
@@ -659,7 +662,7 @@ async function main() {
       const run = await prisma.agentLeakTestRun.findUniqueOrThrow({ where: { id: r.runId } });
       assert.deepEqual([run.sampleRequested, run.sampleSize], [20, 20]);
       const rows = await items(r.runId);
-      assert.deepEqual([rows.length, rows.every((row) => row.stratum === "menu")], [20, true]);
+      assert.deepEqual([rows.length, rows.every((row) => row.stratum === "menu"), rows.every((row) => menuIds.has(row.conversationId))], [20, true, true]);
       assert.equal(await verdictOf(r.runId), "open");
       for (const row of rows) assert.deepEqual(await review(row.id, ana.id, { verdict: "CLEAN" }), { ok: true });
       assert.deepEqual(await close(r.runId), { ok: true });
@@ -678,7 +681,6 @@ async function main() {
       // La que pasó sigue valiendo.
       assert.deepEqual(await gate(), { ok: true, runNumber: r.number });
       // Sin ninguna del grupo, no se arma, aunque queden conversaciones de otros grupos.
-      await plain(5, "F");
       assert.deepEqual(await small(), { ok: false, code: "not_enough_conversations" });
     });
 

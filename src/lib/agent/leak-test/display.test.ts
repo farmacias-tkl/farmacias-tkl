@@ -84,12 +84,12 @@ test("la posición de la dirección: un número entero desde 1, o nada", () => {
 });
 
 test("la muestra de una corrida se dice con su tamaño y su grupo", () => {
-  assert.equal(sampleText(200, 200), "200 conversaciones de los cinco grupos");
+  assert.equal(sampleText(200, 200), "200 conversaciones, muestra general");
   assert.equal(sampleText(20, 20), "20 conversaciones, todas del grupo «Pedido de datos»");
   // La chica que juntó menos: se dice cuántas tiene y cuántas pedía.
   assert.equal(sampleText(20, 14), "14 de 20 conversaciones, todas del grupo «Pedido de datos»");
   assert.equal(sampleText(20, 1), "1 de 20 conversaciones, todas del grupo «Pedido de datos»");
-  assert.equal(sampleText(200, 150), "150 de 200 conversaciones de los cinco grupos");
+  assert.equal(sampleText(200, 150), "150 de 200 conversaciones, muestra general");
 });
 
 console.log(`\nleak-test/display: ${passed} ok, ${failures.length} fail`);
