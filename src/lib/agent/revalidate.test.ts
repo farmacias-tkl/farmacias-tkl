@@ -272,6 +272,24 @@ test("una respuesta que ya salió no se manda otra vez: si el agente ya contest�
     const sent = snap([...messages, msg("agent", 1, decision.text as string)], { now: at(2) });
     assert.equal(check(decision, sent), "discard:ALREADY_ANSWERED", text);
   }
+  // Un mensaje del agente que ya estaba cuando se decidió no es una respuesta nueva: se mantiene.
+  const before = [msg("customer", 0, "¿A qué hora cierran hoy?"), msg("agent", 0.5, "Dame un momento.")];
+  const decision = await decide(snap(before), { model: scriptedModel(HOURS), knowledge: KNOWLEDGE });
+  assert.equal(decision.action, "reply");
+  assert.equal(check(decision, snap(before)), "keep:UNCHANGED");
+  assert.equal(check(decision, snap([...before, msg("agent", 1, decision.text as string)], { now: at(2) })), "discard:ALREADY_ANSWERED");
+});
+
+test("un aviso de obra social que ya salió: se decide de nuevo, y sale el pase a una persona sin repetir el aviso", async () => {
+  const config = { ...CONFIG, enabledTopics: ["horarios", "obras_sociales"] };
+  const messages = [msg("customer", 0, "¿Trabajan con la obra social Mutual de la Nube?")];
+  const decision = await decide(snap(messages, { config }), { model: scriptedModel({}), knowledge: KNOWLEDGE });
+  assert.deepEqual([decision.action, decision.reason, decision.text !== null], ["derive", "INSURER_NOT_LISTED", true]);
+  assert.equal(check(decision, snap(messages, { config })), "keep:UNCHANGED");
+  const sent = [...messages, msg("agent", 1, decision.text as string)];
+  assert.equal(check(decision, snap(sent, { config, now: at(2) })), "recalculate:ALREADY_ANSWERED");
+  const again = await decide(snap(sent, { config, now: at(2) }), { model: scriptedModel({}), knowledge: KNOWLEDGE });
+  assert.deepEqual([again.action, again.reason, again.text, again.needsHuman], ["derive", "INSURER_NOT_LISTED", null, true]);
 });
 
 test("la revalidación no devuelve texto", async () => {

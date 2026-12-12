@@ -13,7 +13,7 @@
  *
  * PURO.
  */
-import { conversationKey, effectiveAction, identityAction, lastCustomerMessageId, looseOrderSummaryAllowed, segmentMs, type Decision } from "./decide";
+import { conversationKey, effectiveAction, identityAction, lastCustomerMessageId, lastPublicMessage, looseOrderSummaryAllowed, segmentMs, type Decision } from "./decide";
 import { runGates, type SilentReason } from "./gates";
 import type { KnowledgeSource } from "./model";
 import type { ConversationSnapshot } from "./types";
@@ -22,7 +22,9 @@ export type RevalidationReason =
   | "UNCHANGED"
   // Frenos: descartar.
   | SilentReason
-  | "MODE_NO_LONGER_ALLOWS" | "OTHER_CONVERSATION" | "ALREADY_ANSWERED"
+  | "MODE_NO_LONGER_ALLOWS" | "OTHER_CONVERSATION"
+  // Descartar una respuesta; recalcular una derivación con aviso.
+  | "ALREADY_ANSWERED"
   // Derivar.
   | "WINDOW_CLOSED"
   // Recalcular.
@@ -32,12 +34,6 @@ export type RevalidationReason =
 export interface Revalidation {
   action: "keep" | "recalculate" | "discard" | "derive";
   reason: RevalidationReason;
-}
-
-/** El último mensaje público de la foto no es del cliente: alguien ya contestó. */
-function alreadyAnswered(s: ConversationSnapshot): boolean {
-  for (let i = s.messages.length - 1; i >= 0; i--) if (!s.messages[i].isInternalNote) return s.messages[i].author !== "customer";
-  return false;
 }
 
 export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { knowledge: KnowledgeSource | null; branchNames?: Readonly<Record<string, string>> }): Revalidation {
@@ -71,8 +67,13 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
   // 2. Otro mensaje del cliente: se decide de nuevo con todo el contexto.
   if (lastCustomerMessageId(s) !== decision.lastCustomerMessageId) return { action: "recalculate", reason: "NEW_CUSTOMER_MESSAGE" };
 
-  // Ese mensaje ya tiene una respuesta pública después (la de otra corrida del agente): no se manda otra.
-  if ((decision.action === "reply" || decision.action === "suggest") && alreadyAnswered(s)) return { action: "discard", reason: "ALREADY_ANSWERED" };
+  // Después de decidir apareció un mensaje público que no es del cliente (la respuesta de otra
+  // corrida del agente): lo que lleva texto no se manda otra vez. Una respuesta se descarta. Una
+  // derivación con aviso se decide de nuevo: el pase a una persona sigue haciendo falta, sin el aviso.
+  const last = lastPublicMessage(s);
+  if (decision.text !== null && last !== null && !last.fromCustomer && last.id !== decision.lastPublicMessageId) {
+    return { action: decision.action === "derive" ? "recalculate" : "discard", reason: "ALREADY_ANSWERED" };
+  }
 
   // 3. Con los mismos mensajes, una compuerta que ahora da otra cosa (pasó el tiempo: "insistiendo").
   const sameGate = gate.action === "pass" ? decision.gate === null || decision.gate === 15

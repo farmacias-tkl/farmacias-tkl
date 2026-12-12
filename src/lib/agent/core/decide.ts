@@ -105,6 +105,8 @@ export interface Decision {
   decidedAt: Date;
   /** El último mensaje público del cliente que se tuvo en cuenta. */
   lastCustomerMessageId: string | null;
+  /** El último mensaje público, de quien sea, cuando se decidió. Si después aparece otro que no es del cliente, alguien ya contestó. */
+  lastPublicMessageId: string | null;
 }
 
 export interface DecideDeps {
@@ -150,6 +152,16 @@ export function lastCustomerMessageId(s: ConversationSnapshot): string | null {
   for (let i = s.messages.length - 1; i >= 0; i--) {
     const m = s.messages[i];
     if (m?.author === "customer" && !m.isInternalNote) return typeof m.id === "string" ? m.id : null;
+  }
+  return null;
+}
+
+/** El último mensaje público de la foto, de quien sea, y si es del cliente. */
+export function lastPublicMessage(s: ConversationSnapshot): { id: string | null; fromCustomer: boolean } | null {
+  if (!Array.isArray(s.messages)) return null;
+  for (let i = s.messages.length - 1; i >= 0; i--) {
+    const m = s.messages[i];
+    if (m && !m.isInternalNote) return { id: typeof m.id === "string" ? m.id : null, fromCustomer: m.author === "customer" };
   }
   return null;
 }
@@ -202,6 +214,7 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
     orderSummaryAllowed: false, claim: null, usedKeys: [], knowledgeVersion: knowledgeOrNull?.version ?? null,
     verification: { failedRule: null, secondReading: "not_run" }, modelUsage: [], replaced: null, leakCodes: [],
     branchId, orderMode, usedBranchNames: {}, branchSet: null, conversationKey: conversationKey(s), segmentStartAt: segmentMs(s), topicEnabled: null, metricsConfigVersion: s.metricsConfigVersion ?? null, decidedAt: now, lastCustomerMessageId: lastCustomerMessageId(s),
+    lastPublicMessageId: lastPublicMessage(s)?.id ?? null,
   };
   const derive = (reason: DecisionReason, extra: Partial<Decision> = {}): Decision => ({ ...base, action: "derive", reason, needsHuman: true, ...extra });
 
@@ -257,9 +270,13 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   // al pedido por el menú en este tramo, o pide un producto en lo que está sin contestar. Si no
   // se puede saber, es una consulta.
   const ordering = orderMode !== null || orderStarted || asksForProduct(s.messages, s.segmentStartAt);
+  // El aviso se da una vez: si ya está en este tramo de la conversación, deriva sin repetirlo.
+  const notices: readonly string[] = [INSURER_UNDER_REVIEW_TEXT, INSURER_UNDER_REVIEW_ORDER_TEXT];
+  const alreadyNotified = publicMessages.some((m) => m.author === "agent" && m.text !== null && (segmentStart === null || m.at.getTime() >= segmentStart) && notices.includes(m.text.trim()));
+  const notice = (text: string) => (mayReplyInsurer && !alreadyNotified ? text : null);
   const underReview = () => derive("INSURER_NOT_LISTED", ordering
-    ? { gate: 15, topic: "obras_sociales", template: "INSURER_UNDER_REVIEW_ORDER", text: mayReplyInsurer ? INSURER_UNDER_REVIEW_ORDER_TEXT : null }
-    : { gate: 15, topic: "obras_sociales", template: "INSURER_UNDER_REVIEW", text: mayReplyInsurer ? INSURER_UNDER_REVIEW_TEXT : null });
+    ? { gate: 15, topic: "obras_sociales", template: "INSURER_UNDER_REVIEW_ORDER", text: notice(INSURER_UNDER_REVIEW_ORDER_TEXT) }
+    : { gate: 15, topic: "obras_sociales", template: "INSURER_UNDER_REVIEW", text: notice(INSURER_UNDER_REVIEW_TEXT) });
   if (filtered.unlistedInsurer) return underReview();
   // Las que nombró en toda la conversación y las del mensaje sin contestar, mirado solo: una
   // respuesta a una pregunta del menú se reemplaza entera y no deja ver qué obra social nombra.
@@ -304,7 +321,7 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   // esa pregunta. La frase es fija y va solo si el total entra en el largo de una respuesta.
   const askedIdentity = unanswered.some((m) => m.text !== null && asksIdentity(m.text));
   const withIdentity = (text: string) =>
-    (askedIdentity && !statesIdentity(text) && text.length + ASSISTANT_IDENTITY_PREFIX.length + 1 <= MAX_REPLY_CHARS ? `${ASSISTANT_IDENTITY_PREFIX} ${text}` : text);
+    (askedIdentity && !statesIdentity(text) && [...text].length + ASSISTANT_IDENTITY_PREFIX.length + 1 <= MAX_REPLY_CHARS ? `${ASSISTANT_IDENTITY_PREFIX} ${text}` : text);
   if (!knowledgeOrNull) return derive("KNOWLEDGE_NOT_LOADED");
   const knowledge = knowledgeOrNull;
 
@@ -341,6 +358,13 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   // es el texto del programa, que arma el código, y no una oferta que no tiene nada que ver.
   const namesProgram = asked.insurerIds.some((id) => knowledge.insurers.find((i) => i.id === id)?.kind === "programa");
   const topic: Topic | null = classifiedTopic === "promociones" && namesProgram ? "obras_sociales" : classifiedTopic;
+  // Solo si lo que está sin contestar es esa pregunta y nada más. Con otra frase al lado ("No
+  // tengo el programa. ¿Qué promos hay?") no se sabe cuál de las dos cosas pide: ni el texto del
+  // programa ni una oferta. Deriva.
+  const oneSentence = unanswered.length === 1 && unanswered[0].text !== null && unanswered[0].text.split(/[.?!;\n]+/).filter((part) => /\p{L}/u.test(part)).length === 1;
+  if (classifiedTopic === "promociones" && namesProgram && !oneSentence) {
+    return derive("TOPIC_NOT_DRAFTED", { topic, intent, modelUsage: usage, topicEnabled: topic === null ? null : enabledTopics.includes(topic) });
+  }
   const known = { topic, intent, modelUsage: usage, topicEnabled: topic === null ? null : enabledTopics.includes(topic) };
   if (!c.clear || topic === null) return derive("NO_CLEAR_TOPIC", known);
   if (intent !== "consulta") return derive("INTENT_NOT_HANDLED", known);

@@ -161,9 +161,9 @@ test("identidad · junto con una consulta que responde el código, la frase tamb
 test("identidad · una obra social ya contestada no frena la pregunta por quién atiende", async () => {
   const { decision: d, tasks } = await run([c(0, "¿Trabajan con Obra Social Alfa?"), msg("agent", 1, "Sí, trabajamos con Obra Social Alfa en todas nuestras sucursales."), c(2, "¿Sos un bot?")], HAPPY);
   assert.deepEqual([short(d), d.text, tasks.length], ["reply:IDENTITY_QUESTION", ASSISTANT_IDENTITY_TEXT, 0]);
-  // Si la pregunta nombra una obra social, no es solo la pregunta.
-  const named = await run([c(0, "¿Sos un bot de Obra Social Alfa?")], { classify: CLASSIFY_INSURER });
-  assert.notEqual(named.decision.reason, "IDENTITY_QUESTION");
+  // Si la pregunta nombra una obra social, no es solo la pregunta: sigue el camino de la obra social, con la frase adelante.
+  const named = await run([c(0, "¿Sos un bot? ¿Trabajan con Obra Social Alfa?")], { classify: CLASSIFY_INSURER });
+  assert.deepEqual([short(named.decision), named.decision.text], ["reply:INSURER_ACCEPTED", "Soy el asistente de TKL. Sí, trabajamos con Obra Social Alfa en todas nuestras sucursales."]);
 });
 
 test("identidad · las compuertas van antes, y con otra consulta en el medio sigue el camino normal", async () => {
@@ -262,6 +262,20 @@ test("15 · una obra social que no está en la lista deriva con el aviso de revi
   assert.equal(d.text, INSURER_UNDER_REVIEW_TEXT);
 });
 
+test("15 · el aviso de revisión no se repite si ya está en la conversación: deriva sin texto", async () => {
+  const ask = c(0, "¿Trabajan con la obra social Mutual de la Nube?");
+  for (const notice of [INSURER_UNDER_REVIEW_TEXT, INSURER_UNDER_REVIEW_ORDER_TEXT]) {
+    // Ya se mandó, y el cliente pregunta otra cosa o lo mismo.
+    for (const next of ["¿Sos un bot?", "¿Y entonces?", "¿Trabajan con la obra social Mutual de la Nube?"]) {
+      const { decision: d } = await run([ask, msg("agent", 1, notice), c(2, next)], {});
+      assert.deepEqual([short(d), d.gate, d.text, d.needsHuman], ["derive:INSURER_NOT_LISTED", 15, null, true], next);
+    }
+  }
+  // Otro mensaje del agente no es el aviso.
+  const other = await run([c(-5, "Hola"), msg("agent", -4, "Hola, ¿en qué te ayudamos?"), ask], {});
+  assert.equal(other.decision.text, INSURER_UNDER_REVIEW_TEXT);
+});
+
 test("15 · fuera de la lista y haciendo un pedido: el aviso agradece el pedido, y deriva igual", async () => {
   const ORDER = "Gracias por tu pedido. Vamos a revisar si podemos atender tu obra social y te respondemos a la brevedad.";
   assert.equal(INSURER_UNDER_REVIEW_ORDER_TEXT, ORDER);
@@ -355,13 +369,19 @@ test("programa · preguntar por el descuento no trae una promoción ajena: respo
   // El modelo lo pone en promociones; el cliente nombró un programa.
   const { decision: d, tasks } = await run([c(0, "¿Qué descuento tengo con Programa Gamma?")], { classify: CLASSIFY_PROMO, draft: { value: { text: "", citations: ["e1"] } } }, {}, withProgram());
   assert.deepEqual([short(d), d.topic, d.text, tasks], ["reply:PROGRAM_ACCEPTED", "obras_sociales", PROGRAM_TEXT, ["classify"]]);
+  // Solo si el mensaje es esa pregunta y nada más. Con otra frase al lado no se sabe cuál de las dos
+  // cosas pide: ni el texto del programa ni una oferta. Deriva.
+  for (const text of ["No tengo Programa Gamma. ¿Qué promociones tienen en cremas?", "Tengo Programa Gamma. ¿Qué descuento me hacen?"]) {
+    const mixed = await run([c(0, text)], { classify: CLASSIFY_PROMO, draft: { value: { text: "", citations: ["e1"] } } }, {}, withProgram());
+    assert.deepEqual([short(mixed.decision), mixed.decision.text, mixed.tasks], ["derive:TOPIC_NOT_DRAFTED", null, ["classify"]], text);
+  }
   // Con una obra social no cambia nada: una consulta de promociones sigue siéndolo.
   const insurer = await run([c(0, "Tengo Obra Social Alfa, ¿qué promos tienen?")], { classify: CLASSIFY_PROMO, draft: { value: { text: "", citations: ["e1"] } } }, PICKUP, withProgram());
   assert.equal(short(insurer.decision), "reply:ANSWERED_BY_CODE");
 });
 
 test("programa · un nombre que trae un número o un porcentaje no se publica: deriva", async () => {
-  for (const nombre of ["Bono Gamma 40 por ciento", "Programa Gamma 40%", "Programa Gamma 40", "Gamma cuarenta por ciento"]) {
+  for (const nombre of ["Bono Gamma 40 por ciento", "Programa Gamma 40%", "Programa Gamma 40", "Gamma cuarenta por ciento", "Bono Gamma a mitad de precio", "Gamma con descuento", "Bono Gamma gratis"]) {
     const knowledge = withProgram([BRANCH_A, BRANCH_B], { nombre });
     const { decision: d } = await run([c(0, `¿Trabajan con ${nombre}?`)], { classify: CLASSIFY_INSURER }, PICKUP, knowledge);
     assert.deepEqual([short(d), d.gate, d.text], ["derive:INSURER_NO_DATA", 15, null], nombre);

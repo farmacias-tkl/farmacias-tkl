@@ -55,6 +55,12 @@ test("un carácter invisible o de ancho completo no esconde una frase ni una pre
   assert.equal(exclamationCount("¡Dale ¡Te esperamos"), 2);
   assert.equal(toneViolation("¿Venís hoy？ ¿Te lo guardamos？"), "MULTIPLE_QUESTIONS");
   assert.equal(toneViolation("¡Dale！ ¡Te esperamos！"), "TOO_MANY_EXCLAMATIONS");
+  // Una pregunta con solo el cierre y otra con solo la apertura son dos.
+  assert.equal(questionCount("Venís hoy? ¿Te lo guardo"), 2);
+  assert.equal(exclamationCount("Dale! ¡Te esperamos"), 2);
+  assert.deepEqual([questionCount("¿¿En serio??"), questionCount("¿Venís hoy?"), exclamationCount("¡¡Dale!!"), exclamationCount("¡Hola!")], [1, 1, 2, 1]);
+  // Un guion opcional dentro de una palabra y un espacio de ancho cero entre dos, en el mismo texto.
+  assert.equal(toneViolation("Es\u00ADtimado\u200Bcliente, hoy abrimos."), "TONE_PHRASE");
   // Un símbolo de marca no es un emoji.
   assert.equal(emojiCount("Tenemos Marca® y Otra™ 😊"), 1);
 });
@@ -90,6 +96,8 @@ test("nunca dice que es una persona ni niega ser un bot", () => {
   for (const t of [
     "Soy la operadora de la farmacia.", "Soy el farmacéutico.", "Soy una empleada de la sucursal.", "Soy Lunoria, de la farmacia.", "Hola, soy del equipo de la farmacia.",
     "No soy el asistente de TKL.", "No soy una persona.", "Hablás con la operadora.", "Te está atendiendo la farmacéutica.",
+    // La frase del asistente no habilita lo que venga pegado.
+    "Soy el asistente de TKL, un farmacéutico de la sucursal.", "Soy el asistente de TKL y también una persona.",
   ]) assert.equal(toneViolation(t), "IDENTITY_CLAIM", t);
   // Ofrecer el pase a una persona, o decir qué es, no es afirmar que lo es.
   for (const t of [ASSISTANT_IDENTITY_TEXT, "Te paso con una persona del equipo.", "En un rato te atiende una persona."]) assert.equal(toneViolation(t), null, t);
@@ -111,7 +119,8 @@ test("la pregunta del cliente por quién lo atiende", () => {
     "¿Sos un bot?", "sos un robot?", "Hola, ¿hablo con una persona?", "¿Estoy hablando con una persona o con una máquina?", "Disculpe, ¿usted es una persona?",
     "¿Es usted un robot?", "esto es un bot?", "¿Me atiende una persona?", "¿Sos una IA?", "¿sos humano?", "¿Sos una persona real?", "¿Es una respuesta automática?",
     "¿Sos una inteligencia artificial?", "Buenas tardes, ¿me está atendiendo una persona?", "Buenas tardes. ¿Sos un bot?", "¿Sos un bot posta?",
-    "¿Quién me atiende?", "Hola, ¿con quién hablo?", "¿Con quién estoy hablando?", "¿Sos un programa?",
+    "¿Quién me atiende?", "Hola, ¿con quién hablo?", "¿Con quién estoy hablando?", "¿Sos un programa?", "¿Sos un bot? Gracias.", "Sos un bot, no?",
+    "¿Sos un bot o qué?", "Pero ¿sos una persona de verdad?", "Perdón, ¿estoy hablando con una persona realmente?",
   ]) assert.equal(isIdentityQuestion(t), true, t);
 });
 
@@ -122,6 +131,8 @@ test("pedir una persona, o preguntar otra cosa, no es esa pregunta", () => {
     "¿Sos un bot? ¿A qué hora cierran hoy?", "Sos un bot? necesito el horario de hoy", "¿Hablo con una persona? Quiero una crema",
     // Otra consulta de una sola palabra, y una pregunta por un beneficio.
     "¿Sos un bot? ¿Horarios?", "¿Sos un bot? Promos", "¿Es un programa de puntos?", "¿Es un programa?",
+    // Una palabra de más ya puede ser otra consulta, también detrás de una coma.
+    "¿Es una máquina de afeitar?", "¿Sos un bot, horarios?", "¿Es un robot aspirador?",
     "¿Tienen robots de cocina?", "",
     // Con otra consulta adentro sigue el camino normal.
     "¿Sos un bot? Igual necesito saber a qué hora abren hoy y si puedo pasar a retirar un pedido que dejé encargado ayer a la tarde.",

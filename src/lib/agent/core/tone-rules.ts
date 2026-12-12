@@ -37,7 +37,9 @@ export const IDENTITY_QUESTION_MAX_CHARS = 80;
  * Sin acentos, en minúscula y sin caracteres invisibles (un espacio de ancho cero, un guion
  * opcional): las expresiones de este archivo se escriben así. Un espacio duro queda como espacio.
  */
-const plain = (text: string, invisible = "") => text.normalize("NFKD").replace(/\p{M}/gu, "").replace(/\p{Cf}/gu, invisible).toLowerCase();
+const plain = (text: string, invisible = "") =>
+  // Un guion opcional o un carácter de unión van dentro de una palabra: se sacan siempre. Los demás invisibles, según la lectura.
+  text.normalize("NFKD").replace(/[\p{M}\u00AD\u200C\u200D\u2060\uFEFF]/gu, "").replace(/\p{Cf}/gu, invisible).toLowerCase();
 const word = (source: string) => new RegExp(`(?<!\\p{L})(?:${source})(?!\\p{L})`, "u");
 
 const HUMAN = "persona|humano|humana|ser humano|operador|operadora";
@@ -48,10 +50,10 @@ const MACHINE = "bot|robot|maquina|ia|inteligencia artificial|programa|asistente
 const MACHINE_BARE = "bot|robot|maquina|ia|inteligencia artificial|asistente virtual|contestador|respuesta automatica";
 const SAYS_ASSISTANT = "soy\\s+el\\s+asistente\\s+de\\s+tkl";
 
-// Lo único que el agente dice de sí mismo es "Soy el asistente de TKL": cualquier otro "soy…"
-// (una persona, la operadora, un nombre) no sale, y tampoco un "no soy…".
+// Lo único que el agente dice de sí mismo es "Soy el asistente de TKL.", y ahí termina la frase:
+// cualquier otro "soy…" (una persona, la operadora, un nombre) no sale, y tampoco un "no soy…".
 const IDENTITY_CLAIM = word(
-  `no\\s+soy|soy(?!\\s+el\\s+asistente\\s+de\\s+tkl(?![\\p{L}\\p{Nd}]))`
+  `no\\s+soy|soy(?!\\s+el\\s+asistente\\s+de\\s+tkl\\s*(?:[.!]|$))`
   + `|(?:hablas|estas\\s+hablando|estas\\s+chateando)\\s+con\\s+(?:un|una|el|la)\\s+(?:${STAFF})`
   + `|te\\s+esta\\s+atendiendo\\s+(?:un|una|el|la)\\s+(?:${STAFF})`);
 
@@ -67,10 +69,18 @@ const count = (text: string, rx: RegExp) => text.match(rx)?.length ?? 0;
 /** Un signo de ancho completo cuenta como el común. */
 const marks = (text: string) => text.normalize("NFKC");
 
-/** Cuántas preguntas trae el texto: cada cierre cuenta una y "??" cuenta una. Si falta el cierre, cuenta la apertura. */
+/**
+ * Cuántas unidades abre o cierra un signo. Sin apertura, cuenta cada cierre. Desde cada apertura
+ * cuenta sus cierres, o una si no tiene ninguno: "Venís hoy? ¿Te lo guardo" son dos.
+ */
+function units(text: string, opening: RegExp, closing: RegExp): number {
+  const [first, ...opened] = text.replace(opening, "\u0000").split("\u0000");
+  return count(first, closing) + opened.reduce((n, part) => n + Math.max(1, count(part, closing)), 0);
+}
+
+/** Cuántas preguntas trae el texto: "¿…?" es una y "??" cuenta una. */
 export function questionCount(text: string): number {
-  const t = marks(text);
-  return Math.max(count(t, /[?؟⸮]+/g), count(t, /¿+/g));
+  return units(marks(text), /¿+/g, /[?\u061F\u2E2E]+/g);
 }
 
 /** Un emoji compuesto (con tono de piel, con unión, una bandera, una tecla) cuenta uno. Un símbolo de marca no es un emoji. */
@@ -79,10 +89,9 @@ export function emojiCount(text: string): number {
   return count(text, EMOJI);
 }
 
-/** Cuántos signos de exclamación: "¡Hola!" es uno, "!!" son dos. Si falta el cierre, cuenta la apertura. */
+/** Cuántos signos de exclamación: "¡Hola!" es uno, "!!" son dos. */
 export function exclamationCount(text: string): number {
-  const t = marks(text);
-  return Math.max(count(t, /!/g), count(t, /¡/g));
+  return units(marks(text), /¡+/g, /!/g);
 }
 
 /** La primera regla de tono que no cumple, o `null`. */
@@ -107,17 +116,20 @@ const IDENTITY_QUESTION = word(
 const IDENTITY_QUESTION_ALL = new RegExp(IDENTITY_QUESTION.source, "gu");
 /** Lo que puede acompañar a la pregunta sin ser otra consulta: un saludo, una disculpa, "o una máquina", "de verdad". */
 const IDENTITY_FILLER_ALL = new RegExp(word(
-  `${HUMAN}|${MACHINE}|hola|buenas|buenos|buen|dia|dias|tardes|noches|disculpe|disculpa|disculpame|perdon|che|por\\s+favor|una\\s+pregunta|una\\s+consulta`
-  + "|real|reales|de\\s+verdad|en\\s+serio|acaso|ahora|usted|vos|quien|o|u|y|con|un|una|es|esto|me|de").source, "gu");
-/** Cuántas palabras más puede traer la pregunta y seguir siendo solo esa pregunta ("¿sos un bot posta?"). */
-const IDENTITY_EXTRA_WORDS = 1;
+  `${HUMAN}|${MACHINE}|hola|buenas|buenos|buen|dia|dias|tardes|noches|disculpe|disculpa|disculpame|perdon|perdona|che|por\\s+favor|gracias|muchas`
+  + "|una\\s+pregunta|una\\s+consulta|real|reales|realmente|de\\s+verdad|en\\s+serio|posta|acaso|ahora|entonces|pero|usted|vos|quien|que|no|eh|o|u|y|con|un|una|es|esto|me").source, "gu");
+/**
+ * Cuántas palabras más puede traer la pregunta y seguir siendo solo esa pregunta. Ninguna: una
+ * sola palabra ya puede ser otra consulta ("¿sos un bot, horarios?", "¿es una máquina de afeitar?").
+ */
+const IDENTITY_EXTRA_WORDS = 0;
 const extraWords = (text: string) => count(text.replace(IDENTITY_FILLER_ALL, " "), /\p{L}+/gu);
 
 /**
  * El cliente pregunta si lo atiende un bot o una persona, y el mensaje es esa pregunta y nada
- * más: corto, y sin otra consulta al lado. Se mira frase por frase: la que trae la pregunta
- * puede llevar una palabra de más, y las otras solo un saludo o una disculpa ("¿Sos un bot?
- * ¿Horarios?" trae otra consulta). Pedir que lo pasen con una persona no es esta pregunta.
+ * más: corto, y sin otra consulta al lado. Se mira frase por frase: fuera de la pregunta solo
+ * puede haber un saludo, una disculpa o un "de verdad" ("¿Sos un bot? ¿Horarios?" trae otra
+ * consulta). Pedir que lo pasen con una persona no es esta pregunta.
  */
 export function isIdentityQuestion(text: string): boolean {
   const t = plain(marks(text).trim());

@@ -98,8 +98,12 @@ export interface InsurerContext {
   branchNames: Readonly<Record<string, string>>;
 }
 
-/** El nombre de un programa no puede traer de cuánto es el descuento: ni un número, ni "%", ni "por ciento". */
-const NAMES_AN_AMOUNT = /\p{Nd}|%|(?<!\p{L})por\s+ciento(?!\p{L})/iu;
+/**
+ * El nombre de un programa no puede traer de cuánto es el descuento: ni un número, ni "%", ni
+ * las palabras con las que se dice ("por ciento", "mitad", "descuento", "precio", "gratis").
+ * Lo carga una persona: no se puede prever todo, y por eso el nombre se revisa al cargarlo.
+ */
+const NAMES_AN_AMOUNT = /\p{Nd}|%|(?<!\p{L})(?:por\s+ciento|ciento|mitad|medio|doble|descuentos?|dto|precios?|gratis|off|rebaja|ahorro)(?!\p{L})/iu;
 
 export function insurerOutcome(insurerId: string, c: InsurerContext): InsurerOutcome {
   const insurer = c.knowledge.insurers.find((i) => i.id === insurerId);
