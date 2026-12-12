@@ -1,0 +1,331 @@
+/**
+ * Evaluación offline: correr la corrida. Le pide al agente que decida cada caso, con el modelo
+ * real, por el mismo camino que una conversación (compuertas, filtro, control final, reglas del
+ * texto y resumen del pedido: sim/runner.ts). No hay canal: no le escribe a nadie.
+ *
+ * Va por tandas: cada pedido de la pantalla corre unos pocos casos y devuelve cuánto falta. Si
+ * una tanda se corta, la siguiente retoma.
+ *
+ *  - Una tanda a la vez por corrida (`batchUntil`).
+ *  - Antes de cada tanda se comprueba que nada cambió desde el armado: prueba de fuga, filtro,
+ *    conocimiento e instrucciones del modelo. Si algo cambió, la corrida se detiene.
+ *  - El tope de gasto: antes de tomar un caso se reserva lo MÁXIMO que puede costar. Lo gastado
+ *    sale del registro de consumo (las llamadas de esta corrida), no de una cuenta aparte.
+ *  - Cada llamada queda registrada, marcada como evaluación y con la corrida. Si una no se
+ *    puede registrar, no se hace ninguna más.
+ *  - Para clasificar, redactar y leer el pedido se prueba además el otro modelo, con la MISMA
+ *    entrada que recibió el de base.
+ *
+ * Lo que se guarda de un caso: la decisión en códigos, y el texto que escribió el modelo solo si
+ * el control final no le encuentra nada con forma de dato.
+ */
+import type { Prisma, PrismaClient } from "@prisma/client";
+import { leakCodes } from "../core/final-check";
+import type { AgentModel, ModelResult, ModelTask } from "../core/model";
+import { ASSISTANT_IDENTITY_PREFIX } from "../core/tone-rules";
+import { DEFAULT_TASKS, MAX_REQUEST_BYTES, anthropicModel, type ParseClient } from "../model/anthropic";
+import { runSnapshot, type SimKnowledge } from "../sim/runner";
+import { MODEL_PRICES, type ModelPrice } from "../usage/pricing";
+import { modelCallRecorder, modelCallRow, type ModelCallRecord } from "../usage/record";
+import { EVAL_AUDIT, EVAL_AUDIT_ENTITY, OPEN, loadCurrentConditions, loadEvalMessages, type EvalConditions, type StoredFrame } from "./assemble";
+import { cutConversation, evalSnapshot } from "./cut";
+import { ALTERNATIVE_MODELS } from "./model-config";
+import type { CaseStatus, RunStatus, StopReason } from "./state";
+
+/** Cuántos casos corren a la vez. */
+export const BATCH_CASES = 4;
+/** Cuánto vale el permiso de una tanda. Más que lo que dura un pedido al servidor. */
+export const BATCH_LEASE_MS = 90_000;
+/** Pasado este tiempo no arranca otra ronda de casos. */
+export const ROUND_START_LIMIT_MS = 15_000;
+/** Pasado este tiempo no sale ninguna llamada más: el caso vuelve a la cola. */
+export const BATCH_CALLS_LIMIT_MS = 40_000;
+/** Cuántas veces se intenta un caso antes de darlo por fallado. */
+export const MAX_ATTEMPTS = 3;
+
+const json = (value: unknown) => value as Prisma.InputJsonValue;
+const TASKS = Object.keys(DEFAULT_TASKS) as ModelTask[];
+const COMPARED = (Object.keys(ALTERNATIVE_MODELS) as ModelTask[]).filter((t) => ALTERNATIVE_MODELS[t] !== undefined);
+
+// ── El gasto ─────────────────────────────────────────────────────────────────────────
+
+/** Lo máximo que puede costar una llamada a ese modelo. Infinito si no tiene precio: sin precio no hay tope que valga. */
+export function worstCallMicroUsd(model: string, maxTokens: number, prices: Readonly<Record<string, ModelPrice>> = MODEL_PRICES): number {
+  const price = Object.hasOwn(prices, model) ? prices[model] : null;
+  if (!price) return Number.POSITIVE_INFINITY;
+  const input = Math.max(price.input, price.above?.input ?? 0, price.cacheWrite, price.above?.cacheWrite ?? 0);
+  const output = Math.max(price.output, price.above?.output ?? 0);
+  // Un token ocupa al menos un byte: el tamaño máximo del pedido es una cota de los tokens de entrada.
+  return Math.ceil(MAX_REQUEST_BYTES * input + maxTokens * output);
+}
+
+/** Las llamadas que puede llevar un caso: una de cada tarea con el modelo de base, y una más por cada tarea que se compara. */
+export function caseCalls(): Array<{ task: ModelTask; model: string; maxTokens: number }> {
+  return [
+    ...TASKS.map((task) => ({ task, model: DEFAULT_TASKS[task].model, maxTokens: DEFAULT_TASKS[task].maxTokens })),
+    ...COMPARED.map((task) => ({ task, model: ALTERNATIVE_MODELS[task]!, maxTokens: DEFAULT_TASKS[task].maxTokens })),
+  ];
+}
+export const worstCaseMicroUsd = (prices?: Readonly<Record<string, ModelPrice>>) => caseCalls().reduce((sum, c) => sum + worstCallMicroUsd(c.model, c.maxTokens, prices), 0);
+export const worstSingleCallMicroUsd = (prices?: Readonly<Record<string, ModelPrice>>) => Math.max(...caseCalls().map((c) => worstCallMicroUsd(c.model, c.maxTokens, prices)));
+
+/** Cuántos casos más se pueden tomar sin pasar el tope. PURO. */
+export function casesThatFit(capMicroUsd: number, spentMicroUsd: number, prices?: Readonly<Record<string, ModelPrice>>): number {
+  const room = Math.floor((capMicroUsd - spentMicroUsd) / worstCaseMicroUsd(prices));
+  return Number.isFinite(room) && room > 0 ? room : 0;
+}
+
+/** Lo gastado por la corrida, del registro de consumo. Una llamada sin costo estimado cuenta por el máximo. */
+export async function loadRunSpend(prisma: PrismaClient, runId: string): Promise<number> {
+  const where = { evalRunId: runId };
+  const [sum, unpriced] = await Promise.all([
+    prisma.agentModelCall.aggregate({ where, _sum: { costMicroUsd: true } }),
+    prisma.agentModelCall.count({ where: { ...where, costMicroUsd: null } }),
+  ]);
+  return (sum._sum.costMicroUsd ?? 0) + unpriced * worstSingleCallMicroUsd();
+}
+
+// ── Detener ──────────────────────────────────────────────────────────────────────────
+
+/** Por qué la corrida ya no vale, o `null` si nada cambió desde que se armó. PURO. */
+export function changedSince(run: EvalConditions, current: { ok: true; conditions: EvalConditions } | { ok: false; code: "no_knowledge" | "knowledge_invalid" | "leak_gate" }): StopReason | null {
+  if (!current.ok) return current.code === "leak_gate" ? "LEAK_GATE" : "KNOWLEDGE_CHANGED";
+  const now = current.conditions;
+  if (now.knowledgeVersion !== run.knowledgeVersion) return "KNOWLEDGE_CHANGED";
+  if (now.filterFingerprint !== run.filterFingerprint || now.insurersFingerprint !== run.insurersFingerprint) return "FILTER_CHANGED";
+  if (now.modelFingerprint !== run.modelFingerprint) return "MODEL_CHANGED";
+  return null;
+}
+
+/** Detiene la corrida y libera el lugar de corrida abierta. No se reanuda. */
+export async function stopEvalRun(prisma: PrismaClient, input: { runId: string; reason: StopReason; actorUserId: string; now: Date }): Promise<boolean> {
+  return prisma.$transaction(async (tx) => {
+    const stopped = await tx.agentEvalRun.updateMany({
+      where: { id: input.runId, openSlot: OPEN },
+      data: { status: "STOPPED" satisfies RunStatus, openSlot: null, stopReason: input.reason, closedAt: input.now, closedByUserId: input.actorUserId, batchUntil: null, reservedMicroUsd: 0 },
+    });
+    if (stopped.count !== 1) return false;
+    await tx.auditLog.create({ data: { userId: input.actorUserId, action: EVAL_AUDIT.stopped, entity: EVAL_AUDIT_ENTITY, entityId: input.runId, detail: { reason: input.reason } } });
+    return true;
+  });
+}
+
+// ── Un caso ──────────────────────────────────────────────────────────────────────────
+
+class RecordFailed extends Error {}
+class TimeUp extends Error {}
+
+/** El texto, si el control final no le encuentra nada. Si le encuentra algo, no se guarda. */
+const safe = (text: string | null | undefined): { text: string | null; stopped: boolean } =>
+  typeof text !== "string" ? { text: null, stopped: false } : leakCodes(text).length > 0 ? { text: null, stopped: true } : { text, stopped: false };
+
+export interface StoredCall { task: string; model: string; alternative: boolean; ok: boolean; failure: string | null; inputTokens: number; outputTokens: number; costMicroUsd: number | null; ms: number }
+export interface StoredClassify { ok: boolean; topic: string | null; intent: string | null; clear: boolean | null }
+/** La decisión de un caso, en códigos. Sin texto. */
+export interface StoredDecision {
+  action: string; reason: string; gate: number | null; needsHuman: boolean; topic: string | null; intent: string | null;
+  writtenBy: "codigo" | "modelo" | "modelo_con_comienzo_del_codigo" | null;
+  usedKeys: string[]; failedRule: string | null; secondReading: string;
+  /** Qué formas de dato encontró el control final en lo que corrió. */
+  stopped: string[];
+  /** Por qué no hay nota de pedido, si no la hay: un código. */
+  note: "ok" | "not_allowed" | string;
+  /** Textos que no se guardaron porque el control final les encontró algo. */
+  withheld: string[];
+  classify: { base: StoredClassify | null; alternative: StoredClassify | null };
+  draft: { base: boolean | null; alternative: boolean | null };
+  extract: { base: number | null; alternative: number | null };
+  notSent: string[];
+  calls: StoredCall[];
+}
+/** Lo que escribió el modelo. Se vacía a los 30 días. */
+export interface StoredOutput {
+  reply: string | null;
+  note: string | null;
+  /** Lo que redactó cada modelo, antes de las reglas del código. */
+  draft: { base: string | null; alternative: string | null };
+  /** Los productos que leyó cada modelo, uno por línea. */
+  extract: { base: string[] | null; alternative: string[] | null };
+}
+
+type Outcome =
+  | { kind: "done"; decision: StoredDecision; output: StoredOutput }
+  | { kind: "failed"; code: "conversation_changed" | "no_conversation" }
+  | { kind: "retry"; recordFailed: boolean };
+
+interface CaseDeps { prisma: PrismaClient; client: ParseClient; knowledge: SimKnowledge; runId: string; timeUp: () => boolean }
+
+const classifyOf = (r: ModelResult<{ topic: string | null; intent: string; clear: boolean }> | undefined): StoredClassify | null =>
+  r === undefined ? null : r.ok ? { ok: true, topic: r.value.topic, intent: r.value.intent, clear: r.value.clear } : { ok: false, topic: null, intent: null, clear: null };
+const itemLine = (i: { product: string | null; presentation: string | null; concentration: string | null; quantity: string | null; kind: string }) =>
+  [i.kind, i.quantity, i.product, i.concentration, i.presentation].filter((part) => typeof part === "string" && part.trim() !== "").join(" · ");
+
+async function runCase(row: { id: string; conversationId: string; cutAt: Date; frame: Prisma.JsonValue }, deps: CaseDeps): Promise<Outcome> {
+  const { prisma } = deps;
+  const [conversation, messages] = await Promise.all([
+    prisma.conversation.findUnique({ where: { id: row.conversationId }, select: { customer: { select: { displayName: true } } } }),
+    loadEvalMessages(prisma, [row.conversationId]),
+  ]);
+  if (!conversation) return { kind: "failed", code: "no_conversation" };
+  const cut = cutConversation(messages.get(row.conversationId) ?? []);
+  // La foto tiene que ser la misma que se filtró y guardó al armar.
+  if (!cut || cut.cutAt.getTime() !== row.cutAt.getTime()) return { kind: "failed", code: "conversation_changed" };
+  const frame = row.frame as unknown as StoredFrame;
+  const snapshot = evalSnapshot({ conversationId: row.conversationId, cut, frame: { branchId: frame.branchId, orderMode: frame.orderMode }, displayName: conversation.customer.displayName });
+
+  const calls: Array<ModelCallRecord & { alternative: boolean }> = [];
+  let recordFailed = false;
+  const write = modelCallRecorder(prisma, "evaluacion", deps.runId);
+  const recorder = (alternative: boolean) => async (call: ModelCallRecord) => {
+    calls.push({ ...call, alternative });
+    try { await write(call); } catch { recordFailed = true; }
+  };
+  const notSent: string[] = [];
+  const build = (alternative: boolean, tasks?: Parameters<typeof anthropicModel>[0]["tasks"]) =>
+    anthropicModel({ client: deps.client, conversationId: row.conversationId, record: recorder(alternative), onRecordError: () => { recordFailed = true; }, onNotSent: (task) => { notSent.push(alternative ? `${task}:otro` : task); }, tasks });
+  const base = build(false);
+  // La primera entrada y la primera salida de cada tarea: con esa misma entrada se prueba el otro modelo.
+  type In<T extends ModelTask> = Parameters<AgentModel[T]>[0];
+  type Out<T extends ModelTask> = Awaited<ReturnType<AgentModel[T]>>;
+  const inputs: { classify?: In<"classify">; draft?: In<"draft">; extract?: In<"extract"> } = {};
+  const outputs: { classify?: Out<"classify">; draft?: Out<"draft">; extract?: Out<"extract"> } = {};
+  const alternatives: { classify?: Out<"classify">; draft?: Out<"draft">; extract?: Out<"extract"> } = {};
+  const guard = () => { if (recordFailed) throw new RecordFailed(); if (deps.timeUp()) throw new TimeUp(); };
+  const model: AgentModel = {
+    classify: async (input) => { guard(); const out = await base.classify(input); if (inputs.classify === undefined) { inputs.classify = input; outputs.classify = out; } return out; },
+    draft: async (input) => { guard(); const out = await base.draft(input); if (inputs.draft === undefined) { inputs.draft = input; outputs.draft = out; } return out; },
+    verify: async (input) => { guard(); return base.verify(input); },
+    extract: async (input) => { guard(); const out = await base.extract(input); if (inputs.extract === undefined) { inputs.extract = input; outputs.extract = out; } return out; },
+  };
+  const other = (task: ModelTask) => build(true, { [task]: { ...DEFAULT_TASKS[task], model: ALTERNATIVE_MODELS[task]! } });
+
+  let result;
+  try {
+    result = await runSnapshot(snapshot, deps.knowledge, model);
+    if (inputs.classify !== undefined && COMPARED.includes("classify")) { guard(); alternatives.classify = await other("classify").classify(inputs.classify); }
+    if (inputs.draft !== undefined && COMPARED.includes("draft")) { guard(); alternatives.draft = await other("draft").draft(inputs.draft); }
+    if (inputs.extract !== undefined && COMPARED.includes("extract")) { guard(); alternatives.extract = await other("extract").extract(inputs.extract); }
+  } catch (e) {
+    if (e instanceof RecordFailed || e instanceof TimeUp) return { kind: "retry", recordFailed };
+    throw e;
+  }
+  if (recordFailed) return { kind: "retry", recordFailed: true };
+
+  const { decision, summary } = result;
+  const withheld: string[] = [];
+  const keep = (name: string, text: string | null | undefined) => { const s = safe(text); if (s.stopped) withheld.push(name); return s.text; };
+  const lines = (name: string, r: ModelResult<{ items: Parameters<typeof itemLine>[0][] }> | undefined) => {
+    if (r === undefined || !r.ok) return null;
+    const all = r.value.items.map(itemLine);
+    if (all.some((line) => leakCodes(line).length > 0)) { withheld.push(name); return null; }
+    return all;
+  };
+  const reaches = decision.action === "reply" || decision.action === "derive";
+  const byCode = decision.template !== null || decision.reason === "ANSWERED_BY_CODE";
+  const summaryCodes = summary === null ? [] : summary.ok ? summary.summary.leakCodes : summary.reason === "FINAL_CHECK" ? summary.leakCodes : [];
+  const output: StoredOutput = {
+    reply: reaches ? keep("reply", decision.text) : null,
+    note: keep("note", result.note),
+    draft: { base: keep("draft", outputs.draft?.ok ? outputs.draft.value.text : null), alternative: keep("draft:otro", alternatives.draft?.ok ? alternatives.draft.value.text : null) },
+    extract: { base: lines("extract", outputs.extract), alternative: lines("extract:otro", alternatives.extract) },
+  };
+  const stored: StoredDecision = {
+    action: decision.action, reason: decision.reason, gate: decision.gate, needsHuman: decision.needsHuman, topic: decision.topic, intent: decision.intent,
+    writtenBy: decision.text === null ? null : byCode ? "codigo" : decision.text.startsWith(ASSISTANT_IDENTITY_PREFIX) ? "modelo_con_comienzo_del_codigo" : "modelo",
+    usedKeys: [...decision.usedKeys], failedRule: decision.verification.failedRule, secondReading: decision.verification.secondReading,
+    stopped: [...new Set([...decision.leakCodes, ...summaryCodes])],
+    note: summary === null ? "not_allowed" : summary.ok ? "ok" : summary.reason,
+    withheld,
+    classify: { base: classifyOf(outputs.classify), alternative: classifyOf(alternatives.classify) },
+    draft: { base: outputs.draft?.ok ?? null, alternative: alternatives.draft?.ok ?? null },
+    extract: { base: outputs.extract?.ok ? outputs.extract.value.items.length : null, alternative: alternatives.extract?.ok ? alternatives.extract.value.items.length : null },
+    notSent,
+    calls: calls.map((c) => {
+      const r = modelCallRow(c, "evaluacion");
+      return { task: r.task, model: r.model, alternative: c.alternative, ok: r.result === "ok", failure: r.failure, inputTokens: r.inputTokens, outputTokens: r.outputTokens, costMicroUsd: r.costMicroUsd, ms: r.ms };
+    }),
+  };
+  return { kind: "done", decision: stored, output };
+}
+
+// ── Una tanda ────────────────────────────────────────────────────────────────────────
+
+export interface BatchProgress { pending: number; done: number; failed: number; spentMicroUsd: number; capMicroUsd: number }
+export type BatchResult =
+  | { ok: true; status: "READY" | "REVIEW"; progress: BatchProgress }
+  | { ok: false; code: "no_run" | "busy" | "record_failed" }
+  | { ok: false; code: "stopped"; reason: StopReason };
+
+export interface BatchDeps {
+  prisma: PrismaClient;
+  client: ParseClient;
+  /** El conocimiento vigente, como lo lee el agente (try/knowledge.ts). */
+  loadKnowledge: () => Promise<{ ok: true; knowledge: SimKnowledge } | { ok: false }>;
+  actorUserId: string;
+  clock: () => Date;
+}
+
+async function progressOf(prisma: PrismaClient, run: { id: string; capMicroUsd: number }): Promise<BatchProgress> {
+  const [groups, spentMicroUsd] = await Promise.all([
+    prisma.agentEvalCase.groupBy({ by: ["status"], where: { runId: run.id }, _count: { _all: true } }),
+    loadRunSpend(prisma, run.id),
+  ]);
+  const count = (...statuses: CaseStatus[]) => groups.filter((g) => (statuses as string[]).includes(g.status)).reduce((n, g) => n + g._count._all, 0);
+  return { pending: count("PENDING", "RUNNING"), done: count("DONE"), failed: count("FAILED"), spentMicroUsd, capMicroUsd: run.capMicroUsd };
+}
+
+export async function runEvalBatch(deps: BatchDeps): Promise<BatchResult> {
+  const { prisma } = deps;
+  const started = deps.clock();
+  const run = await prisma.agentEvalRun.findUnique({ where: { openSlot: OPEN } });
+  if (!run || run.status !== "READY") return { ok: false, code: "no_run" };
+  const leased = await prisma.agentEvalRun.updateMany({
+    where: { id: run.id, status: "READY", OR: [{ batchUntil: null }, { batchUntil: { lt: started } }] },
+    data: { batchUntil: new Date(started.getTime() + BATCH_LEASE_MS) },
+  });
+  if (leased.count !== 1) return { ok: false, code: "busy" };
+  const elapsed = () => deps.clock().getTime() - started.getTime();
+  const stop = async (reason: StopReason): Promise<BatchResult> => {
+    await stopEvalRun(prisma, { runId: run.id, reason, actorUserId: deps.actorUserId, now: deps.clock() });
+    return { ok: false, code: "stopped", reason };
+  };
+  try {
+    const changed = changedSince(run, await loadCurrentConditions(prisma));
+    if (changed) return await stop(changed);
+    const loaded = await deps.loadKnowledge();
+    if (!loaded.ok || loaded.knowledge.source === null) return await stop("KNOWLEDGE_CHANGED");
+
+    // Con una tanda a la vez, un caso que quedó "corriendo" es de una tanda que se cortó.
+    await prisma.agentEvalCase.updateMany({ where: { runId: run.id, status: "RUNNING", attempts: { gte: MAX_ATTEMPTS } }, data: { status: "FAILED" satisfies CaseStatus, decision: json({ error: "attempts" }) } });
+    await prisma.agentEvalCase.updateMany({ where: { runId: run.id, status: "RUNNING" }, data: { status: "PENDING" satisfies CaseStatus } });
+
+    while (elapsed() < ROUND_START_LIMIT_MS) {
+      const fit = casesThatFit(run.capMicroUsd, await loadRunSpend(prisma, run.id));
+      const cases = await prisma.agentEvalCase.findMany({ where: { runId: run.id, status: "PENDING" }, orderBy: { position: "asc" }, take: BATCH_CASES, select: { id: true, conversationId: true, cutAt: true, frame: true, attempts: true } });
+      if (cases.length === 0) break;
+      if (fit === 0) return await stop("CAP_REACHED");
+      const round = cases.slice(0, fit);
+      await prisma.agentEvalCase.updateMany({ where: { id: { in: round.map((c) => c.id) } }, data: { status: "RUNNING" satisfies CaseStatus, takenAt: deps.clock(), attempts: { increment: 1 } } });
+      await prisma.agentEvalRun.update({ where: { id: run.id }, data: { reservedMicroUsd: round.length * worstCaseMicroUsd() } });
+      const outcomes = await Promise.all(round.map(async (row) => {
+        let outcome: Outcome;
+        // De un error inesperado no se guarda el mensaje: puede traer texto de la conversación.
+        try { outcome = await runCase(row, { prisma, client: deps.client, knowledge: loaded.knowledge, runId: run.id, timeUp: () => elapsed() >= BATCH_CALLS_LIMIT_MS }); }
+        catch { outcome = { kind: "retry", recordFailed: false }; }
+        if (outcome.kind === "done") await prisma.agentEvalCase.update({ where: { id: row.id }, data: { status: "DONE" satisfies CaseStatus, decision: json(outcome.decision), output: json(outcome.output) } });
+        else if (outcome.kind === "failed" || row.attempts + 1 >= MAX_ATTEMPTS) await prisma.agentEvalCase.update({ where: { id: row.id }, data: { status: "FAILED" satisfies CaseStatus, decision: json({ error: outcome.kind === "failed" ? outcome.code : "attempts" }) } });
+        else await prisma.agentEvalCase.update({ where: { id: row.id }, data: { status: "PENDING" satisfies CaseStatus } });
+        return outcome;
+      }));
+      if (outcomes.some((o) => o.kind === "retry" && o.recordFailed)) return { ok: false, code: "record_failed" };
+    }
+
+    const progress = await progressOf(prisma, run);
+    const status: RunStatus = progress.pending === 0 ? "REVIEW" : "READY";
+    await prisma.agentEvalRun.updateMany({ where: { id: run.id, openSlot: OPEN }, data: { status, spentMicroUsd: progress.spentMicroUsd } });
+    return { ok: true, status, progress };
+  } finally {
+    // Devuelve el permiso. Si la corrida se detuvo, ya no tiene.
+    await prisma.agentEvalRun.updateMany({ where: { id: run.id }, data: { batchUntil: null, reservedMicroUsd: 0 } }).catch(() => {});
+  }
+}

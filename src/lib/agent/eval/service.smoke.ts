@@ -74,7 +74,7 @@ async function main() {
       pedido_envio: await times(6, () => conversation(order(HOME_DELIVERY_OPTION))),
       pedido_retiro: await times(6, () => conversation(order(PICKUP_OPTION, [bot("¿En qué sucursal lo retirás?"), c("Inventada B")]))),
       obra_social: await times(6, () => conversation([c("hola, tengo Obra Social Alfa, ¿me sirve?"), op("Sí, trabajamos con esa obra social")])),
-      promociones: await times(5, () => conversation([c("Hola, ¿tienen alguna promo este mes?"), op("Sí, te cuento")])),
+      promociones: await times(5, () => conversation([c("hola"), bot("Tu sucursal más cerca es: Inventada A"), c("Hola, ¿tienen alguna promo este mes?"), op("Sí, te cuento")])),
       reclamo: await times(2, () => conversation([c("hola"), c("quiero hacer un reclamo por un pedido"), op("Contame")])),
       correccion: await times(2, () => conversation([c("quiero un ibuprofeno 400"), c("perdón, era paracetamol 500"), op("Dale")])),
       fragmentado: await times(2, () => conversation([c("hola", { second: 0 }), c("una consulta", { second: 5 }), c("tienen algodón?", { second: 12 }), op("Sí", { second: 300 })])),
@@ -196,6 +196,148 @@ async function main() {
       const all = await prisma.agentEvalCase.findMany({ select: { conversationId: true } });
       assert.equal(new Set(all.map((k) => k.conversationId)).size, all.length);
       void plain;
+    });
+
+    // ── Correr ───────────────────────────────────────────────────────────────────────
+    const run = await import("./run");
+    const { buildAgentClientForTest, API_KEY_ENV } = await import("../model/client");
+    const { fakeTransport } = await import("../model/fake-transport");
+    const { knowledgeSource } = await import("../knowledge/source");
+    const { contentOf } = await import("../knowledge/schema");
+    const { loadCurrentKnowledge } = await import("../knowledge/service");
+    const FAKE_KEY = "zq9-KLAVEFALSADEPRUEBA-0123456789-abcdefXYZ77";
+    const transport = fakeTransport((q) => {
+      if (q.task === "classify") return { output: { topic: "horarios", intent: "consulta", clear: true } };
+      if (q.task === "verify") return { output: { supported: true } };
+      const data = JSON.parse(String((q.body.messages as Array<{ content: string }>)[0].content));
+      if (q.task === "draft") {
+        const entry = data.entradas.find((e: { campos: Record<string, string> }) => typeof e.campos.franjas === "string") ?? data.entradas[0];
+        return { output: { text: `Hoy abrimos de ${entry.campos.franjas}.`, citations: [entry.clave] } };
+      }
+      const first = data.mensajes.find((m: { texto: string }) => m.texto.includes("crema"));
+      return { output: { items: first ? [{ message: first.n, span: "una crema", product: "crema", presentation: null, concentration: null, quantity: "una", kind: "item" }] : [] } };
+    });
+    const built = buildAgentClientForTest({ VERCEL_ENV: "production", [API_KEY_ENV]: FAKE_KEY }, transport.fetch);
+    assert.ok(built.ok);
+    const loadKnowledge = async () => {
+      const current = await loadCurrentKnowledge(prisma);
+      return { ok: true as const, knowledge: { source: current ? knowledgeSource(contentOf(current.document), current.number) : null, branchNames: BRANCH_NAMES } };
+    };
+    const batch = (clock: () => Date = () => new Date()) => run.runEvalBatch({ prisma, client: built.client, loadKnowledge, actorUserId: ana.id, clock });
+    /** Un reloj que avanza un segundo cada vez que se lo mira: una tanda alcanza para una sola ronda. */
+    const ticking = () => { let t = Date.now(); return () => new Date((t += 1000)); };
+    const openRun = () => prisma.agentEvalRun.findUniqueOrThrow({ where: { openSlot: assemble.OPEN } });
+    const discard = async () => { await prisma.agentEvalRun.updateMany({ where: { openSlot: assemble.OPEN }, data: { openSlot: null, status: "DISCARDED" } }); };
+
+    await check("el tope: lo máximo que puede costar un caso está por debajo del tope, y con el tope casi gastado no entra ninguno", () => {
+      const worst = run.worstCaseMicroUsd();
+      assert.ok(Number.isFinite(worst) && worst > 0 && worst * run.BATCH_CASES < RUN_CAP_MICRO_USD, String(worst));
+      assert.equal(run.caseCalls().length, 7);
+      assert.equal(run.casesThatFit(RUN_CAP_MICRO_USD, RUN_CAP_MICRO_USD - worst + 1), 0);
+      assert.equal(run.casesThatFit(RUN_CAP_MICRO_USD, RUN_CAP_MICRO_USD - worst), 1);
+      assert.equal(run.casesThatFit(RUN_CAP_MICRO_USD, 0, {}), 0);
+    });
+
+    await check("qué detiene una corrida: cada cambio desde el armado, con su motivo", () => {
+      const base = { filterFingerprint: "f", insurersFingerprint: "i", knowledgeVersion: 1, modelFingerprint: "m" };
+      const now = (change: Partial<typeof base>) => run.changedSince(base, { ok: true, conditions: { ...base, ...change } });
+      assert.deepEqual([now({}), now({ knowledgeVersion: 2 }), now({ filterFingerprint: "x" }), now({ insurersFingerprint: "x" }), now({ modelFingerprint: "x" })],
+        [null, "KNOWLEDGE_CHANGED", "FILTER_CHANGED", "FILTER_CHANGED", "MODEL_CHANGED"]);
+      assert.deepEqual([run.changedSince(base, { ok: false, code: "leak_gate" }), run.changedSince(base, { ok: false, code: "no_knowledge" })], ["LEAK_GATE", "KNOWLEDGE_CHANGED"]);
+    });
+
+    let evalRun = await openRun();
+    let total = evalRun.sampleSize;
+    await check("una tanda corre una ronda de 4 casos y dice cuánto falta; cada llamada queda registrada con la corrida", async () => {
+      const first = await batch(ticking());
+      assert.ok(first.ok, JSON.stringify(first));
+      // Con ese reloj entran una o dos rondas, nunca todas.
+      assert.deepEqual([first.status, first.progress.failed, first.progress.done + first.progress.pending], ["READY", 0, total]);
+      assert.ok(first.progress.done % run.BATCH_CASES === 0 && first.progress.done > 0 && first.progress.pending > 0, JSON.stringify(first.progress));
+      const calls = await prisma.agentModelCall.findMany();
+      assert.ok(calls.length >= 8);
+      assert.ok(calls.every((c) => c.source === "evaluacion" && c.evalRunId === evalRun.id && c.conversationId !== null));
+      assert.equal(first.progress.spentMicroUsd, calls.reduce((n, c) => n + (c.costMicroUsd ?? 0), 0));
+      // Clasificar se prueba con los dos modelos, con la misma entrada.
+      const classify = transport.requests.filter((q) => q.task === "classify");
+      const pair = classify.filter((q) => JSON.stringify(q.body.messages) === JSON.stringify(classify[0].body.messages));
+      assert.deepEqual(pair.map((q) => q.body.model).sort(), ["claude-haiku-5-5", "claude-sonnet-5-5"]);
+      assert.deepEqual([(await openRun()).batchUntil, (await openRun()).reservedMicroUsd], [null, 0]);
+    });
+
+    await check("con una tanda en curso, otra no arranca", async () => {
+      await prisma.agentEvalRun.update({ where: { id: evalRun.id }, data: { batchUntil: new Date(Date.now() + 60_000) } });
+      assert.deepEqual(await batch(), { ok: false, code: "busy" });
+      // Un permiso vencido (una tanda que se cortó) no frena.
+      await prisma.agentEvalRun.update({ where: { id: evalRun.id }, data: { batchUntil: new Date(Date.now() - 1000) } });
+    });
+
+    await check("un caso que quedó a medias se retoma; uno cuya conversación cambió desde el armado falla sin llamar al modelo", async () => {
+      const pending = await prisma.agentEvalCase.findMany({ where: { runId: evalRun.id, status: "PENDING" }, orderBy: { position: "asc" } });
+      await prisma.agentEvalCase.update({ where: { id: pending[0].id }, data: { status: "RUNNING", attempts: 1 } });
+      const changed = pending[pending.length - 1];
+      // Solo en esta base de prueba: aparece un mensaje de un operador anterior al corte.
+      await prisma.conversationMessage.create({ data: { conversationId: changed.conversationId, author: "OPERATOR", body: "mensaje inventado que llegó después", sentAt: new Date(changed.cutAt.getTime() - 5000) } });
+      let last = await batch();
+      for (let i = 0; i < 10 && last.ok && last.status === "READY"; i++) last = await batch();
+      assert.ok(last.ok, JSON.stringify(last));
+      assert.deepEqual([last.status, last.progress.pending, last.progress.done, last.progress.failed], ["REVIEW", 0, total - 1, 1]);
+      const failed = await prisma.agentEvalCase.findUniqueOrThrow({ where: { id: changed.id } });
+      assert.deepEqual([failed.status, failed.decision, failed.output], ["FAILED", { error: "conversation_changed" }, null]);
+      assert.equal(await prisma.agentModelCall.count({ where: { conversationId: changed.conversationId } }), 0);
+      assert.equal((await prisma.agentEvalCase.findUniqueOrThrow({ where: { id: pending[0].id } })).status, "DONE");
+      evalRun = await openRun();
+      assert.deepEqual([evalRun.status, evalRun.spentMicroUsd > 0], ["REVIEW", true]);
+      assert.deepEqual(await batch(), { ok: false, code: "no_run" });
+    });
+
+    await check("de cada caso queda la decisión en códigos y lo que escribió cada modelo; al modelo no le llegó ningún dato", async () => {
+      const done = await prisma.agentEvalCase.findMany({ where: { status: "DONE" } });
+      if (process.env.EVAL_SMOKE_DEBUG) console.log(done.map((k) => { const d = k.decision as unknown as import("./run").StoredDecision; return `${k.group}: ${d.action} ${d.reason} gate=${d.gate} calls=${d.calls.length}`; }).join("\n"));
+      const replied = done.filter((k) => (k.decision as { action: string }).action === "reply");
+      assert.ok(replied.length > 0);
+      for (const k of replied) {
+        const decision = k.decision as unknown as import("./run").StoredDecision;
+        const output = k.output as unknown as import("./run").StoredOutput;
+        assert.ok(typeof output.reply === "string" && output.reply.length > 0);
+        assert.deepEqual([decision.classify.base?.topic, decision.classify.alternative?.topic, decision.draft.base, decision.draft.alternative], ["horarios", "horarios", true, true]);
+        assert.ok(typeof output.draft.alternative === "string");
+        assert.ok(decision.calls.some((call) => call.alternative) && decision.calls.every((call) => call.ok));
+      }
+      const order = done.find((k) => k.group === "pedido_envio")!;
+      assert.equal(typeof (order.output as { note: unknown }).note, "string");
+      const everything = JSON.stringify(transport.requests.map((q) => q.body)) + JSON.stringify(done.map((k) => [k.decision, k.output]));
+      for (const secret of SECRETS) assert.equal(everything.includes(secret), false, secret);
+      const stored = JSON.stringify([await prisma.agentEvalCase.findMany(), await prisma.agentEvalRun.findMany(), await prisma.auditLog.findMany(), await prisma.agentModelCall.findMany()]);
+      assert.equal(stored.includes(FAKE_KEY), false);
+    });
+
+    await check("al llegar al tope la corrida se detiene: no gasta más y libera el lugar", async () => {
+      await discard();
+      const next = await start("ajuste");
+      assert.ok(next.ok, JSON.stringify(next));
+      await prisma.agentEvalRun.update({ where: { id: next.runId }, data: { capMicroUsd: run.worstCaseMicroUsd() - 1 } });
+      const calls = await prisma.agentModelCall.count();
+      assert.deepEqual(await batch(), { ok: false, code: "stopped", reason: "CAP_REACHED" });
+      const stopped = await prisma.agentEvalRun.findUniqueOrThrow({ where: { id: next.runId } });
+      assert.deepEqual([stopped.status, stopped.openSlot, stopped.stopReason, stopped.batchUntil], ["STOPPED", null, "CAP_REACHED", null]);
+      assert.equal(await prisma.agentModelCall.count(), calls);
+      assert.ok((await prisma.auditLog.findMany({ where: { action: assemble.EVAL_AUDIT.stopped } })).some((a) => a.entityId === next.runId));
+    });
+
+    await check("si se carga otra versión del conocimiento después de armar, la corrida se detiene sin llamar al modelo", async () => {
+      const next = await start("ajuste");
+      assert.ok(next.ok, JSON.stringify(next));
+      const changed = sampleContent();
+      changed.promociones = [];
+      const again = await confirmKnowledgeVersion(prisma, { actorUserId: admin.id, baseNumber: 1, expectedHash: contentHash(changed), content: changed });
+      assert.ok(again.ok);
+      const calls = await prisma.agentModelCall.count();
+      const result = await batch();
+      assert.ok(!result.ok && result.code === "stopped" && (result.reason === "KNOWLEDGE_CHANGED" || result.reason === "LEAK_GATE"), JSON.stringify(result));
+      assert.equal(await prisma.agentModelCall.count(), calls);
+      assert.equal((await prisma.agentEvalRun.findUniqueOrThrow({ where: { id: next.runId } })).status, "STOPPED");
+      total = 0;
     });
 
     await check("armar no cambia nada de las conversaciones, los mensajes ni los clientes", async () => {

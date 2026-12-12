@@ -87,6 +87,18 @@ test("la modalidad y la sucursal salen de lo que el cliente eligió en el menú 
   assert.deepEqual(frameOf(none, BRANCHES), { branchId: null, orderMode: null });
 });
 
+test("la sucursal también sale de lo que informó el bot al ubicar al cliente, y de un nombre escrito con signos alrededor; vale lo último", () => {
+  const bot = cutConversation([row("CUSTOMER", 0, "Hola"), row("BOT", 5, "Tu sucursal más cerca es: *TKL Inventada Sur*. ¿Qué necesitás?"), row("CUSTOMER", 30, "una crema")])!;
+  assert.equal(branchOf(bot.before, BRANCHES), "b2");
+  const signs = cutConversation([row("CUSTOMER", 0, "¡TKL Inventada Norte!")])!;
+  assert.equal(branchOf(signs.before, BRANCHES), "b1");
+  const later = cutConversation([row("BOT", 0, "La sucursal mas cerca es TKL Inventada Sur"), row("CUSTOMER", 30, "TKL Inventada Norte")])!;
+  assert.equal(branchOf(later.before, BRANCHES), "b1");
+  // Un mensaje del bot que nombra una sucursal sin esa frase no dice cuál es la del cliente; uno del operador, tampoco.
+  const other = cutConversation([row("CUSTOMER", 0, "Hola"), row("BOT", 5, "Tenemos TKL Inventada Sur y TKL Inventada Norte"), row("OPERATOR", 9, "La sucursal más cerca es TKL Inventada Sur", { isPrivate: true })])!;
+  assert.equal(branchOf(other.before, BRANCHES), null);
+});
+
 test("la foto: abierta, sin asignar, todos los temas, y las compuertas la dejan pasar", () => {
   const rows = [row("CUSTOMER", 0, "Hola, ¿a qué hora cierran?"), row("OPERATOR", 300, "A las 20")];
   const cut = cutConversation(rows)!;

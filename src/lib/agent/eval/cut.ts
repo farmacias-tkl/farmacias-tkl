@@ -84,14 +84,32 @@ export function orderModeOf(before: readonly SnapshotMessage[]): OrderMode | nul
   return mode;
 }
 
-/** La sucursal que eligió el cliente en el menú antes del corte: un mensaje que es, entero, el nombre de una. */
+const BOT_NEAREST = "sucursal mas cerca es";
+/** Sin los signos de los bordes: "¡Nombre!" y "*Nombre*" son el nombre. */
+const bare = (text: string) => normalizeBranchName(text).replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+
+/**
+ * La sucursal de la conversación, con lo que había antes del corte. Las mismas dos señales que
+ * usan las métricas del call center (metrics/derivation.ts): un mensaje del cliente que es,
+ * entero, el nombre de una sucursal (lo que elige en el menú), y el mensaje del bot que le
+ * informa cuál es la más cercana. Vale la última.
+ */
 export function branchOf(before: readonly SnapshotMessage[], branchNames: Readonly<Record<string, string>>): string | null {
-  const byName = new Map(Object.entries(branchNames).map(([id, name]) => [normalizeBranchName(name), id]));
+  const names = Object.entries(branchNames).map(([id, name]) => ({ id, name: normalizeBranchName(name) })).sort((a, b) => b.name.length - a.name.length);
   let branchId: string | null = null;
   for (const m of before) {
-    if (m.author !== "customer" || m.isInternalNote || m.text === null) continue;
-    const id = byName.get(normalizeBranchName(m.text));
-    if (id) branchId = id;
+    if (m.isInternalNote || m.text === null) continue;
+    if (m.author === "customer") {
+      const text = bare(m.text);
+      branchId = names.find((n) => n.name === text)?.id ?? branchId;
+    } else if (m.author === "bot") {
+      const text = normalizeBranchName(m.text);
+      const at = text.indexOf(BOT_NEAREST);
+      if (at < 0) continue;
+      const rest = text.slice(at + BOT_NEAREST.length).replace(/^[^\p{L}\p{N}]+/u, "");
+      // El nombre más largo primero: "Norte 2" no se confunde con "Norte".
+      branchId = names.find((n) => rest.startsWith(n.name) && !/^[\p{L}\p{N}]/u.test(rest.slice(n.name.length)))?.id ?? branchId;
+    }
   }
   return branchId;
 }
