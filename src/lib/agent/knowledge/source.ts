@@ -50,22 +50,43 @@ const addDays = (dayISO: string, n: number) => new Date(Date.parse(`${dayISO}T00
 /** 1 = lunes … 7 = domingo. */
 const weekday = (dayISO: string) => ((new Date(`${dayISO}T00:00:00.000Z`).getUTCDay() + 6) % 7) + 1;
 
+/**
+ * Con qué textos se reconoce un programa de laboratorio en lo que escribe el cliente (12/12).
+ * El nombre suele ser "Programa X (Laboratorio)" o "Bonos X", y X o el laboratorio son también
+ * una marca: "quiero una crema X" no nombra el programa. Por eso:
+ *   - lo que va entre paréntesis no se usa;
+ *   - nunca vale una palabra suelta: un nombre de una sola palabra se reconoce solo con "bono"
+ *     o "programa" adelante ("el bono X", "programa de X");
+ *   - "bono" y "bonos", "programa" y "programas" valen igual, con o sin "de descuento" en el medio.
+ */
+export function programNames(loaded: string): string[] {
+  const name = loaded.replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();
+  if (name === "") return [];
+  const lead = /^(bonos?|programas?)\s+(.+)$/i.exec(name);
+  if (!lead) {
+    if (name.includes(" ")) return [name];
+    return ["bono", "bonos", "programa", "programas"].flatMap((word) => ["", "de ", "del ", "de la "].map((link) => `${word} ${link}${name}`));
+  }
+  const word = lead[1].toLowerCase().replace(/s$/, "");
+  const rests = [...new Set([lead[2], lead[2].replace(/^de\s+descuentos?\s+/i, "")])].filter((rest) => rest !== "");
+  return rests.flatMap((rest) => [`${word} ${rest}`, `${word}s ${rest}`]);
+}
+
 type HoursDay = { ok: true; entry: RawEntry } | { ok: false; reason: "NO_ENTRY" | "OUT_OF_CALENDAR" | "HOLIDAY_WITHOUT_ROW" };
 
 export function knowledgeSource(content: KnowledgeContent, version: number, calendar: HolidayCalendar = NATIONAL_CALENDAR): KnowledgeSource {
   const publicBranch = (branchId: string | null) =>
     branchId !== null && content.sucursales.some((s) => s.branchId === branchId && s.atiendePublico) ? branchId : null;
 
-  const insurers: KnowledgeInsurer[] = content.obrasSociales.map((o) => ({
-    id: o.id,
-    kind: insurerKind(o),
-    status: o.estado,
-    names: [
+  const insurers: KnowledgeInsurer[] = content.obrasSociales.map((o) => {
+    const kind = insurerKind(o);
+    const loaded = [
       o.nombre,
       ...content.obrasSocialesAlias.filter((a) => a.obraSocialId === o.id).map((a) => a.alias),
       ...content.obrasSocialesSiaf.filter((a) => a.obraSocialId === o.id).map((a) => a.nombreSiaf),
-    ],
-  }));
+    ];
+    return { id: o.id, kind, status: o.estado, names: kind === "programa" ? [...new Set(loaded.flatMap(programNames))] : loaded };
+  });
 
   /** Lo cargado a mano manda sobre lo que sale de las ventas. Sin fila: sin dato. */
   function insurerAtBranch(insurerId: string, branchId: string): InsurerAtBranch {

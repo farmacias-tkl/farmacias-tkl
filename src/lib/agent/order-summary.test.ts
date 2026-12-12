@@ -69,6 +69,32 @@ const show = (f: Field<string>) => (f.status === "ok" ? f.value : `?${f.values.j
 const row = (i: OrderSummary["items"][number]) => [show(i.product), show(i.presentation), show(i.concentration), show(i.quantity), i.note];
 const note = (s: OrderSummary) => renderOrderNote(s, { knowledge: KNOWLEDGE, branchNames: NAMES });
 
+test("un programa de laboratorio figura en la nota como programa de descuento, no como obra social", async () => {
+  const content = sampleContent();
+  content.obrasSociales.push({ id: "prog-gamma", nombre: "Programa Gamma", estado: "se_trabaja", nota: null });
+  content.obrasSocialesAlias.push({ obraSocialId: "prog-gamma", alias: "Bono Gamma" });
+  const knowledge = knowledgeSource(content, 7);
+  const noteOf = async (...middle: SnapshotMessage[]) => {
+    const result = await summarizeOrder(snap(flow(c(2, ORDER_TEXT), ...middle)), { model: scriptedModel({ extract: { value: { items: [IBU] } } }), knowledge, branchNames: NAMES });
+    assert.ok(result.ok);
+    return renderOrderNote(result.summary, { knowledge, branchNames: NAMES });
+  };
+  const ask = bot(3, "¿Tenés cobertura médica o lo abonás particular?");
+  // Contestó la pregunta de la cobertura con el bono.
+  const only = await noteOf(ask, c(4, "Solo tengo el Bono Gamma."));
+  assert.ok(only.includes("Cobertura: Programa de descuento (nombró: Programa Gamma)\n"), only);
+  assert.ok(!only.includes("obra social"), only);
+  // Obra social y programa: cada uno con su nombre.
+  const both = await noteOf(ask, c(4, "Tengo Alfa Salud y el Bono Gamma"));
+  assert.ok(both.includes("Cobertura: obra social (nombró: Obra Social Alfa) — Programa de descuento (nombró: Programa Gamma)\n"), both);
+  // Particular, y nombró el programa en el pedido: el operador lo tiene que ver igual.
+  const priv = await noteOf(c(2.5, "Tengo el Bono Gamma para la crema"), ask, c(4, "Particular"));
+  assert.ok(priv.includes("Cobertura: particular — Programa de descuento (nombró: Programa Gamma)\n"), priv);
+  // Sin contestar la cobertura.
+  const pending = await noteOf(c(2.5, "Tengo el Bono Gamma para la crema"));
+  assert.ok(pending.includes(`Cobertura: ${PENDING_TEXT} — Programa de descuento (nombró: Programa Gamma)\n`), pending);
+});
+
 // ── El camino común ────────────────────────────────────────────────────────────────
 
 test("dos productos con cantidades distintas: cada campo en su ítem, y los datos del menú copiados por el código", async () => {

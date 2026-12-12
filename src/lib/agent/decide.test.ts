@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { decide, effectiveAction, type Decision } from "./core/decide";
 import { DEFAULT_PRESCRIPTION_DOMAINS } from "./core/gate-patterns";
-import type { DraftInput, KnowledgeSource } from "./core/model";
+import type { ClassifyInput, DraftInput, KnowledgeSource } from "./core/model";
 import type { KnowledgeContent } from "./knowledge/schema";
 import { readSafeText } from "./core/pii-filter";
 import type { AgentConfig, ConversationSnapshot, MessageAuthor, SnapshotMessage } from "./core/types";
@@ -380,11 +380,49 @@ test("programa · preguntar por el descuento no trae una promoción ajena: respo
   assert.equal(short(insurer.decision), "reply:ANSWERED_BY_CODE");
 });
 
-test("programa · un nombre que trae un número o un porcentaje no se publica: deriva", async () => {
-  for (const nombre of ["Bono Gamma 40 por ciento", "Programa Gamma 40%", "Programa Gamma 40", "Gamma cuarenta por ciento", "Bono Gamma a mitad de precio", "Gamma con descuento", "Bono Gamma gratis"]) {
+test("programa · el nombre de la planilla se confirma tal cual, aunque diga 'descuento'", async () => {
+  for (const nombre of ["Bonos Gamma Descuento", "Programa de descuentos Gamma", "Bonos de descuento Gamma", "Programa Gamma 40"]) {
     const knowledge = withProgram([BRANCH_A, BRANCH_B], { nombre });
     const { decision: d } = await run([c(0, `¿Trabajan con ${nombre}?`)], { classify: CLASSIFY_INSURER }, PICKUP, knowledge);
-    assert.deepEqual([short(d), d.gate, d.text], ["derive:INSURER_NO_DATA", 15, null], nombre);
+    assert.deepEqual([short(d), d.text], ["reply:PROGRAM_ACCEPTED", `Sí, trabajamos con ${nombre}. Al armar tu pedido validamos el descuento y te lo confirmamos.`], nombre);
+  }
+});
+
+test("programa · si el cliente escribe de cuánto es el descuento, no se confirma: deriva sin texto y sin llamar al modelo", async () => {
+  for (const text of ["¿Con Programa Gamma tengo el 40%?", "¿Programa Gamma me da 40 por ciento?", "¿Con Programa Gamma sale a mitad de precio?", "Con Programa Gamma es gratis, ¿no?"]) {
+    const { decision: d, tasks } = await run([c(0, text)], { classify: CLASSIFY_INSURER }, {}, withProgram());
+    assert.deepEqual([short(d), d.gate, d.text, tasks], ["derive:PROGRAM_AMOUNT_ASKED", 15, null, []], text);
+  }
+  // Preguntar qué descuento tiene, sin decir cuánto, se confirma. Y con una obra social la regla no corre.
+  assert.equal(short((await run([c(0, "¿Qué descuento tengo con Programa Gamma?")], { classify: CLASSIFY_INSURER }, {}, withProgram())).decision), "reply:PROGRAM_ACCEPTED");
+  assert.equal(short((await run([c(0, "¿Con Obra Social Alfa tengo el 40%?")], { classify: CLASSIFY_INSURER }, {}, withProgram())).decision), "reply:INSURER_ACCEPTED");
+});
+
+test("programa · se reconoce por el nombre sin lo que va entre paréntesis; una palabra suelta del nombre no alcanza", async () => {
+  const content = sampleContent();
+  content.obrasSociales.push(
+    { id: "prog-delta", nombre: "Programa Delta (Laboratorio Zeta)", estado: "se_trabaja", nota: null },
+    { id: "prog-omega", nombre: "Bonos Omega", estado: "se_trabaja", nota: null },
+    { id: "prog-kappa", nombre: "Bonos de descuento Kappa", estado: "se_trabaja", nota: null },
+    { id: "prog-sigma", nombre: "Sigma", estado: "se_trabaja", nota: null });
+  for (const obraSocialId of ["prog-delta", "prog-omega", "prog-kappa", "prog-sigma"]) for (const branchId of [BRANCH_A, BRANCH_B]) content.obrasSocialesManual.push({ branchId, obraSocialId, seTrabaja: true });
+  const knowledge = knowledgeSource(content, 7);
+  const text = (name: string) => `Sí, trabajamos con ${name}. Al armar tu pedido validamos el descuento y te lo confirmamos.`;
+  for (const [asked, name] of [
+    ["¿Trabajan con el Programa Delta?", "Programa Delta (Laboratorio Zeta)"], ["¿Trabajan con programa delta?", "Programa Delta (Laboratorio Zeta)"],
+    ["¿Aceptan Bonos Omega?", "Bonos Omega"], ["¿Aceptan el bono Omega?", "Bonos Omega"],
+    ["¿Toman los bonos de descuento Kappa?", "Bonos de descuento Kappa"], ["¿Toman el bono Kappa?", "Bonos de descuento Kappa"],
+    // Un nombre de una sola palabra vale solo con "bono" o "programa" adelante.
+    ["¿Trabajan con el programa Sigma?", "Sigma"], ["¿Tienen el bono de Sigma?", "Sigma"],
+  ]) {
+    const { decision: d } = await run([c(0, asked)], { classify: CLASSIFY_INSURER }, {}, knowledge);
+    assert.deepEqual([short(d), d.text], ["reply:PROGRAM_ACCEPTED", text(name)], asked);
+  }
+  // Una marca suelta en un pedido o en una consulta no es un programa: sigue su camino y el modelo la ve.
+  for (const loose of ["¿Tienen la crema Zeta?", "¿Tienen jarabe Omega?", "¿Tienen crema Kappa?", "¿Tienen protector Sigma?", "¿Tienen algo del Laboratorio Zeta?", "¿Tienen crema Delta?"]) {
+    const { decision: d, model } = await run([c(0, loose)], HAPPY, {}, knowledge);
+    assert.deepEqual([short(d), d.replaced?.OBRA_SOCIAL], ["reply:ANSWERED", 0], loose);
+    assert.ok(readSafeText((model.calls[0].input as ClassifyInput).messages[0].text).includes(loose.split(" ").pop()!.replace("?", "")), loose);
   }
 });
 

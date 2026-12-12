@@ -99,11 +99,20 @@ export interface InsurerContext {
 }
 
 /**
- * El nombre de un programa no puede traer de cuánto es el descuento: ni un número, ni "%", ni
- * las palabras con las que se dice ("por ciento", "mitad", "descuento", "precio", "gratis").
- * Lo carga una persona: no se puede prever todo, y por eso el nombre se revisa al cargarlo.
+ * El nombre de un programa, tal como está en la planilla: puede llevar el laboratorio entre
+ * paréntesis ("Programa X (Laboratorio)") y la palabra "descuento". Se publica como está cargado.
  */
-const NAMES_AN_AMOUNT = /\p{Nd}|%|(?<!\p{L})(?:por\s+ciento|ciento|mitad|medio|doble|descuentos?|dto|precios?|gratis|off|rebaja|ahorro)(?!\p{L})/iu;
+export function isProgramName(name: string): boolean {
+  const parts = /^([^()]+?)(?:\s*\(([^()]+)\))?$/.exec(name.trim());
+  return parts !== null && isPlainName(parts[1]) && (parts[2] === undefined || isPlainName(parts[2]));
+}
+
+/**
+ * El cliente escribe de cuánto es el descuento ("¿con el bono tengo el 40%?", "mitad de precio",
+ * "gratis"). Confirmar el programa se leería como confirmar ese número: no se confirma, deriva.
+ * La regla mira lo que escribe el cliente, no el nombre cargado en la planilla (12/12).
+ */
+export const STATES_AN_AMOUNT = /%|(?<!\p{L})(?:por\s+ciento|mitad|medio\s+precio|gratis|gratuit[oa]s?)(?!\p{L})/iu;
 
 export function insurerOutcome(insurerId: string, c: InsurerContext): InsurerOutcome {
   const insurer = c.knowledge.insurers.find((i) => i.id === insurerId);
@@ -118,7 +127,7 @@ export function insurerOutcome(insurerId: string, c: InsurerContext): InsurerOut
 function programOutcome(insurerId: string, c: InsurerContext): InsurerOutcome {
   const insurer = c.knowledge.insurers.find((i) => i.id === insurerId);
   const name = c.knowledge.insurerDisplayName(insurerId);
-  if (!insurer || !name || !isPlainName(name) || NAMES_AN_AMOUNT.test(name)) return { ok: false, reason: "INSURER_NO_DATA" };
+  if (!insurer || !name || !isProgramName(name)) return { ok: false, reason: "INSURER_NO_DATA" };
   if (insurer.status !== "se_trabaja") return { ok: false, reason: "INSURER_NOT_ACCEPTED" };
   const branchName = (id: string) => (Object.hasOwn(c.branchNames, id) && isPlainName(String(c.branchNames[id])) ? c.branchNames[id] : null);
   const accepted = (branchIds: string[]): InsurerOutcome => ({ ok: true, template: "PROGRAM_ACCEPTED", text: programTexts.accepted(name), branchIds, named: [], all: false });

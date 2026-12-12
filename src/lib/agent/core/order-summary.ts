@@ -77,6 +77,8 @@ export interface OrderSummary {
   coverage: Field<CoverageState>;
   /** Obras sociales de la lista que nombró el cliente en esta vuelta. Solo si la cobertura es obra social. */
   insurerIds: string[];
+  /** Programas de descuento de laboratorio que nombró en esta vuelta, haya contestado o no la pregunta de la cobertura. */
+  programIds: string[];
   unlistedInsurer: boolean;
   /** La sucursal que trae la conversación (su etiqueta). */
   branchId: string | null;
@@ -252,12 +254,15 @@ export async function summarizeOrder(s: ConversationSnapshot, deps: OrderSummary
     }).map((domain) => domain.replace(/\\/g, "")).sort();
   } catch { return { ok: false, reason: "INVALID_SNAPSHOT" }; }
 
+  const isProgram = (id: string) => knowledge?.insurers.find((i) => i.id === id)?.kind === "programa";
   const summary: OrderSummary = {
     conversationKey: conversationKey(s), segmentStartAt: start,
     closingMessageId: round ? s.messages[round.closing].id : null, lastCustomerMessageId: lastCustomerMessageId(s),
     mode, coverage: filtered.coverage === null ? pending() : ok(filtered.coverage),
     // Una obra social que solo mencionó no es su cobertura: se muestra solo si contestó que tiene.
-    insurerIds: filtered.coverage === "obra_social" ? [...filtered.insurerIds].sort() : [], unlistedInsurer: filtered.unlistedInsurer,
+    insurerIds: filtered.coverage === "obra_social" ? filtered.insurerIds.filter((id) => !isProgram(id)).sort() : [],
+    // Un programa no es la cobertura: el operador tiene que verlo aunque el cliente pague particular.
+    programIds: filtered.insurerIds.filter(isProgram).sort(), unlistedInsurer: filtered.unlistedInsurer,
     branchId: snapshotBranch, branchIds, prescriptionProviders,
     items: [], unverifiedItems: 0, cancellationSeen: false, correctionSeen: false, uncheckedCorrection: false,
     truncated: safe.length > MAX_MESSAGES || safe.some((m) => m.plain.includes(`[${PLACEHOLDER_LABELS.TEXTO_LARGO}`)),
@@ -412,12 +417,18 @@ export function renderOrderNote(summary: OrderSummary, deps: { knowledge: Knowle
   lines.push(`Sucursal: ${branches.length === 0 ? PENDING_TEXT : fromConversation ? branches[0]
     : branches.length === 1 ? `${branches[0]} (la nombró el cliente: ${PENDING_TEXT})` : `${branches.join(" / ")} (más de una: ${PENDING_TEXT})`}`);
 
-  const insurers = summary.insurerIds.map((id) => deps.knowledge?.insurerDisplayName(id) ?? null).filter((n): n is string => n !== null);
+  const names = (ids: readonly string[]) => ids.map((id) => deps.knowledge?.insurerDisplayName(id) ?? null).filter((n): n is string => n !== null);
+  const insurers = names(summary.insurerIds);
+  const programs = names(summary.programIds ?? []);
   let coverage = field(summary.coverage, (v) => COVERAGE_TEXT[v]);
   // Las nombró en la conversación; cuál es la suya lo confirma el operador.
   if (insurers.length > 0) coverage += ` (nombró: ${insurers.join(" / ")})`;
   if (summary.unlistedInsurer) coverage += " — nombró una obra social que no está en la lista";
-  lines.push(`Cobertura: ${coverage}`);
+  // Un programa de laboratorio no es una obra social (12/12). Si contestó la pregunta de la
+  // cobertura solo con el programa, la línea dice eso y nada más.
+  const program = programs.length > 0 ? `Programa de descuento (nombró: ${programs.join(" / ")})` : null;
+  const onlyProgram = program !== null && summary.coverage.status === "ok" && summary.coverage.value === "obra_social" && insurers.length === 0 && !summary.unlistedInsurer;
+  lines.push(`Cobertura: ${[...(onlyProgram ? [] : [coverage]), ...(program ? [program] : [])].join(" — ")}`);
 
   if (summary.items.length === 0) {
     lines.push(`Pedido: ${PENDING_TEXT}. Leer la conversación.`);

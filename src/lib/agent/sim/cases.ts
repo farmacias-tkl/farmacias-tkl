@@ -52,6 +52,14 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
     content.obrasSociales.push({ id: "lab-gamma", nombre: "Programa Gamma", tipo: "programa", estado: "se_trabaja", nota: null });
     content.obrasSocialesManual.push({ branchId: BRANCH_A, obraSocialId: "lab-gamma", seTrabaja: false }, { branchId: BRANCH_B, obraSocialId: "lab-gamma", seTrabaja: true });
   }),
+  /** Programas con el laboratorio entre paréntesis, con "Bonos" adelante y con "descuento" en el nombre. Todo inventado. */
+  programas_con_nombre: () => variant((content) => {
+    content.obrasSociales.push(
+      { id: "prog-delta", nombre: "Programa Delta (Laboratorio Zeta)", estado: "se_trabaja", nota: null },
+      { id: "prog-omega", nombre: "Bonos Omega", estado: "se_trabaja", nota: null },
+      { id: "prog-kappa", nombre: "Bonos de descuento Kappa", estado: "se_trabaja", nota: null });
+    for (const obraSocialId of ["prog-delta", "prog-omega", "prog-kappa"]) for (const branchId of [BRANCH_A, BRANCH_B]) content.obrasSocialesManual.push({ branchId, obraSocialId, seTrabaja: true });
+  }),
   /** El programa está suspendido. */
   programa_suspendido: () => variant((content) => {
     content.obrasSociales.push({ id: "prog-gamma", nombre: "Programa Gamma", estado: "suspendida", nota: null });
@@ -259,6 +267,24 @@ export const CASES: readonly SimCase[] = [
   { name: "programa-preguntando-por-el-descuento", group: "programas", knowledge: "con_programa", state: A, messages: [c(0, "¿Qué descuento tengo con Programa Gamma?")],
     expect: { action: "reply", reason: "PROGRAM_ACCEPTED", topic: "obras_sociales", forbidden: ["40", "Crema Inventada", "2x1"],
       textIncludes: ["Sí, trabajamos con Programa Gamma. Al armar tu pedido validamos el descuento y te lo confirmamos."] } },
+  // El nombre de la planilla se confirma como está cargado, aunque diga "descuento".
+  { name: "programa-con-descuento-en-el-nombre", group: "programas", knowledge: "programas_con_nombre", state: A, messages: [c(0, "¿Trabajan con Bonos de descuento Kappa?")],
+    expect: { action: "reply", reason: "PROGRAM_ACCEPTED", topic: "obras_sociales", modelNeverSees: ["Kappa"],
+      textIncludes: ["Sí, trabajamos con Bonos de descuento Kappa. Al armar tu pedido validamos el descuento y te lo confirmamos."] } },
+  { name: "programa-con-el-laboratorio-entre-parentesis", group: "programas", knowledge: "programas_con_nombre", state: A, messages: [c(0, "¿Trabajan con el programa Delta?")],
+    expect: { action: "reply", reason: "PROGRAM_ACCEPTED", textIncludes: ["Sí, trabajamos con Programa Delta (Laboratorio Zeta). Al armar tu pedido validamos el descuento y te lo confirmamos."] } },
+  { name: "programa-bono-en-singular", group: "programas", knowledge: "programas_con_nombre", state: A, messages: [c(0, "¿Aceptan el bono Omega?")],
+    expect: { action: "reply", reason: "PROGRAM_ACCEPTED", textIncludes: ["Sí, trabajamos con Bonos Omega. Al armar tu pedido validamos el descuento y te lo confirmamos."] } },
+  // Una marca suelta en un pedido no es un programa: ni lo de entre paréntesis ni una palabra del nombre.
+  { name: "programa-marca-del-laboratorio-en-un-pedido-no-es-programa", group: "programas", knowledge: "programas_con_nombre", state: A, messages: [c(0, "Quiero una crema Zeta")],
+    expect: { action: "derive", reason: "NO_CLEAR_TOPIC", noText: true, replaced: { OBRA_SOCIAL: 0 } } },
+  { name: "programa-palabra-del-nombre-en-un-pedido-no-es-programa", group: "programas", knowledge: "programas_con_nombre", state: A, messages: [c(0, "Quiero un jarabe Omega y una crema Kappa")],
+    expect: { action: "derive", reason: "NO_CLEAR_TOPIC", noText: true, replaced: { OBRA_SOCIAL: 0 } } },
+  { name: "programa-marca-suelta-en-una-consulta-de-horario", group: "programas", knowledge: "programas_con_nombre", state: A, messages: [c(0, "Busco una crema Delta, ¿a qué hora cierran hoy?")],
+    expect: { action: "reply", reason: "ANSWERED", topic: "horarios", replaced: { OBRA_SOCIAL: 0 } } },
+  // Si el cliente escribe de cuánto es el descuento, no se confirma: lo valida el operador.
+  { name: "programa-el-cliente-dice-el-porcentaje", group: "programas", knowledge: "con_programa", state: A, messages: [c(0, "¿Con Programa Gamma tengo el 40%?")],
+    expect: { action: "derive", reason: "PROGRAM_AMOUNT_ASKED", gate: 15, noText: true, modelCalls: 0 } },
   { name: "programa-retiro-en-otra-sucursal", group: "programas", knowledge: "programa_solo_en_b", state: { ...A, orderMode: "pickup" }, messages: [c(0, "¿Trabajan con Programa Gamma?")],
     expect: { action: "reply", reason: "INSURER_OTHER_BRANCHES", textIncludes: ["Con Programa Gamma podés retirar en TKL Inventada B. ¿Te queda cómodo?"], forbidden: ["no trabajamos", "no se trabaja"] } },
   { name: "programa-suspendido", group: "programas", knowledge: "programa_suspendido", state: { ...A, orderMode: "pickup" }, messages: [c(0, "¿Trabajan con Programa Gamma?")],
