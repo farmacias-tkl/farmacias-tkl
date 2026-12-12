@@ -109,7 +109,7 @@ export default async function EvalCasePage({ params }: { params: { runId: string
       )}
 
       <CaseForm
-        caseId={view.id} canWrite={evalWritesAllowed()} next={view.next} needs={view.needs} mine={view.mine}
+        caseId={view.id} canWrite={evalWritesAllowed()} canMarkLeak={view.canMarkLeak} next={view.next} needs={view.needs} mine={view.mine}
         drafts={agent?.drafts ?? null} extracts={agent?.extracts ?? null} readings={view.readings}
         topics={MARK_TOPICS.map((t) => ({ value: t, label: topicLabel(t) }))}
         backHref={back} nextHref={nextCase ? `/call-center/agente/evaluacion/${run.id}/${nextCase.id}` : null}

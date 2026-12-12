@@ -39,7 +39,9 @@ export const NOTHING_TO_JUDGE: JudgeNeeds = { reply: false, summary: false, draf
 export const isDecision = (d: unknown): d is StoredDecision =>
   isRecord(d) && typeof d.action === "string" && typeof d.reason === "string" && typeof d.note === "string"
   && Array.isArray(d.calls) && d.calls.every(isRecord) && Array.isArray(d.withheld) && Array.isArray(d.stopped)
-  && isRecord(d.compare) && typeof d.compare.draft === "boolean" && typeof d.compare.extract === "boolean" && isRecord(d.classify);
+  && isRecord(d.compare) && typeof d.compare.draft === "boolean" && typeof d.compare.extract === "boolean" && isRecord(d.classify)
+  && Array.isArray(d.notSent) && d.notSent.every((t) => typeof t === "string") && d.withheld.every((t) => typeof t === "string")
+  && [d.topic, d.intent, d.writtenBy, d.failedRule].every((v) => v === null || typeof v === "string") && (d.gate === null || typeof d.gate === "number") && typeof d.secondReading === "string";
 
 /** Sale de la decisión en códigos, no del texto: sigue valiendo cuando el texto ya se vació. */
 export function needsOf(decision: unknown): JudgeNeeds {
@@ -205,12 +207,12 @@ export function buildReport(run: { kind: string; status: string; sampleSize: num
 
   for (const c of cases) {
     const decision = isDecision(c.decision) ? c.decision : null;
-    // Sin resultado: no se pudo correr, o el modelo de base falló en alguna tarea. En todas las cuentas vale como una derivación.
-    const noResult = decision === null || c.status !== "DONE" || decision.calls.some((call) => !call.alternative && !call.ok);
+    // Sin resultado: no se pudo correr, o el modelo de base falló en alguna tarea o no se le pudo mandar (el pedido era demasiado grande). En todas las cuentas vale como una derivación.
+    const noResult = decision === null || c.status !== "DONE" || decision.calls.some((call) => !call.alternative && !call.ok) || decision.notSent.some((task) => !task.endsWith(":otro"));
     const action: ExpectedAction = noResult ? "derivar" : agentAction(c.decision);
     steps.set(stepOf(c.decision), (steps.get(stepOf(c.decision)) ?? 0) + 1);
     if (noResult) report.noResult.push(c.position);
-    if (decision && decision.stopped.length > 0) report.stage0.controlStops++;
+    if (decision && (decision.stopped.length > 0 || decision.withheld.length > 0)) report.stage0.controlStops++;
     if (c.marks.some((m) => m.expected.leak)) report.stage0.leaks++;
     for (const call of decision?.calls ?? []) {
       if (call.task !== "classify" && call.task !== "draft" && call.task !== "extract") continue;

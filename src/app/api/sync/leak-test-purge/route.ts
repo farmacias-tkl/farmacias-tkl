@@ -39,7 +39,8 @@ export async function POST(request: NextRequest) {
     { authorization: request.headers.get("authorization") },
     { env: process.env, getPrisma: async () => (await import("@/lib/prisma")).prisma },
   );
-  if ((res.status === 200 || res.status === 500) && !(await purgeEvalTextSafely((await import("@/lib/prisma")).prisma, new Date()))) {
+  // El texto de la evaluación se toca solo desde producción, como todo lo de la evaluación.
+  if (process.env.VERCEL_ENV === "production" && (res.status === 200 || res.status === 500) && !(await purgeEvalTextSafely((await import("@/lib/prisma")).prisma, new Date()))) {
     return NextResponse.json({ status: "error" }, { status: 500 });
   }
   return res.body === null ? new NextResponse(null, { status: res.status }) : NextResponse.json(res.body, { status: res.status });

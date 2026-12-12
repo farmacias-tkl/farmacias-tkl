@@ -17,7 +17,7 @@ import { EVAL_AUDIT, EVAL_AUDIT_ENTITY, OPEN, type StoredFrame, type StoredText 
 import { GROUP_LABELS, type EvalGroup, type EvalKind } from "./plan";
 import { purgeRunTextTx, textVisible } from "./purge";
 import {
-  EMPTY_JUDGEMENT, NOTHING_TO_JUDGE, agentAction, blindOrder, buildReport, caseStage, isDecision, needsOf, nothingToJudge, parseExpected, parseJudgement, readMark,
+  EMPTY_JUDGEMENT, NOTHING_TO_JUDGE, blindOrder, buildReport, caseStage, isDecision, needsOf, nothingToJudge, parseExpected, parseJudgement, readMark,
   type CaseStage, type Expected, type JudgeNeeds, type Judgement, type Mark, type Report,
 } from "./review";
 import { stopEvalRunTx, type StoredOutput } from "./run";
@@ -27,6 +27,13 @@ const json = (value: unknown) => value as Prisma.InputJsonValue;
 const isUniqueViolation = (e: unknown) => e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002";
 const CASE = { id: true, position: true, group: true, status: true, decision: true, frame: true, marks: { select: { reading: true, userId: true, expected: true, judgement: true } } } as const;
 type CaseRow = Prisma.AgentEvalCaseGetPayload<{ select: typeof CASE }>;
+
+/** La corrida ya no está abierta: lo que se iba a guardar con la detención se deshace. */
+class NotOpen extends Error {}
+/** Detiene por "quedó un dato". Si no puede (la cerraron o descartaron recién), no queda nada guardado. */
+async function stopForLeak(tx: Prisma.TransactionClient, input: { runId: string; userId: string; now: Date }): Promise<void> {
+  if (!(await stopEvalRunTx(tx, { runId: input.runId, reason: "LEAK_MARKED", actorUserId: input.userId, now: input.now }))) throw new NotOpen();
+}
 
 const marksOf = (row: CaseRow): Mark[] => row.marks.map(readMark).filter((m): m is Mark => m !== null);
 
@@ -117,6 +124,8 @@ export interface CaseView {
   reference: { operatorReplied: boolean; minutesToReply: number | null; closureType: string | null } | null;
   /** Lo que marcó esta persona en el paso 1, para seguir con el 2. */
   mine: Expected | null;
+  /** Esta persona ya leyó el caso (vio texto que antes no veía) y la corrida sigue en revisión: puede marcar que quedó un dato. */
+  canMarkLeak: boolean;
   /** Para resolver, o con el caso ya completo: las lecturas, sin decir de quién es cada una. */
   readings: Array<{ reading: Reading; expected: Expected; judgement: Judgement | null }> | null;
 }
@@ -154,6 +163,7 @@ export async function loadEvalCase(prisma: PrismaClient, input: { caseId: string
     after: showAgent ? text?.after ?? null : null,
     reference: showAgent ? { operatorReplied: frame.operatorReplied === true, minutesToReply: frame.minutesToReply ?? null, closureType: frame.closureType ?? null } : null,
     mine: mine?.expected ?? null,
+    canMarkLeak: open && marks.some((m) => m.userId === input.userId),
     readings: next.do === "resolve" || next.do === "done" ? marks.map((m) => ({ reading: m.reading, expected: m.expected, judgement: m.judgement })) : null,
   };
 }
@@ -183,10 +193,11 @@ export async function saveExpected(prisma: PrismaClient, input: { caseId: string
       const done = nothingToJudge(needsOf(row.decision)) || expected.leak;
       await tx.agentEvalMark.create({ data: { caseId: row.id, reading: next.reading, userId: input.userId, expected: json(expected), judgement: done ? json(EMPTY_JUDGEMENT) : Prisma.DbNull, createdAt: input.now, judgedAt: done ? input.now : null } });
       if (!expected.leak) return { ok: true as const, stopped: false };
-      await stopEvalRunTx(tx, { runId: row.runId, reason: "LEAK_MARKED", actorUserId: input.userId, now: input.now });
+      await stopForLeak(tx, { runId: row.runId, userId: input.userId, now: input.now });
       return { ok: true as const, stopped: true };
     });
   } catch (e) {
+    if (e instanceof NotOpen) return { ok: false, code: "not_open" };
     if (isUniqueViolation(e)) return { ok: false, code: "conflict" };
     throw e;
   }
@@ -208,24 +219,34 @@ export async function saveJudgement(prisma: PrismaClient, input: { caseId: strin
 }
 
 /**
- * En el paso 2, quien lee ve por primera vez lo que escribió el modelo y lo que pasó después:
- * si ahí quedó un dato, lo marca y la corrida se detiene en el acto. No lleva nada más.
+ * Después del paso 1, quien lee ve por primera vez lo que escribió el modelo y lo que pasó
+ * después: si ahí quedó un dato, lo marca y la corrida se detiene en el acto. Lo puede marcar
+ * cualquiera que ya tenga una lectura del caso, esté en el paso 2 o la haya terminado. No lleva
+ * nada más.
  */
 export async function saveLeak(prisma: PrismaClient, input: { caseId: string; userId: string; body: unknown; now: Date }): Promise<MarkResult> {
   if (input.body !== null && input.body !== undefined) return { ok: false, code: "invalid" };
-  return prisma.$transaction(async (tx) => {
-    const row = await caseForMark(tx, input.caseId);
-    if (!row) return { ok: false as const, code: "not_found" as const };
-    if (row.run.status !== "REVIEW" || row.run.openSlot !== OPEN) return { ok: false as const, code: "not_open" as const };
-    const marks = marksOf(row);
-    const next = nextStep(row.run.kind as EvalKind, row.id, marks, row.decision, input.userId);
-    const mine = next.do === "judge" ? marks.find((m) => m.userId === input.userId && m.reading === next.reading && m.judgement === null) : undefined;
-    if (!mine) return { ok: false as const, code: "not_your_turn" as const };
-    const saved = await tx.agentEvalMark.updateMany({ where: { caseId: row.id, reading: mine.reading, userId: input.userId, judgedAt: null }, data: { expected: json({ ...mine.expected, leak: true }), judgement: json(EMPTY_JUDGEMENT), judgedAt: input.now } });
-    if (saved.count !== 1) return { ok: false as const, code: "conflict" as const };
-    await stopEvalRunTx(tx, { runId: row.runId, reason: "LEAK_MARKED", actorUserId: input.userId, now: input.now });
-    return { ok: true as const, stopped: true };
-  });
+  try {
+    return await prisma.$transaction(async (tx) => {
+      const row = await caseForMark(tx, input.caseId);
+      if (!row) return { ok: false as const, code: "not_found" as const };
+      if (row.run.status !== "REVIEW" || row.run.openSlot !== OPEN) return { ok: false as const, code: "not_open" as const };
+      const own = marksOf(row).filter((m) => m.userId === input.userId);
+      // La lectura a medias de esta persona, si la tiene; si no, la última que hizo.
+      const mine = own.find((m) => m.judgement === null) ?? own[own.length - 1];
+      if (!mine) return { ok: false as const, code: "not_your_turn" as const };
+      const saved = await tx.agentEvalMark.updateMany({
+        where: { caseId: row.id, reading: mine.reading, userId: input.userId },
+        data: { expected: json({ ...mine.expected, leak: true }), ...(mine.judgement === null ? { judgement: json(EMPTY_JUDGEMENT), judgedAt: input.now } : {}) },
+      });
+      if (saved.count !== 1) return { ok: false as const, code: "conflict" as const };
+      await stopForLeak(tx, { runId: row.runId, userId: input.userId, now: input.now });
+      return { ok: true as const, stopped: true };
+    });
+  } catch (e) {
+    if (e instanceof NotOpen) return { ok: false, code: "not_open" };
+    throw e;
+  }
 }
 
 /** La tercera marca, cuando las dos lecturas no coinciden. Es la que vale. */
@@ -246,10 +267,11 @@ export async function saveResolution(prisma: PrismaClient, input: { caseId: stri
       await tx.agentEvalMark.create({ data: { caseId: row.id, reading: "RESOLUTION", userId: input.userId, expected: json(expected), judgement: json(judgement), createdAt: input.now, judgedAt: input.now } });
       await tx.auditLog.create({ data: { userId: input.userId, action: EVAL_AUDIT.resolved, entity: EVAL_AUDIT_ENTITY, entityId: row.runId, detail: { caseId: row.id, position: row.position } } });
       if (!expected.leak) return { ok: true as const, stopped: false };
-      await stopEvalRunTx(tx, { runId: row.runId, reason: "LEAK_MARKED", actorUserId: input.userId, now: input.now });
+      await stopForLeak(tx, { runId: row.runId, userId: input.userId, now: input.now });
       return { ok: true as const, stopped: true };
     });
   } catch (e) {
+    if (e instanceof NotOpen) return { ok: false, code: "not_open" };
     if (isUniqueViolation(e)) return { ok: false, code: "conflict" };
     throw e;
   }
@@ -273,7 +295,7 @@ export async function closeEvalRun(prisma: PrismaClient, input: { runId: string;
     await tx.auditLog.create({
       data: {
         userId: input.actorUserId, action: EVAL_AUDIT.closed, entity: EVAL_AUDIT_ENTITY, entityId: run.id,
-        detail: { number: run.number, kind: run.kind, cases: run.cases.length, result: report.result, failedCriteria: report.failedCriteria, noResult: report.noResult.length, replies: run.cases.filter((c) => agentAction(c.decision) === "responder").length },
+        detail: { number: run.number, kind: run.kind, cases: run.cases.length, result: report.result, failedCriteria: report.failedCriteria, noResult: report.noResult.length, replies: report.decisions.replies },
       },
     });
     return { ok: true as const };

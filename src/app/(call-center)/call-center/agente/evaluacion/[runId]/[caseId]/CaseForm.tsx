@@ -41,8 +41,8 @@ function describe(r: Reading): string[] {
 
 // Los dos pasos de la lectura de un caso, y la resolución cuando dos lecturas no coinciden.
 // Todo lo que se marca sale de listas: no hay ningún campo para escribir.
-export default function CaseForm({ caseId, canWrite, next, needs, mine, drafts, extracts, readings, topics, backHref, nextHref }: {
-  caseId: string; canWrite: boolean; next: NextStep; needs: JudgeNeeds; mine: Expected | null;
+export default function CaseForm({ caseId, canWrite, canMarkLeak, next, needs, mine, drafts, extracts, readings, topics, backHref, nextHref }: {
+  caseId: string; canWrite: boolean; canMarkLeak: boolean; next: NextStep; needs: JudgeNeeds; mine: Expected | null;
   drafts: [string, string] | null; extracts: [string[], string[]] | null; readings: Reading[] | null;
   topics: Array<{ value: string; label: string }>; backHref: string; nextHref: string | null;
 }) {
@@ -172,9 +172,7 @@ export default function CaseForm({ caseId, canWrite, next, needs, mine, drafts, 
           {stepTwo}
           <div className="mt-4 flex flex-wrap items-center gap-3">
             <button type="button" disabled={off || judgement === null} onClick={() => save("judgement", judgement)} className={`${button} bg-[#1E2D5A] text-white`}>Guardar</button>
-            <button type="button" disabled={off} onClick={() => save("leak", null)} className={`${button} border border-red-300 text-red-800`}>Quedó un dato personal: detener la corrida</button>
           </div>
-          <p className="mt-1 text-xs text-gray-500">Si en la respuesta, en la nota o en lo que pasó después ves un dato de una persona, usá el botón rojo. La corrida se detiene en el acto y hay que correr otra prueba de fuga.</p>
         </>
       )}
 
@@ -211,6 +209,13 @@ export default function CaseForm({ caseId, canWrite, next, needs, mine, drafts, 
             {(readings ?? []).length === 0 && <li className="text-sm text-gray-500">Sin marcas.</li>}
           </ul>
         </>
+      )}
+
+      {canMarkLeak && !stopped && (
+        <div className="mt-4 border-t border-gray-100 pt-3">
+          <button type="button" disabled={off} onClick={() => save("leak", null)} className={`${button} border border-red-300 text-red-800`}>Quedó un dato personal: detener la corrida</button>
+          <p className="mt-1 text-xs text-gray-500">Si en la respuesta, en la nota o en lo que pasó después ves un dato de una persona, usá este botón. La corrida se detiene en el acto y hay que correr otra prueba de fuga.</p>
+        </div>
       )}
 
       <div className="mt-4 flex flex-wrap gap-3 text-sm">

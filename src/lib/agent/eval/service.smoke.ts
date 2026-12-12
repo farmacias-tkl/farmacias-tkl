@@ -515,10 +515,21 @@ async function main() {
       assert.deepEqual(await review.saveExpected(prisma, { caseId: judged.id, userId: ana.id, body: EXPECTED, now: T }), { ok: true, stopped: false });
       assert.deepEqual(await review.saveLeak(prisma, { caseId: judged.id, userId: ana.id, body: { comentario: "texto" }, now: T }), { ok: false, code: "invalid" });
       assert.deepEqual(await review.saveLeak(prisma, { caseId: judged.id, userId: admin.id, body: null, now: T }), { ok: false, code: "not_your_turn" });
+      // Un caso sin nada para juzgar queda leído con el paso 1, y recién ahí muestra lo que pasó después: también se puede marcar.
+      const silent = (await prisma.agentEvalCase.findMany({ where: { runId: next.runId, status: "DONE" } })).find((k) => nothingToJudge(needsOf(k.decision)));
+      if (silent) {
+        assert.equal((await view(silent.id, bea.id))!.canMarkLeak, false);
+        assert.deepEqual(await review.saveExpected(prisma, { caseId: silent.id, userId: bea.id, body: EXPECTED, now: T }), { ok: true, stopped: false });
+        const seen = (await view(silent.id, bea.id))!;
+        assert.deepEqual([seen.canMarkLeak, seen.after !== null], [true, true]);
+      }
+      assert.equal((await view(judged.id, ana.id))!.canMarkLeak, true);
       assert.deepEqual(await review.saveLeak(prisma, { caseId: judged.id, userId: ana.id, body: null, now: T }), { ok: true, stopped: true });
+      assert.equal((await view(judged.id, ana.id))!.canMarkLeak, false);
+      assert.deepEqual(await review.saveLeak(prisma, { caseId: judged.id, userId: ana.id, body: null, now: T }), { ok: false, code: "not_open" });
       const stopped = await prisma.agentEvalRun.findUniqueOrThrow({ where: { id: next.runId } });
       assert.deepEqual([stopped.status, stopped.openSlot, stopped.stopReason], ["STOPPED", null, "LEAK_MARKED"]);
-      const mark = await prisma.agentEvalMark.findFirstOrThrow({ where: { caseId: judged.id } });
+      const mark = await prisma.agentEvalMark.findFirstOrThrow({ where: { caseId: judged.id, userId: ana.id } });
       assert.deepEqual([(mark.expected as { leak: boolean }).leak, mark.judgedAt?.getTime()], [true, T.getTime()]);
       assert.deepEqual(await start("ajuste"), { ok: false, code: "leak_gate" });
       await laterLeakTest(next.runId);
