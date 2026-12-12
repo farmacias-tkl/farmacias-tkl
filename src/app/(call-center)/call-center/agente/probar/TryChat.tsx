@@ -1,0 +1,313 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { TryBudget } from "@/lib/agent/try/budget";
+import { TASK_LABELS } from "@/lib/agent/try/display";
+import {
+  MAX_CHAT_MESSAGES, MAX_MESSAGE_CHARS, TRY_KINDS, TRY_KIND_LABELS, presetMessages,
+  type TryAttachment, type TryChatMessage, type TryCoverage, type TryKind, type TryOptions, type TryScenario,
+} from "@/lib/agent/try/scenario";
+import type { TryTurn } from "@/lib/agent/try/service";
+
+// El chat de prueba. Todo lo que se escribe vive en esta pestaña: el servidor no lo guarda. Se
+// pierde al borrar la prueba, al recargar o al cerrar la página.
+//
+// Un archivo adjunto NO se manda al servidor: queda en el navegador, y al servidor se le dice
+// solo que hay un adjunto y si es una imagen o un archivo.
+
+const STOP_TEXT: Record<string, string> = {
+  DIGITS: "cinco dígitos seguidos o más",
+  AT_SIGN: "una arroba",
+  LABELED_NUMBER: "una palabra de dato seguida de un número",
+};
+const WRITTEN_BY: Record<string, string> = {
+  codigo: "El código, con un texto fijo o aprobado",
+  modelo: "El modelo",
+  modelo_con_comienzo_del_codigo: "El modelo, con el comienzo puesto por el código",
+};
+
+function usd(microUsd: number): string {
+  const value = microUsd / 1_000_000;
+  return `USD ${value.toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: value !== 0 && value < 1 ? 4 : 2 })}`;
+}
+
+interface LocalFile { name: string; kind: TryAttachment; previewUrl: string | null }
+type Entry =
+  | { type: "cliente"; text: string | null; file: LocalFile | null; at: number }
+  | { type: "agente"; text: string; at: number }
+  | { type: "turno"; turn: TryTurn };
+
+function Detail({ turn }: { turn: TryTurn }) {
+  const cost = turn.modelCalls.reduce((sum, c) => sum + (c.costMicroUsd ?? 0), 0);
+  const row = (label: string, value: React.ReactNode) => (
+    <div className="grid grid-cols-[9rem_1fr] gap-2 py-1">
+      <dt className="text-xs text-gray-500">{label}</dt>
+      <dd className="text-xs text-gray-900">{value}</dd>
+    </div>
+  );
+  return (
+    <details className="mt-1 rounded-md border border-gray-200 bg-gray-50 px-3 py-2">
+      <summary className="cursor-pointer text-xs font-medium text-gray-700">
+        {turn.actionLabel}: {turn.reasonLabel}
+      </summary>
+      <dl className="mt-2 divide-y divide-gray-200">
+        {row("Qué decidió", <>{turn.actionLabel}{turn.needsHuman ? " · queda marcada para una persona" : ""}</>)}
+        {row("Por qué", <>{turn.reasonLabel} <span className="text-gray-400">({turn.reason}{turn.gate !== null ? `, compuerta ${turn.gate}` : ""})</span></>)}
+        {row("Qué clasificó", turn.topic === null && turn.intent === null ? "No llegó a clasificar" : <>Tema: {turn.topic ?? "ninguno"} · Intención: {turn.intent ?? "—"}</>)}
+        {row("Texto para el cliente", turn.reply ?? "Ninguno")}
+        {turn.suggestion !== null && row("Sugerencia interna", turn.suggestion)}
+        {row("Quién lo escribió", turn.writtenBy === null ? "—" : WRITTEN_BY[turn.writtenBy])}
+        {row("Conocimiento usado", turn.usedKeys.length > 0 ? turn.usedKeys.join(", ") : "Ninguna entrada")}
+        {row("Reglas y verificación", <>{turn.failedRule ? `El texto no pasó la regla ${turn.failedRule}; ` : ""}{turn.secondReading}</>)}
+        {row("Filtro de datos", turn.replaced === null ? "No llegó a correr" : turn.replaced.length === 0 ? "No reemplazó nada" : turn.replaced.map((r) => `${r.label}: ${r.count}`).join(" · "))}
+        {row("Control final", turn.stopped.length === 0 ? "No frenó nada" : `Frenó por ${turn.stopped.map((c) => STOP_TEXT[c] ?? c).join(", ")}`)}
+        {row("Nota para el operador", turn.note === null ? turn.noteState : <pre className="whitespace-pre-wrap font-sans">{turn.note}</pre>)}
+        {row("Llamadas al modelo", turn.modelCalls.length === 0 ? "Ninguna" : (
+          <ul className="space-y-0.5">
+            {turn.modelCalls.map((c, i) => (
+              <li key={i}>
+                {TASK_LABELS[c.task] ?? c.task} · {c.model} · {c.ok ? "bien" : "falló"} · {c.inputTokens} tokens de entrada, {c.outputTokens} de salida ·{" "}
+                {c.costMicroUsd === null ? "sin costo estimado" : usd(c.costMicroUsd)}
+              </li>
+            ))}
+            <li className="font-medium">Total de este mensaje: {usd(cost)}</li>
+          </ul>
+        ))}
+        {row("Lo que recibió el modelo", turn.modelInput === null
+          ? "No se muestra: el control final encontró algo con forma de dato."
+          : turn.modelInput.length === 0 ? "Nada" : (
+            <ul className="space-y-1">
+              {turn.modelInput.map((c, i) => (
+                <li key={i}><span className="font-medium">{TASK_LABELS[c.task] ?? c.task}:</span> {c.texts.join(" | ")}</li>
+              ))}
+            </ul>
+          ))}
+      </dl>
+      {turn.recordFailed && <p className="mt-2 text-xs text-red-700">Una llamada al modelo no se pudo registrar: el gasto de hoy puede estar contando de menos. Avisá a soporte.</p>}
+    </details>
+  );
+}
+
+export default function TryChat({ options, initialBudget, blockedBy, serverNow }: {
+  options: TryOptions; initialBudget: TryBudget | null; blockedBy: string | null; serverNow: number;
+}) {
+  // La hora es la del servidor: el reloj de esta computadora puede estar corrido.
+  const clockOffset = useRef(serverNow - Date.now());
+  const now = () => Date.now() + clockOffset.current;
+
+  const [kind, setKind] = useState<TryKind>("nueva");
+  const [branchId, setBranchId] = useState("");
+  const [coverage, setCoverage] = useState("sin_contestar");
+  const [order, setOrder] = useState("");
+
+  const [session, setSession] = useState<{ startedAt: number; scenario: TryScenario } | null>(null);
+  const [entries, setEntries] = useState<Entry[]>([]);
+  const [draft, setDraft] = useState("");
+  const [file, setFile] = useState<LocalFile | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [budget, setBudget] = useState<TryBudget | null>(initialBudget);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const urls = useRef<string[]>([]);
+
+  useEffect(() => () => { for (const url of urls.current) URL.revokeObjectURL(url); }, []);
+
+  const scenario: TryScenario | null = useMemo(() => {
+    const cov: TryCoverage = coverage === "sin_contestar" || kind === "nueva" ? { type: "sin_contestar" } : coverage === "particular" ? { type: "particular" } : { type: "obra_social", insurerId: coverage };
+    if (kind === "nueva") return { kind, branchId: branchId || null, coverage: cov, order: null };
+    if (order.trim() === "") return null;
+    if (kind === "retiro") return branchId ? { kind, branchId, coverage: cov, order } : null;
+    return { kind, branchId: null, coverage: cov, order };
+  }, [kind, branchId, coverage, order]);
+
+  const chatOf = (list: Entry[]): TryChatMessage[] => list.flatMap((e): TryChatMessage[] =>
+    e.type === "cliente" ? [{ from: "cliente", text: e.text, attachment: e.file?.kind ?? null, at: e.at }]
+      : e.type === "agente" ? [{ from: "agente", text: e.text, attachment: null, at: e.at }] : []);
+  const chatCount = chatOf(entries).length;
+
+  /** Manda la conversación entera y agrega lo que decidió el agente. Devuelve si salió bien. */
+  async function send(current: { startedAt: number; scenario: TryScenario }, list: Entry[]): Promise<boolean> {
+    setBusy(true); setError(null);
+    try {
+      const res = await fetch("/api/call-center/agent/try", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ startedAt: current.startedAt, scenario: current.scenario, messages: chatOf(list) }),
+      });
+      const body = (await res.json().catch(() => ({}))) as { data?: { turn: TryTurn; budget: TryBudget }; error?: string; budget?: TryBudget };
+      if (body.budget) setBudget(body.budget);
+      if (res.ok && body.data) {
+        const { turn } = body.data;
+        setBudget(body.data.budget);
+        setEntries([...list, { type: "turno", turn }, ...(turn.reply !== null ? [{ type: "agente" as const, text: turn.reply, at: now() }] : [])]);
+        setBusy(false);
+        return true;
+      }
+      setError(body.error ?? "No se pudo procesar el mensaje.");
+    } catch { setError("No se pudo conectar. Probá de nuevo."); }
+    setBusy(false);
+    return false;
+  }
+
+  async function start() {
+    if (!scenario) return;
+    const current = { startedAt: now(), scenario };
+    setSession(current); setEntries([]); setDraft(""); setError(null);
+    // Si hubo menú, el agente decide al cierre del menú, antes de que el cliente escriba nada más.
+    if (scenario.kind !== "nueva") await send(current, []);
+  }
+
+  function clearFile() { setFile(null); if (fileInput.current) fileInput.current.value = ""; }
+
+  function reset() {
+    for (const url of urls.current) URL.revokeObjectURL(url);
+    urls.current = [];
+    setSession(null); setEntries([]); setDraft(""); setError(null); clearFile();
+  }
+
+  function pickFile(list: FileList | null) {
+    const picked = list?.[0];
+    if (!picked) return;
+    const isImage = picked.type.startsWith("image/");
+    const previewUrl = isImage ? URL.createObjectURL(picked) : null;
+    if (previewUrl) urls.current.push(previewUrl);
+    setFile({ name: picked.name, kind: isImage ? "image" : "file", previewUrl });
+  }
+
+  async function submit() {
+    if (!session || busy) return;
+    const text = draft.trim() === "" ? null : draft;
+    if (text === null && file === null) return;
+    const mine: Entry = { type: "cliente", text, file, at: now() };
+    const before = entries;
+    setEntries([...before, mine]); setDraft(""); clearFile();
+    const ok = await send(session, [...before, mine]);
+    // Si no salió, el mensaje vuelve a la caja para poder mandarlo de nuevo.
+    if (!ok) { setEntries(before); setDraft(text ?? ""); setFile(mine.file); }
+  }
+
+  const disabled = blockedBy !== null || (budget !== null && !budget.canRun);
+  const select = "mt-1 w-full rounded-md border border-gray-300 bg-white px-2 py-1.5 text-sm text-gray-900";
+
+  return (
+    <div className="mt-5">
+      <p className="text-xs text-gray-600">
+        {budget === null ? "No se pudo leer el gasto de hoy." : <>Gastado hoy en pruebas: <span className="font-semibold tabular-nums">{usd(budget.spentMicroUsd)}</span> de {usd(budget.capMicroUsd)}. El tope es por día y para todas las personas que usan esta página.</>}
+      </p>
+      {budget !== null && !budget.canRun && <p className="mt-1 text-sm text-amber-800">Se llegó al tope de gasto de hoy. Mañana se puede seguir.</p>}
+      {blockedBy && <p className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">{blockedBy}</p>}
+
+      {session === null ? (
+        <section className="mt-4 rounded-lg border border-gray-200 bg-white p-4">
+          <h2 className="text-sm font-semibold text-gray-800">Situación de partida</h2>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <label className="text-xs text-gray-600">Cómo llega la conversación
+              <select className={select} value={kind} onChange={(e) => { const next = e.target.value as TryKind; setKind(next); if (next === "envio") setBranchId(""); }}>
+                {TRY_KINDS.map((k) => <option key={k} value={k}>{TRY_KIND_LABELS[k]}</option>)}
+              </select>
+            </label>
+            {kind !== "envio" && (
+              <label className="text-xs text-gray-600">{kind === "retiro" ? "Sucursal donde retira" : "Sucursal ya elegida en el menú (opcional)"}
+                <select className={select} value={branchId} onChange={(e) => setBranchId(e.target.value)}>
+                  <option value="">{kind === "retiro" ? "Elegí una sucursal" : "Ninguna"}</option>
+                  {options.branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+                </select>
+              </label>
+            )}
+            {kind !== "nueva" && (
+              <label className="text-xs text-gray-600">Qué contestó sobre la cobertura
+                <select className={select} value={coverage} onChange={(e) => setCoverage(e.target.value)}>
+                  <option value="sin_contestar">El menú no se lo preguntó</option>
+                  <option value="particular">Particular</option>
+                  {options.insurers.map((i) => <option key={i.id} value={i.id}>Tiene {i.name}</option>)}
+                </select>
+              </label>
+            )}
+          </div>
+          {kind !== "nueva" && (
+            <label className="mt-3 block text-xs text-gray-600">Qué escribió como pedido en el menú
+              <textarea className={`${select} h-20`} maxLength={MAX_MESSAGE_CHARS} value={order} onChange={(e) => setOrder(e.target.value)} placeholder="Por ejemplo: dos ibuprofeno 600 y una crema hidratante" />
+            </label>
+          )}
+          {kind === "nueva" && <p className="mt-3 text-xs text-gray-500">Sin sucursal, el agente deriva lo que depende de una sucursal (horarios, por ejemplo), igual que en una conversación real.</p>}
+          {kind !== "nueva" && <p className="mt-3 text-xs text-gray-500">Se arma el recorrido del menú hasta su cierre, con las frases que el agente reconoce. Los textos del menú son aproximados.</p>}
+          <button type="button" disabled={disabled || scenario === null || busy} onClick={start} className="mt-4 rounded-md bg-[#1E2D5A] px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50">
+            Empezar la prueba
+          </button>
+        </section>
+      ) : (
+        <section className="mt-4 rounded-lg border border-gray-200 bg-white p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-gray-800">{TRY_KIND_LABELS[session.scenario.kind]}</h2>
+            <button type="button" onClick={reset} disabled={busy} className="rounded-md border border-red-300 px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50">
+              Borrar la prueba
+            </button>
+          </div>
+          <p className="mt-1 text-xs text-gray-500">
+            Lo que escribís no se guarda en el servidor: vive en esta pestaña y se pierde al borrar la prueba, al recargar o al cerrar la página.
+          </p>
+
+          <ol className="mt-4 space-y-2">
+            {presetMessages(session.scenario, options).map((m, i) => (
+              <li key={`p${i}`} className={`max-w-[85%] rounded-lg px-3 py-1.5 text-sm ${m.from === "cliente" ? "ml-auto bg-green-50 text-gray-900" : "bg-gray-100 text-gray-700"}`}>
+                <span className="block text-[10px] uppercase tracking-wide text-gray-400">{m.from === "cliente" ? "Cliente, en el menú" : "Menú del bot"}</span>
+                {m.text}
+              </li>
+            ))}
+            {entries.map((e, i) => e.type === "turno" ? (
+              <li key={i}>
+                {e.turn.reply === null && <p className="text-xs italic text-gray-500">El agente no le escribe al cliente.</p>}
+                <Detail turn={e.turn} />
+              </li>
+            ) : (
+              <li key={i} className={`max-w-[85%] rounded-lg px-3 py-1.5 text-sm ${e.type === "cliente" ? "ml-auto bg-green-100 text-gray-900" : "bg-blue-50 text-gray-900"}`}>
+                <span className="block text-[10px] uppercase tracking-wide text-gray-400">{e.type === "cliente" ? "Cliente (vos)" : "Agente"}</span>
+                {e.text && <span className="whitespace-pre-wrap">{e.text}</span>}
+                {e.type === "cliente" && e.file && (
+                  <span className="mt-1 block text-xs text-gray-600">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    {e.file.previewUrl && <img src={e.file.previewUrl} alt="" className="mb-1 max-h-32 rounded" />}
+                    Adjunto ({e.file.kind === "image" ? "imagen" : "archivo"}): {e.file.name}. No salió de esta computadora.
+                  </span>
+                )}
+              </li>
+            ))}
+          </ol>
+
+          {busy && <p className="mt-3 text-xs text-gray-500">El agente está decidiendo…</p>}
+          {error && <p className="mt-3 text-sm text-red-700">{error}</p>}
+
+          {chatCount >= MAX_CHAT_MESSAGES ? (
+            <p className="mt-4 text-sm text-amber-800">Esta prueba llegó al máximo de mensajes. Borrala y empezá otra.</p>
+          ) : (
+            <div className="mt-4 border-t border-gray-100 pt-3">
+              <textarea
+                className={`${select} h-20`} maxLength={MAX_MESSAGE_CHARS} value={draft} disabled={busy || disabled}
+                onChange={(e) => setDraft(e.target.value)} placeholder="Escribí como si fueras el cliente. También podés pegar un link de receta."
+                onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void submit(); } }}
+              />
+              <div className="mt-2 flex flex-wrap items-center gap-3">
+                <button type="button" disabled={busy || disabled || (draft.trim() === "" && file === null)} onClick={() => void submit()} className="rounded-md bg-[#1E2D5A] px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50">
+                  Enviar
+                </button>
+                <input ref={fileInput} type="file" accept="image/*,application/pdf" className="hidden" onChange={(e) => pickFile(e.target.files)} />
+                <button type="button" disabled={busy || disabled} onClick={() => fileInput.current?.click()} className="rounded-md border border-gray-300 px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50">
+                  Adjuntar un archivo
+                </button>
+                <span className="text-xs font-medium text-amber-800">Usá recetas de ejemplo, no de clientes.</span>
+              </div>
+              {file && (
+                <p className="mt-2 text-xs text-gray-600">
+                  Va con el mensaje: {file.name} ({file.kind === "image" ? "imagen" : "archivo"}).{" "}
+                  <button type="button" onClick={clearFile} className="underline">Quitar</button>
+                </p>
+              )}
+              <p className="mt-2 text-xs text-gray-500">
+                El archivo no se sube ni se manda al modelo: el agente hoy solo sabe que llegó un adjunto y de qué tipo, y eso es lo que se prueba. La lectura de recetas es una etapa posterior.
+              </p>
+            </div>
+          )}
+        </section>
+      )}
+    </div>
+  );
+}
