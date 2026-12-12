@@ -51,7 +51,8 @@ const PATTERNS: [PostRule, RegExp][] = [
 /** La primera regla que no cumple, o `null`. `sentKeys`: las claves de las entradas que se le mandaron al modelo. */
 export function checkDraft(draft: DraftOutput, sentKeys: readonly string[]): PostRule | null {
   if (typeof draft.text !== "string" || draft.text.trim() === "") return "EMPTY";
-  if (draft.text.length > MAX_DRAFT_CHARS) return "TOO_LONG";
+  // Caracteres, no unidades: un emoji cuenta uno.
+  if ([...draft.text].length > MAX_DRAFT_CHARS) return "TOO_LONG";
   if (!Array.isArray(draft.citations) || draft.citations.length === 0) return "NO_CITATION";
   if (draft.citations.some((key) => typeof key !== "string" || !sentKeys.includes(key))) return "UNKNOWN_CITATION";
   for (const [rule, rx] of PATTERNS.slice(0, 1)) if (rx.test(draft.text)) return rule;

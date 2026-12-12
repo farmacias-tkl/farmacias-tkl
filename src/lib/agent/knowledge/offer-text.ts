@@ -34,12 +34,14 @@ function period(p: Promotion, at: Date): string {
   return `Hasta el ${p.hasta.slice(8, 10)}/${p.hasta.slice(5, 7)}`;
 }
 
+const bare = (s: string) => s.replace(/[\s.]+$/, "");
 const sentence = (s: string) => (/[.!?]$/.test(s) ? s : `${s}.`);
 
 /** `at`: el momento en que se ofrece. Decide si va "Este mes" o "Hasta el dd/mm". */
 export function promotionOfferText(p: Promotion, at: Date): string {
   return [
-    sentence(`${period(p, at)} ${p.producto} está ${p.oferta} ${CANAL[p.canal]}`),
+    // Un punto al final de la celda cortaría la frase por la mitad.
+    sentence(`${period(p, at)} ${bare(p.producto)} está ${bare(p.oferta)} ${CANAL[p.canal]}`),
     p.condiciones ? sentence(p.condiciones) : null,
     PRICE_DISCLAIMER,
   ].filter(Boolean).join(" ");

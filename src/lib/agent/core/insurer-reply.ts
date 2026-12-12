@@ -28,7 +28,7 @@
  *
  * PURO.
  */
-import type { KnowledgeSource } from "./model";
+import type { InsurerAtBranch, KnowledgeSource } from "./model";
 import type { OrderMode } from "./types";
 
 export type InsurerTemplate = "INSURER_ACCEPTED_PICKUP" | "INSURER_OTHER_BRANCHES" | "INSURER_ACCEPTED_DELIVERY" | "INSURER_ACCEPTED_CHAIN" | "PROGRAM_ACCEPTED" | "INSURER_UNDER_REVIEW" | "INSURER_UNDER_REVIEW_ORDER";
@@ -98,19 +98,52 @@ export interface InsurerContext {
   branchNames: Readonly<Record<string, string>>;
 }
 
+/** El nombre de un programa no puede traer de cuánto es el descuento: ni un número, ni "%", ni "por ciento". */
+const NAMES_AN_AMOUNT = /\p{Nd}|%|(?<!\p{L})por\s+ciento(?!\p{L})/iu;
+
 export function insurerOutcome(insurerId: string, c: InsurerContext): InsurerOutcome {
-  if (c.knowledge.insurers.find((i) => i.id === insurerId)?.kind !== "programa") return coverageOutcome(insurerId, c);
-  // Un programa: las mismas comprobaciones, y sin modalidad se mira como una consulta.
-  const outcome = coverageOutcome(insurerId, { ...c, mode: c.mode ?? "inquiry" });
-  // Si la sucursal de retiro no lo tiene, se ofrecen las otras, con el mismo texto.
-  if (!outcome.ok || outcome.template === "INSURER_OTHER_BRANCHES") return outcome;
-  const name = c.knowledge.insurerDisplayName(insurerId) as string;
-  // En una consulta, si no están todas, se dice en cuáles.
-  if (outcome.template === "INSURER_ACCEPTED_CHAIN" && !outcome.all) {
-    return { ...outcome, template: "PROGRAM_ACCEPTED", text: programTexts.someBranches(outcome.named.map((id) => c.branchNames[id]), name) };
+  const insurer = c.knowledge.insurers.find((i) => i.id === insurerId);
+  return insurer?.kind === "programa" ? programOutcome(insurerId, c) : coverageOutcome(insurerId, c);
+}
+
+/**
+ * Un programa de laboratorio. El texto que lo confirma no nombra sucursales ni dice "todas": no
+ * depende de sus nombres ni de que la planilla las tenga todas cargadas. Solo hacen falta los
+ * nombres cuando hay que decir en cuáles sí.
+ */
+function programOutcome(insurerId: string, c: InsurerContext): InsurerOutcome {
+  const insurer = c.knowledge.insurers.find((i) => i.id === insurerId);
+  const name = c.knowledge.insurerDisplayName(insurerId);
+  if (!insurer || !name || !isPlainName(name) || NAMES_AN_AMOUNT.test(name)) return { ok: false, reason: "INSURER_NO_DATA" };
+  if (insurer.status !== "se_trabaja") return { ok: false, reason: "INSURER_NOT_ACCEPTED" };
+  const branchName = (id: string) => (Object.hasOwn(c.branchNames, id) && isPlainName(String(c.branchNames[id])) ? c.branchNames[id] : null);
+  const accepted = (branchIds: string[]): InsurerOutcome => ({ ok: true, template: "PROGRAM_ACCEPTED", text: programTexts.accepted(name), branchIds, named: [], all: false });
+  const none = (states: InsurerAtBranch[]): InsurerOutcome => ({ ok: false, reason: states.every((state) => state === "no_se_trabaja") ? "INSURER_NOT_ACCEPTED" : "INSURER_NO_DATA" });
+
+  if (c.mode === "pickup") {
+    if (c.branchId === null) return { ok: false, reason: "INSURER_NO_DATA" };
+    const here = c.knowledge.insurerAtBranch(insurerId, c.branchId);
+    if (here === "sin_dato") return { ok: false, reason: "INSURER_NO_DATA" };
+    if (here === "se_trabaja") return accepted([c.branchId]);
+    // La sucursal de retiro no lo tiene: la misma regla de ofrecer las otras.
+    const others = c.knowledge.branchesAccepting(insurerId).filter((id) => id !== c.branchId);
+    if (others.length === 0) return { ok: false, reason: "INSURER_NOT_ACCEPTED" };
+    const names = others.map(branchName);
+    if (names.some((n) => n === null)) return { ok: false, reason: "INSURER_NO_DATA" };
+    return { ok: true, template: "INSURER_OTHER_BRANCHES", text: insurerTexts.otherBranches(names as string[], name), branchIds: others, named: others, all: false };
   }
-  // El texto no nombra ninguna sucursal ni dice "todas": no depende de sus nombres.
-  return { ...outcome, template: "PROGRAM_ACCEPTED", text: programTexts.accepted(name), named: [], all: false };
+
+  // Envío: las sucursales de despacho. Consulta, o sin modalidad: todas las que atienden público.
+  const branches = c.mode === "delivery" ? c.knowledge.dispatchBranchIds : c.knowledge.publicBranchIds;
+  if (branches.length === 0) return { ok: false, reason: "INSURER_NO_DATA" };
+  const states = branches.map((id) => c.knowledge.insurerAtBranch(insurerId, id));
+  const accepting = branches.filter((_, i) => states[i] === "se_trabaja");
+  if (accepting.length === 0) return none(states);
+  if (c.mode === "delivery" || accepting.length === branches.length) return accepted(accepting);
+  // Una consulta y no están todas: se dice en cuáles.
+  const names = accepting.map(branchName);
+  if (names.some((n) => n === null)) return { ok: false, reason: "INSURER_NO_DATA" };
+  return { ok: true, template: "PROGRAM_ACCEPTED", text: programTexts.someBranches(names as string[], name), branchIds: accepting, named: accepting, all: false };
 }
 
 function coverageOutcome(insurerId: string, c: InsurerContext): InsurerOutcome {

@@ -37,6 +37,8 @@ test("vacío o demasiado largo", () => {
   assert.deepEqual([MAX_DRAFT_CHARS, MAX_REPLY_CHARS], [300, 600]);
   assert.equal(check("a".repeat(MAX_DRAFT_CHARS)), null);
   assert.equal(check("a".repeat(MAX_DRAFT_CHARS + 1)), "TOO_LONG");
+  // Se cuentan caracteres, no unidades: un emoji es uno.
+  assert.equal(check(`${"a".repeat(MAX_DRAFT_CHARS - 1)}😊`), null);
 });
 
 test("un importe, una dosis, una indicación, una promesa de entrega o de cobertura", () => {

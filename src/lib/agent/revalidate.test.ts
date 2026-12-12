@@ -264,6 +264,16 @@ test("el aviso de obra social fuera de la lista: si el modo deja de permitirlo s
   assert.deepEqual([again.action, again.needsHuman, again.text], ["derive", true, null]);
 });
 
+test("una respuesta que ya salió no se manda otra vez: si el agente ya contestó ese mensaje, se descarta", async () => {
+  for (const [script, text] of [[HOURS, "¿A qué hora cierran hoy?"], [HOURS, "¿Sos un bot?"]] as const) {
+    const { decision, messages } = await answered(script, text);
+    assert.equal(check(decision, snap(messages)), "keep:UNCHANGED", text);
+    // La misma conversación, con la respuesta del agente ya publicada después del mensaje del cliente.
+    const sent = snap([...messages, msg("agent", 1, decision.text as string)], { now: at(2) });
+    assert.equal(check(decision, sent), "discard:ALREADY_ANSWERED", text);
+  }
+});
+
 test("la revalidación no devuelve texto", async () => {
   const { decision, messages } = await answered(HOURS, "Zarabanda ¿a qué hora cierran hoy?");
   const r = revalidate(decision, snap([...messages, msg("customer", 2, "Zarabanda de nuevo")], { now: at(3) }), { knowledge: KNOWLEDGE });

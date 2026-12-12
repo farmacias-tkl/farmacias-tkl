@@ -57,6 +57,7 @@ const namesFor = (knowledge: KnowledgeSource | null) => Object.fromEntries(Objec
 const PICKUP = { orderMode: "pickup" } as const;
 const DELIVERY = { orderMode: "delivery" } as const;
 const CLASSIFY_INSURER = { value: { topic: "obras_sociales", intent: "consulta", clear: true } };
+const CLASSIFY_PROMO = { value: { topic: "promociones", intent: "consulta", clear: true } };
 const ASK_ALFA = () => [c(0, "¿Trabajan con Obra Social Alfa?")];
 const HOURS_KEY = `horarios/${BRANCH_A}/2`; // martes
 const CLASSIFY_HOURS = { value: { topic: "horarios", intent: "consulta", clear: true } };
@@ -95,6 +96,16 @@ test("identidad · mezclada con otra consulta: el código antepone qué es a la 
   // Si el modelo ya lo dijo, no se repite.
   const said = await run([c(0, "¿Sos un bot? ¿A qué hora cierran hoy?")], { ...HAPPY, draft: { value: { text: "Soy el asistente de TKL. Hoy abrimos de 08:00 a 20:00.", citations: ["e1"] } } });
   assert.equal(said.decision.text, "Soy el asistente de TKL. Hoy abrimos de 08:00 a 20:00.");
+  // Con un espacio de más no se duplica.
+  const spaced = await run([c(0, "¿Sos un bot? ¿A qué hora cierran hoy?")], { ...HAPPY, draft: { value: { text: "Soy  el asistente de TKL. Hoy abrimos de 08:00 a 20:00.", citations: ["e1"] } } });
+  assert.equal(spaced.decision.text, "Soy  el asistente de TKL. Hoy abrimos de 08:00 a 20:00.");
+  // Negarlo, o decir que es la operadora, no sale.
+  for (const text of ["No soy el asistente de TKL. Hoy abrimos de 08:00 a 20:00.", "Soy la operadora de la farmacia. Hoy abrimos de 08:00 a 20:00."]) {
+    const d = (await run([c(0, "¿Sos un bot? ¿A qué hora cierran hoy?")], { ...HAPPY, draft: { value: { text, citations: ["e1"] } } })).decision;
+    assert.deepEqual([short(d), d.text, d.verification.failedRule], ["derive:DRAFT_REJECTED", null, "IDENTITY_CLAIM"], text);
+  }
+  // Una segunda consulta de una palabra no se pierde: no es solo la pregunta.
+  assert.equal(short((await run([c(0, "¿Sos un bot? ¿Horarios?")], HAPPY)).decision), "reply:ANSWERED");
   // El largo de lo que redacta el modelo se mide sin la frase del código.
   const long = `Hoy abrimos de 08:00 a 20:00.${" Te esperamos.".repeat(19)}`;
   const atLimit = await run([c(0, "¿Sos un bot? ¿A qué hora cierran hoy?")], { ...HAPPY, draft: { value: { text: long, citations: ["e1"] } } });
@@ -135,6 +146,24 @@ test("identidad · en 'solo sugerir', o sin ningún tema habilitado, queda como 
   assert.equal(short(noTopics.decision), "suggest:IDENTITY_QUESTION");
   const extended = await run([c(0, "¿Sos un bot?")], HAPPY, { config: { ...CONFIG, mode: "extended" } });
   assert.equal(short(extended.decision), "reply:IDENTITY_QUESTION");
+});
+
+test("identidad · junto con una consulta que responde el código, la frase también va adelante", async () => {
+  const insurer = await run([c(0, "¿Sos un bot? ¿Trabajan con Obra Social Alfa?")], { classify: CLASSIFY_INSURER });
+  assert.deepEqual([short(insurer.decision), insurer.decision.text], ["reply:INSURER_ACCEPTED", "Soy el asistente de TKL. Sí, trabajamos con Obra Social Alfa en todas nuestras sucursales."]);
+  const promo = await run([c(0, "¿Hablo con una persona? ¿Tienen alguna promo de cremas?")], { classify: CLASSIFY_PROMO, draft: { value: { text: "", citations: ["e1"] } } });
+  assert.equal(short(promo.decision), "reply:ANSWERED_BY_CODE");
+  assert.ok(promo.decision.text!.startsWith("Soy el asistente de TKL. Este mes Crema Inventada 50 g está 2x1"));
+  // Sin la pregunta, nada adelante.
+  assert.equal((await run([c(0, "¿Trabajan con Obra Social Alfa?")], { classify: CLASSIFY_INSURER })).decision.text, "Sí, trabajamos con Obra Social Alfa en todas nuestras sucursales.");
+});
+
+test("identidad · una obra social ya contestada no frena la pregunta por quién atiende", async () => {
+  const { decision: d, tasks } = await run([c(0, "¿Trabajan con Obra Social Alfa?"), msg("agent", 1, "Sí, trabajamos con Obra Social Alfa en todas nuestras sucursales."), c(2, "¿Sos un bot?")], HAPPY);
+  assert.deepEqual([short(d), d.text, tasks.length], ["reply:IDENTITY_QUESTION", ASSISTANT_IDENTITY_TEXT, 0]);
+  // Si la pregunta nombra una obra social, no es solo la pregunta.
+  const named = await run([c(0, "¿Sos un bot de Obra Social Alfa?")], { classify: CLASSIFY_INSURER });
+  assert.notEqual(named.decision.reason, "IDENTITY_QUESTION");
 });
 
 test("identidad · las compuertas van antes, y con otra consulta en el medio sigue el camino normal", async () => {
@@ -322,6 +351,31 @@ test("programa · lo dice la columna 'tipo'; sin ella, el prefijo del identifica
   assert.equal((await run(ASK_PROGRAM(), { classify: CLASSIFY_INSURER }, PICKUP, insurer)).decision.text, insurerTexts.pickup("Inventada A", "Programa Gamma"));
 });
 
+test("programa · preguntar por el descuento no trae una promoción ajena: responde el texto del programa", async () => {
+  // El modelo lo pone en promociones; el cliente nombró un programa.
+  const { decision: d, tasks } = await run([c(0, "¿Qué descuento tengo con Programa Gamma?")], { classify: CLASSIFY_PROMO, draft: { value: { text: "", citations: ["e1"] } } }, {}, withProgram());
+  assert.deepEqual([short(d), d.topic, d.text, tasks], ["reply:PROGRAM_ACCEPTED", "obras_sociales", PROGRAM_TEXT, ["classify"]]);
+  // Con una obra social no cambia nada: una consulta de promociones sigue siéndolo.
+  const insurer = await run([c(0, "Tengo Obra Social Alfa, ¿qué promos tienen?")], { classify: CLASSIFY_PROMO, draft: { value: { text: "", citations: ["e1"] } } }, PICKUP, withProgram());
+  assert.equal(short(insurer.decision), "reply:ANSWERED_BY_CODE");
+});
+
+test("programa · un nombre que trae un número o un porcentaje no se publica: deriva", async () => {
+  for (const nombre of ["Bono Gamma 40 por ciento", "Programa Gamma 40%", "Programa Gamma 40", "Gamma cuarenta por ciento"]) {
+    const knowledge = withProgram([BRANCH_A, BRANCH_B], { nombre });
+    const { decision: d } = await run([c(0, `¿Trabajan con ${nombre}?`)], { classify: CLASSIFY_INSURER }, PICKUP, knowledge);
+    assert.deepEqual([short(d), d.gate, d.text], ["derive:INSURER_NO_DATA", 15, null], nombre);
+  }
+});
+
+test("programa · el texto no nombra la sucursal de retiro: no depende de su nombre", async () => {
+  const d = await decide(snap(ASK_PROGRAM(), PICKUP), { model: scriptedModel({ classify: CLASSIFY_INSURER }), knowledge: withProgram(), branchNames: {} });
+  assert.deepEqual([short(d), d.text], ["reply:PROGRAM_ACCEPTED", PROGRAM_TEXT]);
+  // Una sucursal nueva, todavía sin cargar en la planilla, no cambia el texto: decidir de nuevo da lo mismo que mantener.
+  const more = await decide(snap(ASK_PROGRAM()), { model: scriptedModel({ classify: CLASSIFY_INSURER }), knowledge: withProgram(), branchNames: { ...ALL_NAMES } });
+  assert.deepEqual([short(more), more.text, more.branchSet], ["reply:PROGRAM_ACCEPTED", PROGRAM_TEXT, null]);
+});
+
 test("programa · con el tema apagado o en solo sugerir no sale como respuesta", async () => {
   const suggest = await run(ASK_PROGRAM(), { classify: CLASSIFY_INSURER }, { config: { ...CONFIG, mode: "suggest" as const } }, withProgram());
   assert.deepEqual([short(suggest.decision), suggest.decision.text], ["suggest:PROGRAM_ACCEPTED", PROGRAM_TEXT]);
@@ -399,9 +453,9 @@ test("15 · un nombre cargado que no es solo un nombre no sale en la respuesta: 
   const noMap = await decide(snap(ASK_ALFA()), { model: scriptedModel({}), knowledge: KNOWLEDGE });
   assert.deepEqual([short(noMap), noMap.text], ["derive:INSURER_NO_DATA", null]);
   // Un nombre con número de local sí es un nombre.
-  const ok = await decide(snap(ASK_ALFA(), PICKUP), { model: scriptedModel({ classify: CLASSIFY_INSURER }), knowledge: KNOWLEDGE, branchNames: { ...NAMES, [BRANCH_A]: "Av. 9 de Julio" } });
-  assert.equal(ok.text, "Sí, en TKL Av. 9 de Julio trabajamos con Obra Social Alfa. Un operador te confirma la cobertura de tu receta.");
-  assert.deepEqual(ok.usedBranchNames, { [BRANCH_A]: "Av. 9 de Julio" });
+  const ok = await decide(snap(ASK_ALFA(), PICKUP), { model: scriptedModel({ classify: CLASSIFY_INSURER }), knowledge: KNOWLEDGE, branchNames: { ...NAMES, [BRANCH_A]: "Av. 12 de Ficticia" } });
+  assert.equal(ok.text, "Sí, en TKL Av. 12 de Ficticia trabajamos con Obra Social Alfa. Un operador te confirma la cobertura de tu receta.");
+  assert.deepEqual(ok.usedBranchNames, { [BRANCH_A]: "Av. 12 de Ficticia" });
 });
 
 test("15 · el aviso de revisión lleva texto solo si el modo deja responder ese tema", async () => {
@@ -688,7 +742,6 @@ test("una fecha de un año sin calendario de feriados deriva", async () => {
 
 // ── Promociones: elige el modelo, escribe el código ──────────────────────────────────
 
-const CLASSIFY_PROMO = { value: { topic: "promociones", intent: "consulta", clear: true } };
 const PROMO_QUESTION = () => [c(0, "¿Tienen alguna promo de cremas?")];
 
 test("una promoción la escribe el código con el texto aprobado entero; lo que redacte el modelo se descarta", async () => {

@@ -15,6 +15,7 @@ import type { ConversationSnapshot, SnapshotMessage } from "../core/types";
 import { BRANCH_A, sampleContent } from "../knowledge/fixture";
 import { knowledgeSource } from "../knowledge/source";
 import { anthropicModel, DEFAULT_TASKS, SYSTEM_PROMPTS, TONE_GUIDE, type ParseClient, type ParseParams, type ParseResponse } from "./anthropic";
+import { checkDraft } from "../core/post-rules";
 import { rulesModel } from "./rules";
 import { scriptedModel } from "./scripted";
 
@@ -243,6 +244,10 @@ test("la guía de tono va en las instrucciones de quien redacta, y en ninguna ot
     "estimado cliente", "su solicitud", "asistirle", "el sistema", "base de datos", "procesando", "derivando a un agente",
     "más formal, sin dejar el voseo", "Nunca digas que sos una persona", "no lo contestes",
   ]) assert.ok(TONE_GUIDE.includes(part), part);
+  // Los ejemplos de la guía pasan el control: no se le pide al modelo una frase que después no sale.
+  const examples = [...TONE_GUIDE.matchAll(/\"([^\"]+)\"/g)].map((m) => m[1]).filter((e) => /[.?]$|^Dale/.test(e));
+  assert.ok(examples.length >= 2, String(examples.length));
+  for (const example of examples) assert.equal(checkDraft({ text: example, citations: ["e1"] }, ["e1"]), null, example);
   // Y llega al servicio tal cual.
   const { client, requests } = fakeClient(() => response({ text: "Hoy abrimos de 08:00 a 20:00.", citations: [ENTRY.key] }));
   await anthropicModel({ client }).draft({ messages: safeMessages("¿A qué hora cierran?"), topic: "horarios", entries: [ENTRY] });

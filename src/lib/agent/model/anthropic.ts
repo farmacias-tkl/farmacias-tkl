@@ -74,7 +74,7 @@ const DATA_NOTE =
  */
 export const TONE_GUIDE =
   "Tono: escribís como se habla en el mostrador de la farmacia, por WhatsApp. " +
-  "De vos y en castellano rioplatense, por ejemplo \"Dale, te lo anotamos\" o \"¿Lo retirás o te lo mandamos?\". " +
+  "De vos y en castellano rioplatense, por ejemplo \"Dale, te lo anotamos.\" o \"¿Pasás a retirarlo hoy?\". " +
   "En primera persona del plural, hablando por la farmacia: \"tenemos\", \"te confirmamos\". " +
   "Mensaje corto: una o dos oraciones y, como mucho, una sola pregunta. " +
   "Cálido sin exagerar: como mucho un emoji y un signo de exclamación por mensaje. " +

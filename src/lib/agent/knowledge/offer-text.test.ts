@@ -53,6 +53,10 @@ test("las condiciones van antes de la aclaración; no se duplica el punto final"
   assert.equal(promotionOfferText({ ...b, condiciones: "Hasta 2 unidades." }, DEC_15), promotionOfferText(b, DEC_15));
 });
 
+test("un punto al final del producto o de la oferta no corta la frase", () => {
+  assert.equal(promotionOfferText({ ...a, producto: "Crema Inventada 50 g.", oferta: "2x1. ", canal: "tiendas" }, DEC_15), `Este mes Crema Inventada 50 g está 2x1 en nuestras sucursales. ${DISCLAIMER}`);
+});
+
 test("ni el EAN, ni la fecha de inicio, ni los equivalentes entran en el texto", () => {
   const text = promotionOfferText(a, DEC_15);
   for (const hidden of [a.ean!, a.desde, a.hasta, ...a.equivaleA]) assert.equal(text.includes(hidden), false, hidden);

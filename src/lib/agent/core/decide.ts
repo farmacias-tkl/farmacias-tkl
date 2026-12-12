@@ -277,6 +277,15 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   const onlyThisQuestion = segmentCustomer.filter((m) => m.text === null || !GREETING_ONLY.test(m.text)).length <= 1
     && !segmentCustomer.some((m) => m.text !== null && ASKS_FOR_SOMETHING.test(m.text));
   const insurerMode: InsurerMode | null = orderMode ?? (orderStarted || !onlyThisQuestion ? null : "inquiry");
+  // El cliente pregunta si lo atiende un bot o una persona, y es lo único que está sin contestar
+  // (un saludo aparte no cuenta): la verdad, con un texto fijo, y el ofrecimiento de pasarlo.
+  // No depende del conocimiento ni de la sucursal, y no llama al modelo. Una obra social nombrada
+  // antes y ya contestada no la frena; si la nombra la misma pregunta, no es solo la pregunta.
+  const pendingTexts = unanswered.filter((m) => m.text === null || !GREETING_ONLY.test(m.text));
+  if (asked.insurerIds.length === 0 && pendingTexts.length === 1 && pendingTexts[0].text !== null && isIdentityQuestion(pendingTexts[0].text)) {
+    const identity = identityAction(mode, enabledTopics);
+    if (identity !== null) return { ...base, action: identity, reason: "IDENTITY_QUESTION", template: "ASSISTANT_IDENTITY", text: ASSISTANT_IDENTITY_TEXT };
+  }
   const outcomes = new Map<string, Extract<InsurerOutcome, { ok: true }>>();
   if (namedInsurers.length > 0) {
     if (!knowledgeOrNull) return derive("INSURER_NO_DATA", { gate: 15, topic: "obras_sociales" });
@@ -290,17 +299,12 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
       outcomes.set(id, outcome);
     }
   }
-  // El cliente pregunta si lo atiende un bot o una persona, y es lo único que está sin contestar
-  // (un saludo aparte no cuenta): la verdad, con un texto fijo, y el ofrecimiento de pasarlo.
-  // No depende del conocimiento ni de la sucursal, y no llama al modelo.
-  const pendingTexts = unanswered.filter((m) => m.text === null || !GREETING_ONLY.test(m.text));
-  if (namedInsurers.length === 0 && pendingTexts.length === 1 && pendingTexts[0].text !== null && isIdentityQuestion(pendingTexts[0].text)) {
-    const identity = identityAction(mode, enabledTopics);
-    if (identity !== null) return { ...base, action: identity, reason: "IDENTITY_QUESTION", template: "ASSISTANT_IDENTITY", text: ASSISTANT_IDENTITY_TEXT };
-  }
-  // La misma pregunta junto con otra consulta: la consulta sigue su camino y, si el modelo la
-  // responde, el código antepone qué es. El modelo no contesta esa pregunta.
+  // La misma pregunta junto con otra consulta: la consulta sigue su camino y, si tiene respuesta
+  // (la redacte el modelo o la arme el código), el código antepone qué es. El modelo no contesta
+  // esa pregunta. La frase es fija y va solo si el total entra en el largo de una respuesta.
   const askedIdentity = unanswered.some((m) => m.text !== null && asksIdentity(m.text));
+  const withIdentity = (text: string) =>
+    (askedIdentity && !statesIdentity(text) && text.length + ASSISTANT_IDENTITY_PREFIX.length + 1 <= MAX_REPLY_CHARS ? `${ASSISTANT_IDENTITY_PREFIX} ${text}` : text);
   if (!knowledgeOrNull) return derive("KNOWLEDGE_NOT_LOADED");
   const knowledge = knowledgeOrNull;
 
@@ -330,8 +334,13 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   if (!classified.ok) return derive(FAILURE_REASON[classified.failure], { modelUsage: usage });
   const c = classified.value;
   const intent = (INTENTS as readonly string[]).includes(c?.intent) ? (c.intent as Intent) : null;
-  const topic = c?.topic === null ? null : (TOPICS as readonly string[]).includes(c?.topic as string) ? (c.topic as Topic) : undefined;
-  if (intent === null || topic === undefined || typeof c.clear !== "boolean") return derive("MODEL_INVALID_OUTPUT", { modelUsage: usage });
+  const classifiedTopic = c?.topic === null ? null : (TOPICS as readonly string[]).includes(c?.topic as string) ? (c.topic as Topic) : undefined;
+  if (intent === null || classifiedTopic === undefined || typeof c.clear !== "boolean") return derive("MODEL_INVALID_OUTPUT", { modelUsage: usage });
+  // "¿Qué descuento tengo con el programa…?" puede salir clasificado como promociones. Si lo que
+  // está sin contestar nombra un programa de laboratorio, es del tema obras sociales: la respuesta
+  // es el texto del programa, que arma el código, y no una oferta que no tiene nada que ver.
+  const namesProgram = asked.insurerIds.some((id) => knowledge.insurers.find((i) => i.id === id)?.kind === "programa");
+  const topic: Topic | null = classifiedTopic === "promociones" && namesProgram ? "obras_sociales" : classifiedTopic;
   const known = { topic, intent, modelUsage: usage, topicEnabled: topic === null ? null : enabledTopics.includes(topic) };
   if (!c.clear || topic === null) return derive("NO_CLEAR_TOPIC", known);
   if (intent !== "consulta") return derive("INTENT_NOT_HANDLED", known);
@@ -352,7 +361,7 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
     const usedBranchNames = Object.fromEntries(outcome.named.map((id) => [id, branchNames[id]]));
     // "Todas": con qué lista de sucursales se dijo. Si aparece una nueva, deja de valer.
     const branchSet = outcome.all ? Object.keys(branchNames).sort().join("|") : null;
-    return { ...base, ...known, action, reason, template: outcome.template, text: outcome.text, usedBranchNames, branchSet };
+    return { ...base, ...known, action, reason, template: outcome.template, text: withIdentity(outcome.text), usedBranchNames, branchSet };
   }
 
   // 6. El conocimiento de ese tema, para esa sucursal y esa fecha.
@@ -426,7 +435,7 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
     // El texto aprobado va entero o no va.
     const text = keys.map((key) => approved.get(key) as string).join("\n\n");
     if (text.length > MAX_REPLY_CHARS) return rejected("TOO_LONG");
-    return { ...base, ...known, action, reason: "ANSWERED_BY_CODE", text, usedKeys: keys };
+    return { ...base, ...known, action, reason: "ANSWERED_BY_CODE", text: withIdentity(text), usedKeys: keys };
   }
 
   const rule = checkDraft(draft, sentKeys);
@@ -451,9 +460,8 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
 
   // 9. Lo que el modo deja hacer. El texto es el que se verificó; adelante, si el cliente lo
   // preguntó, va la frase fija que dice qué es. Esa frase no la redacta el modelo ni cuenta para su largo.
-  const text = askedIdentity && !statesIdentity(draft.text) ? `${ASSISTANT_IDENTITY_PREFIX} ${draft.text}` : draft.text;
   return {
-    ...base, ...known, action, reason: "ANSWERED", text, usedKeys: cited.map((e) => realKey.get(e.key) as string),
+    ...base, ...known, action, reason: "ANSWERED", text: withIdentity(draft.text), usedKeys: cited.map((e) => realKey.get(e.key) as string),
     verification: { failedRule: null, secondReading: "supported" },
   };
 }
