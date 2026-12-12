@@ -600,7 +600,7 @@ const PROMO_QUESTION = () => [c(0, "¿Tienen alguna promo de cremas?")];
 test("una promoción la escribe el código con el texto aprobado entero; lo que redacte el modelo se descarta", async () => {
   const { decision: d, tasks } = await run(PROMO_QUESTION(), { classify: CLASSIFY_PROMO, draft: { value: { text: "Crema Inventada 2x1, sin condiciones.", citations: ["e1"] } } });
   assert.equal(short(d), "reply:ANSWERED_BY_CODE");
-  assert.ok(d.text !== null && d.text.includes("Crema Inventada 50 g: 2x1") && d.text.endsWith(PRICE_DISCLAIMER));
+  assert.ok(d.text !== null && d.text.startsWith("Este mes Crema Inventada 50 g está 2x1 en nuestras sucursales") && d.text.endsWith(PRICE_DISCLAIMER));
   assert.ok(!d.text.includes("sin condiciones"));
   assert.deepEqual(d.usedKeys, ["promociones/2026-12-a"]);
   assert.deepEqual(tasks, ["classify", "draft"]);

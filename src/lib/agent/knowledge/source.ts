@@ -185,7 +185,7 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
 
   function approvedText(key: string, at: Date): string | null {
     const promotion = activePromotions(content, at).find((p) => entryKey("promociones", p) === key);
-    if (promotion) return promotionOfferText(promotion);
+    if (promotion) return promotionOfferText(promotion, at);
     const branch = content.promocionesPorSucursal.find((p) => entryKey("promocionesPorSucursal", p) === key);
     return branch && !branch.tienePromociones ? branch.texto : null;
   }
@@ -197,7 +197,8 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
   function stillHolds(keys: readonly string[], decidedAt: Date, now: Date): boolean {
     return keys.every((key) => {
       const section = key.split("/")[0];
-      if (section === "promociones" || section === "promocionesPorSucursal") return approvedText(key, now) !== null;
+      // Sigue vigente y dice lo mismo: al cambiar el mes, "Este mes" puede pasar a "Hasta el dd/mm".
+      if (section === "promociones" || section === "promocionesPorSucursal") { const text = approvedText(key, now); return text !== null && text === approvedText(key, decidedAt); }
       if (section !== "horarios" && section !== "feriados") return true;
       // "Hoy" y "mañana" dejan de ser los mismos días.
       if (arDayISO(decidedAt) !== arDayISO(now)) return false;

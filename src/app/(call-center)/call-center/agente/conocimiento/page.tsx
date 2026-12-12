@@ -71,7 +71,7 @@ export default async function AgentKnowledgePage() {
           ) : (
             <ul className="mt-1 space-y-1 text-sm text-gray-700">
               {activePromotions(content, now).map((p) => (
-                <li key={p.id}><span className="text-xs text-gray-400">{p.id} · hasta el {formatDay(p.hasta)}</span><br />{promotionOfferText(p)}</li>
+                <li key={p.id}><span className="text-xs text-gray-400">{p.id} · hasta el {formatDay(p.hasta)}</span><br />{promotionOfferText(p, now)}</li>
               ))}
             </ul>
           )}

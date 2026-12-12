@@ -208,7 +208,7 @@ export async function previewKnowledgeImport(prisma: PrismaClient, file: Uint8Ar
     warnings: buildWarnings(content, counts, changes, names, today),
     changes,
     coverage: branchCoverage(content).map((c) => ({ ...c, name: names.get(c.branchId) ?? c.branchId })),
-    promotions: activePromotions(content, now).map((p) => ({ id: p.id, hasta: p.hasta, text: promotionOfferText(p) })),
+    promotions: activePromotions(content, now).map((p) => ({ id: p.id, hasta: p.hasta, text: promotionOfferText(p, now) })),
   };
 }
 
