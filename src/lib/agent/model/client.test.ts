@@ -164,7 +164,7 @@ for (const [name, reply] of REPLIES) {
     assertNoKey(written, "la consola");
     assertNoKey(JSON.stringify(value), "el resultado");
     assertNoKey(JSON.stringify(rows), "el registro");
-    assertNoKey(JSON.stringify(rows.map(modelCallRow)), "la fila que se guarda");
+    assertNoKey(JSON.stringify(rows.map((r) => modelCallRow(r))), "la fila que se guarda");
   });
 }
 

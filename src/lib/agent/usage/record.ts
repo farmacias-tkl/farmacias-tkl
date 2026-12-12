@@ -41,6 +41,13 @@ export interface ModelCallRecord {
 
 export type ModelCallRecorder = (call: ModelCallRecord) => Promise<void>;
 
+/**
+ * De dónde sale una llamada que no es del agente atendiendo una conversación. La marca la pone
+ * quien arma el registrador, no quien llama al modelo: una llamada no puede elegir su origen.
+ */
+export const MODEL_CALL_SOURCES = ["probar", "evaluacion"] as const;
+export type ModelCallSource = (typeof MODEL_CALL_SOURCES)[number];
+
 /** La fila de la tabla `AgentModelCall`. */
 export interface ModelCallRow extends Omit<ModelCallRecord, "task" | "tokensUnknown"> {
   task: ModelCallTask;
@@ -48,6 +55,8 @@ export interface ModelCallRow extends Omit<ModelCallRecord, "task" | "tokensUnkn
   costMicroUsd: number | null;
   /** Con qué fecha de precios se estimó. */
   pricesAsOf: string | null;
+  /** `null`: el agente, por una conversación. */
+  source: ModelCallSource | null;
 }
 
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:@/-]*$/;
@@ -55,7 +64,7 @@ const CONVERSATION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const count = (n: number) => (Number.isFinite(n) && n > 0 ? Math.floor(n) : 0);
 
 /** La fila que se guarda. Lo que no es de la lista o no es un número no entra tal cual. */
-export function modelCallRow(call: ModelCallRecord): ModelCallRow {
+export function modelCallRow(call: ModelCallRecord, source: ModelCallSource | null = null): ModelCallRow {
   const result: ModelCallResult = call.result === "ok" ? "ok" : "error";
   const tokens = {
     inputTokens: count(call.inputTokens), outputTokens: count(call.outputTokens),
@@ -71,6 +80,7 @@ export function modelCallRow(call: ModelCallRecord): ModelCallRow {
     failure: result === "ok" ? null : FAILURES.includes(call.failure as ModelFailure) ? call.failure : "error",
     ...tokens, ms: count(call.ms),
     costMicroUsd, pricesAsOf: costMicroUsd === null ? null : PRICES_AS_OF,
+    source: (MODEL_CALL_SOURCES as readonly unknown[]).includes(source) ? source : null,
   };
 }
 
@@ -80,6 +90,6 @@ export interface ModelCallStore {
 }
 
 /** El que escribe en la base. Si la escritura falla, tira: quien llama decide qué hacer. */
-export function modelCallRecorder(store: ModelCallStore): ModelCallRecorder {
-  return async (call) => { await store.agentModelCall.create({ data: modelCallRow(call) }); };
+export function modelCallRecorder(store: ModelCallStore, source: ModelCallSource | null = null): ModelCallRecorder {
+  return async (call) => { await store.agentModelCall.create({ data: modelCallRow(call, source) }); };
 }
