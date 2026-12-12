@@ -150,7 +150,7 @@ test("el modelo y el esfuerzo de cada tarea se pueden cambiar", async () => {
 
 // ── En la etapa 0 nada construye un cliente de red ───────────────────────────────────
 
-test("nada del agente construye un cliente del SDK, ni con una clave en el entorno", async () => {
+test("el núcleo no construye un cliente del SDK ni con una clave en el entorno: solo lo hace model/client.ts", async () => {
   const before = process.env.ANTHROPIC_API_KEY;
   process.env.ANTHROPIC_API_KEY = "clave-falsa-de-prueba";
   try {
@@ -166,7 +166,9 @@ test("nada del agente construye un cliente del SDK, ni con una clave en el entor
   } finally {
     if (before === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = before;
   }
-  // Y en el código: el SDK solo se importa en el adaptador, y solo su ayudante de esquemas.
+  // Y en el código: el SDK se importa en el adaptador (solo su ayudante de esquemas) y en el
+  // archivo que construye el cliente (model/client.ts, desde el 12/12), que es además el único
+  // que nombra la clave. Sus propias pruebas lo comprueban con más detalle (client.test.ts).
   const root = path.resolve(__dirname, "../../..");
   const files: string[] = [];
   const walk = (dir: string) => {
@@ -178,11 +180,11 @@ test("nada del agente construye un cliente del SDK, ni con una clave en el entor
   };
   walk(root);
   const importing = files.filter((f) => /from\s+["']@anthropic-ai\/sdk/.test(fs.readFileSync(f, "utf8"))).map((f) => path.relative(root, f).replace(/\\/g, "/"));
-  assert.deepEqual(importing.sort(), ["lib/agent/model/anthropic.ts", "lib/agent/model/models.test.ts"]);
+  assert.deepEqual(importing.sort(), ["lib/agent/model/anthropic.ts", "lib/agent/model/client.ts", "lib/agent/model/models.test.ts"]);
   const adapter = fs.readFileSync(path.join(root, "lib/agent/model/anthropic.ts"), "utf8");
   assert.deepEqual([...adapter.matchAll(/from\s+"(@anthropic-ai\/sdk[^"]*)"/g)].map((m) => m[1]), ["@anthropic-ai/sdk/helpers/zod"]);
   for (const f of files) {
-    if (f.endsWith("models.test.ts")) continue;
+    if (/[.]test[.]tsx?$/.test(f) || f.endsWith(path.join("model", "client.ts"))) continue;
     const text = fs.readFileSync(f, "utf8");
     assert.ok(!/new\s+Anthropic\s*\(/.test(text) && !/ANTHROPIC_API_KEY/.test(text), path.relative(root, f));
   }
