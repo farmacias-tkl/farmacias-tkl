@@ -137,6 +137,7 @@ test("la fila que se guarda: los datos de la llamada, el costo estimado y la fec
     conversationId: "conv-1", task: "draft", model: "claude-sonnet-5-5", result: "ok", failure: null,
     inputTokens: 1000, outputTokens: 200, cacheReadTokens: 0, cacheWriteTokens: 0, ms: 800,
     costMicroUsd: estimateCostMicroUsd({ model: "claude-sonnet-5-5", inputTokens: 1000, outputTokens: 200, cacheReadTokens: 0, cacheWriteTokens: 0 }), pricesAsOf: PRICES_AS_OF,
+    source: null,
   });
   // Un modelo sin precio cargado se guarda igual, sin costo.
   const unknown = modelCallRow({ conversationId: null, task: "verify", model: "modelo-nuevo", result: "error", failure: "error", inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, ms: 10 });
@@ -157,9 +158,28 @@ test("la fila que se guarda: los datos de la llamada, el costo estimado y la fec
   }
   // El que escribe en la base recibe esa fila.
   const created: unknown[] = [];
-  const store: ModelCallStore = { agentModelCall: { create: async (args) => { created.push(args.data); return {}; } } };
+  const selects: unknown[] = [];
+  const store: ModelCallStore = { agentModelCall: { create: async (args) => { created.push(args.data); selects.push(args.select); return {}; } } };
   await modelCallRecorder(store)({ conversationId: "conv-1", task: "draft", model: "claude-sonnet-5-5", result: "ok", failure: null, inputTokens: 1000, outputTokens: 200, cacheReadTokens: 0, cacheWriteTokens: 0, ms: 800 });
-  assert.deepEqual(created, [row]);
+  const { source: _none, ...withoutSource } = row;
+  assert.equal(_none, null);
+  assert.deepEqual(created, [withoutSource]);
+  // Tampoco al leer lo escrito: de la fila creada se pide solo el identificador.
+  assert.deepEqual(selects, [{ id: true }]);
+});
+
+test("la marca de origen la pone quien arma el registrador: sin marca es el agente, y un valor fuera de la lista no entra", async () => {
+  const call: ModelCallRecord = { conversationId: null, task: "classify", model: "claude-haiku-5-5", result: "ok", failure: null, inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, ms: 3 };
+  const created: Array<{ source?: unknown }> = [];
+  const store: ModelCallStore = { agentModelCall: { create: async (args) => { created.push(args.data); return {}; } } };
+  await modelCallRecorder(store)(call);
+  await modelCallRecorder(store, "probar")(call);
+  await modelCallRecorder(store, "evaluacion")(call);
+  await modelCallRecorder(store, "un texto cualquiera" as never)(call);
+  // Lo que venga en la llamada no cambia el origen.
+  await modelCallRecorder(store)({ ...call, source: "probar" } as never);
+  // Sin marca, la fila no nombra la columna: así funciona contra una base que todavía no la tiene.
+  assert.deepEqual(created.map((r) => ("source" in r ? r.source : "sin columna")), ["sin columna", "probar", "evaluacion", "sin columna", "sin columna"]);
 });
 
 // ── El resumen ───────────────────────────────────────────────────────────────────────

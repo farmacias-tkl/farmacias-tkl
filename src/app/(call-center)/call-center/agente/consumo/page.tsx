@@ -4,7 +4,7 @@ import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { usageAccess } from "@/lib/agent/usage/access";
 import { MODEL_PRICES, PRICES_AS_OF } from "@/lib/agent/usage/pricing";
-import { loadUsageSummary, monthRange, type UsageRow, type UsageSummary } from "@/lib/agent/usage/report";
+import { loadTryUsage, loadUsageSummary, monthRange, type UsageRow, type UsageSummary } from "@/lib/agent/usage/report";
 
 export const metadata = { title: "Call Center — Consumo del modelo" };
 export const dynamic = "force-dynamic";
@@ -53,7 +53,7 @@ function Table({ title, first, rows, label }: { title: string; first: string; ro
   );
 }
 
-function Month({ title, summary }: { title: string; summary: UsageSummary }) {
+function Month({ title, summary, tryUsage }: { title: string; summary: UsageSummary; tryUsage: { calls: number; costMicroUsd: number } | null }) {
   const { total } = summary;
   return (
     <section className="mt-6 rounded-lg border border-gray-200 bg-white p-4">
@@ -73,6 +73,11 @@ function Month({ title, summary }: { title: string; summary: UsageSummary }) {
               </dd>
             </div>
           </dl>
+          {tryUsage !== null && tryUsage.calls > 0 && (
+            <p className="mt-3 text-xs text-gray-600">
+              De este total, {usd(tryUsage.costMicroUsd)} ({number.format(tryUsage.calls)} llamadas) son pruebas hechas desde la página «Probar el agente», no conversaciones con clientes.
+            </p>
+          )}
           <Table title="Por modelo" first="Modelo" rows={summary.byModel} label={(key) => key} />
           <Table title="Por función" first="Función" rows={summary.byTask} label={(key) => TASK_TEXT[key] ?? key} />
           {total.unpricedCalls > 0 && (
@@ -106,6 +111,13 @@ export default async function AgentUsagePage() {
     console.error("[agente] no se pudo leer el consumo del modelo");
   }
 
+  // Las pruebas, aparte: si la columna de la marca todavía no existe, el resumen se muestra igual.
+  let tries: { current: { calls: number; costMicroUsd: number }; previous: { calls: number; costMicroUsd: number } } | null = null;
+  try {
+    const [current, previous] = await Promise.all([loadTryUsage(prisma, from, to), loadTryUsage(prisma, previousFrom, from)]);
+    tries = { current, previous };
+  } catch { /* sin el dato */ }
+
   return (
     <main className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
       <Link href="/call-center" className="text-xs text-gray-500 hover:text-gray-800">← Volver a conversaciones</Link>
@@ -123,8 +135,8 @@ export default async function AgentUsagePage() {
         </section>
       ) : (
         <>
-          <Month title={monthName(from)} summary={months.current} />
-          <Month title={monthName(previousFrom)} summary={months.previous} />
+          <Month title={monthName(from)} summary={months.current} tryUsage={tries?.current ?? null} />
+          <Month title={monthName(previousFrom)} summary={months.previous} tryUsage={tries?.previous ?? null} />
         </>
       )}
 

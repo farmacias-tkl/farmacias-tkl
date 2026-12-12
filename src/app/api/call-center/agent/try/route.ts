@@ -1,0 +1,44 @@
+/**
+ * POST /api/call-center/agent/try — procesa un mensaje del chat de prueba del agente.
+ *
+ * La pantalla manda la situación de partida y todos los mensajes de la prueba; se arma la
+ * conversación, se corre el agente con el modelo real y se devuelve qué decidió. Nada de lo que
+ * se escribe queda guardado: en la base queda solo el registro de cada llamada al modelo, sin
+ * texto y marcado como prueba. No toca Emozion ni le escribe a ningún cliente.
+ *
+ * Supervisión, Administrador y Dirección; el usuario se vuelve a leer de la base. Solo en
+ * producción, que es donde está la clave del modelo. Tope de gasto: US$2 por día.
+ *
+ * Lo que se contesta lo arma try/handler.ts. Nunca la clave ni el mensaje de un error.
+ */
+import type { NextRequest } from "next/server";
+import { NextResponse } from "next/server";
+import { auth } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { readJsonBody } from "@/lib/agent/leak-test/http";
+import { buildAgentClient } from "@/lib/agent/model/client";
+import { tryAccess } from "@/lib/agent/try/access";
+import { tryPost } from "@/lib/agent/try/handler";
+import { loadTryKnowledge } from "@/lib/agent/try/knowledge";
+import { canRecordModelCalls } from "@/lib/agent/usage/record";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+// Hasta cuatro llamadas al modelo de 12 segundos cada una (model/client.ts), con margen para la base.
+export const maxDuration = 60;
+
+export async function POST(req: NextRequest) {
+  const session = await auth();
+  const access = await tryAccess(prisma, session?.user?.id);
+  const { status, body } = await tryPost({
+    access,
+    client: buildAgentClient(),
+    body: access.status === 200 ? await readJsonBody(req) : null,
+    loadKnowledge: () => loadTryKnowledge(prisma),
+    store: prisma,
+    canRecord: () => canRecordModelCalls(prisma, "probar"),
+    clock: () => new Date(),
+    log: (errorName) => console.error("[call-center/agent/try]", errorName),
+  });
+  return NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });
+}

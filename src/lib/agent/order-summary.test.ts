@@ -637,6 +637,9 @@ test("el resumen y sus fragmentos no llegan a ningún registro: ni a la consola,
     // El motor del simulador: devuelve el resumen a quien lo llama y no escribe nada. El script
     // de la terminal (scripts/agente-simulador.ts) sí lo muestra, en la pantalla de quien lo corre.
     "lib/agent/sim/runner.ts",
+    // El chat de prueba (página Probar): le devuelve la nota a quien escribió la prueba, que es
+    // quien escribió ese texto. No la guarda ni la escribe en ningún registro.
+    "lib/agent/try/service.ts",
   ]);
   const offenders = touching.filter((f) => logs.test(fs.readFileSync(f, "utf8"))).map((f) => path.relative(root, f));
   assert.deepEqual(offenders, []);

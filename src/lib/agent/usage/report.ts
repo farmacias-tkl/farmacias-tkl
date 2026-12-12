@@ -61,6 +61,16 @@ export function summarizeUsage(groups: readonly UsageGroup[], perConversation: {
   };
 }
 
+/**
+ * Cuánto del período fue de la página Probar: llamadas marcadas "probar". Va aparte del resumen
+ * porque usa la columna de la marca, que se agregó después: si todavía no existe, quien llama
+ * muestra el resumen sin este dato.
+ */
+export async function loadTryUsage(prisma: PrismaClient, from: Date, to: Date): Promise<{ calls: number; costMicroUsd: number }> {
+  const r = await prisma.agentModelCall.aggregate({ where: { createdAt: { gte: from, lt: to }, source: "probar" }, _count: { _all: true }, _sum: { costMicroUsd: true } });
+  return { calls: r._count._all, costMicroUsd: r._sum.costMicroUsd ?? 0 };
+}
+
 /** El resumen de un período, leído de la base. Tres consultas de totales: no trae filas sueltas. */
 export async function loadUsageSummary(prisma: PrismaClient, from: Date, to: Date): Promise<UsageSummary> {
   const where = { createdAt: { gte: from, lt: to } };

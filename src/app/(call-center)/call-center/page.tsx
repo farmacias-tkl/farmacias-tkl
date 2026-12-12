@@ -1,7 +1,7 @@
 import Link from "next/link";
-import { BarChart3, BookOpen, Coins, ShieldCheck } from "lucide-react";
+import { BarChart3, BookOpen, Coins, MessageCircle, ShieldCheck } from "lucide-react";
 import { auth } from "@/lib/auth";
-import { canManageAgentKnowledge, canReviewAgentLeakTest, canViewAgentUsage, canViewCallCenterMetrics } from "@/lib/permissions";
+import { canManageAgentKnowledge, canReviewAgentLeakTest, canTryAgent, canViewAgentUsage, canViewCallCenterMetrics } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { STATUS_META, STATUS_ORDER, parseStatus } from "@/lib/call-center/status-display";
 import { formatDateTimeAR } from "@/lib/dates/format";
@@ -40,6 +40,7 @@ export default async function CallCenterPage({
   const showKnowledgeLink = !!session?.user && canManageAgentKnowledge(session.user);
   const showLeakTestLink = !!session?.user && canReviewAgentLeakTest(session.user);
   const showUsageLink = !!session?.user && canViewAgentUsage(session.user);
+  const showTryLink = !!session?.user && canTryAgent(session.user);
   // El texto filtrado de la prueba de fuga se borra a los 30 días de cerrada la revisión. No hay
   // una tarea programada de la que colgarlo: corre cada vez que alguien entra a la bandeja,
   // sea quien sea (no muestra ni devuelve nada: solo vacía lo vencido). Solo desde producción,
@@ -109,6 +110,15 @@ export default async function CallCenterPage({
           >
             <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
             <span>Prueba de fuga</span>
+          </Link>
+        )}
+        {showTryLink && (
+          <Link
+            href="/call-center/agente/probar"
+            className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-md border border-[#1E2D5A] px-3 text-xs font-semibold text-[#1E2D5A] hover:bg-[#1E2D5A] hover:text-white transition-colors"
+          >
+            <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+            <span>Probar el agente</span>
           </Link>
         )}
         {showUsageLink && (

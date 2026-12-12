@@ -2219,7 +2219,11 @@ model AgentModelCall {
   costMicroUsd     Int?
   /// Con qué fecha de precios se estimó (src/lib/agent/usage/pricing.ts).
   pricesAsOf       String?
+  /// De dónde salió la llamada. NULL: el agente, por una conversación. "probar": la página
+  /// Agente IA → Probar. "evaluacion": una corrida de evaluación (src/lib/agent/usage/record.ts).
+  source           String?
 
   @@index([createdAt])
   @@index([conversationId])
+  @@index([source, createdAt])
 }

@@ -179,6 +179,21 @@ export function canViewAgentUsage(u: { role: UserRole } | null | undefined): boo
   return !!u && AGENT_USAGE_ROLES.includes(u.role);
 }
 
+// ---------------------------------------------------------------------------
+// Chat de prueba del agente IA (/call-center/agente/probar y su API)
+//
+// Decisión de Dirección/Supervisión del 12/12/2026: Supervisión, Administrador y Dirección le
+// escriben al agente como si fueran un cliente. Llama al modelo real (cuesta plata), así que
+// entra solo quien ya decide sobre el agente. No toca Emozion ni le escribe a ningún cliente.
+// ---------------------------------------------------------------------------
+
+export const AGENT_TRY_ROLES: readonly UserRole[] = ["OWNER", "ADMIN", "SUPERVISOR"];
+
+/** ¿Puede usar el chat de prueba del agente? */
+export function canTryAgent(u: { role: UserRole } | null | undefined): boolean {
+  return !!u && AGENT_TRY_ROLES.includes(u.role);
+}
+
 /** Ruta de entrada de la plataforma operativa: adonde lleva "Volver a la plataforma". */
 export const PLATFORM_HOME_ROUTE = "/dashboard";
 
