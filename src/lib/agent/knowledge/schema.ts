@@ -287,7 +287,7 @@ export function normalizeName(s: string): string {
  *   - "bono" y "bonos", "programa" y "programas" valen igual, con o sin "de descuento" en el medio.
  */
 export function programNames(loaded: string): string[] {
-  const name = loaded.replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();
+  const name = programBaseName(loaded);
   if (name === "") return [];
   const lead = /^(bonos?|programas?)\s+(.+)$/i.exec(name);
   if (!lead) {
@@ -298,6 +298,13 @@ export function programNames(loaded: string): string[] {
   const rest = lead[2].replace(/^de\s+descuentos?\s+/i, "");
   if (rest === "") return [name];
   return [word, `${word}s`].flatMap((w) => ["", "de descuento ", "de descuentos "].map((link) => `${w} ${link}${rest}`));
+}
+
+/** El nombre de un programa sin lo que va entre paréntesis, también si hay paréntesis adentro de otros. */
+export function programBaseName(loaded: string): string {
+  let name = loaded;
+  for (let previous = ""; previous !== name;) { previous = name; name = name.replace(/\([^()]*\)/g, " "); }
+  return name.replace(/\s+/g, " ").trim();
 }
 
 /**
@@ -389,7 +396,7 @@ export type ParseContentResult = { ok: true; content: KnowledgeContent } | { ok:
 /** Un pedido de sucursal y obra social: de dónde sale y qué dice. */
 interface PairSource { path: string; branchId: string; obraSocialId: string; seTrabaja: boolean }
 
-function crossChecks(c: KnowledgeContent): string[] {
+function crossChecks(c: KnowledgeContent, checkPrograms: boolean): string[] {
   const errors: string[] = [];
 
   // Claves únicas dentro de cada sección.
@@ -441,15 +448,19 @@ function crossChecks(c: KnowledgeContent): string[] {
   // una cosa cuando el cliente nombró la otra. Es un error: la planilla no se guarda (12/12).
   const programIds = new Set(c.obrasSociales.filter((o) => insurerKind(o) === "programa").map((o) => o.id));
   const claimProgram = (path: string, name: string, osId: string) => {
-    if (!programIds.has(osId)) return;
-    for (const text of programNames(name)) {
+    if (!checkPrograms || !programIds.has(osId)) return;
+    // Además de las formas con "bono" o "programa", el nombre limpio solo: "Tal (Laboratorio)" y una obra social "Tal" se confunden igual.
+    for (const text of [...programNames(name), programBaseName(name)]) {
       const n = normalizeName(text);
       const prev = owner.get(n);
       if (n && prev !== undefined && prev !== osId) { errors.push(`${path}: sin lo que va entre paréntesis, el nombre del programa ya apunta a otra obra social o a otro programa`); return; }
       if (n) owner.set(n, osId);
     }
   };
-  c.obrasSociales.forEach((o, i) => claimProgram(`obrasSociales.${i}.nombre`, o.nombre, o.id));
+  c.obrasSociales.forEach((o, i) => {
+    if (checkPrograms && programIds.has(o.id) && programNames(o.nombre).length === 0) errors.push(`obrasSociales.${i}.nombre: sin lo que va entre paréntesis, el nombre del programa queda vacío`);
+    claimProgram(`obrasSociales.${i}.nombre`, o.nombre, o.id);
+  });
   c.obrasSocialesAlias.forEach((a, i) => claimProgram(`obrasSocialesAlias.${i}.alias`, a.alias, a.obraSocialId));
   c.obrasSocialesSiaf.forEach((s, i) => claimProgram(`obrasSocialesSiaf.${i}.nombreSiaf`, s.nombreSiaf, s.obraSocialId));
 
@@ -499,11 +510,17 @@ function zodErrors(error: z.ZodError): string[] {
   });
 }
 
-export function parseKnowledgeContent(raw: unknown): ParseContentResult {
+/**
+ * Valida un contenido. `stored`: es una versión que ya está guardada. Las reglas de los
+ * programas de laboratorio (12/12) son de la importación: se aplican a lo que se va a guardar.
+ * Una versión anterior que no las cumpla se tiene que poder leer igual, porque el agente la
+ * está usando y porque hace falta para comparar y cargar la planilla que la corrige.
+ */
+export function parseKnowledgeContent(raw: unknown, options: { stored?: boolean } = {}): ParseContentResult {
   const r = contentShape.safeParse(raw);
   if (!r.success) return { ok: false, errors: zodErrors(r.error) };
   const content = r.data as KnowledgeContent;
-  const errors = crossChecks(content);
+  const errors = crossChecks(content, options.stored !== true);
   return errors.length > 0 ? { ok: false, errors } : { ok: true, content };
 }
 
@@ -584,7 +601,7 @@ export function parseKnowledgeDocument(raw: unknown, number?: number): ParseDocu
   const shape = documentShape.safeParse(raw);
   if (!shape.success) return { ok: false, errors: zodErrors(shape.error) };
   const rawContent = Object.fromEntries(SECTION_NAMES.map((s) => [s, shape.data.sections[s].map((e) => e.value)]));
-  const parsed = parseKnowledgeContent(rawContent);
+  const parsed = parseKnowledgeContent(rawContent, { stored: true });
   if (!parsed.ok) return parsed;
   const sections = {} as KnowledgeDocument["sections"];
   const errors: string[] = [];

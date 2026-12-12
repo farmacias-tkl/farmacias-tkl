@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import {
   FIELD_DESTINATIONS, KNOWLEDGE_SCHEMA_VERSION, PROGRAM_ID_PREFIX, SECTION_NAMES,
   activePromotions, arDayISO, branchCoverage, dispatchBranchIds, buildDocument, contentHash, contentOf, diffContent, entryKey,
-  fieldsWithDestination, insurerKind, normalizeName, parseKnowledgeContent, parseKnowledgeDocument, weekHoursOf,
+  fieldsWithDestination, insurerKind, normalizeName, parseKnowledgeContent, parseKnowledgeDocument, programNames, weekHoursOf,
   type KnowledgeContent,
 } from "./schema";
 import { BRANCH_A, BRANCH_B, BRANCH_DEPOSITO, sampleContent } from "./fixture";
@@ -155,6 +155,35 @@ test("un programa no puede reconocerse con el mismo texto que una obra social: s
   assert.deepEqual(errorsOf(change((c) => { c.obrasSociales.push({ id: "prog-omega", nombre: "Bonos Omega", estado: "se_trabaja", nota: null }); })), []);
   // Una obra social con paréntesis sigue como antes: la regla es de los programas.
   assert.deepEqual(errorsOf(change((c) => { c.obrasSociales.push({ id: "os-nueva", nombre: "Mutual Inventada (plan uno)", tipo: "obra_social", estado: "se_trabaja", nota: null }); })), []);
+});
+
+test("la regla de los programas es de la importación: una versión ya guardada con un choque se sigue leyendo, para poder corregirla", () => {
+  const clash = change((c) => {
+    c.obrasSociales.push({ id: "prog-delta", nombre: "Bono Delta (Laboratorio Zeta)", tipo: "programa", estado: "se_trabaja", nota: null });
+    c.obrasSocialesAlias.push({ obraSocialId: "os-alfa", alias: "bonos de descuentos delta" });
+  });
+  assert.ok(errorsOf(clash).length > 0);
+  const stored = parseKnowledgeContent(clash, { stored: true });
+  assert.ok(stored.ok);
+  // Un documento guardado con ese contenido se lee. Las otras reglas siguen valiendo al leer.
+  assert.ok(parseKnowledgeDocument(JSON.parse(JSON.stringify(buildDocument(stored.content, null, 1))), 1).ok);
+  const broken = change((c) => { c.obrasSocialesAlias.push({ obraSocialId: "os-beta", alias: "alfa  SALUD." }); });
+  assert.equal(parseKnowledgeContent(broken, { stored: true }).ok, false);
+});
+
+test("programas: el nombre de una palabra choca también solo, los paréntesis anidados se sacan enteros, y un nombre que queda vacío no se acepta", () => {
+  // "Delta (Laboratorio Zeta)" se reconoce como "bono Delta"; una obra social con el alias "Delta" se confundiría igual.
+  assert.ok(errorsOf(change((c) => {
+    c.obrasSociales.push({ id: "prog-delta", nombre: "Delta (Laboratorio Zeta)", tipo: "programa", estado: "se_trabaja", nota: null });
+    c.obrasSocialesAlias.push({ obraSocialId: "os-alfa", alias: "Delta" });
+  })).length > 0);
+  assert.deepEqual(programNames("Programa Delta (Zeta (sur) norte)"), programNames("Programa Delta"));
+  assert.ok(errorsOf(change((c) => {
+    c.obrasSociales.push({ id: "prog-delta", nombre: "Programa Delta (Zeta (sur) norte)", tipo: "programa", estado: "se_trabaja", nota: null });
+    c.obrasSocialesAlias.push({ obraSocialId: "os-alfa", alias: "Programa Delta" });
+  })).length > 0);
+  assert.ok(errorsOf(change((c) => { c.obrasSociales.push({ id: "prog-delta", nombre: "(Delta)", tipo: "programa", estado: "se_trabaja", nota: null }); }))
+    .some((e) => e.includes("paréntesis")));
 });
 
 test("el mismo nombre para la misma obra social no es una colisión", () => {
