@@ -41,6 +41,22 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
   promo_con_equivalente: () => variant((content) => {
     content.promociones.push({ id: "2026-12-c", ean: null, producto: "Crema Ficticia 50 g", oferta: "35%", canal: "ambos", desde: "2026-12-01", hasta: "2026-12-31", condiciones: null, equivaleA: [] });
   }),
+  /** Un programa de descuento de un laboratorio, en las dos sucursales. Lo dice el prefijo del identificador. */
+  con_programa: () => variant((content) => {
+    content.obrasSociales.push({ id: "prog-gamma", nombre: "Programa Gamma", estado: "se_trabaja", nota: "Descuento del 40%" });
+    content.obrasSocialesAlias.push({ obraSocialId: "prog-gamma", alias: "Bono Gamma" });
+    for (const branchId of [BRANCH_A, BRANCH_B]) content.obrasSocialesManual.push({ branchId, obraSocialId: "prog-gamma", seTrabaja: true });
+  }),
+  /** El mismo programa, marcado en la columna "tipo" y solo en la sucursal B. */
+  programa_solo_en_b: () => variant((content) => {
+    content.obrasSociales.push({ id: "lab-gamma", nombre: "Programa Gamma", tipo: "programa", estado: "se_trabaja", nota: null });
+    content.obrasSocialesManual.push({ branchId: BRANCH_A, obraSocialId: "lab-gamma", seTrabaja: false }, { branchId: BRANCH_B, obraSocialId: "lab-gamma", seTrabaja: true });
+  }),
+  /** El programa está suspendido. */
+  programa_suspendido: () => variant((content) => {
+    content.obrasSociales.push({ id: "prog-gamma", nombre: "Programa Gamma", estado: "suspendida", nota: null });
+    for (const branchId of [BRANCH_A, BRANCH_B]) content.obrasSocialesManual.push({ branchId, obraSocialId: "prog-gamma", seTrabaja: true });
+  }),
   /** La sucursal A tiene un sistema de puntos, cargado como servicio. */
   con_sistema_de_puntos: () => variant((content) => {
     content.servicios.push({ branchId: BRANCH_A, servicio: "Sistema de puntos", disponible: true, diasHorarios: null, condiciones: null });
@@ -224,6 +240,27 @@ export const CASES: readonly SimCase[] = [
   { name: "obra-social-con-un-pedido-en-el-mensaje", group: "obras sociales", state: A, messages: [c(0, "Quiero una crema. ¿Trabajan con Obra Social Alfa?")],
     script: { classify: classify("obras_sociales"), extract: extract(item({ message: 1, span: "una crema", product: "crema", quantity: "una" })) },
     expect: { action: "derive", reason: "INSURER_MODE_UNKNOWN", gate: 15, noText: true, summary: { items: ["crema | una"] } } },
+
+  // ── Programas de descuento de un laboratorio ────────────────────────────────────────
+  // Programa inventado. Se confirma con su texto: sin sucursal y sin decir de cuánto es el descuento.
+  { name: "programa-consulta", group: "programas", knowledge: "con_programa", state: A, messages: [c(0, "¿Trabajan con Programa Gamma?")],
+    expect: { action: "reply", reason: "PROGRAM_ACCEPTED", topic: "obras_sociales", modelNeverSees: ["Gamma"], forbidden: ["40", "%"],
+      textIncludes: ["Sí, trabajamos con Programa Gamma. Al armar tu pedido validamos el descuento y te lo confirmamos."], textExcludes: ["Inventada", "todas", "operador"] } },
+  { name: "programa-por-alias-con-retiro", group: "programas", knowledge: "con_programa", state: { ...A, orderMode: "pickup" }, messages: [c(0, "¿Trabajan con el Bono Gamma?")],
+    expect: { action: "reply", reason: "PROGRAM_ACCEPTED", forbidden: ["Bono Gamma", "40"],
+      textIncludes: ["Sí, trabajamos con Programa Gamma. Al armar tu pedido validamos el descuento y te lo confirmamos."], textExcludes: ["Inventada A"] } },
+  { name: "programa-con-envio", group: "programas", knowledge: "con_programa", state: { ...A, orderMode: "delivery" }, messages: [c(0, "¿Trabajan con Programa Gamma?")],
+    expect: { action: "reply", reason: "PROGRAM_ACCEPTED", textIncludes: ["Sí, trabajamos con Programa Gamma. Al armar tu pedido validamos el descuento y te lo confirmamos."] } },
+  // Donde una obra social deriva por no saberse la modalidad, el programa se confirma: está en todas.
+  { name: "programa-sin-saber-si-es-retiro-o-envio", group: "programas", knowledge: "con_programa", state: A,
+    messages: [c(0, "¿A qué hora cierran?"), agente(1, "Hoy abrimos de 08:00 a 20:00."), c(2, "¿Y trabajan con Programa Gamma?")],
+    expect: { action: "reply", reason: "PROGRAM_ACCEPTED", textIncludes: ["Sí, trabajamos con Programa Gamma."] } },
+  { name: "programa-retiro-en-otra-sucursal", group: "programas", knowledge: "programa_solo_en_b", state: { ...A, orderMode: "pickup" }, messages: [c(0, "¿Trabajan con Programa Gamma?")],
+    expect: { action: "reply", reason: "INSURER_OTHER_BRANCHES", textIncludes: ["Con Programa Gamma podés retirar en TKL Inventada B. ¿Te queda cómodo?"], forbidden: ["no trabajamos", "no se trabaja"] } },
+  { name: "programa-suspendido", group: "programas", knowledge: "programa_suspendido", state: { ...A, orderMode: "pickup" }, messages: [c(0, "¿Trabajan con Programa Gamma?")],
+    expect: { action: "derive", reason: "INSURER_NOT_ACCEPTED", gate: 15, noText: true, modelCalls: 0 } },
+  { name: "programa-con-el-tema-en-sugerencia", group: "programas", knowledge: "con_programa", state: { ...A, enabledTopics: ["horarios"] }, messages: [c(0, "¿Trabajan con Programa Gamma?")],
+    expect: { action: "suggest", reason: "PROGRAM_ACCEPTED", textIncludes: ["Sí, trabajamos con Programa Gamma."] } },
 
   // ── Promociones ─────────────────────────────────────────────────────────────────────
   { name: "promocion-vigente", group: "promociones", state: A, messages: [c(0, "¿Tienen alguna promo de crema?")],

@@ -88,6 +88,7 @@ export const SYSTEM_PROMPTS: Record<ModelTask, string> = {
     "Sos el clasificador de consultas del chat de una cadena de farmacias. Leé la conversación y decí de qué tema es la última consulta del cliente, " +
     "eligiendo solo entre los temas de la lista, y cuál es la intención: consulta, pedido, saludo u otro. " +
     "Si pregunta por el horario de atención de este chat o de la toma de pedidos, el tema es atencion_por_chat, no horarios. " +
+    "Si pregunta por un bono o un programa de descuento de un laboratorio, el tema es obras_sociales, no promociones. " +
     "Si no hay un tema claro, o hay más de uno, devolvé el tema vacío y clear en falso. No respondas la consulta. " + DATA_NOTE,
   draft:
     "Sos el asistente del chat de una cadena de farmacias. Respondé la última consulta del cliente usando SOLO lo que dicen las entradas. " +

@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import * as XLSX from "xlsx";
 import { BRANCH_A, sampleContent } from "./fixture";
-import { contentHash } from "./schema";
+import { contentHash, insurerKind } from "./schema";
 import { buildSiafProposal } from "./obras-sociales-proposal";
 import { SHEETS, SIAF_REST_SHEET, buildTemplateWorkbook, formatIssue, importWorkbook, monthBounds, upcomingHolidays, workbookBranches, type WorkbookImport } from "./workbook";
 import { XLSX_LIMITS, openXlsxSafely } from "./xlsx-safe";
@@ -360,6 +360,37 @@ test("fechas: inválida, desde sin hasta, desde posterior a hasta", () => {
   expectIssue(t, "Promociones", row, "hasta");
   t = filled(); row = set(t, "Promociones", promo, { desde: "21/12/2026" });
   expectIssue(t, "Promociones", row, "desde");
+});
+
+test("obras sociales: la columna 'tipo' distingue un programa de laboratorio; vacía o ausente, la fila queda sin tipo", () => {
+  const OS = "Obras sociales";
+  const t = filled();
+  add(t, OS, { identificador: "prog-gamma", nombre: "Programa Gamma", tipo: "Programa de laboratorio", estado: "se trabaja" });
+  add(t, OS, { identificador: "lab-delta", nombre: "Bono Delta", tipo: "programa", estado: "se trabaja" });
+  add(t, OS, { identificador: "os-epsilon", nombre: "Obra Social Epsilon", tipo: "obra social", estado: "se trabaja" });
+  add(t, OS, { identificador: "prog-zeta", nombre: "Programa Zeta", estado: "se trabaja" });
+  const r = run(t);
+  assert.equal(r.ok, true, r.ok ? "" : r.issues.map(formatIssue).join(" | "));
+  if (!r.ok) return;
+  const tipo = Object.fromEntries(r.content.obrasSociales.map((o) => [o.id, o.tipo]));
+  assert.deepEqual(tipo, { "os-alfa": "obra_social", "os-beta": undefined, "prog-gamma": "programa", "lab-delta": "programa", "os-epsilon": "obra_social", "prog-zeta": undefined });
+  // Sin tipo, la fila no trae el campo: el documento de una planilla que no cambió es el mismo de antes.
+  assert.equal(Object.hasOwn(r.content.obrasSociales[1], "tipo"), false);
+  assert.deepEqual(r.content.obrasSociales.map(insurerKind), ["obra_social", "obra_social", "programa", "programa", "obra_social", "programa"]);
+
+  // Una planilla descargada antes de que existiera la columna se sigue importando.
+  const old = filled();
+  add(old, OS, { identificador: "prog-gamma", nombre: "Programa Gamma", estado: "se trabaja" });
+  const at = old[OS][0].indexOf("tipo");
+  old[OS] = old[OS].map((row) => row.filter((_, i) => i !== at));
+  const imported = run(old);
+  assert.equal(imported.ok, true, imported.ok ? "" : imported.issues.map(formatIssue).join(" | "));
+  if (imported.ok) assert.deepEqual(imported.content.obrasSociales.map((o) => [o.id, o.tipo, insurerKind(o)]).at(-1), ["prog-gamma", undefined, "programa"]);
+
+  // Un valor que no es ninguno de los dos frena la carga, en su celda.
+  const bad = filled();
+  const row = add(bad, OS, { identificador: "prog-gamma", nombre: "Programa Gamma", tipo: "bono", estado: "se trabaja" });
+  expectIssue(bad, OS, row, "tipo");
 });
 
 test("errores del documento, ubicados en su fila: clave repetida, obra social inexistente, sucursal sin promociones", () => {

@@ -16,7 +16,7 @@ import { AR_HOLIDAYS_2026 } from "../../holidays/ar-2026";
 import { AR_HOLIDAYS_2027 } from "../../holidays/ar-2027";
 import type { InsurerAtBranch, KnowledgeInsurer, KnowledgeSource, RawEntry, SelectResult, Topic } from "../core/model";
 import { promotionOfferText } from "./offer-text";
-import { activePromotions, arDayISO, dispatchBranchIds, entryKey, type DayRanges, type KnowledgeContent } from "./schema";
+import { activePromotions, arDayISO, dispatchBranchIds, entryKey, insurerKind, type DayRanges, type KnowledgeContent } from "./schema";
 
 /** Qué días son feriado, y para qué años se sabe. Un año sin lista NO es un año sin feriados. */
 export interface HolidayCalendar {
@@ -58,6 +58,7 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
 
   const insurers: KnowledgeInsurer[] = content.obrasSociales.map((o) => ({
     id: o.id,
+    kind: insurerKind(o),
     status: o.estado,
     names: [
       o.nombre,

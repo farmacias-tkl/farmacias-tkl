@@ -6,9 +6,9 @@
  */
 import assert from "node:assert/strict";
 import {
-  FIELD_DESTINATIONS, KNOWLEDGE_SCHEMA_VERSION, SECTION_NAMES,
+  FIELD_DESTINATIONS, KNOWLEDGE_SCHEMA_VERSION, PROGRAM_ID_PREFIX, SECTION_NAMES,
   activePromotions, arDayISO, branchCoverage, dispatchBranchIds, buildDocument, contentHash, contentOf, diffContent, entryKey,
-  fieldsWithDestination, normalizeName, parseKnowledgeContent, parseKnowledgeDocument, weekHoursOf,
+  fieldsWithDestination, insurerKind, normalizeName, parseKnowledgeContent, parseKnowledgeDocument, weekHoursOf,
   type KnowledgeContent,
 } from "./schema";
 import { BRANCH_A, BRANCH_B, BRANCH_DEPOSITO, sampleContent } from "./fixture";
@@ -104,6 +104,19 @@ test("una obra social nombrada en alias, SIAF o carga manual tiene que existir",
   assert.ok(errorsOf(change((c) => { c.obrasSocialesAlias[0].obraSocialId = "os-nada"; })).length > 0);
   assert.ok(errorsOf(change((c) => { c.obrasSocialesSiaf[0].obraSocialId = "os-nada"; })).length > 0);
   assert.ok(errorsOf(change((c) => { c.obrasSocialesManual[0].obraSocialId = "os-nada"; })).length > 0);
+});
+
+test("obra social o programa de laboratorio: la columna 'tipo', y si falta, el prefijo del identificador", () => {
+  assert.equal(PROGRAM_ID_PREFIX, "prog-");
+  assert.equal(insurerKind({ id: "os-alfa" }), "obra_social");
+  assert.equal(insurerKind({ id: "prog-gamma" }), "programa");
+  assert.equal(insurerKind({ id: "PROG-Gamma" }), "programa");
+  assert.equal(insurerKind({ id: "programa-x" }), "obra_social");
+  assert.equal(insurerKind({ id: "lab-gamma", tipo: "programa" }), "programa");
+  assert.equal(insurerKind({ id: "prog-gamma", tipo: "obra_social" }), "obra_social");
+  // El campo es opcional (una versión guardada antes de la columna sigue siendo válida) y cerrado.
+  assert.deepEqual(errorsOf(change((c) => { c.obrasSociales[0].tipo = "programa"; })), []);
+  assert.ok(errorsOf(change((c) => { (c.obrasSociales[0] as { tipo?: string }).tipo = "bono"; })).length > 0);
 });
 
 test("un mismo nombre normalizado no puede apuntar a dos obras sociales", () => {

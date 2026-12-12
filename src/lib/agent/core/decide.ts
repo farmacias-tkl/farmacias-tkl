@@ -57,7 +57,7 @@ export type DecisionReason =
   // El conocimiento
   | SelectFailure | "KNOWLEDGE_ENTRY_REJECTED" | "DAY_CHANGED"
   // La respuesta
-  | "DRAFT_REJECTED" | "NOT_SUPPORTED" | "INSURER_ACCEPTED" | "INSURER_OTHER_BRANCHES" | "ANSWERED" | "ANSWERED_BY_CODE";
+  | "DRAFT_REJECTED" | "NOT_SUPPORTED" | "INSURER_ACCEPTED" | "INSURER_OTHER_BRANCHES" | "PROGRAM_ACCEPTED" | "ANSWERED" | "ANSWERED_BY_CODE";
 
 /** Respuestas que arma el código con un texto fijo. El texto lo pone quien ejecuta la decisión, con la redacción aprobada. */
 export type DecisionTemplate = InsurerTemplate | "ASSISTANT_IDENTITY";
@@ -346,7 +346,7 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
     if (unanswered.length !== 1 || asked.insurerIds.length !== 1) return derive("TOPIC_NOT_DRAFTED", known);
     const outcome = outcomes.get(asked.insurerIds[0]);
     if (!outcome) return derive("TOPIC_NOT_DRAFTED", known);
-    const reason = outcome.template === "INSURER_OTHER_BRANCHES" ? "INSURER_OTHER_BRANCHES" : "INSURER_ACCEPTED";
+    const reason = outcome.template === "INSURER_OTHER_BRANCHES" ? "INSURER_OTHER_BRANCHES" : outcome.template === "PROGRAM_ACCEPTED" ? "PROGRAM_ACCEPTED" : "INSURER_ACCEPTED";
     // Con qué nombres se armó el texto: si una sucursal cambia de nombre, la revalidación lo ve.
     // Solo los que figuran en el texto, que ya pasaron el control de nombres.
     const usedBranchNames = Object.fromEntries(outcome.named.map((id) => [id, branchNames[id]]));

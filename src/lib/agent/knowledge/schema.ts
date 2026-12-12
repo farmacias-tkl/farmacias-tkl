@@ -142,9 +142,14 @@ const rowSchemas = {
   /** Qué hace una sucursal en un feriado. Sin fila = sin dato, no "cerrado". */
   feriados: z.object({ fecha: day, branchId: id, franjas: dayRanges }).strict(),
 
+  /**
+   * Una obra social o un programa de descuento de un laboratorio (bonos y programas). `tipo` es
+   * la columna de la planilla; si no está, lo dice el identificador (ver `insurerKind`).
+   */
   obrasSociales: z.object({
     id,
     nombre: shortText,
+    tipo: z.enum(["obra_social", "programa"]).optional(),
     estado: z.enum(["se_trabaja", "suspendida", "no_se_trabaja"]),
     nota: longText.nullable(),
   }).strict(),
@@ -321,7 +326,7 @@ export const FIELD_DESTINATIONS: { [S in SectionName]: { [F in keyof Row<S>]-?: 
   horarios: { branchId: "codigo", dia: "modelo", franjas: "modelo" },
   feriados: { fecha: "modelo", branchId: "codigo", franjas: "modelo" },
   // La obra social del cliente no va al modelo: la respuesta sobre obras sociales la arma el código.
-  obrasSociales: { id: "codigo", nombre: "codigo", estado: "codigo", nota: "personas" },
+  obrasSociales: { id: "codigo", nombre: "codigo", tipo: "codigo", estado: "codigo", nota: "personas" },
   obrasSocialesAlias: { obraSocialId: "codigo", alias: "codigo" },
   obrasSocialesSiaf: { branchId: "codigo", codigoSiaf: "codigo", nombreSiaf: "codigo", obraSocialId: "codigo", seTrabaja: "codigo" },
   obrasSocialesManual: { branchId: "codigo", obraSocialId: "codigo", seTrabaja: "codigo" },
@@ -589,6 +594,17 @@ export function arDayISO(at: Date): string {
 export function activePromotions(content: KnowledgeContent, at: Date): KnowledgeContent["promociones"] {
   const today = arDayISO(at);
   return content.promociones.filter((p) => p.desde <= today && today <= p.hasta).sort((a, b) => (a.id < b.id ? -1 : 1));
+}
+
+/** Con qué empieza el identificador de un programa de laboratorio cuando la fila no trae la columna "tipo". */
+export const PROGRAM_ID_PREFIX = "prog-";
+
+/**
+ * Si la fila es una obra social o un programa de descuento de un laboratorio. Manda la columna
+ * "tipo"; sin ella (una planilla anterior a la columna), lo dice el prefijo del identificador.
+ */
+export function insurerKind(row: Pick<KnowledgeContent["obrasSociales"][number], "id" | "tipo">): "obra_social" | "programa" {
+  return row.tipo ?? (row.id.toLowerCase().startsWith(PROGRAM_ID_PREFIX) ? "programa" : "obra_social");
 }
 
 /** Las sucursales de las que salen los envíos. Vacío si no está cargado. */

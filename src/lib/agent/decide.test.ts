@@ -8,9 +8,10 @@ import assert from "node:assert/strict";
 import { decide, effectiveAction, type Decision } from "./core/decide";
 import { DEFAULT_PRESCRIPTION_DOMAINS } from "./core/gate-patterns";
 import type { DraftInput, KnowledgeSource } from "./core/model";
+import type { KnowledgeContent } from "./knowledge/schema";
 import { readSafeText } from "./core/pii-filter";
 import type { AgentConfig, ConversationSnapshot, MessageAuthor, SnapshotMessage } from "./core/types";
-import { INSURER_UNDER_REVIEW_ORDER_TEXT, INSURER_UNDER_REVIEW_TEXT, insurerTexts } from "./core/insurer-reply";
+import { INSURER_UNDER_REVIEW_ORDER_TEXT, INSURER_UNDER_REVIEW_TEXT, insurerTexts, programTexts } from "./core/insurer-reply";
 import { ASSISTANT_IDENTITY_PREFIX, ASSISTANT_IDENTITY_TEXT } from "./core/tone-rules";
 import { BRANCH_A, BRANCH_B, BRANCH_DEPOSITO, sampleContent } from "./knowledge/fixture";
 
@@ -258,6 +259,72 @@ test("15 · fuera de la lista y haciendo un pedido: el aviso agradece el pedido,
   // Sin permiso para responder el tema, deriva sin texto, también con pedido.
   const silent = await run([c(0, ask)], {}, { ...PICKUP, config: { ...CONFIG, mode: "suggest" as const } });
   assert.deepEqual([short(silent.decision), silent.decision.template, silent.decision.text], ["derive:INSURER_NOT_LISTED", "INSURER_UNDER_REVIEW_ORDER", null]);
+});
+
+// ── Programas de descuento de un laboratorio ─────────────────────────────────────────
+
+/** Un programa inventado, cargado en la lista de obras sociales. `only`: las sucursales que lo tienen. */
+function withProgram(only: string[] = [BRANCH_A, BRANCH_B], row: Partial<KnowledgeContent["obrasSociales"][number]> = {}) {
+  const content = sampleContent();
+  content.obrasSociales.push({ id: "prog-gamma", nombre: "Programa Gamma", estado: "se_trabaja", nota: "Descuento del 40%", ...row });
+  const id = row.id ?? "prog-gamma";
+  for (const branchId of [BRANCH_A, BRANCH_B]) content.obrasSocialesManual.push({ branchId, obraSocialId: id, seTrabaja: only.includes(branchId) });
+  return knowledgeSource(content, 7);
+}
+const PROGRAM_TEXT = "Sí, trabajamos con Programa Gamma. Al armar tu pedido validamos el descuento y te lo confirmamos.";
+const ASK_PROGRAM = () => [c(0, "¿Trabajan con Programa Gamma?")];
+
+test("programa · se confirma con su texto, sin sucursal y sin porcentaje, en retiro, envío o consulta", async () => {
+  assert.equal(programTexts.accepted("Programa Gamma"), PROGRAM_TEXT);
+  for (const o of [{}, PICKUP, DELIVERY, { ...PICKUP, branchId: BRANCH_B }]) {
+    const { decision: d, tasks } = await run(ASK_PROGRAM(), { classify: CLASSIFY_INSURER }, o, withProgram());
+    assert.deepEqual([short(d), d.template, d.text, d.topic, tasks], ["reply:PROGRAM_ACCEPTED", "PROGRAM_ACCEPTED", PROGRAM_TEXT, "obras_sociales", ["classify"]], JSON.stringify(o));
+    // No nombra sucursales ni dice "todas": no depende de sus nombres.
+    assert.deepEqual([d.usedBranchNames, d.branchSet], [{}, null]);
+    // Ni el porcentaje ni la nota para el operador.
+    assert.equal(/\p{Nd}|%/u.test(d.text ?? ""), false);
+  }
+});
+
+test("programa · no hace falta saber si es retiro o envío: donde una obra social deriva, el programa se confirma", async () => {
+  const messages = () => [c(0, "¿A qué hora cierran?"), msg("agent", 1, "Hoy abrimos de 08:00 a 20:00."), c(2, "¿Y trabajan con Programa Gamma?")];
+  const program = await run(messages(), { classify: CLASSIFY_INSURER }, {}, withProgram());
+  assert.deepEqual([short(program.decision), program.decision.text], ["reply:PROGRAM_ACCEPTED", PROGRAM_TEXT]);
+  const insurer = await run([c(0, "¿A qué hora cierran?"), msg("agent", 1, "Hoy abrimos de 08:00 a 20:00."), c(2, "¿Y trabajan con Obra Social Alfa?")], { classify: CLASSIFY_INSURER }, {}, withProgram());
+  assert.equal(short(insurer.decision), "derive:INSURER_MODE_UNKNOWN");
+});
+
+test("programa · si la sucursal de retiro no lo tiene, se ofrecen las otras; suspendido o sin ninguna, deriva", async () => {
+  const onlyB = withProgram([BRANCH_B]);
+  const other = await run(ASK_PROGRAM(), { classify: CLASSIFY_INSURER }, PICKUP, onlyB);
+  assert.deepEqual([short(other.decision), other.decision.template, other.decision.text],
+    ["reply:INSURER_OTHER_BRANCHES", "INSURER_OTHER_BRANCHES", "Con Programa Gamma podés retirar en TKL Inventada B. ¿Te queda cómodo?"]);
+  // En una consulta, si no están todas, dice en cuáles.
+  const some = await run(ASK_PROGRAM(), { classify: CLASSIFY_INSURER }, {}, onlyB);
+  assert.deepEqual([short(some.decision), some.decision.text, some.decision.usedBranchNames],
+    ["reply:PROGRAM_ACCEPTED", "Sí, trabajamos con Programa Gamma en TKL Inventada B. Al armar tu pedido validamos el descuento y te lo confirmamos.", { [BRANCH_B]: "TKL Inventada B" }]);
+  for (const knowledge of [withProgram([]), withProgram([BRANCH_A, BRANCH_B], { estado: "suspendida" })]) {
+    const { decision: d, tasks } = await run(ASK_PROGRAM(), { classify: CLASSIFY_INSURER }, PICKUP, knowledge);
+    assert.deepEqual([short(d), d.gate, d.text, d.needsHuman, tasks.length], ["derive:INSURER_NOT_ACCEPTED", 15, null, true, 0]);
+  }
+});
+
+test("programa · lo dice la columna 'tipo'; sin ella, el prefijo del identificador", async () => {
+  const kind = (k: KnowledgeSource, id: string) => k.insurers.find((i) => i.id === id)?.kind;
+  assert.deepEqual([kind(withProgram(), "prog-gamma"), kind(withProgram(), "os-alfa")], ["programa", "obra_social"]);
+  // Con la columna, el identificador no importa.
+  const byColumn = withProgram([BRANCH_A, BRANCH_B], { id: "lab-gamma", tipo: "programa" });
+  assert.equal(kind(byColumn, "lab-gamma"), "programa");
+  assert.equal((await run(ASK_PROGRAM(), { classify: CLASSIFY_INSURER }, PICKUP, byColumn)).decision.text, PROGRAM_TEXT);
+  // Y manda sobre el prefijo: una obra social cuyo identificador empieza con prog- se trata como obra social.
+  const insurer = withProgram([BRANCH_A, BRANCH_B], { tipo: "obra_social" });
+  assert.equal(kind(insurer, "prog-gamma"), "obra_social");
+  assert.equal((await run(ASK_PROGRAM(), { classify: CLASSIFY_INSURER }, PICKUP, insurer)).decision.text, insurerTexts.pickup("Inventada A", "Programa Gamma"));
+});
+
+test("programa · con el tema apagado o en solo sugerir no sale como respuesta", async () => {
+  const suggest = await run(ASK_PROGRAM(), { classify: CLASSIFY_INSURER }, { config: { ...CONFIG, mode: "suggest" as const } }, withProgram());
+  assert.deepEqual([short(suggest.decision), suggest.decision.text], ["suggest:PROGRAM_ACCEPTED", PROGRAM_TEXT]);
 });
 
 test("15 · si no se sabe si pide retiro, envío o solo consulta, deriva sin modelo", async () => {

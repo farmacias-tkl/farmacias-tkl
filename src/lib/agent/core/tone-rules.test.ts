@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { PRICE_DISCLAIMER } from "../knowledge/offer-text";
-import { INSURER_UNDER_REVIEW_ORDER_TEXT, INSURER_UNDER_REVIEW_TEXT, insurerTexts } from "./insurer-reply";
+import { INSURER_UNDER_REVIEW_ORDER_TEXT, INSURER_UNDER_REVIEW_TEXT, insurerTexts, programTexts } from "./insurer-reply";
 import {
   ASSISTANT_IDENTITY_PREFIX, ASSISTANT_IDENTITY_TEXT, asksIdentity, emojiCount, exclamationCount, isIdentityQuestion, MAX_EMOJIS, MAX_EXCLAMATIONS, MAX_QUESTIONS, questionCount, toneViolation,
 } from "./tone-rules";
@@ -123,6 +123,7 @@ test("los textos que arma el código no chocan con el control", () => {
     insurerTexts.pickup("Inventada A", "Obra Social Alfa"), insurerTexts.delivery("Obra Social Alfa"), insurerTexts.allBranches("Obra Social Alfa"),
     insurerTexts.otherBranches(["Inventada A"], "Obra Social Alfa"), insurerTexts.otherBranches(["Inventada A", "Inventada B"], "Obra Social Alfa"),
     insurerTexts.someBranches(["Inventada A", "Inventada B"], "Obra Social Alfa"),
+    programTexts.accepted("Programa Gamma"), programTexts.someBranches(["Inventada A", "Inventada B"], "Programa Gamma"),
   ];
   for (const t of texts) assert.equal(toneViolation(t), null, t);
 });

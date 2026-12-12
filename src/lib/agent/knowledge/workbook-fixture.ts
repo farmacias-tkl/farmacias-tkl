@@ -63,7 +63,7 @@ export function filled(): Tables {
   set(t, "Horarios", { ...A, "día": "domingo" }, { cerrado: "sí" });
   set(t, "Feriados", { ...A, fecha: "25/12/2026" }, { cerrado: "sí" });
   set(t, "Feriados", { ...B, fecha: "25/12/2026" }, { abre: "9:00", cierra: "13:00" });
-  add(t, "Obras sociales", { identificador: "os-alfa", nombre: "Obra Social Alfa", estado: "se trabaja", "nota para el operador": "Pedir credencial" });
+  add(t, "Obras sociales", { identificador: "os-alfa", nombre: "Obra Social Alfa", tipo: "obra social", estado: "se trabaja", "nota para el operador": "Pedir credencial" });
   add(t, "Obras sociales", { identificador: "os-beta", nombre: "Obra Social Beta", estado: "Suspendida" });
   add(t, "Alias de obras sociales", { "obra social": "os-alfa", alias: "Alfa Salud" });
   add(t, "Obras sociales en SIAF", { ...A, sucursal: "Sucursal Inventada A", "código siaf": "001", "nombre en siaf": "O.S. ALFA", "obra social": "os-alfa", "se trabaja": "sí" });

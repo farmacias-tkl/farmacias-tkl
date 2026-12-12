@@ -101,8 +101,12 @@ export interface AgentModel {
 
 export type InsurerStatus = "se_trabaja" | "suspendida" | "no_se_trabaja";
 
+/** Una obra social, o un programa de descuento de un laboratorio (bonos y programas). */
+export type InsurerKind = "obra_social" | "programa";
+
 export interface KnowledgeInsurer {
   id: string;
+  kind: InsurerKind;
   /** Nombre y alias: los usa el filtro para reconocerla. */
   names: readonly string[];
   status: InsurerStatus;
