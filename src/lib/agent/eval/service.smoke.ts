@@ -87,6 +87,7 @@ async function main() {
     // Con datos: el nombre del contacto, un documento y una dirección.
     const withData = await conversation([c(MENU_ORDER_OPTION), bot("¿Qué necesitás?"), c("una crema para Lunoria Brumazul, DNI 30111222, vivo en Calle Inventada 742"), bot("¿Cómo lo recibís?"), c(HOME_DELIVERY_OPTION),
       bot(`${MENU_CLOSING_PREFIX} En breve te atiende una persona`), op("ojo con Lunoria", { isPrivate: true }), op("Hola Lunoria, ya lo preparo", { second: 30_000 })], { displayName: "Lunoria Brumazul", at: new Date("2026-12-11T06:00:00.000Z") }); // 03:00 de Argentina
+    const afterCut = await conversation([c("hola, una consulta"), op("¿Es por un reclamo o por una promo de tu obra social?"), c("un reclamo, no me llegó el pedido")]);
     // Las que no pueden entrar.
     const operatorFirst = await conversation([op("Hola, te escribo por tu pedido"), c("gracias")]);
     const stillOpen = await conversation([c("hola, ¿a qué hora abren?")], { status: "ASIGNADA" });
@@ -104,6 +105,24 @@ async function main() {
     const start = (kind: "ajuste" | "medicion" = "medicion", actor = ana.id) =>
       assemble.startEvalRun(prisma, { actorUserId: actor, now: NOW, kind, callCenterHours: HOURS, branchNames: BRANCH_NAMES, seed: "semilla-de-prueba" });
     const casesOf = (runId: string) => prisma.agentEvalCase.findMany({ where: { runId }, orderBy: { position: "asc" } });
+
+    await check("la búsqueda marca cada conversación con lo que tiene antes del corte, y nada más", async () => {
+      const rows = await prisma.$queryRaw<Array<import("./assemble").CandidateRow>>(assemble.candidatesQuery({ from: new Date("2026-11-30T03:00:00.000Z"), to: new Date("2026-12-28T03:00:00.000Z"), seed: "s", insurerNames: ["obra social alfa"] }));
+      const flags = (id: string) => { const r = rows.find((x) => x.id === id)!; return Object.entries(r).filter(([k, v]) => v === true && k !== "id").map(([k]) => k).sort().join(","); };
+      assert.equal(flags(groups.pedido_envio[0]), "closed,delivery");
+      assert.equal(flags(groups.pedido_retiro[0]), "closed,pickup");
+      assert.equal(flags(groups.obra_social[0]), "insurer");
+      assert.equal(flags(groups.promociones[0]), "promo");
+      assert.equal(flags(groups.reclamo[0]), "claim");
+      assert.equal(flags(groups.correccion[0]), "correction");
+      // Tres mensajes seguidos del cliente en menos de un minuto. Los toques del menú, con el bot en el medio, no cuentan.
+      assert.equal(flags(groups.fragmentado[0]), "fragmented");
+      assert.equal(flags(groups.adjunto_o_receta[0]), "attachment");
+      assert.equal(flags(plain[0]), "");
+      // Lo que escribió el operador después del corte no marca nada: "reclamo" dicho por el operador, por ejemplo.
+      assert.equal(flags(afterCut), "");
+      for (const id of outside) assert.equal(rows.some((r) => r.id === id), false);
+    });
 
     await check("sin conocimiento cargado no se arma", async () => {
       assert.deepEqual(await start(), { ok: false, code: "no_knowledge" });

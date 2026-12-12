@@ -88,7 +88,7 @@ export async function loadCurrentConditions(prisma: PrismaClient): Promise<Curre
 
 // ── La muestra ───────────────────────────────────────────────────────────────────────
 
-interface CandidateRow {
+export interface CandidateRow {
   id: string; order: string; lastAt: Date;
   closed: boolean; delivery: boolean; pickup: boolean; insurer: boolean; promo: boolean;
   claim: boolean; claimFirst: boolean; correction: boolean; fragmented: boolean; attachment: boolean;
@@ -100,8 +100,12 @@ interface CandidateRow {
  * solo lo anterior al primer mensaje público de un operador: lo que va a ver el agente.
  */
 async function loadCandidates(prisma: PrismaClient, input: { from: Date; to: Date; seed: string; insurerNames: string[] }): Promise<CandidateRow[]> {
+  return prisma.$queryRaw<CandidateRow[]>(candidatesQuery(input));
+}
+
+export function candidatesQuery(input: { from: Date; to: Date; seed: string; insurerNames: string[] }): Prisma.Sql {
   const order = Prisma.sql`ORDER BY m."sentAt", m."createdAt", m.id`;
-  return prisma.$queryRaw<CandidateRow[]>(Prisma.sql`
+  return Prisma.sql`
     WITH active AS (
       SELECT m."conversationId" AS id
       FROM "ConversationMessage" m
@@ -122,7 +126,10 @@ async function loadCandidates(prisma: PrismaClient, input: { from: Date; to: Dat
       SELECT m."conversationId" AS id, m.author, m.body, m."sentAt",
         (m."mediaType" IS NOT NULL OR m."mediaUrl" IS NOT NULL OR EXISTS (SELECT 1 FROM "ConversationAttachment" f WHERE f."messageId" = m.id)) AS has_file,
         row_number() OVER (PARTITION BY m."conversationId", m.author ${order}) AS nth,
-        lag(m."sentAt", 2) OVER (PARTITION BY m."conversationId", m.author ${order}) AS two_back
+        -- Los dos mensajes anteriores de la conversación, sean de quien sean: para ver tres seguidos del cliente.
+        lag(m.author, 1) OVER (PARTITION BY m."conversationId" ${order}) AS prev_author,
+        lag(m.author, 2) OVER (PARTITION BY m."conversationId" ${order}) AS prev2_author,
+        lag(m."sentAt", 2) OVER (PARTITION BY m."conversationId" ${order}) AS two_back
       FROM "ConversationMessage" m
       JOIN sized s ON s.id = m."conversationId"
       LEFT JOIN op ON op.id = m."conversationId"
@@ -138,12 +145,12 @@ async function loadCandidates(prisma: PrismaClient, input: { from: Date; to: Dat
       coalesce(bool_or(p.author = 'CUSTOMER' AND p.nth > 1 AND p.body ~* ${EVAL_PATTERNS.claim}), false) AS claim,
       coalesce(bool_or(p.author = 'CUSTOMER' AND p.nth = 1 AND p.body ~* ${EVAL_PATTERNS.claim}), false) AS "claimFirst",
       coalesce(bool_or(p.author = 'CUSTOMER' AND p.nth > 1 AND p.body ~* ${EVAL_PATTERNS.correction}), false) AS correction,
-      coalesce(bool_or(p.author = 'CUSTOMER' AND p.two_back IS NOT NULL AND p."sentAt" - p.two_back < interval '60 seconds'), false) AS fragmented,
+      coalesce(bool_or(p.author = 'CUSTOMER' AND p.prev_author = 'CUSTOMER' AND p.prev2_author = 'CUSTOMER' AND p."sentAt" - p.two_back < interval '60 seconds'), false) AS fragmented,
       coalesce(bool_or(p.author = 'CUSTOMER' AND ((btrim(coalesce(p.body, '')) = '' AND p.has_file) OR p.body ~* ${EVAL_PATTERNS.prescriptionLink})), false) AS attachment
     FROM pre p
     GROUP BY p.id
     HAVING bool_or(p.author = 'CUSTOMER' AND (btrim(coalesce(p.body, '')) <> '' OR p.has_file))
-  `);
+  `;
 }
 
 /** Las marcas de cada grupo, a partir de lo que encontró la búsqueda. PURO. */
