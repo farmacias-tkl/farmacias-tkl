@@ -126,6 +126,37 @@ test("un mismo nombre normalizado no puede apuntar a dos obras sociales", () => 
   assert.ok(errorsOf(change((c) => { c.obrasSocialesSiaf.push({ branchId: BRANCH_B, codigoSiaf: "099", nombreSiaf: "Alfa Salud", obraSocialId: "os-beta", seTrabaja: true }); })).length > 0);
 });
 
+test("un programa no puede reconocerse con el mismo texto que una obra social: sin lo que va entre paréntesis, ni por un alias", () => {
+  const program = (nombre: string, alias?: string) => change((c) => {
+    c.obrasSociales.push({ id: "prog-delta", nombre, tipo: "programa", estado: "se_trabaja", nota: null });
+    if (alias) c.obrasSocialesAlias.push({ obraSocialId: "prog-delta", alias });
+  });
+  // El nombre del programa, sin el paréntesis, es un alias de una obra social ("Alfa Salud" es de os-alfa).
+  assert.ok(errorsOf(program("Alfa Salud (Laboratorio Zeta)")).some((e) => e.includes("obrasSociales.") && e.includes("otra obra social")));
+  // Un alias del programa, sin el paréntesis, es el nombre de una obra social.
+  assert.ok(errorsOf(program("Programa Delta", "Obra Social Alfa (bono)")).length > 0);
+  // Al revés: el alias de una obra social coincide con el nombre del programa sin el paréntesis.
+  assert.ok(errorsOf(change((c) => {
+    c.obrasSociales.push({ id: "prog-delta", nombre: "Programa Delta (Laboratorio Zeta)", tipo: "programa", estado: "se_trabaja", nota: null });
+    c.obrasSocialesAlias.push({ obraSocialId: "os-alfa", alias: "programa delta" });
+  })).length > 0);
+  // Y con "bono" en singular o en plural, que el programa reconoce igual.
+  assert.ok(errorsOf(change((c) => {
+    c.obrasSociales.push({ id: "prog-delta", nombre: "Bonos Delta", tipo: "programa", estado: "se_trabaja", nota: null });
+    c.obrasSocialesAlias.push({ obraSocialId: "os-alfa", alias: "Bono Delta" });
+  })).length > 0);
+  // Dos programas tampoco pueden compartir el nombre sin el paréntesis.
+  assert.ok(errorsOf(change((c) => {
+    c.obrasSociales.push({ id: "prog-delta", nombre: "Programa Delta (Laboratorio Zeta)", tipo: "programa", estado: "se_trabaja", nota: null },
+      { id: "prog-delta-2", nombre: "Programa Delta (Laboratorio Kappa)", tipo: "programa", estado: "se_trabaja", nota: null });
+  })).length > 0);
+  // Sin coincidencia, la planilla pasa: con paréntesis, con alias y por el prefijo del identificador.
+  assert.deepEqual(errorsOf(program("Programa Delta (Laboratorio Zeta)", "Bono Delta Plus")), []);
+  assert.deepEqual(errorsOf(change((c) => { c.obrasSociales.push({ id: "prog-omega", nombre: "Bonos Omega", estado: "se_trabaja", nota: null }); })), []);
+  // Una obra social con paréntesis sigue como antes: la regla es de los programas.
+  assert.deepEqual(errorsOf(change((c) => { c.obrasSociales.push({ id: "os-nueva", nombre: "Mutual Inventada (plan uno)", tipo: "obra_social", estado: "se_trabaja", nota: null }); })), []);
+});
+
 test("el mismo nombre para la misma obra social no es una colisión", () => {
   assert.deepEqual(errorsOf(change((c) => { c.obrasSocialesAlias.push({ obraSocialId: "os-alfa", alias: "O.S. Alfa" }); })), []);
 });

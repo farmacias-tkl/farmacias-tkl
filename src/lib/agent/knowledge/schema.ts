@@ -278,6 +278,29 @@ export function normalizeName(s: string): string {
 }
 
 /**
+ * Con qué textos se reconoce un programa de laboratorio en lo que escribe el cliente (12/12).
+ * El nombre suele ser "Programa X (Laboratorio)" o "Bonos X", y X o el laboratorio son también
+ * una marca: "quiero una crema X" no nombra el programa. Por eso:
+ *   - lo que va entre paréntesis no se usa;
+ *   - nunca vale una palabra suelta: un nombre de una sola palabra se reconoce solo con "bono"
+ *     o "programa" adelante ("el bono X", "programa de X");
+ *   - "bono" y "bonos", "programa" y "programas" valen igual, con o sin "de descuento" en el medio.
+ */
+export function programNames(loaded: string): string[] {
+  const name = loaded.replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();
+  if (name === "") return [];
+  const lead = /^(bonos?|programas?)\s+(.+)$/i.exec(name);
+  if (!lead) {
+    if (name.includes(" ")) return [name];
+    return ["bono", "bonos", "programa", "programas"].flatMap((word) => ["", "de ", "del ", "de la ", "de descuento ", "de descuentos "].map((link) => `${word} ${link}${name}`));
+  }
+  const word = lead[1].toLowerCase().replace(/s$/, "");
+  const rest = lead[2].replace(/^de\s+descuentos?\s+/i, "");
+  if (rest === "") return [name];
+  return [word, `${word}s`].flatMap((w) => ["", "de descuento ", "de descuentos "].map((link) => `${w} ${link}${rest}`));
+}
+
+/**
  * Clave de una fila dentro de su sección. Las claves se citan, se muestran y se comparan, así
  * que no llevan texto libre de la planilla ni dicen qué obra social es: la sucursal y la
  * promoción van tal cual, y todo lo que sale de un nombre o de una obra social va como una
@@ -412,6 +435,23 @@ function crossChecks(c: KnowledgeContent): string[] {
   c.obrasSociales.forEach((o, i) => claim(`obrasSociales.${i}.nombre`, o.nombre, o.id));
   c.obrasSocialesAlias.forEach((a, i) => claim(`obrasSocialesAlias.${i}.alias`, a.alias, a.obraSocialId));
   c.obrasSocialesSiaf.forEach((s, i) => claim(`obrasSocialesSiaf.${i}.nombreSiaf`, s.nombreSiaf, s.obraSocialId));
+  // Un programa de laboratorio se reconoce por su nombre sin lo que va entre paréntesis, con
+  // "bono" o "programa" en singular o plural (`programNames`). Ninguno de esos textos puede ser
+  // también el nombre o un alias de una obra social, ni de otro programa: el agente confirmaría
+  // una cosa cuando el cliente nombró la otra. Es un error: la planilla no se guarda (12/12).
+  const programIds = new Set(c.obrasSociales.filter((o) => insurerKind(o) === "programa").map((o) => o.id));
+  const claimProgram = (path: string, name: string, osId: string) => {
+    if (!programIds.has(osId)) return;
+    for (const text of programNames(name)) {
+      const n = normalizeName(text);
+      const prev = owner.get(n);
+      if (n && prev !== undefined && prev !== osId) { errors.push(`${path}: sin lo que va entre paréntesis, el nombre del programa ya apunta a otra obra social o a otro programa`); return; }
+      if (n) owner.set(n, osId);
+    }
+  };
+  c.obrasSociales.forEach((o, i) => claimProgram(`obrasSociales.${i}.nombre`, o.nombre, o.id));
+  c.obrasSocialesAlias.forEach((a, i) => claimProgram(`obrasSocialesAlias.${i}.alias`, a.alias, a.obraSocialId));
+  c.obrasSocialesSiaf.forEach((s, i) => claimProgram(`obrasSocialesSiaf.${i}.nombreSiaf`, s.nombreSiaf, s.obraSocialId));
 
   // Sucursal y obra social: las filas de SIAF y las manuales tienen que coincidir en "se trabaja".
   const pairs = new Map<string, boolean>();

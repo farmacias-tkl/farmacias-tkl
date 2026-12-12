@@ -16,7 +16,7 @@ import { AR_HOLIDAYS_2026 } from "../../holidays/ar-2026";
 import { AR_HOLIDAYS_2027 } from "../../holidays/ar-2027";
 import type { InsurerAtBranch, KnowledgeInsurer, KnowledgeSource, RawEntry, SelectResult, Topic } from "../core/model";
 import { joinOfferTexts, promotionOfferText } from "./offer-text";
-import { activePromotions, arDayISO, dispatchBranchIds, entryKey, insurerKind, type DayRanges, type KnowledgeContent } from "./schema";
+import { activePromotions, arDayISO, dispatchBranchIds, entryKey, insurerKind, programNames, type DayRanges, type KnowledgeContent } from "./schema";
 
 /** Qué días son feriado, y para qué años se sabe. Un año sin lista NO es un año sin feriados. */
 export interface HolidayCalendar {
@@ -49,29 +49,6 @@ const rangesText = (ranges: DayRanges) => (ranges.length === 0 ? "cerrado" : ran
 const addDays = (dayISO: string, n: number) => new Date(Date.parse(`${dayISO}T00:00:00.000Z`) + n * 86_400_000).toISOString().slice(0, 10);
 /** 1 = lunes … 7 = domingo. */
 const weekday = (dayISO: string) => ((new Date(`${dayISO}T00:00:00.000Z`).getUTCDay() + 6) % 7) + 1;
-
-/**
- * Con qué textos se reconoce un programa de laboratorio en lo que escribe el cliente (12/12).
- * El nombre suele ser "Programa X (Laboratorio)" o "Bonos X", y X o el laboratorio son también
- * una marca: "quiero una crema X" no nombra el programa. Por eso:
- *   - lo que va entre paréntesis no se usa;
- *   - nunca vale una palabra suelta: un nombre de una sola palabra se reconoce solo con "bono"
- *     o "programa" adelante ("el bono X", "programa de X");
- *   - "bono" y "bonos", "programa" y "programas" valen igual, con o sin "de descuento" en el medio.
- */
-export function programNames(loaded: string): string[] {
-  const name = loaded.replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();
-  if (name === "") return [];
-  const lead = /^(bonos?|programas?)\s+(.+)$/i.exec(name);
-  if (!lead) {
-    if (name.includes(" ")) return [name];
-    return ["bono", "bonos", "programa", "programas"].flatMap((word) => ["", "de ", "del ", "de la ", "de descuento ", "de descuentos "].map((link) => `${word} ${link}${name}`));
-  }
-  const word = lead[1].toLowerCase().replace(/s$/, "");
-  const rest = lead[2].replace(/^de\s+descuentos?\s+/i, "");
-  if (rest === "") return [name];
-  return [word, `${word}s`].flatMap((w) => ["", "de descuento ", "de descuentos "].map((link) => `${w} ${link}${rest}`));
-}
 
 type HoursDay = { ok: true; entry: RawEntry } | { ok: false; reason: "NO_ENTRY" | "OUT_OF_CALENDAR" | "HOLIDAY_WITHOUT_ROW" };
 
