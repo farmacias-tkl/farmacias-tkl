@@ -16,10 +16,15 @@
  *
  * PURO: recibe filas ya leídas; no lee la base.
  */
-import { normalizeBranchName } from "../../call-center/metrics/derivation";
 import { DEFAULT_PRESCRIPTION_DOMAINS, HOME_DELIVERY_OPTION, MENU_CLOSING_PREFIX, PICKUP_OPTION } from "../core/gate-patterns";
 import type { AttachmentKind, ConversationSnapshot, OrderMode, SnapshotMessage } from "../core/types";
 import { contactNamesOf, toSnapshotMessages, type StoredMessage } from "../leak-test/photo";
+import { EVAL_TOPICS } from "./marks";
+
+/** Nombre sin acentos, en minúsculas y con espacios simples, para comparar. El mismo criterio de las métricas (metrics/derivation.ts), copiado para no traer la base a un archivo puro. */
+export function normalizeBranchName(s: string): string {
+  return s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
+}
 
 /** Un mensaje como está guardado, con lo que hace falta saber de su adjunto. */
 export interface EvalStoredMessage extends StoredMessage {
@@ -28,7 +33,7 @@ export interface EvalStoredMessage extends StoredMessage {
 }
 
 /** Los temas con los que corre la evaluación: todos, para ver qué respondería. */
-export const EVAL_TOPICS = ["horarios", "promociones", "obras_sociales", "envios", "retiro", "servicios", "tienda_online", "medios_de_pago"] as const;
+export { EVAL_TOPICS };
 const SCOPE = { provider: "evaluacion", accountId: "cuenta-evaluacion", inboxId: "inbox-evaluacion", channel: "whatsapp" };
 
 export function attachmentKind(type: string | null): AttachmentKind | null {

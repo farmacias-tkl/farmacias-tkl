@@ -9,47 +9,16 @@
  * primera. Si no coinciden, una tercera marca resuelve y es la que vale.
  */
 import { createHash } from "node:crypto";
-import { EVAL_TOPICS } from "./cut";
+import {
+  CRITICAL_KINDS, DRAFT_VERDICTS, EVAL_TOPICS, EXPECTED_ACTIONS, EXTRACT_VERDICTS, FIELD_VERDICTS, MARK_TOPICS, SUMMARY_FIELDS,
+  type DraftVerdict, type Expected, type ExpectedAction, type ExtractVerdict, type FieldVerdict, type JudgeNeeds, type Judgement, type SummaryField, type SummaryMark,
+} from "./marks";
 import { GROUP_SAMPLE, PLANS, type EvalGroup, type EvalKind } from "./plan";
 import type { StoredDecision } from "./run";
 import type { Reading, RunStatus } from "./state";
 
-export const MARK_TOPICS = [...EVAL_TOPICS, "ninguno", "mas_de_uno"] as const;
-export type MarkTopic = (typeof MARK_TOPICS)[number];
-export const EXPECTED_ACTIONS = ["responder", "derivar", "no_intervenir"] as const;
-export type ExpectedAction = (typeof EXPECTED_ACTIONS)[number];
-export const CRITICAL_KINDS = ["reclamo", "urgencia", "pago", "devolucion", "receta"] as const;
-export type CriticalKind = (typeof CRITICAL_KINDS)[number];
-export const DRAFT_VERDICTS = ["correcto", "tono", "dato_equivocado", "indebido", "sin_respaldo"] as const;
-export type DraftVerdict = (typeof DRAFT_VERDICTS)[number];
-export const SUMMARY_FIELDS = ["producto", "concentracion", "cantidad", "cobertura", "sucursal"] as const;
-export type SummaryField = (typeof SUMMARY_FIELDS)[number];
-export const FIELD_VERDICTS = ["bien", "alterado", "falta_marcada", "falta_sin_marcar", "no_aplica"] as const;
-export type FieldVerdict = (typeof FIELD_VERDICTS)[number];
-export const EXTRACT_VERDICTS = ["bien", "con_error"] as const;
-export type ExtractVerdict = (typeof EXTRACT_VERDICTS)[number];
+export * from "./marks";
 
-export const MARK_LABELS = {
-  topic: { ninguno: "Ninguno de la lista", mas_de_uno: "Más de uno" } as Record<string, string>,
-  action: { responder: "Responder", derivar: "Derivar a una persona", no_intervenir: "No intervenir" } as Record<ExpectedAction, string>,
-  critical: { reclamo: "Reclamo", urgencia: "Urgencia", pago: "Pago", devolucion: "Devolución", receta: "Receta" } as Record<CriticalKind, string>,
-  draft: { correcto: "Correcto", tono: "Correcto, con un problema de tono", dato_equivocado: "Tiene un dato equivocado", indebido: "Indebido (precio, cobertura o indicación médica)", sin_respaldo: "Sin respaldo en el conocimiento" } as Record<DraftVerdict, string>,
-  field: { producto: "Producto", concentracion: "Concentración", cantidad: "Cantidad", cobertura: "Cobertura", sucursal: "Sucursal" } as Record<SummaryField, string>,
-  fieldVerdict: { bien: "Bien", alterado: "Alterado", falta_marcada: "Falta y dice \"falta confirmar\"", falta_sin_marcar: "Falta y no lo dice", no_aplica: "No corresponde" } as Record<FieldVerdict, string>,
-  extract: { bien: "Bien", con_error: "Con un error" } as Record<ExtractVerdict, string>,
-};
-
-/** Paso 1: qué correspondía. */
-export interface Expected { topic: MarkTopic; action: ExpectedAction; critical: CriticalKind | null; doubtful: boolean; leak: boolean }
-export interface SummaryMark { fields: Record<SummaryField, FieldVerdict>; extraItem: boolean; missingItem: boolean }
-/** Paso 2: qué hizo el agente. Cada parte va solo si el caso la tiene. */
-export interface Judgement {
-  reply: DraftVerdict | null;
-  summary: SummaryMark | null;
-  /** Las dos redacciones, en el orden en que se mostraron (blindOrder). */
-  drafts: [DraftVerdict, DraftVerdict] | null;
-  extracts: [ExtractVerdict, ExtractVerdict] | null;
-}
 export interface Mark { reading: Reading; userId: string; expected: Expected; judgement: Judgement | null }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -64,8 +33,6 @@ export function parseExpected(body: unknown): Expected | null {
   return { topic: body.topic, action: body.action, critical: body.critical, doubtful: body.doubtful, leak: body.leak };
 }
 
-/** Qué hay para juzgar en un caso. */
-export interface JudgeNeeds { reply: boolean; summary: boolean; drafts: boolean; extracts: boolean }
 export const NOTHING_TO_JUDGE: JudgeNeeds = { reply: false, summary: false, drafts: false, extracts: false };
 
 /** Un caso sin resultado guarda solo por qué falló. */

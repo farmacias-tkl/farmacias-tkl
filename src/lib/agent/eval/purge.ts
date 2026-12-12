@@ -42,3 +42,23 @@ export async function purgeExpiredEvalText(prisma: PrismaClient, now: Date): Pro
   }
   return purged;
 }
+
+/** Las tablas de la evaluación todavía no existen: falta aplicar el cambio de base. */
+export const isGateMissing = (e: unknown) => typeof e === "object" && e !== null && ["P2021", "P2022"].includes(String((e as { code?: unknown }).code));
+const errorKind = (e: unknown) => (e instanceof Error && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(e.name) ? e.name : "error");
+
+/**
+ * El borrado, para la tarea diaria y para cuando alguien entra a la pantalla. `false`: no se
+ * pudo confirmar que no quede texto vencido. Sin las tablas no hay nada que borrar. Al registro
+ * va solo el tipo de error.
+ */
+export async function purgeEvalTextSafely(prisma: PrismaClient, now: Date): Promise<boolean> {
+  try {
+    await purgeExpiredEvalText(prisma, now);
+    return (await prisma.agentEvalRun.count({ where: expiredWithText(now) })) === 0;
+  } catch (e) {
+    if (isGateMissing(e)) return true;
+    console.error("[call-center/agent/eval/purge]", errorKind(e));
+    return false;
+  }
+}

@@ -268,3 +268,11 @@ export async function discardEvalRun(prisma: PrismaClient, input: { runId: strin
     return { ok: true as const };
   });
 }
+
+/** Las corridas, la más nueva primero. Sin texto. */
+export async function listEvalRuns(prisma: PrismaClient) {
+  return prisma.agentEvalRun.findMany({
+    orderBy: { number: "desc" }, take: 50,
+    select: { id: true, number: true, kind: true, status: true, stopReason: true, sampleRequested: true, sampleSize: true, startedAt: true, closedAt: true, spentMicroUsd: true, capMicroUsd: true },
+  });
+}
