@@ -100,6 +100,9 @@ test("un programa de laboratorio figura en la nota como programa de descuento, n
   // Nombró el programa antes y después contestó que tiene obra social: la obra social no se pierde.
   const later = await noteOf(c(2.5, "Tengo Programa Gamma"), ask, c(4, "Tengo obra social"));
   assert.ok(later.includes("Cobertura: obra social — Programa de descuento (nombró: Programa Gamma)\n"), later);
+  // Nombró un bono fuera de la lista antes y después contestó que tiene obra social: la obra social tampoco se pierde.
+  const laterUnlisted = await noteOf(c(2.5, "Tengo el bono Zeta"), ask, c(4, "Tengo obra social"));
+  assert.ok(laterUnlisted.includes("Cobertura: obra social — nombró un bono o programa que no está en la lista\n"), laterUnlisted);
   // Contestó la cobertura solo con un bono que no está en la lista: no se le inventa una obra social.
   const onlyUnlisted = await noteOf(ask, c(4, "Tengo el bono Zeta"));
   assert.ok(onlyUnlisted.includes("Cobertura: nombró un bono o programa que no está en la lista\n"), onlyUnlisted);
