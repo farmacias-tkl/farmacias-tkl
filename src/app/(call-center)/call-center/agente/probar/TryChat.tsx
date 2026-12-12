@@ -4,8 +4,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { TryBudget } from "@/lib/agent/try/budget";
 import { TASK_LABELS } from "@/lib/agent/try/display";
 import {
-  MAX_CHAT_MESSAGES, MAX_MESSAGE_CHARS, TRY_KINDS, TRY_KIND_LABELS, presetMessages,
-  type TryAttachment, type TryChatMessage, type TryCoverage, type TryKind, type TryOptions, type TryScenario,
+  MAX_CHAT_MESSAGES, MAX_MESSAGE_CHARS, TRY_KINDS, TRY_KIND_LABELS, chatPayload, presetMessages,
+  type ChatEntry, type LocalFile, type TryCoverage, type TryKind, type TryOptions, type TryScenario,
 } from "@/lib/agent/try/scenario";
 import type { TryTurn } from "@/lib/agent/try/service";
 
@@ -31,14 +31,11 @@ function usd(microUsd: number): string {
   return `USD ${value.toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: value !== 0 && value < 1 ? 4 : 2 })}`;
 }
 
-interface LocalFile { name: string; kind: TryAttachment; previewUrl: string | null }
-type Entry =
-  | { type: "cliente"; text: string | null; file: LocalFile | null; at: number }
-  | { type: "agente"; text: string; at: number }
-  | { type: "turno"; turn: TryTurn };
+type Entry = ChatEntry | { type: "turno"; turn: TryTurn };
 
 function Detail({ turn }: { turn: TryTurn }) {
   const cost = turn.modelCalls.reduce((sum, c) => sum + (c.costMicroUsd ?? 0), 0);
+  const unknownCosts = turn.modelCalls.filter((c) => c.costMicroUsd === null).length;
   const row = (label: string, value: React.ReactNode) => (
     <div className="grid grid-cols-[9rem_1fr] gap-2 py-1">
       <dt className="text-xs text-gray-500">{label}</dt>
@@ -55,6 +52,7 @@ function Detail({ turn }: { turn: TryTurn }) {
         {row("Por qué", <>{turn.reasonLabel} <span className="text-gray-400">({turn.reason}{turn.gate !== null ? `, compuerta ${turn.gate}` : ""})</span></>)}
         {row("Qué clasificó", turn.topic === null && turn.intent === null ? "No llegó a clasificar" : <>Tema: {turn.topic ?? "ninguno"} · Intención: {turn.intent ?? "—"}</>)}
         {row("Texto para el cliente", turn.reply ?? "Ninguno")}
+        {turn.expired !== null && row("Revalidación", `La decisión dejó de valer mientras se armaba (${turn.expired}). En una conversación real no se manda y se decide de nuevo.`)}
         {turn.suggestion !== null && row("Sugerencia interna", turn.suggestion)}
         {row("Quién lo escribió", turn.writtenBy === null ? "—" : WRITTEN_BY[turn.writtenBy])}
         {row("Conocimiento usado", turn.usedKeys.length > 0 ? turn.usedKeys.join(", ") : "Ninguna entrada")}
@@ -70,7 +68,11 @@ function Detail({ turn }: { turn: TryTurn }) {
                 {c.costMicroUsd === null ? "sin costo estimado" : usd(c.costMicroUsd)}
               </li>
             ))}
-            <li className="font-medium">Total de este mensaje: {usd(cost)}</li>
+            <li className="font-medium">
+              {unknownCosts === 0 ? `Total de este mensaje: ${usd(cost)}`
+                : unknownCosts === turn.modelCalls.length ? "Total de este mensaje: costo desconocido (para el tope cuenta por el máximo)"
+                : `Subtotal conocido de este mensaje: ${usd(cost)}. Lo que no se conoce cuenta por el máximo para el tope.`}
+            </li>
           </ul>
         ))}
         {row("Lo que recibió el modelo", turn.modelInput === null
@@ -120,10 +122,7 @@ export default function TryChat({ options, initialBudget, blockedBy, serverNow }
     return { kind, branchId: null, coverage: cov, order };
   }, [kind, branchId, coverage, order]);
 
-  const chatOf = (list: Entry[]): TryChatMessage[] => list.flatMap((e): TryChatMessage[] =>
-    e.type === "cliente" ? [{ from: "cliente", text: e.text, attachment: e.file?.kind ?? null, at: e.at }]
-      : e.type === "agente" ? [{ from: "agente", text: e.text, attachment: null, at: e.at }] : []);
-  const chatCount = chatOf(entries).length;
+  const chatCount = entries.filter((e) => e.type !== "turno").length;
 
   /** Manda la conversación entera y agrega lo que decidió el agente. Devuelve si salió bien. */
   async function send(current: { startedAt: number; scenario: TryScenario }, list: Entry[]): Promise<boolean> {
@@ -131,8 +130,16 @@ export default function TryChat({ options, initialBudget, blockedBy, serverNow }
     try {
       const res = await fetch("/api/call-center/agent/try", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ startedAt: current.startedAt, scenario: current.scenario, messages: chatOf(list) }),
+        // De un archivo viaja solo el tipo (chatPayload). Y no se siguen redirecciones: si la
+        // sesión venció, lo escrito no se reenvía a la página de ingreso.
+        body: JSON.stringify(chatPayload(current.startedAt, current.scenario, list)),
+        redirect: "manual",
       });
+      if (res.type === "opaqueredirect" || res.status === 401) {
+        setError("La sesión venció. Volvé a entrar a la plataforma y empezá la prueba de nuevo.");
+        setBusy(false);
+        return false;
+      }
       const body = (await res.json().catch(() => ({}))) as { data?: { turn: TryTurn; budget: TryBudget }; error?: string; budget?: TryBudget };
       if (body.budget) setBudget(body.budget);
       if (res.ok && body.data) {
@@ -153,20 +160,33 @@ export default function TryChat({ options, initialBudget, blockedBy, serverNow }
     const current = { startedAt: now(), scenario };
     setSession(current); setEntries([]); setDraft(""); setError(null);
     // Si hubo menú, el agente decide al cierre del menú, antes de que el cliente escriba nada más.
-    if (scenario.kind !== "nueva") await send(current, []);
+    // Si esa decisión no salió, la prueba no queda abierta a medias: se vuelve a la situación de partida.
+    if (scenario.kind !== "nueva" && !(await send(current, []))) setSession(null);
   }
 
-  function clearFile() { setFile(null); if (fileInput.current) fileInput.current.value = ""; }
+  /** Saca el archivo pendiente. `forget`: además libera su vista previa (no quedó en ningún mensaje). */
+  function clearFile(forget: boolean) {
+    if (forget && file?.previewUrl) {
+      URL.revokeObjectURL(file.previewUrl);
+      urls.current = urls.current.filter((url) => url !== file.previewUrl);
+    }
+    setFile(null);
+    if (fileInput.current) fileInput.current.value = "";
+  }
 
   function reset() {
     for (const url of urls.current) URL.revokeObjectURL(url);
     urls.current = [];
-    setSession(null); setEntries([]); setDraft(""); setError(null); clearFile();
+    setSession(null); setEntries([]); setDraft(""); setError(null); setFile(null);
+    if (fileInput.current) fileInput.current.value = "";
+    // También la situación de partida: el pedido escrito en el menú es parte de la prueba.
+    setKind("nueva"); setBranchId(""); setCoverage("sin_contestar"); setOrder("");
   }
 
   function pickFile(list: FileList | null) {
     const picked = list?.[0];
     if (!picked) return;
+    if (file?.previewUrl) { URL.revokeObjectURL(file.previewUrl); urls.current = urls.current.filter((url) => url !== file.previewUrl); }
     const isImage = picked.type.startsWith("image/");
     const previewUrl = isImage ? URL.createObjectURL(picked) : null;
     if (previewUrl) urls.current.push(previewUrl);
@@ -179,7 +199,7 @@ export default function TryChat({ options, initialBudget, blockedBy, serverNow }
     if (text === null && file === null) return;
     const mine: Entry = { type: "cliente", text, file, at: now() };
     const before = entries;
-    setEntries([...before, mine]); setDraft(""); clearFile();
+    setEntries([...before, mine]); setDraft(""); clearFile(false);
     const ok = await send(session, [...before, mine]);
     // Si no salió, el mensaje vuelve a la caja para poder mandarlo de nuevo.
     if (!ok) { setEntries(before); setDraft(text ?? ""); setFile(mine.file); }
@@ -193,7 +213,7 @@ export default function TryChat({ options, initialBudget, blockedBy, serverNow }
       <p className="text-xs text-gray-600">
         {budget === null ? "No se pudo leer el gasto de hoy." : <>Gastado hoy en pruebas: <span className="font-semibold tabular-nums">{usd(budget.spentMicroUsd)}</span> de {usd(budget.capMicroUsd)}. El tope es por día y para todas las personas que usan esta página.</>}
       </p>
-      {budget !== null && !budget.canRun && <p className="mt-1 text-sm text-amber-800">Se llegó al tope de gasto de hoy. Mañana se puede seguir.</p>}
+      {budget !== null && !budget.canRun && <p className="mt-1 text-sm text-amber-800">Se llegó al tope de gasto de hoy. Mañana se puede seguir: recargá la página para actualizar el gasto.</p>}
       {blockedBy && <p className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">{blockedBy}</p>}
 
       {session === null ? (
@@ -233,6 +253,8 @@ export default function TryChat({ options, initialBudget, blockedBy, serverNow }
           <button type="button" disabled={disabled || scenario === null || busy} onClick={start} className="mt-4 rounded-md bg-[#1E2D5A] px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50">
             Empezar la prueba
           </button>
+          <p role="status" className="mt-2 text-xs text-gray-500">{busy ? "El agente está decidiendo…" : ""}</p>
+          {error && <p role="alert" className="mt-1 text-sm text-red-700">{error}</p>}
         </section>
       ) : (
         <section className="mt-4 rounded-lg border border-gray-200 bg-white p-4">
@@ -273,15 +295,15 @@ export default function TryChat({ options, initialBudget, blockedBy, serverNow }
             ))}
           </ol>
 
-          {busy && <p className="mt-3 text-xs text-gray-500">El agente está decidiendo…</p>}
-          {error && <p className="mt-3 text-sm text-red-700">{error}</p>}
+          <p role="status" className="mt-3 text-xs text-gray-500">{busy ? "El agente está decidiendo…" : ""}</p>
+          {error && <p role="alert" className="mt-1 text-sm text-red-700">{error}</p>}
 
           {chatCount >= MAX_CHAT_MESSAGES ? (
             <p className="mt-4 text-sm text-amber-800">Esta prueba llegó al máximo de mensajes. Borrala y empezá otra.</p>
           ) : (
             <div className="mt-4 border-t border-gray-100 pt-3">
               <textarea
-                className={`${select} h-20`} maxLength={MAX_MESSAGE_CHARS} value={draft} disabled={busy || disabled}
+                aria-label="Mensaje del cliente" className={`${select} h-20`} maxLength={MAX_MESSAGE_CHARS} value={draft} disabled={busy || disabled}
                 onChange={(e) => setDraft(e.target.value)} placeholder="Escribí como si fueras el cliente. También podés pegar un link de receta."
                 onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void submit(); } }}
               />
@@ -298,11 +320,11 @@ export default function TryChat({ options, initialBudget, blockedBy, serverNow }
               {file && (
                 <p className="mt-2 text-xs text-gray-600">
                   Va con el mensaje: {file.name} ({file.kind === "image" ? "imagen" : "archivo"}).{" "}
-                  <button type="button" onClick={clearFile} className="underline">Quitar</button>
+                  <button type="button" onClick={() => clearFile(true)} className="underline">Quitar</button>
                 </p>
               )}
               <p className="mt-2 text-xs text-gray-500">
-                El archivo no se sube ni se manda al modelo: el agente hoy solo sabe que llegó un adjunto y de qué tipo, y eso es lo que se prueba. La lectura de recetas es una etapa posterior.
+                El archivo no se sube ni se manda al modelo: el agente hoy solo sabe que llegó un adjunto y de qué tipo, y eso es lo que se prueba. Un link se reconoce como receta solo si es de una de las plataformas de receta electrónica configuradas. La lectura de recetas es una etapa posterior.
               </p>
             </div>
           )}

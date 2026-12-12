@@ -55,8 +55,9 @@ export default async function TryAgentPage() {
       <p className="mt-1 text-sm text-gray-500">
         Escribí como si fueras un cliente. El agente responde con el modelo real y el conocimiento vigente
         {knowledgeVersion === null ? " (todavía no hay ninguna versión cargada)" : ` (versión ${knowledgeVersion})`}, por el mismo camino que una
-        conversación real: compuertas, filtro de datos, control final, reglas de tono y textos fijos. Corre como si todos los temas estuvieran
-        habilitados para responder. No toca Emozion ni le escribe a ningún cliente.
+        conversación real: compuertas, filtro de datos, control final, reglas de tono y textos fijos. Acá el agente corre siempre encendido, en modo
+        responder y con todos los temas habilitados, esté como esté su configuración real: sirve para ver qué haría, no para saber si hoy está
+        activo. No toca Emozion ni le escribe a ningún cliente.
       </p>
 
       <section className="mt-5 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3">
