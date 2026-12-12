@@ -108,14 +108,17 @@ function parseScenario(v: unknown, options: TryOptions): TryScenario | null {
 export function parseTryRequest(body: unknown, options: TryOptions, now: Date): { ok: true; request: TryRequest } | { ok: false; code: ParseFailure } {
   const invalid = { ok: false, code: "invalid" } as const;
   if (!isObject(body) || !onlyKeys(body, ["startedAt", "scenario", "messages"])) return invalid;
-  const { startedAt } = body;
-  if (!time(startedAt) || startedAt > now.getTime() + CLOCK_SLACK_MS) return invalid;
+  if (!time(body.startedAt) || body.startedAt > now.getTime() + CLOCK_SLACK_MS) return invalid;
+  // La hora que vale es la del servidor: lo que viene apenas adelantado (un reloj corrido) se
+  // trae a ahora. El orden de los mensajes no cambia.
+  const clamp = (at: number) => Math.min(at, now.getTime());
+  const startedAt = clamp(body.startedAt);
   if (startedAt < now.getTime() - MAX_SESSION_MS) return { ok: false, code: "expired" };
   const scenario = parseScenario(body.scenario, options);
   if (!scenario || !Array.isArray(body.messages)) return invalid;
   if (body.messages.length > MAX_CHAT_MESSAGES) return { ok: false, code: "too_long" };
   const messages: TryChatMessage[] = [];
-  let last = startedAt;
+  let last = body.startedAt;
   for (const m of body.messages as unknown[]) {
     if (!isObject(m) || !onlyKeys(m, ["from", "text", "attachment", "at"])) return invalid;
     if (m.from !== "cliente" && m.from !== "agente") return invalid;
@@ -127,11 +130,31 @@ export function parseTryRequest(body: unknown, options: TryOptions, now: Date): 
     if (m.from === "agente" ? body_ === null || attachment !== null : body_ === null && attachment === null) return invalid;
     if (!time(m.at) || m.at < last || m.at > now.getTime() + CLOCK_SLACK_MS) return invalid;
     last = m.at;
-    messages.push({ from: m.from, text: body_, attachment, at: m.at });
+    messages.push({ from: m.from, text: body_, attachment, at: clamp(m.at) });
   }
   // Se decide al llegar un mensaje del cliente. Sin mensajes, solo si hubo menú: se decide al cierre del menú.
   if (messages.length === 0 ? scenario.kind === "nueva" : messages[messages.length - 1].from !== "cliente") return invalid;
   return { ok: true, request: { startedAt, scenario, messages } };
+}
+
+/** Un archivo elegido en la pantalla. Vive en el navegador: nada de esto viaja. */
+export interface LocalFile { name: string; kind: TryAttachment; previewUrl: string | null }
+/** Un mensaje del chat como lo tiene la pantalla. */
+export type ChatEntry =
+  | { type: "cliente"; text: string | null; file: LocalFile | null; at: number }
+  | { type: "agente"; text: string; at: number };
+
+/**
+ * Lo que la pantalla le manda al servidor. De un archivo adjunto viaja solo si es una imagen o
+ * un archivo: ni el contenido, ni el nombre, ni la vista previa.
+ */
+export function chatPayload(startedAt: number, scenario: TryScenario, entries: ReadonlyArray<ChatEntry | { type: "turno" }>): TryRequest {
+  const messages: TryChatMessage[] = [];
+  for (const e of entries) {
+    if (e.type === "cliente") messages.push({ from: "cliente", text: e.text, attachment: e.file ? e.file.kind : null, at: e.at });
+    else if (e.type === "agente") messages.push({ from: "agente", text: e.text, attachment: null, at: e.at });
+  }
+  return { startedAt, scenario, messages };
 }
 
 export const MENU_TEXTS = {

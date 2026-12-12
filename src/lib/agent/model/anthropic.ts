@@ -70,6 +70,14 @@ export interface AnthropicModelConfig {
  * Valores por defecto, SIN PROBAR contra el servicio. El razonamiento viene activado en los dos
  * modelos y gasta de `max_tokens`: si se queda corto, la respuesta llega cortada y se descarta.
  */
+/**
+ * El tamaño máximo, en bytes, del pedido que sale hacia el modelo (instrucciones, conocimiento,
+ * conversación y esquema). Un token ocupa al menos un byte, así que también es una cota de los
+ * tokens de entrada: con ella se calcula lo máximo que puede costar una llamada. Un pedido más
+ * grande no sale (model/client.ts): cuenta como falla del modelo y el agente deriva.
+ */
+export const MAX_REQUEST_BYTES = 60_000;
+
 export const DEFAULT_TASKS: Record<ModelTask, { model: string; effort: Effort; maxTokens: number }> = {
   classify: { model: "claude-haiku-5-5", effort: "low", maxTokens: 2000 },
   draft: { model: "claude-sonnet-5-5", effort: "low", maxTokens: 4000 },

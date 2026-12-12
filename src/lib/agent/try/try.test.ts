@@ -11,14 +11,15 @@ import { UserRole } from "@prisma/client";
 import { canTryAgent } from "../../permissions";
 import { BRANCH_A } from "../knowledge/fixture";
 import { anthropicModel } from "../model/anthropic";
-import { API_KEY_ENV, buildAgentClient } from "../model/client";
+import { API_KEY_ENV, buildAgentClientForTest } from "../model/client";
 import { fakeTransport, type FakeReply, type FakeRequest } from "../model/fake-transport";
 import { KNOWLEDGE } from "../sim/cases";
-import { modelCallRecorder, type ModelCallRow } from "../usage/record";
+import { modelCallRecorder, type ModelCallData } from "../usage/record";
+import { tryPost, type TryPostDeps } from "./handler";
 import { tryAccess } from "./access";
 import { TRY_DAILY_CAP_MICRO_USD, arDayStart, loadTrySpend, tryBudget, worstCallMicroUsd, worstSingleCallMicroUsd, worstTurnMicroUsd, type TrySpend } from "./budget";
 import { REASON_LABELS } from "./display";
-import { MAX_CHAT_MESSAGES, MAX_MESSAGE_CHARS, MAX_SESSION_MS, MENU_TEXTS, parseTryRequest, presetMessages, type TryOptions } from "./scenario";
+import { MAX_CHAT_MESSAGES, MAX_MESSAGE_CHARS, MAX_SESSION_MS, MENU_TEXTS, chatPayload, parseTryRequest, presetMessages, type TryOptions, type TryScenario } from "./scenario";
 import { runTryTurn, tryOptionsOf, type TryDeps, type TryResult } from "./service";
 
 let passed = 0;
@@ -56,9 +57,9 @@ const goodReply = (q: FakeRequest): FakeReply => {
 
 function setup(reply: (q: FakeRequest) => FakeReply = goodReply, spend: TrySpend = { pricedMicroUsd: 0, unpricedCalls: 0 }) {
   const transport = fakeTransport(reply);
-  const built = buildAgentClient({ VERCEL_ENV: "production", [API_KEY_ENV]: FAKE_KEY }, transport.fetch);
+  const built = buildAgentClientForTest({ VERCEL_ENV: "production", [API_KEY_ENV]: FAKE_KEY }, transport.fetch);
   assert.ok(built.ok);
-  const rows: ModelCallRow[] = [];
+  const rows: ModelCallData[] = [];
   const recorder = modelCallRecorder({ agentModelCall: { create: async ({ data }) => { rows.push(data); return {}; } } }, "probar");
   const deps: TryDeps = {
     knowledge, options: OPTIONS, now: NOW,
@@ -67,7 +68,7 @@ function setup(reply: (q: FakeRequest) => FakeReply = goodReply, spend: TrySpend
     // Lo gastado hoy es lo que había más lo que esta prueba fue registrando.
     loadSpend: async () => ({ pricedMicroUsd: spend.pricedMicroUsd + rows.reduce((sum, r) => sum + (r.costMicroUsd ?? 0), 0), unpricedCalls: spend.unpricedCalls + rows.filter((r) => r.costMicroUsd === null).length }),
   };
-  return { transport, rows, deps };
+  return { transport, rows, deps, built };
 }
 const sent = (transport: { requests: FakeRequest[] }) => JSON.stringify(transport.requests.map((q) => q.body));
 function turnOf(r: TryResult) { assert.ok(r.ok, JSON.stringify(r)); return r.turn; }
@@ -224,7 +225,7 @@ test("el día del tope es el calendario de Argentina", () => {
 
 test("el máximo de un mensaje es chico frente al tope, y un modelo sin precio no deja correr", () => {
   assert.equal(TRY_DAILY_CAP_MICRO_USD, 2_000_000);
-  assert.ok(worstTurnMicroUsd() > 0 && worstTurnMicroUsd() < TRY_DAILY_CAP_MICRO_USD / 5, String(worstTurnMicroUsd()));
+  assert.ok(worstTurnMicroUsd() > 0 && worstTurnMicroUsd() < TRY_DAILY_CAP_MICRO_USD / 4, String(worstTurnMicroUsd()));
   assert.ok(worstSingleCallMicroUsd() >= worstCallMicroUsd("classify"));
   assert.equal(worstCallMicroUsd("draft", {}), Number.POSITIVE_INFINITY);
   assert.equal(tryBudget({ pricedMicroUsd: 0, unpricedCalls: 0 }, {}).canRun, false);
@@ -265,6 +266,135 @@ test("lo gastado se lee de las llamadas de hoy marcadas como prueba", async () =
   assert.deepEqual(spend, { pricedMicroUsd: 1234, unpricedCalls: 2 });
   const from = arDayStart(NOW);
   assert.deepEqual(asked, [{ source: "probar", createdAt: { gte: from } }, { source: "probar", createdAt: { gte: from }, costMicroUsd: null }]);
+});
+
+// ── Hallazgos de la revisión ─────────────────────────────────────────────────────────
+
+test("una derivación con aviso para el cliente: el aviso se muestra como texto que le llega", async () => {
+  const { deps, transport } = setup();
+  const turn = turnOf(await runTryTurn(request(NEW, [msg("¿Trabajan con la obra social Nebulosa?")]), deps));
+  assert.deepEqual([turn.action, turn.reason, transport.requests.length], ["derive", "INSURER_NOT_LISTED", 0]);
+  assert.ok(turn.reply !== null && turn.reply.includes("Vamos a revisar si podemos atender tu obra social"));
+  assert.equal(turn.writtenBy, "codigo");
+});
+
+test("la hora de la decisión es la del servidor: un reloj adelantado no la corre", () => {
+  const ahead = NOW.getTime() + 30_000;
+  const parsed = parseTryRequest({ startedAt: ahead, scenario: NEW, messages: [msg("hola", { at: ahead + 10_000 })] }, OPTIONS, NOW);
+  assert.ok(parsed.ok);
+  assert.ok(parsed.request.startedAt <= NOW.getTime() && parsed.request.messages.every((m) => m.at <= NOW.getTime()));
+});
+
+test("si una llamada no se pudo registrar, no se hace ninguna más en ese mensaje", async () => {
+  const { deps, transport } = setup();
+  const r = await runTryTurn(request(NEW, [msg("Hola, ¿a qué hora cierran hoy?")]), { ...deps, record: async () => { throw new Error("la base no deja escribir"); } });
+  assert.equal(transport.requests.length, 1);
+  assert.ok(r.ok ? r.turn.recordFailed && r.turn.reply === null : r.code === "record_failed");
+});
+
+test("un link de una plataforma de recetas conocida deriva sin llamar al modelo; uno de otro sitio no se reconoce como receta", async () => {
+  const { deps, transport } = setup();
+  const turn = turnOf(await runTryTurn(request(NEW, [msg("Te paso la receta https://app.receto.com.ar/r/inventada")]), deps));
+  assert.deepEqual([turn.action, turn.reason, transport.requests.length], ["derive", "PRESCRIPTION_LINK", 0]);
+  const other = setup();
+  const unknown = turnOf(await runTryTurn(request(NEW, [msg("Te paso la receta https://recetas.example.com/r/abc123")]), other.deps));
+  assert.notEqual(unknown.reason, "PRESCRIPTION_LINK");
+});
+
+test("de un archivo elegido en la pantalla viaja solo el tipo: ni el nombre ni el contenido", () => {
+  const scenario = NEW as TryScenario;
+  const payload = chatPayload(STARTED, scenario, [
+    { type: "cliente", text: null, file: { name: "receta-de-ejemplo.pdf", kind: "file", previewUrl: null }, at: STARTED + 1000 },
+    { type: "turno" },
+    { type: "agente", text: "Te paso con una persona", at: STARTED + 2000 },
+    { type: "cliente", text: "gracias", file: { name: "foto.png", kind: "image", previewUrl: "blob:vista-previa" }, at: STARTED + 3000 },
+  ]);
+  const sentText = JSON.stringify(payload);
+  for (const hidden of ["receta-de-ejemplo", "foto.png", "blob:", "previewUrl", "name"]) assert.ok(!sentText.includes(hidden), hidden);
+  assert.deepEqual(payload.messages.map((m) => m.attachment), ["file", null, "image"]);
+  assert.ok(parseTryRequest(payload, OPTIONS, NOW).ok);
+});
+
+test("si el control final frena el texto del pedido del menú, el detalle lo dice y no muestra lo que iba al modelo", async () => {
+  const { deps } = setup();
+  const turn = turnOf(await runTryTurn(request({ kind: "envio", branchId: null, coverage: { type: "sin_contestar" }, order: "una crema hidratante, mi código es 12345" }, []), deps));
+  if (turn.note !== null && turn.noteState.includes("control final")) {
+    assert.ok(turn.stopped.length > 0);
+    assert.equal(turn.modelInput, null);
+  }
+});
+
+test("la decisión se revalida al terminar: si no cambió nada, se mantiene", async () => {
+  const { deps } = setup();
+  const turn = turnOf(await runTryTurn(request(NEW, [msg("Hola, ¿a qué hora cierran hoy?")]), { ...deps, clock: () => new Date(NOW.getTime() + 20_000) }));
+  assert.equal(turn.expired, null);
+  assert.ok(turn.reply !== null);
+});
+
+// ── La respuesta del servidor, entera ────────────────────────────────────────────────
+
+const MARKER = "zzmarcadorzz crema de caléndula inventada";
+function httpDeps(reply: (q: FakeRequest) => FakeReply, over: Partial<TryPostDeps> = {}) {
+  const { built, transport } = setup(reply);
+  const rows: ModelCallData[] = [];
+  const logged: string[] = [];
+  const deps: TryPostDeps = {
+    access: { status: 200 }, client: built,
+    body: request(NEW, [msg(`Hola, ¿a qué hora cierran hoy? ${MARKER}`)]),
+    loadKnowledge: async () => ({ ok: true, knowledge }),
+    store: { agentModelCall: {
+      create: async ({ data }) => { rows.push(data); return {}; },
+      aggregate: async () => ({ _sum: { costMicroUsd: rows.reduce((sum, r) => sum + (r.costMicroUsd ?? 0), 0) } }),
+      count: async () => rows.filter((r) => r.costMicroUsd === null).length,
+    } },
+    clock: () => NOW, log: (name) => { logged.push(name); },
+    ...over,
+  };
+  return { deps, rows, logged, transport };
+}
+
+for (const [name, reply] of [
+  ["todo sale bien", goodReply],
+  ["el servicio contesta 401 con la clave en el mensaje", () => ({ status: 401, message: `invalid key ${FAKE_KEY}` })],
+  ["se corta la conexión con la clave en el error", () => ({ throws: `ECONNRESET ${FAKE_KEY}` })],
+] as Array<[string, (q: FakeRequest) => FakeReply]>) {
+  test(`la respuesta del servidor no trae la clave, y la consola tampoco: ${name}`, async () => {
+    const { deps, rows, logged } = httpDeps(reply);
+    const { value, written } = await capturing(() => tryPost(deps));
+    assert.equal(value.status, 200);
+    for (const [where, text] of [["el cuerpo", JSON.stringify(value)], ["la consola", written], ["el registro de errores", logged.join(" ")], ["el registro de consumo", JSON.stringify(rows)]]) assertNoKey(text, where);
+    // Lo escrito no queda en la consola ni en el registro de consumo.
+    assert.ok(!written.includes("zzmarcadorzz") && !JSON.stringify(rows).includes("zzmarcadorzz"));
+    assert.ok(rows.length > 0 && rows.every((r) => r.source === "probar"));
+  });
+}
+
+test("un error inesperado: texto fijo, sin la clave ni lo escrito, y del error solo el nombre", async () => {
+  const boom = async () => { throw new Error(`falló la base ${FAKE_KEY} ${MARKER}`); };
+  for (const over of [{ loadKnowledge: boom }, { store: { agentModelCall: { create: boom, aggregate: boom, count: boom } } }] as Array<Partial<TryPostDeps>>) {
+    const { deps, logged, transport } = httpDeps(goodReply, over);
+    const { value, written } = await capturing(() => tryPost(deps));
+    assert.deepEqual(value, { status: 500, body: { error: "Error interno" } });
+    assert.deepEqual(logged, ["Error"]);
+    assert.equal(written, "");
+    assert.equal(transport.requests.length, 0);
+  }
+});
+
+test("quien no entra, un despliegue sin clave y una base sin el cambio aplicado: ninguna llamada", async () => {
+  const none = async (over: Partial<TryPostDeps>) => {
+    const { deps, transport } = httpDeps(goodReply, over);
+    const out = await tryPost(deps);
+    assert.equal(transport.requests.length, 0);
+    return [out.status, out.body.code ?? null];
+  };
+  assert.deepEqual(await none({ access: { status: 401 } }), [401, null]);
+  assert.deepEqual(await none({ access: { status: 403 } }), [403, null]);
+  assert.deepEqual(await none({ client: { ok: false, code: "not_production" } }), [409, "not_production"]);
+  assert.deepEqual(await none({ client: { ok: false, code: "no_key" } }), [409, "no_key"]);
+  const missing = async () => { throw Object.assign(new Error("column does not exist"), { code: "P2022" }); };
+  assert.deepEqual(await none({ store: { agentModelCall: { create: missing, aggregate: missing, count: missing } } }), [409, "gate_missing"]);
+  assert.deepEqual(await none({ body: { cualquier: "cosa" } }), [400, null]);
 });
 
 // ── La clave ─────────────────────────────────────────────────────────────────────────

@@ -16,7 +16,8 @@ export async function loadTryKnowledge(prisma: PrismaClient): Promise<TryKnowled
   let current;
   try { current = await loadCurrentKnowledge(prisma); }
   catch (e) { if (e instanceof KnowledgeInvalidError) return { ok: false, code: "knowledge_invalid" }; throw e; }
-  const branches = await prisma.branch.findMany({ select: { id: true, name: true } });
+  // Solo las sucursales activas: el agente toma este mapa como la lista de las que existen.
+  const branches = await prisma.branch.findMany({ where: { active: true }, select: { id: true, name: true } });
   return {
     ok: true,
     knowledge: {

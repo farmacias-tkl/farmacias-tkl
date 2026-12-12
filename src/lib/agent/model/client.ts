@@ -23,13 +23,18 @@
  * cerrada. Nunca un mensaje de error.
  */
 import Anthropic from "@anthropic-ai/sdk";
-import { AGENT_CLIENT_OPTIONS, type ParseClient } from "./anthropic";
+import { AGENT_CLIENT_OPTIONS, MAX_REQUEST_BYTES, type ParseClient } from "./anthropic";
 
 export const API_KEY_ENV = "ANTHROPIC_API_KEY";
 export const SDK_LOG_ENV = "ANTHROPIC_LOG";
 export const ANTHROPIC_API_URL = "https://api.anthropic.com";
-/** Cuánto se espera una llamada, como mucho. */
-export const MODEL_CALL_TIMEOUT_MS = 45_000;
+/**
+ * Cuánto se espera una llamada, como mucho. Un mensaje puede llevar hasta cuatro llamadas
+ * seguidas (clasificar, redactar, verificar y leer el pedido) y las cuatro tienen que entrar en
+ * los 60 segundos que dura una función. Una llamada que no llega a tiempo cuenta como falla del
+ * modelo: el agente deriva.
+ */
+export const MODEL_CALL_TIMEOUT_MS = 12_000;
 
 export type AgentClientEnv = Readonly<Record<string, string | undefined>>;
 
@@ -51,10 +56,31 @@ export function modelCallsAllowed(env: AgentClientEnv): boolean {
   return env.VERCEL_ENV === "production";
 }
 
+/** El cliente de verdad: lee solo el entorno del proceso y sale a la red. */
+export function buildAgentClient(): AgentClientResult {
+  return build(process.env, (input, init) => globalThis.fetch(input, init));
+}
+
 /**
- * Construye el cliente. `transport`: solo para las pruebas, que pasan uno que no sale a la red.
+ * El mismo cliente para las pruebas, con otro entorno. El transporte falso es obligatorio: no hay
+ * forma de pasar un entorno armado a mano y terminar saliendo a la red.
  */
-export function buildAgentClient(env: AgentClientEnv = process.env, transport?: typeof fetch): AgentClientResult {
+export function buildAgentClientForTest(env: AgentClientEnv, transport: typeof fetch): AgentClientResult {
+  if (typeof transport !== "function") throw new Error("buildAgentClientForTest: falta el transporte falso");
+  return build(env, transport);
+}
+
+/** Un pedido más grande que el máximo no sale. El error no lleva nada del pedido. */
+function bounded(send: typeof fetch): typeof fetch {
+  return async (input, init) => {
+    const body = init?.body;
+    const bytes = typeof body === "string" ? Buffer.byteLength(body, "utf8") : body instanceof Uint8Array ? body.byteLength : Number.POSITIVE_INFINITY;
+    if (bytes > MAX_REQUEST_BYTES) throw new Error("pedido_demasiado_grande");
+    return send(input, init);
+  };
+}
+
+function build(env: AgentClientEnv, transport: typeof fetch): AgentClientResult {
   if (!modelCallsAllowed(env)) return { ok: false, code: "not_production" };
   if ((env[SDK_LOG_ENV] ?? "") !== "") return { ok: false, code: "sdk_log_enabled" };
   const key = env[API_KEY_ENV];
@@ -67,7 +93,9 @@ export function buildAgentClient(env: AgentClientEnv = process.env, transport?: 
     timeout: MODEL_CALL_TIMEOUT_MS,
     logger: SILENT_LOGGER,
     ...AGENT_CLIENT_OPTIONS,
-    ...(transport ? { fetch: transport } : {}),
+    // Sin trazas: con OpenTelemetry activo, el pedido y la respuesta podrían quedar en una traza.
+    openTelemetry: false,
+    fetch: bounded(transport),
   });
   // Solo la parte que usa el agente: quien recibe esto no tiene el cliente entero ni sus opciones.
   return { ok: true, client: { messages: { parse: (params, options) => client.messages.parse(params as never, options) as never } } };

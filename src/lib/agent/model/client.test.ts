@@ -12,7 +12,8 @@ import { DEFAULT_PII_FILTER_CONFIG, filterConversation, filterKnowledgeText } fr
 import { modelCallRow, type ModelCallRecord } from "../usage/record";
 import { MODEL_PRICES } from "../usage/pricing";
 import { anthropicModel, DEFAULT_TASKS } from "./anthropic";
-import { ANTHROPIC_API_URL, API_KEY_ENV, SDK_LOG_ENV, buildAgentClient, modelCallsAllowed } from "./client";
+import { DEFAULT_TASKS as TASKS_FOR_BOUND, MAX_REQUEST_BYTES } from "./anthropic";
+import { ANTHROPIC_API_URL, API_KEY_ENV, MODEL_CALL_TIMEOUT_MS, SDK_LOG_ENV, buildAgentClient as buildRealClient, buildAgentClientForTest, modelCallsAllowed } from "./client";
 import { fakeTransport, type FakeReply } from "./fake-transport";
 
 let passed = 0;
@@ -64,6 +65,33 @@ function assertNoKey(text: string, where: string) {
 
 // ── Cuándo se construye ──────────────────────────────────────────────────────────────
 
+/** Un transporte que no sale a la red, para los casos en que no se espera ninguna llamada. */
+const NO_NET = (async () => { throw new Error("sin red en las pruebas"); }) as unknown as typeof fetch;
+const buildAgentClient = (env: Record<string, string | undefined>, transport: typeof fetch = NO_NET) => buildAgentClientForTest(env, transport);
+
+test("el cliente de verdad lee solo el entorno del proceso; con otro entorno el transporte falso es obligatorio", () => {
+  // Las pruebas no corren en producción: acá no hay cliente.
+  assert.equal(buildRealClient.length, 0);
+  if (process.env.VERCEL_ENV !== "production") assert.deepEqual(buildRealClient(), { ok: false, code: "not_production" });
+  assert.throws(() => buildAgentClientForTest(PROD, undefined as never));
+});
+
+test("sin trazas: el cliente se construye con OpenTelemetry apagado, diga lo que diga el entorno", () => {
+  const source = fs.readFileSync(path.join(__dirname, "client.ts"), "utf8");
+  assert.ok(/openTelemetry:\s*false/.test(source));
+});
+
+test("un pedido más grande que el máximo no sale", async () => {
+  const transport = fakeTransport(() => ({ output: {} }));
+  const built = buildAgentClient(PROD, transport.fetch);
+  assert.ok(built.ok);
+  const ask = (chars: number) => built.client.messages.parse({ model: TASKS_FOR_BOUND.classify.model, max_tokens: 10, messages: [{ role: "user", content: "a".repeat(chars) }] } as never);
+  await assert.rejects(Promise.resolve(ask(MAX_REQUEST_BYTES + 1)));
+  assert.equal(transport.requests.length, 0);
+  await ask(1000);
+  assert.equal(transport.requests.length, 1);
+});
+
 test("solo en producción: en una versión de prueba o en una PC no hay cliente aunque la clave esté", () => {
   assert.equal(modelCallsAllowed(PROD), true);
   for (const env of [{ VERCEL_ENV: "preview" }, { VERCEL_ENV: "development" }, { VERCEL_ENV: "" }, {}]) {
@@ -110,6 +138,10 @@ test("el pedido va al servicio de Anthropic con la clave solo en su encabezado, 
     assert.ok(!JSON.stringify(request.body).includes(FAKE_KEY), "la clave no va en el cuerpo del pedido");
     assert.equal(request.task, "classify");
     assert.equal(request.body.model, DEFAULT_TASKS.classify.model);
+    // Sin reintentos, y con un tiempo máximo que deja entrar cuatro llamadas en una función de 60 segundos.
+    assert.equal(request.headers["x-stainless-retry-count"], "0");
+    assert.equal(request.headers["x-stainless-timeout"], String(MODEL_CALL_TIMEOUT_MS / 1000));
+    assert.ok(Object.keys(DEFAULT_TASKS).length * MODEL_CALL_TIMEOUT_MS < 60_000);
   } finally {
     if (saved.base === undefined) delete process.env.ANTHROPIC_BASE_URL; else process.env.ANTHROPIC_BASE_URL = saved.base;
     if (saved.token === undefined) delete process.env.ANTHROPIC_AUTH_TOKEN; else process.env.ANTHROPIC_AUTH_TOKEN = saved.token;

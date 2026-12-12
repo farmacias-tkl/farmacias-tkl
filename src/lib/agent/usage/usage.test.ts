@@ -160,12 +160,14 @@ test("la fila que se guarda: los datos de la llamada, el costo estimado y la fec
   const created: unknown[] = [];
   const store: ModelCallStore = { agentModelCall: { create: async (args) => { created.push(args.data); return {}; } } };
   await modelCallRecorder(store)({ conversationId: "conv-1", task: "draft", model: "claude-sonnet-5-5", result: "ok", failure: null, inputTokens: 1000, outputTokens: 200, cacheReadTokens: 0, cacheWriteTokens: 0, ms: 800 });
-  assert.deepEqual(created, [row]);
+  const { source: _none, ...withoutSource } = row;
+  assert.equal(_none, null);
+  assert.deepEqual(created, [withoutSource]);
 });
 
 test("la marca de origen la pone quien arma el registrador: sin marca es el agente, y un valor fuera de la lista no entra", async () => {
   const call: ModelCallRecord = { conversationId: null, task: "classify", model: "claude-haiku-5-5", result: "ok", failure: null, inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, ms: 3 };
-  const created: Array<{ source: unknown }> = [];
+  const created: Array<{ source?: unknown }> = [];
   const store: ModelCallStore = { agentModelCall: { create: async (args) => { created.push(args.data); return {}; } } };
   await modelCallRecorder(store)(call);
   await modelCallRecorder(store, "probar")(call);
@@ -173,7 +175,8 @@ test("la marca de origen la pone quien arma el registrador: sin marca es el agen
   await modelCallRecorder(store, "un texto cualquiera" as never)(call);
   // Lo que venga en la llamada no cambia el origen.
   await modelCallRecorder(store)({ ...call, source: "probar" } as never);
-  assert.deepEqual(created.map((r) => r.source), [null, "probar", "evaluacion", null, null]);
+  // Sin marca, la fila no nombra la columna: así funciona contra una base que todavía no la tiene.
+  assert.deepEqual(created.map((r) => ("source" in r ? r.source : "sin columna")), ["sin columna", "probar", "evaluacion", "sin columna", "sin columna"]);
 });
 
 // ── El resumen ───────────────────────────────────────────────────────────────────────

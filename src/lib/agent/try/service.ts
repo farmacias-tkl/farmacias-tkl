@@ -17,6 +17,7 @@
  */
 import { leakCodes, type LeakCode } from "../core/final-check";
 import type { AgentModel } from "../core/model";
+import { revalidate } from "../core/revalidate";
 import { PLACEHOLDER_KINDS, PLACEHOLDER_LABELS } from "../core/pii-filter";
 import { ASSISTANT_IDENTITY_PREFIX } from "../core/tone-rules";
 import { buildSnapshot, replacedCounts, runSnapshot, type SimKnowledge } from "../sim/runner";
@@ -46,8 +47,10 @@ export interface TryTurn {
   needsHuman: boolean;
   topic: string | null;
   intent: string | null;
-  /** Lo que le llegaría al cliente. `null` si el agente no le escribe. */
+  /** Lo que le llegaría al cliente: la respuesta, o el aviso que acompaña a una derivación. `null` si el agente no le escribe. */
   reply: string | null;
+  /** La decisión dejó de valer mientras se armaba (cambió la hora, por ejemplo): por qué. En una conversación real no se manda. */
+  expired: string | null;
   /** Lo que quedaría como sugerencia interna, sin mandarse. */
   suggestion: string | null;
   /** Quién escribió ese texto. */
@@ -81,6 +84,8 @@ export interface TryDeps {
   record: ModelCallRecorder;
   loadSpend: () => Promise<TrySpend>;
   now: Date;
+  /** La hora al terminar, para revalidar la decisión. Si falta, es `now`. */
+  clock?: () => Date;
 }
 
 /** Lo que se puede elegir en la situación de partida, del conocimiento vigente: las sucursales que atienden público y las obras sociales y programas cargados. */
@@ -97,7 +102,11 @@ export function tryOptionsOf(knowledge: SimKnowledge): TryOptions {
 export type TryResult =
   | { ok: true; turn: TryTurn; budget: TryBudget }
   | { ok: false; code: ParseFailure }
+  /** Una llamada al modelo no se pudo registrar y el mensaje se frenó ahí. */
+  | { ok: false; code: "record_failed" }
   | { ok: false; code: "budget"; budget: TryBudget };
+
+class RecordFailed extends Error {}
 
 export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResult> {
   const parsed = parseTryRequest(body, deps.options, deps.now);
@@ -114,21 +123,45 @@ export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResul
     // Un error al registrar no frena la respuesta, y no se muestra: puede traer datos de la base.
     try { await deps.record(call); } catch { recordFailed = true; }
   };
-  const result = await runSnapshot(snapshot, deps.knowledge, deps.model(record));
+  // Si una llamada no se pudo registrar, no se hace ninguna más: no se gasta sin dejar registro.
+  const inner = deps.model(record);
+  const guarded = <I, O>(call: (input: I) => Promise<O>) => async (input: I): Promise<O> => {
+    if (recordFailed) throw new RecordFailed();
+    return call(input);
+  };
+  const model: AgentModel = {
+    classify: guarded((i: Parameters<AgentModel["classify"]>[0]) => inner.classify(i)),
+    draft: guarded((i: Parameters<AgentModel["draft"]>[0]) => inner.draft(i)),
+    verify: guarded((i: Parameters<AgentModel["verify"]>[0]) => inner.verify(i)),
+    extract: guarded((i: Parameters<AgentModel["extract"]>[0]) => inner.extract(i)),
+  };
+  let result;
+  try { result = await runSnapshot(snapshot, deps.knowledge, model); }
+  catch (e) { if (e instanceof RecordFailed) return { ok: false, code: "record_failed" }; throw e; }
   const { decision, summary, note } = result;
+
+  // Como en una conversación real: antes de mandar, la decisión se revalida con la hora de ahora.
+  const later = buildTryConversation(parsed.request, deps.options, deps.clock?.() ?? deps.now);
+  const check = revalidate(decision, buildSnapshot(later.messages, later.state, later.base), { knowledge: deps.knowledge.source, branchNames: deps.knowledge.branchNames });
+  const expired = check.action === "keep" ? null : check.reason;
 
   const replaced = replacedCounts(result);
   const text = decision.text;
   const byCode = decision.template !== null || decision.reason === "ANSWERED_BY_CODE";
   const received = result.modelCalls.map((c) => ({ task: c.task, texts: [...c.received] }));
-  const stopped = [...new Set([...decision.leakCodes, ...(summary !== null && !summary.ok && summary.reason === "FINAL_CHECK" ? summary.leakCodes : [])])];
+  // El control final de la decisión y el del resumen del pedido, haya salido el resumen o no.
+  const summaryCodes = summary === null ? [] : summary.ok ? summary.summary.leakCodes : summary.reason === "FINAL_CHECK" ? summary.leakCodes : [];
+  const stopped = [...new Set([...decision.leakCodes, ...summaryCodes])];
+  // Una derivación puede llevar un aviso para el cliente (obra social fuera de la lista): también le llega.
+  const reaches = (decision.action === "reply" || decision.action === "derive") && !recordFailed && expired === null;
   const inputHasData = stopped.length > 0 || received.some((c) => c.texts.some((t) => leakCodes(t).length > 0));
 
   const turn: TryTurn = {
     action: decision.action, actionLabel: ACTION_LABELS[decision.action],
     reason: decision.reason, reasonLabel: REASON_LABELS[decision.reason] ?? decision.reason,
     gate: decision.gate, needsHuman: decision.needsHuman, topic: decision.topic, intent: decision.intent,
-    reply: decision.action === "reply" ? text : null,
+    reply: reaches ? text : null,
+    expired,
     suggestion: decision.action === "suggest" ? text : null,
     writtenBy: text === null ? null : byCode ? "codigo" : text.startsWith(ASSISTANT_IDENTITY_PREFIX) ? "modelo_con_comienzo_del_codigo" : "modelo",
     usedKeys: [...decision.usedKeys], knowledgeVersion: decision.knowledgeVersion,
@@ -136,7 +169,9 @@ export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResul
     replaced: replaced === null ? null : PLACEHOLDER_KINDS.filter((k) => replaced[k] > 0).map((k) => ({ label: PLACEHOLDER_LABELS[k], count: replaced[k] })),
     stopped,
     note,
-    noteState: summary === null ? "La decisión no deja armar un resumen de pedido" : summary.ok ? "Hay resumen" : SUMMARY_REASON_LABELS[summary.reason] ?? summary.reason,
+    noteState: summary === null ? "La decisión no deja armar un resumen de pedido"
+      : summary.ok ? (summary.summary.extraction === "FINAL_CHECK" ? "Hay resumen, sin leer los productos: el control final frenó el texto del pedido" : "Hay resumen")
+      : SUMMARY_REASON_LABELS[summary.reason] ?? summary.reason,
     modelCalls: calls.map((c) => {
       const row = modelCallRow(c, "probar");
       return { task: row.task, model: row.model, ok: row.result === "ok", inputTokens: row.inputTokens, outputTokens: row.outputTokens, costMicroUsd: row.costMicroUsd, ms: row.ms };

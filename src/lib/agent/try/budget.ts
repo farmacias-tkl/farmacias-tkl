@@ -9,23 +9,23 @@
  * más esa reserva pasa el tope, el mensaje no se procesa. Una llamada que falló sin informar
  * cuánto consumió cuenta por su máximo, no por cero.
  *
- * Límite conocido: la cuenta se hace antes de llamar. Dos personas escribiendo en el mismo
- * segundo pueden pasar el tope, como mucho, por el costo máximo de un mensaje cada una.
+ * Límite conocido: la cuenta se hace antes de llamar y no hay una reserva guardada en la base.
+ * Varias personas escribiendo en el mismo momento pueden pasar el tope, como mucho, por el costo
+ * máximo de un mensaje cada una. Una reserva exacta necesita una tabla más (otro gate).
  *
  * Es una estimación propia con los precios de usage/pricing.ts. Lo que se factura es lo que dice
  * la consola de Anthropic, y el tope del workspace es la red de seguridad.
  */
 import type { ModelTask } from "../core/model";
-import { DEFAULT_TASKS } from "../model/anthropic";
+import { DEFAULT_TASKS, MAX_REQUEST_BYTES } from "../model/anthropic";
 import { MODEL_PRICES, type ModelPrice } from "../usage/pricing";
 
 export const TRY_DAILY_CAP_MICRO_USD = 2_000_000;
 /**
- * Cuántos tokens de entrada puede llevar, como mucho, una llamada hecha desde la página: 30
- * mensajes de 1.000 caracteres (a dos caracteres por token, que es de más), las instrucciones y
- * las entradas del conocimiento.
+ * Cuántos tokens de entrada puede llevar, como mucho, una llamada: el tamaño máximo del pedido
+ * en bytes, que el cliente del modelo hace cumplir (un token ocupa al menos un byte).
  */
-export const TRY_INPUT_BOUND_TOKENS = 25_000;
+export const TRY_INPUT_BOUND_TOKENS = MAX_REQUEST_BYTES;
 
 const AR_OFFSET_MS = 3 * 60 * 60 * 1000;
 /** Dónde empieza el día calendario de Argentina (UTC−3) que contiene `now`. */

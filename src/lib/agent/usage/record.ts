@@ -84,12 +84,23 @@ export function modelCallRow(call: ModelCallRecord, source: ModelCallSource | nu
   };
 }
 
+/** Lo que se escribe: la fila, con la marca de origen solo si la tiene. */
+export type ModelCallData = Omit<ModelCallRow, "source"> & { source?: ModelCallSource };
+
 /** Lo que este archivo usa de Prisma. */
 export interface ModelCallStore {
-  agentModelCall: { create(args: { data: ModelCallRow }): PromiseLike<unknown> };
+  agentModelCall: { create(args: { data: ModelCallData; select: { id: true } }): PromiseLike<unknown> };
 }
 
-/** El que escribe en la base. Si la escritura falla, tira: quien llama decide qué hacer. */
+/**
+ * El que escribe en la base. Si la escritura falla, tira: quien llama decide qué hacer.
+ *
+ * Una llamada sin marca de origen no nombra la columna `source`, ni al escribir ni al leer lo
+ * escrito: así sigue funcionando contra una base que todavía no la tiene.
+ */
 export function modelCallRecorder(store: ModelCallStore, source: ModelCallSource | null = null): ModelCallRecorder {
-  return async (call) => { await store.agentModelCall.create({ data: modelCallRow(call, source) }); };
+  return async (call) => {
+    const { source: mark, ...row } = modelCallRow(call, source);
+    await store.agentModelCall.create({ data: mark === null ? row : { ...row, source: mark }, select: { id: true } });
+  };
 }
