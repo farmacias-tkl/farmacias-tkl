@@ -20,6 +20,8 @@ const ONLY = new RegExp(String.raw`^(?:(?:${GREETING}|${OPENING})(?: |$))+$`, "i
 /** ¿Ese texto es solo un saludo, o un "tengo una consulta" sin la consulta? */
 export function isGreetingOnly(text: string): boolean {
   if (text.length > GREETING_MAX_CHARS) return false;
+  // Un emoji que no es un saludo puede ser la consulta ("💊?").
+  if (/\p{Extended_Pictographic}/u.test(text.replace(/[👋🙂😊🙋☺]/gu, ""))) return false;
   // Sin signos ni emojis: quedan las palabras, separadas por un espacio.
   const plain = text.replace(/[^\p{L}\p{Nd}]+/gu, " ").trim();
   return plain !== "" && ONLY.test(plain);

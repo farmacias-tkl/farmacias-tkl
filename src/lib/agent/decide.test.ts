@@ -892,6 +892,17 @@ test("una pregunta por la sucursal de un tramo anterior no captura la consulta q
   const reopened = await run(messages, { classify: CLASSIFY_HOURS }, { branchId: null, segmentStartAt: messages[2].at });
   assert.equal(short(reopened.decision), "derive:NO_BRANCH");
   assert.deepEqual(reopened.tasks, ["classify"]);
+  // Tampoco le asigna la sucursal que nombre de paso en la consulta nueva.
+  const named = [c(0, "¿A qué hora cierran hoy?"), msg("agent", 1, ASK), c(5, "Inventada B, a qué hora cierran hoy")];
+  const after = await run(named, { classify: CLASSIFY_HOURS }, { branchId: null, segmentStartAt: named[2].at });
+  assert.deepEqual([short(after.decision), after.decision.branchId], ["derive:NO_BRANCH", null]);
+  // Si la sucursal aparece por la etiqueta y el cliente escribe otra cosa, eso es lo que se contesta: no la consulta vieja.
+  const labelled = await run([c(0, "¿A qué hora cierran hoy?"), msg("agent", 1, ASK), c(2, "¿Hacen envíos?")], { classify: { value: { topic: null, intent: "consulta", clear: false } } });
+  assert.equal(short(labelled.decision), "derive:SHIPPING_QUERY");
+  // Un saludo de antes de una reapertura no se contesta.
+  const oldHello = [c(0, "Hola")];
+  const stale = await run(oldHello, { classify: { value: { topic: null, intent: "saludo", clear: false } } }, { segmentStartAt: new Date(oldHello[0].at.getTime() + 60_000) });
+  assert.notEqual(stale.decision.reason, "GREETING");
 });
 
 test("con una sucursal que no atiende público o que no existe, una consulta de horarios deriva", async () => {

@@ -230,7 +230,7 @@ const publicOf = (s: ConversationSnapshot) => (Array.isArray(s.messages) ? s.mes
 
 /** La pregunta por la sucursal en esta conversación: si ya se hizo, y qué contestó el cliente. */
 export function branchDialogOf(s: ConversationSnapshot, deps: Pick<DecideDeps, "knowledge" | "branchNames">): BranchDialog {
-  return readBranchDialog(publicOf(s), knownBranches(deps.knowledge, deps.branchNames ?? {}) ?? []);
+  return readBranchDialog(publicOf(s), knownBranches(deps.knowledge, deps.branchNames ?? {}) ?? [], segmentMs(s));
 }
 /** La sucursal con que se decide: la de la foto y, si no trae, la que el cliente contestó cuando el agente se la preguntó. */
 export function effectiveBranchId(s: ConversationSnapshot, deps: Pick<DecideDeps, "knowledge" | "branchNames">): string | null {
@@ -246,7 +246,7 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   const orderMode = s.orderMode === "pickup" || s.orderMode === "delivery" ? s.orderMode : null;
   const branchNames = { ...(deps.branchNames ?? {}) };
   const branches = knownBranches(knowledgeOrNull, branchNames);
-  const dialog = readBranchDialog(publicOf(s), branches ?? []);
+  const dialog = readBranchDialog(publicOf(s), branches ?? [], segmentMs(s));
   const branchId = s.branchId ?? dialog.branchId;
 
   const base: Decision = {
@@ -301,7 +301,8 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   const askedAt = dialog.pendingFrom === null ? null : publicMessages[dialog.pendingFrom]?.at ?? null;
   const segmentFrom = segmentMs(s);
   const pending = dialog.pending && askedAt !== null && (segmentFrom === null || askedAt.getTime() >= segmentFrom);
-  const resumes = pending && sinceLastReply.length > 0 && branchId !== null;
+  // Se retoma solo si la sucursal la dijo el cliente al contestar. Si apareció por la etiqueta, lo que escribió es un mensaje más.
+  const resumes = pending && sinceLastReply.length > 0 && dialog.branchId !== null;
   const original = () => {
     const before = publicMessages.slice(0, dialog.pendingFrom as number);
     return before.slice(lastIndex(before, (m) => m.author !== "customer") + 1).filter((m) => m.author === "customer");
@@ -386,7 +387,7 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   const inThisSegment = (m: { at: Date }) => segmentStart === null || m.at.getTime() >= segmentStart;
   const segmentCustomer = s.messages.filter((m) => m.author === "customer" && !m.isInternalNote && inThisSegment(m));
   // Un saludo no es otra cosa que escribió. Y un mensaje que pide algo ("quiero una crema. ¿trabajan con…?") es un pedido.
-  const onlyThisQuestion = segmentCustomer.filter((m) => m.text === null || !GREETING_ONLY.test(m.text)).length <= 1
+  const onlyThisQuestion = segmentCustomer.filter((m) => m.text === null || !(GREETING_ONLY.test(m.text) || isGreetingOnly(m.text))).length <= 1
     && !segmentCustomer.some((m) => m.text !== null && ASKS_FOR_SOMETHING.test(m.text));
   const insurerMode: InsurerMode | null = orderMode ?? (orderStarted || !onlyThisQuestion ? null : "inquiry");
   // El cliente pregunta si lo atiende un bot o una persona, y es lo único que está sin contestar
@@ -398,7 +399,11 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   // ahí saluda el menú. Con un pedido en marcha el cliente espera a una persona: sigue como antes.
   // Si ya saludó y el cliente sigue sin decir qué necesita, también sigue como antes (deriva).
   const greeted = publicMessages.some((m) => m.author === "agent" && m.text !== null && m.text.includes(GREETING_TEXT));
-  if (!greeted && !orderInProgress && unanswered.length > 0 && unanswered.every((m) => m.text !== null && isGreetingOnly(m.text))) {
+  // Un saludo de antes de una reapertura ya no se contesta.
+  const onlyGreets = unanswered.length > 0 && unanswered.every((m) => m.text !== null && isGreetingOnly(m.text) && inThisSegment(m));
+  if (onlyGreets && !orderInProgress) {
+    // Ya saludó: no se le pregunta al modelo de qué tema es un "Hola". Pasa a una persona.
+    if (greeted) return derive("NO_CLEAR_TOPIC");
     const allowed = identityAction(mode, enabledTopics);
     if (allowed !== null) return { ...base, action: allowed, reason: "GREETING", template: "GREETING", text: GREETING_TEXT };
   }
@@ -416,7 +421,7 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
     if (asksProgram && asked.messages.some((m) => STATES_AN_AMOUNT.test(readSafeText(m.text)))) return derive("PROGRAM_AMOUNT_ASKED", { gate: 15, topic: "obras_sociales" });
     // Para retirar, lo que se puede decir de una obra social depende de la sucursal: sin sucursal, se pregunta.
     // Solo si la nombra lo que está sin contestar, y si con la sucursal se le puede decir algo: una suspendida deriva con cualquier sucursal.
-    const worthAsking = asked.insurerIds.some((id) => knowledgeOrNull.insurers.find((i) => i.id === id)?.status === "se_trabaja");
+    const worthAsking = asked.insurerIds.length > 0 && asked.insurerIds.every((id) => knowledgeOrNull.insurers.find((i) => i.id === id)?.status === "se_trabaja");
     if (insurerMode === "pickup" && branchId === null && worthAsking) {
       const ask = askBranch("obras_sociales", { gate: 15, needsHuman: orderInProgress });
       if (ask) return ask;
@@ -439,7 +444,9 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   // Al retomar la consulta original, el modelo recibe la conversación como estaba en ese momento:
   // la pregunta por la sucursal y lo que contestó el cliente ya los leyó el código.
   const upTo = resumes && askedAt !== null ? askedAt.getTime() : null;
-  const inSegment = filtered.messages.filter((m) => (start === null || m.at >= start) && (upTo === null || new Date(m.at).getTime() < upTo)).slice(-MAX_MODEL_MESSAGES);
+  // Con la misma hora que la pregunta, lo del cliente es la consulta original, salvo lo que contestó.
+  const answerIds = new Set(resumes ? sinceLastReply.map((m) => m.id) : []);
+  const inSegment = filtered.messages.filter((m) => (start === null || m.at >= start) && (upTo === null || new Date(m.at).getTime() < upTo || (m.author === "customer" && new Date(m.at).getTime() === upTo && !answerIds.has(m.id)))).slice(-MAX_MODEL_MESSAGES);
   const sent: ModelMessage[] = inSegment.map((m, i) => ({ n: i + 1, author: AUTHOR[m.author], text: m.text }));
   /** Una copia por llamada: lo que un modelo le haga a lo que recibió no llega a la llamada siguiente. */
   const messages = () => sent.map((m) => ({ ...m }));

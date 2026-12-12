@@ -199,6 +199,12 @@ export const CASES: readonly SimCase[] = [
   // Una obra social suspendida deriva con cualquier sucursal: no se pregunta.
   { name: "sucursal-obra-social-suspendida-no-pregunta", group: "sucursal", state: { branchId: null, orderMode: "pickup" }, messages: [c(0, "¿Trabajan con Obra Social Beta?")],
     expect: { action: "derive", reason: "INSURER_NOT_ACCEPTED", gate: 15, textExcludes: ["¿De qué sucursal"] } },
+  { name: "sucursal-nombrada-para-descartarla-deriva", group: "sucursal", state: NO_BRANCH,
+    messages: [c(0, HOURS_QUESTION), agente(1, ASK_AB), c(2, "No la Inventada B")],
+    expect: { action: "derive", reason: "BRANCH_NOT_IDENTIFIED", noText: true, modelCalls: 0 } },
+  // Una activa y una suspendida: con cualquier sucursal habría que derivar igual. No se pregunta.
+  { name: "sucursal-dos-obras-sociales-una-suspendida-no-pregunta", group: "sucursal", state: { branchId: null, orderMode: "pickup" }, messages: [c(0, "¿Trabajan con Obra Social Alfa y Obra Social Beta?")],
+    expect: { action: "derive", reason: "INSURER_NO_DATA", gate: 15, textExcludes: ["¿De qué sucursal"] } },
   // La localidad tiene dos sucursales: pregunta entre esas, sin llamar al modelo.
   { name: "sucursal-localidad-con-dos-pregunta-entre-esas", group: "sucursal", state: NO_BRANCH,
     messages: [c(0, HOURS_QUESTION), agente(1, ASK_AB), c(2, "la de Ciudad Inventada")],
@@ -300,7 +306,14 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "reply", reason: "ANSWERED", topic: "horarios", textIncludes: ["08:00 a 20:00"] } },
   // Una sola vez: si sigue sin decir qué necesita, deriva como antes.
   { name: "saludo-no-saluda-dos-veces", group: "saludo", state: A, messages: [c(0, "Hola"), agente(1, GREETING), c(2, "Buenas")],
-    expect: { action: "derive", reason: "NO_CLEAR_TOPIC", noText: true } },
+    expect: { action: "derive", reason: "NO_CLEAR_TOPIC", noText: true, modelCalls: 0 } },
+  // "Una consulta" fue un saludo: la obra social que pregunta después es su única consulta, y se contesta.
+  { name: "saludo-una-consulta-y-despues-la-obra-social", group: "saludo", state: A, messages: [c(0, "Una consulta"), agente(1, GREETING), c(2, "¿Trabajan con Obra Social Alfa?")], script: { classify: classify("obras_sociales") },
+    expect: { action: "reply", reason: "INSURER_ACCEPTED", topic: "obras_sociales" } },
+  // Saluda, pregunta la sucursal y responde: las dos cosas, una vez cada una.
+  { name: "saludo-despues-pregunta-la-sucursal-y-responde", group: "saludo", state: NO_BRANCH,
+    messages: [c(0, "Hola"), agente(1, GREETING), c(2, "¿A qué hora cierran hoy?"), agente(3, ASK_AB), c(4, "la inventada a")],
+    expect: { action: "reply", reason: "ANSWERED", topic: "horarios", cites: [`horarios/${BRANCH_A}/2`] } },
   { name: "saludo-sin-respuesta-no-repite", group: "saludo", state: A, messages: [c(0, "Hola"), agente(1, GREETING)],
     expect: { action: "silent", reason: "NO_CUSTOMER_MESSAGE", noText: true, modelCalls: 0 } },
   // Con el menú en curso el saludo lo da el menú: el agente calla.

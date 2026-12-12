@@ -33,7 +33,11 @@ const isAskAmong = (text: string | null) => text !== null && text.trimStart().st
 
 /** Una respuesta más larga que esto, o que trae otra pregunta, es más que el nombre de una sucursal: la lee una persona. */
 export const BRANCH_ANSWER_MAX_CHARS = 80;
-const isPlainAnswer = (text: string) => text.length <= BRANCH_ANSWER_MAX_CHARS && !/[?¿]/.test(text);
+/** Con más palabras que estas, la respuesta dice algo más que la sucursal. */
+export const BRANCH_ANSWER_MAX_WORDS = 8;
+/** "No la de Rosal", "la otra", "menos esa": nombra una sucursal sin elegirla. Y un porcentaje o un importe es otra consulta. */
+const NOT_A_CHOICE = /(?<!\p{L})(?:no|ni|tampoco|menos|salvo|excepto|otra|otro|pero)(?!\p{L})|[%$]/iu;
+const isPlainAnswer = (text: string) => text.length <= BRANCH_ANSWER_MAX_CHARS && !/[?¿]/.test(text) && !NOT_A_CHOICE.test(text) && words(text).length <= BRANCH_ANSWER_MAX_WORDS;
 
 /** Sin acentos, en minúsculas, y solo letras y números. */
 const words = (text: string): string[] => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().split(/[^\p{L}\p{Nd}]+/u).filter((w) => w !== "");
@@ -67,7 +71,9 @@ export type BranchMatch = { kind: "one"; id: string } | { kind: "several"; ids: 
  */
 export function matchBranch(text: string, branches: readonly KnownBranch[], byNameOnly = false): BranchMatch {
   const said = words(text);
-  const named = branches.filter((b) => says(said, nameWords(b.name)));
+  const mentioned = branches.filter((b) => says(said, nameWords(b.name)));
+  // "Centro Norte" nombra a Centro Norte, no también a Centro: gana el nombre más largo que lo contiene.
+  const named = mentioned.filter((b) => !mentioned.some((o) => o !== b && nameWords(o.name).length > nameWords(b.name).length && says(nameWords(o.name), nameWords(b.name))));
   if (byNameOnly) return named.length === 1 ? { kind: "one", id: named[0].id } : named.length > 1 ? { kind: "several", ids: named.map((b) => b.id).sort() } : { kind: "none" };
   const localities = new Map<string, KnownBranch[]>();
   for (const b of branches) {
@@ -100,10 +106,20 @@ export interface BranchDialog {
  * Qué pasó con la pregunta por la sucursal en esos mensajes públicos, en orden. Lo que el
  * cliente contesta son sus mensajes que siguen a la pregunta, hasta el próximo que no es suyo.
  */
-export function readBranchDialog(publicMessages: ReadonlyArray<Pick<SnapshotMessage, "author" | "text">>, branches: readonly KnownBranch[]): BranchDialog {
+export function readBranchDialog(
+  publicMessages: ReadonlyArray<Pick<SnapshotMessage, "author" | "text"> & { at?: Date | string }>,
+  branches: readonly KnownBranch[],
+  /** Cuándo empezó el tramo actual. Lo que el cliente escribe después de una reapertura no contesta una pregunta del tramo anterior. */
+  segmentStart: number | null = null,
+): BranchDialog {
+  const time = (i: number) => { const at = publicMessages[i].at; return at === undefined ? null : new Date(at).getTime(); };
+  const before = (i: number) => { const t = time(i); return segmentStart !== null && t !== null && t < segmentStart; };
   const answerTo = (index: number) => {
     const texts: string[] = [];
-    for (let i = index + 1; i < publicMessages.length && publicMessages[i].author === "customer"; i++) texts.push(publicMessages[i].text ?? "");
+    for (let i = index + 1; i < publicMessages.length && publicMessages[i].author === "customer"; i++) {
+      if (before(index) && !before(i)) break;
+      texts.push(publicMessages[i].text ?? "");
+    }
     return texts.join("\n");
   };
   const fromAgent = (i: number) => publicMessages[i].author === "agent";
@@ -120,7 +136,7 @@ export function readBranchDialog(publicMessages: ReadonlyArray<Pick<SnapshotMess
   let next = ask + 1;
   while (next < publicMessages.length && publicMessages[next].author === "customer") next++;
   const among = next < publicMessages.length && fromAgent(next) && isAskAmong(publicMessages[next].text) ? next : -1;
-  const result: BranchDialog = { asked: true, branchId: null, among: null, pending: lastReply === ask || (among !== -1 && lastReply === among), pendingFrom: null };
+  const result: BranchDialog = { asked: true, branchId: null, among: null, pending: !before(ask) && (lastReply === ask || (among !== -1 && lastReply === among)), pendingFrom: null };
   if (result.pending) result.pendingFrom = ask;
   if (first.kind === "one") result.branchId = first.id;
   else if (first.kind === "several") {

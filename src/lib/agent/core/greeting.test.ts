@@ -26,7 +26,7 @@ test("un saludo, o el aviso de una consulta sin la consulta, es solo un saludo",
 
 test("con una consulta al lado, un agradecimiento, o cualquier otra cosa, no", () => {
   for (const text of ["Hola, ¿abren el domingo?", "Buenas, ¿a qué hora cierran?", "Una consulta: ¿hacen envíos?", "Hola, quiero una crema", "Gracias", "Hola, gracias", "ok", "Sí", "", "   ", "?", "👋",
-    "Consulta por un pedido", "Hola, tengo una consulta sobre mi obra social", "Hola soy una clienta", "hola hola hola hola hola hola hola hola hola hola hola hola hola hola hola hola hola"]) {
+    "Hola, consulta 💊💰?", "Consulta por un pedido", "Hola, tengo una consulta sobre mi obra social", "Hola soy una clienta", "hola hola hola hola hola hola hola hola hola hola hola hola hola hola hola hola hola"]) {
     assert.equal(isGreetingOnly(text), false, text);
   }
 });

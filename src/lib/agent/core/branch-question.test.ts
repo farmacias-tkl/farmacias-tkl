@@ -105,5 +105,27 @@ test("una respuesta que trae otra pregunta, que copia la pregunta o que es larga
   assert.equal(readBranchDialog([msg("agent", `Ayer te escribieron "${ASK}". Ya está.`), msg("customer", "rosal")], BRANCHES).asked, false);
 });
 
+test("nombrar una sucursal para descartarla, o con un porcentaje al lado, no la elige", () => {
+  const asked = [msg("customer", "¿a qué hora cierran?"), msg("agent", ASK)];
+  for (const answer of ["No la de Rosal", "rosal no, la otra", "Rosal. El descuento es del 40%", "estoy en rosal pero cierra la de ombú", "rosal y me dijeron que ahí tienen lo que busco hace varios días"]) {
+    assert.equal(readBranchDialog([...asked, msg("customer", answer)], BRANCHES).branchId, null, answer);
+  }
+  assert.equal(readBranchDialog([...asked, msg("customer", "la de rosal por favor, gracias")], BRANCHES).branchId, "b-rosal");
+});
+
+test("un nombre que contiene a otro elige el más largo", () => {
+  const two: KnownBranch[] = [{ id: "b-centro", name: "Centro", locality: null }, { id: "b-norte", name: "Centro Norte", locality: null }];
+  assert.deepEqual(matchBranch("TKL Centro Norte", two), one("b-norte"));
+  assert.deepEqual(matchBranch("la de centro", two), one("b-centro"));
+});
+
+test("lo que el cliente escribe después de una reapertura no contesta la pregunta del tramo anterior", () => {
+  const at = (minute: number) => new Date(Date.UTC(2026, 11, 15, 15, minute));
+  const messages = [{ ...msg("customer", "¿a qué hora cierran?"), at: at(0) }, { ...msg("agent", ASK), at: at(1) }, { ...msg("customer", "rosal"), at: at(30) }];
+  assert.equal(readBranchDialog(messages, BRANCHES, at(0).getTime()).branchId, "b-rosal");
+  const reopened = readBranchDialog(messages, BRANCHES, at(20).getTime());
+  assert.deepEqual([reopened.asked, reopened.branchId, reopened.pending], [true, null, false]);
+});
+
 console.log(`\nagent/core/branch-question: ${passed} ok, ${failures.length} fail`);
 if (failures.length > 0) process.exit(1);
