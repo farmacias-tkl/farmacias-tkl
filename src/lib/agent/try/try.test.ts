@@ -9,7 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { UserRole } from "@prisma/client";
 import { canTryAgent } from "../../permissions";
-import { BRANCH_A, sampleContent } from "../knowledge/fixture";
+import { BRANCH_A, BRANCH_B, sampleContent } from "../knowledge/fixture";
 import { knowledgeSource } from "../knowledge/source";
 import { anthropicModel } from "../model/anthropic";
 import { API_KEY_ENV, buildAgentClientForTest } from "../model/client";
@@ -211,6 +211,29 @@ test("una respuesta que escribe el código se informa como tal", async () => {
   assert.equal(turn.reason, "IDENTITY_QUESTION");
   assert.equal(turn.writtenBy, "codigo");
   assert.match(turn.reply ?? "", /asistente de TKL/);
+});
+
+test("sin sucursal elegida: pregunta cuál con el texto del código, y con la respuesta sigue con la consulta", async () => {
+  const NO_BRANCH = { ...NEW, branchId: null };
+  const first = setup();
+  const asked = turnOf(await runTryTurn(request(NO_BRANCH, [msg("Hola, ¿a qué hora cierran hoy?")]), first.deps));
+  assert.equal(asked.action, "reply");
+  assert.equal(asked.reason, "BRANCH_ASKED");
+  assert.equal(asked.writtenBy, "codigo");
+  assert.equal(asked.reply, "¿De qué sucursal? Tenemos TKL Inventada A y TKL Inventada B.");
+  // La pantalla manda de vuelta lo que el agente contestó: con la respuesta del cliente, sigue con el horario.
+  const second = setup();
+  const chat = [msg("Hola, ¿a qué hora cierran hoy?"), msg(asked.reply, { from: "agente", at: STARTED + 31_000 }), msg("la inventada b", { at: STARTED + 32_000 })];
+  const answered = turnOf(await runTryTurn(request(NO_BRANCH, chat), second.deps));
+  assert.equal(answered.reason, "ANSWERED");
+  assert.match(answered.reply ?? "", /09:00 a 13:00/);
+  assert.deepEqual(answered.usedKeys, [`horarios/${BRANCH_B}/2`]);
+  // Si contesta algo que no es una sucursal, pasa a una persona sin llamar al modelo.
+  const third = setup();
+  const other = turnOf(await runTryTurn(request(NO_BRANCH, [chat[0], chat[1], msg("no sé", { at: STARTED + 32_000 })]), third.deps));
+  assert.equal(other.action, "derive");
+  assert.equal(other.reason, "BRANCH_NOT_IDENTIFIED");
+  assert.equal(third.transport.requests.length, 0);
 });
 
 test("todos los motivos de una decisión tienen su explicación", () => {

@@ -252,7 +252,7 @@ export default function TryChat({ options, initialBudget, blockedBy, serverNow }
               <textarea className={`${select} h-20`} maxLength={MAX_MESSAGE_CHARS} value={order} onChange={(e) => setOrder(e.target.value)} placeholder="Por ejemplo: dos ibuprofeno 600 y una crema hidratante" />
             </label>
           )}
-          {kind === "nueva" && <p className="mt-3 text-xs text-gray-500">Sin sucursal, el agente deriva lo que depende de una sucursal (horarios, por ejemplo), igual que en una conversación real.</p>}
+          {kind === "nueva" && <p className="mt-3 text-xs text-gray-500">Sin sucursal, el agente pregunta una vez de qué sucursal se trata cuando la consulta depende de eso (horarios, por ejemplo), igual que en una conversación real.</p>}
           {kind !== "nueva" && <p className="mt-3 text-xs text-gray-500">Se arma el recorrido del menú hasta su cierre, con las frases que el agente reconoce. Los textos del menú son aproximados.</p>}
           <button type="button" disabled={disabled || scenario === null || busy} onClick={start} className="mt-4 rounded-md bg-[#1E2D5A] px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50">
             Empezar la prueba

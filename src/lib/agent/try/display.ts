@@ -49,6 +49,8 @@ export const REASON_LABELS: Readonly<Record<DecisionReason, string>> = {
   NO_CLEAR_TOPIC: "No hay un tema claro, o hay más de uno",
   INTENT_NOT_HANDLED: "No es una consulta que el agente responda",
   NO_BRANCH: "El tema depende de la sucursal y no se sabe cuál es",
+  BRANCH_ASKED: "El tema depende de la sucursal y no se sabe cuál es: le pregunta al cliente, una sola vez",
+  BRANCH_NOT_IDENTIFIED: "Se le preguntó la sucursal y lo que contestó no identifica ninguna",
   NO_ENTRY: "No hay nada cargado de ese tema para esa sucursal",
   OUT_OF_CALENDAR: "La fecha cae en un año sin feriados cargados",
   HOLIDAY_WITHOUT_ROW: "Es feriado y la sucursal no tiene su horario cargado",
