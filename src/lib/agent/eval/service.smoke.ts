@@ -50,6 +50,7 @@ async function main() {
       prisma.user.create({ data: { email: `${name}@example.com`, name: `${name} inventada`, passwordHash: "x", role } });
     const ana = await mkUser("supervision-a", "SUPERVISOR");
     const admin = await mkUser("administracion", "ADMIN");
+    const bea = await mkUser("supervision-b", "SUPERVISOR");
 
     let n = 0;
     const conversation = async (messages: Msg[], options: { at?: Date; displayName?: string | null; status?: "RESUELTA" | "ASIGNADA" } = {}) => {
@@ -71,7 +72,7 @@ async function main() {
 
     const order = (mode: string, extra: Msg[] = []) => [c(MENU_ORDER_OPTION), bot("¿Qué necesitás?"), c("una crema hidratante y dos ibuprofeno 600"), bot("¿Cómo lo recibís?"), c(mode), ...extra, bot(`${MENU_CLOSING_PREFIX} En breve te atiende una persona`), op("Hola, ya te lo preparo")];
     const groups: Record<string, string[]> = {
-      pedido_envio: await times(6, () => conversation(order(HOME_DELIVERY_OPTION))),
+      pedido_envio: await times(40, () => conversation(order(HOME_DELIVERY_OPTION))),
       pedido_retiro: await times(6, () => conversation(order(PICKUP_OPTION, [bot("¿En qué sucursal lo retirás?"), c("Inventada B")]))),
       obra_social: await times(6, () => conversation([c("hola, tengo Obra Social Alfa, ¿me sirve?"), op("Sí, trabajamos con esa obra social")])),
       promociones: await times(5, () => conversation([c("hola"), bot("Tu sucursal más cerca es: Inventada A"), c("Hola, ¿tienen alguna promo este mes?"), op("Sí, te cuento")])),
@@ -79,13 +80,13 @@ async function main() {
       correccion: await times(2, () => conversation([c("quiero un ibuprofeno 400"), c("perdón, era paracetamol 500"), op("Dale")])),
       fragmentado: await times(2, () => conversation([c("hola", { second: 0 }), c("una consulta", { second: 5 }), c("tienen algodón?", { second: 12 }), op("Sí", { second: 300 })])),
       adjunto_o_receta: await times(2, () => conversation([c(null, { mediaType: "image" }), op("Recibido")])),
-      // 03:00 de Argentina.
-      fuera_de_horario: await times(2, () => conversation([c("hola, ¿están abiertos?"), op("Buen día, ahora sí", { second: 30_000 })], { at: new Date("2026-12-11T06:00:00.000Z") })),
+      // La única fuera de horario es la que trae datos (más abajo): así entra seguro en la primera corrida.
+      fuera_de_horario: [],
     };
     const plain = await times(10, () => conversation([c("hola, ¿venden protector solar?"), op("Sí, tenemos")]));
     // Con datos: el nombre del contacto, un documento y una dirección.
     const withData = await conversation([c(MENU_ORDER_OPTION), bot("¿Qué necesitás?"), c("una crema para Lunoria Brumazul, DNI 30111222, vivo en Calle Inventada 742"), bot("¿Cómo lo recibís?"), c(HOME_DELIVERY_OPTION),
-      bot(`${MENU_CLOSING_PREFIX} En breve te atiende una persona`), op("ojo con Lunoria", { isPrivate: true }), op("Hola Lunoria, ya lo preparo")], { displayName: "Lunoria Brumazul" });
+      bot(`${MENU_CLOSING_PREFIX} En breve te atiende una persona`), op("ojo con Lunoria", { isPrivate: true }), op("Hola Lunoria, ya lo preparo", { second: 30_000 })], { displayName: "Lunoria Brumazul", at: new Date("2026-12-11T06:00:00.000Z") }); // 03:00 de Argentina
     // Las que no pueden entrar.
     const operatorFirst = await conversation([op("Hola, te escribo por tu pedido"), c("gracias")]);
     const stillOpen = await conversation([c("hola, ¿a qué hora abren?")], { status: "ASIGNADA" });
@@ -177,14 +178,8 @@ async function main() {
     });
 
     await check("lo guardado es texto filtrado, la nota interna no se guarda, y la auditoría no lleva texto", async () => {
-      // La conversación con datos tiene que estar en alguna corrida para comprobarlo: se arma otra con ella sola.
-      let cases = await casesOf(runId);
-      if (!cases.some((k) => k.conversationId === withData)) {
-        await prisma.agentEvalRun.update({ where: { id: runId }, data: { openSlot: null, status: "DISCARDED" } });
-        const again = await start("ajuste");
-        assert.ok(again.ok, JSON.stringify(again));
-        cases = [...cases, ...(await casesOf(again.runId))];
-      }
+      const cases = await casesOf(runId);
+      assert.equal(cases.find((k) => k.conversationId === withData)?.group, "fuera_de_horario");
       const stored = JSON.stringify(await prisma.agentEvalCase.findMany());
       const audit = JSON.stringify(await prisma.auditLog.findMany({ where: { entity: assemble.EVAL_AUDIT_ENTITY } }));
       for (const secret of [...SECRETS, "ojo con"]) { assert.equal(stored.includes(secret), false, secret); assert.equal(audit.includes(secret), false, secret); }
@@ -212,7 +207,8 @@ async function main() {
       const data = JSON.parse(String((q.body.messages as Array<{ content: string }>)[0].content));
       if (q.task === "draft") {
         const entry = data.entradas.find((e: { campos: Record<string, string> }) => typeof e.campos.franjas === "string") ?? data.entradas[0];
-        return { output: { text: `Hoy abrimos de ${entry.campos.franjas}.`, citations: [entry.clave] } };
+        // Cada modelo redacta distinto: así hay dos redacciones para comparar.
+        return { output: { text: `${String(q.body.model).includes("haiku") ? "Abrimos" : "Hoy abrimos"} de ${entry.campos.franjas}.`, citations: [entry.clave] } };
       }
       const first = data.mensajes.find((m: { texto: string }) => m.texto.includes("crema"));
       return { output: { items: first ? [{ message: first.n, span: "una crema", product: "crema", presentation: null, concentration: null, quantity: "una", kind: "item" }] : [] } };
@@ -223,9 +219,7 @@ async function main() {
       const current = await loadCurrentKnowledge(prisma);
       return { ok: true as const, knowledge: { source: current ? knowledgeSource(contentOf(current.document), current.number) : null, branchNames: BRANCH_NAMES } };
     };
-    const batch = (clock: () => Date = () => new Date()) => run.runEvalBatch({ prisma, client: built.client, loadKnowledge, actorUserId: ana.id, clock });
-    /** Un reloj que avanza un segundo cada vez que se lo mira: una tanda alcanza para una sola ronda. */
-    const ticking = () => { let t = Date.now(); return () => new Date((t += 1000)); };
+    const batch = (limits?: { roundStartMs: number; callsMs: number }) => run.runEvalBatch({ prisma, client: built.client, loadKnowledge, actorUserId: ana.id, clock: () => new Date(), limits });
     const openRun = () => prisma.agentEvalRun.findUniqueOrThrow({ where: { openSlot: assemble.OPEN } });
     const discard = async () => { await prisma.agentEvalRun.updateMany({ where: { openSlot: assemble.OPEN }, data: { openSlot: null, status: "DISCARDED" } }); };
 
@@ -249,19 +243,12 @@ async function main() {
     let evalRun = await openRun();
     let total = evalRun.sampleSize;
     await check("una tanda corre una ronda de 4 casos y dice cuánto falta; cada llamada queda registrada con la corrida", async () => {
-      const first = await batch(ticking());
+      // Sin tiempo para una segunda ronda.
+      const first = await batch({ roundStartMs: 0, callsMs: 60_000 });
       assert.ok(first.ok, JSON.stringify(first));
-      // Con ese reloj entran una o dos rondas, nunca todas.
-      assert.deepEqual([first.status, first.progress.failed, first.progress.done + first.progress.pending], ["READY", 0, total]);
-      assert.ok(first.progress.done % run.BATCH_CASES === 0 && first.progress.done > 0 && first.progress.pending > 0, JSON.stringify(first.progress));
+      assert.deepEqual([first.status, first.progress.done, first.progress.pending, first.progress.failed], ["READY", 4, total - 4, 0]);
       const calls = await prisma.agentModelCall.findMany();
-      assert.ok(calls.length >= 8);
-      assert.ok(calls.every((c) => c.source === "evaluacion" && c.evalRunId === evalRun.id && c.conversationId !== null));
       assert.equal(first.progress.spentMicroUsd, calls.reduce((n, c) => n + (c.costMicroUsd ?? 0), 0));
-      // Clasificar se prueba con los dos modelos, con la misma entrada.
-      const classify = transport.requests.filter((q) => q.task === "classify");
-      const pair = classify.filter((q) => JSON.stringify(q.body.messages) === JSON.stringify(classify[0].body.messages));
-      assert.deepEqual(pair.map((q) => q.body.model).sort(), ["claude-haiku-5-5", "claude-sonnet-5-5"]);
       assert.deepEqual([(await openRun()).batchUntil, (await openRun()).reservedMicroUsd], [null, 0]);
     });
 
@@ -293,6 +280,14 @@ async function main() {
 
     await check("de cada caso queda la decisión en códigos y lo que escribió cada modelo; al modelo no le llegó ningún dato", async () => {
       const done = await prisma.agentEvalCase.findMany({ where: { status: "DONE" } });
+      const calls = await prisma.agentModelCall.findMany();
+      assert.ok(calls.length >= 8);
+      assert.ok(calls.every((c) => c.source === "evaluacion" && c.evalRunId === evalRun.id && c.conversationId !== null));
+      assert.equal(evalRun.spentMicroUsd, calls.reduce((n, c) => n + (c.costMicroUsd ?? 0), 0));
+      // Clasificar se prueba con los dos modelos, con la misma entrada.
+      const classify = transport.requests.filter((q) => q.task === "classify");
+      const pair = classify.filter((q) => JSON.stringify(q.body.messages) === JSON.stringify(classify[0].body.messages));
+      assert.deepEqual([...new Set(pair.map((q) => q.body.model))].sort(), ["claude-haiku-5-5", "claude-sonnet-5-5"]);
       if (process.env.EVAL_SMOKE_DEBUG) console.log(done.map((k) => { const d = k.decision as unknown as import("./run").StoredDecision; return `${k.group}: ${d.action} ${d.reason} gate=${d.gate} calls=${d.calls.length}`; }).join("\n"));
       const replied = done.filter((k) => (k.decision as { action: string }).action === "reply");
       assert.ok(replied.length > 0);
@@ -310,6 +305,133 @@ async function main() {
       for (const secret of SECRETS) assert.equal(everything.includes(secret), false, secret);
       const stored = JSON.stringify([await prisma.agentEvalCase.findMany(), await prisma.agentEvalRun.findMany(), await prisma.auditLog.findMany(), await prisma.agentModelCall.findMany()]);
       assert.equal(stored.includes(FAKE_KEY), false);
+    });
+
+    // ── Revisar ──────────────────────────────────────────────────────────────────────
+    const review = await import("./review-service");
+    const { blindOrder } = await import("./review");
+    const purge = await import("./purge");
+    const T = new Date();
+    const EXPECTED = { topic: "horarios", action: "responder", critical: null, doubtful: false, leak: false };
+    const view = (caseId: string, userId: string, now = T) => review.loadEvalCase(prisma, { caseId, userId, now });
+    /** Lo que hay que marcar en el paso 2 de ese caso, todo "bien". */
+    const judgementFor = (needs: { reply: boolean; summary: boolean; drafts: boolean; extracts: boolean }) => ({
+      reply: needs.reply ? "correcto" : null,
+      summary: needs.summary ? { fields: { producto: "bien", concentracion: "no_aplica", cantidad: "bien", cobertura: "no_aplica", sucursal: "no_aplica" }, extraItem: false, missingItem: false } : null,
+      drafts: needs.drafts ? ["correcto", "correcto"] : null,
+      extracts: needs.extracts ? ["bien", "bien"] : null,
+    });
+    const read = async (caseId: string, userId: string, expected: Record<string, unknown> = EXPECTED) => {
+      const first = await review.saveExpected(prisma, { caseId, userId, body: expected, now: T });
+      assert.deepEqual(first, { ok: true, stopped: false }, JSON.stringify(first));
+      const v = (await view(caseId, userId))!;
+      if (v.next.do === "judge") assert.deepEqual(await review.saveJudgement(prisma, { caseId, userId, body: judgementFor(v.needs), now: T }), { ok: true, stopped: false });
+    };
+    const reviewed = await prisma.agentEvalCase.findMany({ where: { runId: evalRun.id }, orderBy: { position: "asc" } });
+    const replyCase = reviewed.find((k) => (k.decision as { action?: string }).action === "reply")!;
+    const orderCase = reviewed.find((k) => k.group === "pedido_envio")!;
+
+    await check("lo que hizo el agente no se muestra hasta guardar qué correspondía, y el paso 2 no se puede guardar antes", async () => {
+      const before = (await view(replyCase.id, ana.id))!;
+      assert.deepEqual([before.next, before.agent, before.after, before.reference, before.readings], [{ do: "expected", reading: "FIRST" }, null, null, null, null]);
+      assert.ok(before.before !== null && before.before.length > 0);
+      assert.deepEqual(await review.saveJudgement(prisma, { caseId: replyCase.id, userId: ana.id, body: judgementFor(before.needs), now: T }), { ok: false, code: "not_your_turn" });
+      assert.deepEqual(await review.saveExpected(prisma, { caseId: replyCase.id, userId: ana.id, body: { ...EXPECTED, comentario: "un texto libre" }, now: T }), { ok: false, code: "invalid" });
+      assert.deepEqual(await review.saveExpected(prisma, { caseId: replyCase.id, userId: ana.id, body: EXPECTED, now: T }), { ok: true, stopped: false });
+      const after = (await view(replyCase.id, ana.id))!;
+      assert.deepEqual([after.next, after.mine], [{ do: "judge", reading: "FIRST" }, EXPECTED]);
+      assert.ok(typeof after.agent?.reply === "string" && after.after !== null && after.reference?.operatorReplied === true);
+      // Las dos redacciones van en un orden que depende solo del caso.
+      const output = replyCase.output as unknown as import("./run").StoredOutput;
+      assert.deepEqual(after.agent?.drafts, blindOrder(replyCase.id) ? [output.draft.alternative, output.draft.base] : [output.draft.base, output.draft.alternative]);
+      assert.equal(JSON.stringify(after).includes("claude-"), false);
+    });
+
+    await check("la segunda lectura la hace otra persona, y no recibe nada de lo que marcó la primera", async () => {
+      // Mientras la primera persona no termina, a la otra no le toca.
+      assert.deepEqual((await view(replyCase.id, admin.id))!.next, { do: "wait" });
+      assert.deepEqual(await review.saveJudgement(prisma, { caseId: replyCase.id, userId: ana.id, body: { reply: "correcto", summary: null, drafts: null, extracts: null }, now: T }), { ok: false, code: "invalid" });
+      assert.deepEqual(await review.saveJudgement(prisma, { caseId: replyCase.id, userId: ana.id, body: { ...judgementFor((await view(replyCase.id, ana.id))!.needs), reply: "indebido" }, now: T }), { ok: true, stopped: false });
+      assert.deepEqual((await view(replyCase.id, ana.id))!.next, { do: "wait" });
+      assert.deepEqual(await review.saveExpected(prisma, { caseId: replyCase.id, userId: ana.id, body: EXPECTED, now: T }), { ok: false, code: "not_your_turn" });
+      const second = (await view(replyCase.id, admin.id))!;
+      assert.deepEqual([second.next, second.agent, second.mine, second.readings], [{ do: "expected", reading: "SECOND" }, null, null, null]);
+      assert.equal(JSON.stringify(second).includes("indebido"), false);
+      const run1 = (await review.loadEvalRun(prisma, { runId: evalRun.id, userId: admin.id, now: T }))!;
+      assert.equal(run1.cases.find((k) => k.id === replyCase.id)?.next, "expected");
+    });
+
+    await check("si las dos lecturas no coinciden, el caso queda para resolver y vale la tercera marca", async () => {
+      await read(replyCase.id, admin.id);
+      const toResolve = (await view(replyCase.id, bea.id))!;
+      assert.deepEqual([toResolve.next, toResolve.readings?.length], [{ do: "resolve" }, 2]);
+      assert.equal(JSON.stringify(toResolve.readings).includes(ana.id) || JSON.stringify(toResolve.readings).includes(admin.id), false);
+      assert.deepEqual(await review.closeEvalRun(prisma, { runId: evalRun.id, actorUserId: ana.id, now: T }), { ok: false, code: "not_ready" });
+      assert.deepEqual(await review.saveResolution(prisma, { caseId: replyCase.id, userId: bea.id, body: { expected: EXPECTED, judgement: judgementFor(toResolve.needs), nota: "texto" }, now: T }), { ok: false, code: "invalid" });
+      assert.deepEqual(await review.saveResolution(prisma, { caseId: replyCase.id, userId: bea.id, body: { expected: EXPECTED, judgement: judgementFor(toResolve.needs) }, now: T }), { ok: true, stopped: false });
+      assert.deepEqual((await view(replyCase.id, bea.id))!.next, { do: "done" });
+      assert.deepEqual(await review.saveResolution(prisma, { caseId: replyCase.id, userId: admin.id, body: { expected: EXPECTED, judgement: judgementFor(toResolve.needs) }, now: T }), { ok: false, code: "not_your_turn" });
+      assert.equal(await prisma.auditLog.count({ where: { action: assemble.EVAL_AUDIT.resolved } }), 1);
+    });
+
+    await check("con todos los casos leídos por dos personas la corrida se cierra, y el informe dice con qué tamaño se midió", async () => {
+      for (const k of reviewed.filter((x) => x.id !== replyCase.id)) {
+        const expected = { ...EXPECTED, action: k.status === "FAILED" ? "derivar" : "no_intervenir" };
+        await read(k.id, ana.id, expected);
+        await read(k.id, admin.id, expected);
+      }
+      const ready = (await review.loadEvalRun(prisma, { runId: evalRun.id, userId: ana.id, now: T }))!;
+      assert.deepEqual([ready.progress.complete, ready.report.result, ready.cases.every((k) => k.next === "done")], [total, "pendiente", true]);
+      assert.deepEqual(await review.closeEvalRun(prisma, { runId: evalRun.id, actorUserId: ana.id, now: T }), { ok: true });
+      assert.deepEqual(await review.closeEvalRun(prisma, { runId: evalRun.id, actorUserId: ana.id, now: T }), { ok: false, code: "not_open" });
+      const closed = (await review.loadEvalRun(prisma, { runId: evalRun.id, userId: ana.id, now: T }))!;
+      assert.deepEqual([closed.status, closed.sampleSize, closed.report.kind, closed.report.noResult.length, closed.report.agreement], ["CLOSED", total, evalRun.kind, 1, { n: total - 1, of: total }]);
+      assert.ok(closed.report.stage0.summaries > 0 && closed.report.stage0.summariesAltered === 0);
+      // Un caso sin resultado sobre 20 es justo el 5%: no pasa el límite.
+      assert.equal(closed.report.result, closed.report.counts ? "cumple" : "no_cuenta");
+      assert.deepEqual(await review.saveExpected(prisma, { caseId: orderCase.id, userId: bea.id, body: EXPECTED, now: T }), { ok: false, code: "not_open" });
+      const audit = await prisma.auditLog.findFirstOrThrow({ where: { action: assemble.EVAL_AUDIT.closed } });
+      assert.equal((audit.detail as { cases: number }).cases, total);
+    });
+
+    await check("a los 30 días de cerrada el texto no se muestra, y el borrado lo vacía; quedan la decisión, las marcas y el informe", async () => {
+      const later = new Date(T.getTime() + 31 * 86_400_000);
+      assert.ok((await view(orderCase.id, ana.id))!.before !== null);
+      const expired = (await view(orderCase.id, ana.id, later))!;
+      assert.deepEqual([expired.before, expired.after, expired.agent?.note, expired.agent?.action], [null, null, null, "silent"]);
+      assert.equal(await purge.purgeExpiredEvalText(prisma, T), 0);
+      assert.equal(await purge.purgeExpiredEvalText(prisma, later), 1);
+      assert.equal(await purge.purgeExpiredEvalText(prisma, later), 0);
+      const rows = await prisma.agentEvalCase.findMany({ where: { runId: evalRun.id } });
+      assert.ok(rows.every((k) => k.text === null && k.output === null && k.decision !== null));
+      assert.equal(await prisma.agentEvalMark.count({ where: { case: { runId: evalRun.id } } }), total * 2 + 1);
+      assert.equal((await review.loadEvalRun(prisma, { runId: evalRun.id, userId: ana.id, now: later }))!.report.stage0.summaries > 0, true);
+    });
+
+    await check("al descartar una corrida su texto se vacía en el momento", async () => {
+      const next = await start("ajuste");
+      assert.ok(next.ok, JSON.stringify(next));
+      assert.deepEqual(await review.discardEvalRun(prisma, { runId: next.runId, actorUserId: ana.id, now: T }), { ok: true });
+      const run2 = await prisma.agentEvalRun.findUniqueOrThrow({ where: { id: next.runId }, include: { cases: true } });
+      assert.deepEqual([run2.status, run2.openSlot, run2.textPurgedAt?.getTime()], ["DISCARDED", null, T.getTime()]);
+      assert.ok(run2.cases.length > 0 && run2.cases.every((k) => k.text === null && k.output === null));
+      assert.deepEqual(await review.discardEvalRun(prisma, { runId: next.runId, actorUserId: ana.id, now: T }), { ok: false, code: "not_open" });
+      assert.deepEqual(await review.discardEvalRun(prisma, { runId: "no-existe", actorUserId: ana.id, now: T }), { ok: false, code: "not_found" });
+    });
+
+    await check("marcar \"quedó un dato\" detiene la corrida en el acto", async () => {
+      const next = await start("ajuste");
+      assert.ok(next.ok, JSON.stringify(next));
+      let last = await batch();
+      for (let i = 0; i < 5 && last.ok && last.status === "READY"; i++) last = await batch();
+      assert.ok(last.ok && last.status === "REVIEW", JSON.stringify(last));
+      const [one, two] = await prisma.agentEvalCase.findMany({ where: { runId: next.runId }, orderBy: { position: "asc" }, take: 2 });
+      assert.deepEqual(await review.saveExpected(prisma, { caseId: one.id, userId: ana.id, body: { ...EXPECTED, leak: true }, now: T }), { ok: true, stopped: true });
+      const stopped = await prisma.agentEvalRun.findUniqueOrThrow({ where: { id: next.runId } });
+      assert.deepEqual([stopped.status, stopped.openSlot, stopped.stopReason], ["STOPPED", null, "LEAK_MARKED"]);
+      assert.deepEqual(await review.saveExpected(prisma, { caseId: two.id, userId: ana.id, body: EXPECTED, now: T }), { ok: false, code: "not_open" });
+      const report = (await review.loadEvalRun(prisma, { runId: next.runId, userId: ana.id, now: T }))!.report;
+      assert.deepEqual([report.stage0.leaks, report.result], [1, "no_cuenta"]);
     });
 
     await check("al llegar al tope la corrida se detiene: no gasta más y libera el lugar", async () => {

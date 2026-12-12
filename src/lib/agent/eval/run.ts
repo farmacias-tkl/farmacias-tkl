@@ -34,14 +34,14 @@ import type { CaseStatus, RunStatus, StopReason } from "./state";
 
 /** Cuántos casos corren a la vez. */
 export const BATCH_CASES = 4;
-/** Cuánto vale el permiso de una tanda. Más que lo que dura un pedido al servidor. */
-export const BATCH_LEASE_MS = 90_000;
+/** Cuánto vale el permiso de una tanda. Más que lo que dura un pedido al servidor (300 segundos). */
+export const BATCH_LEASE_MS = 330_000;
 /** Pasado este tiempo no arranca otra ronda de casos. */
-export const ROUND_START_LIMIT_MS = 15_000;
+export const ROUND_START_LIMIT_MS = 150_000;
 /** Pasado este tiempo no sale ninguna llamada más: el caso vuelve a la cola. */
-export const BATCH_CALLS_LIMIT_MS = 40_000;
-/** Cuántas veces se intenta un caso antes de darlo por fallado. */
-export const MAX_ATTEMPTS = 3;
+export const BATCH_CALLS_LIMIT_MS = 200_000;
+/** Cuántas veces se intenta un caso antes de darlo por fallado: se retoma una sola vez. */
+export const MAX_ATTEMPTS = 2;
 
 const json = (value: unknown) => value as Prisma.InputJsonValue;
 const TASKS = Object.keys(DEFAULT_TASKS) as ModelTask[];
@@ -98,16 +98,17 @@ export function changedSince(run: EvalConditions, current: { ok: true; condition
 }
 
 /** Detiene la corrida y libera el lugar de corrida abierta. No se reanuda. */
-export async function stopEvalRun(prisma: PrismaClient, input: { runId: string; reason: StopReason; actorUserId: string; now: Date }): Promise<boolean> {
-  return prisma.$transaction(async (tx) => {
-    const stopped = await tx.agentEvalRun.updateMany({
-      where: { id: input.runId, openSlot: OPEN },
-      data: { status: "STOPPED" satisfies RunStatus, openSlot: null, stopReason: input.reason, closedAt: input.now, closedByUserId: input.actorUserId, batchUntil: null, reservedMicroUsd: 0 },
-    });
-    if (stopped.count !== 1) return false;
-    await tx.auditLog.create({ data: { userId: input.actorUserId, action: EVAL_AUDIT.stopped, entity: EVAL_AUDIT_ENTITY, entityId: input.runId, detail: { reason: input.reason } } });
-    return true;
+export async function stopEvalRunTx(tx: Prisma.TransactionClient, input: { runId: string; reason: StopReason; actorUserId: string; now: Date }): Promise<boolean> {
+  const stopped = await tx.agentEvalRun.updateMany({
+    where: { id: input.runId, openSlot: OPEN },
+    data: { status: "STOPPED" satisfies RunStatus, openSlot: null, stopReason: input.reason, closedAt: input.now, closedByUserId: input.actorUserId, batchUntil: null, reservedMicroUsd: 0 },
   });
+  if (stopped.count !== 1) return false;
+  await tx.auditLog.create({ data: { userId: input.actorUserId, action: EVAL_AUDIT.stopped, entity: EVAL_AUDIT_ENTITY, entityId: input.runId, detail: { reason: input.reason } } });
+  return true;
+}
+export async function stopEvalRun(prisma: PrismaClient, input: { runId: string; reason: StopReason; actorUserId: string; now: Date }): Promise<boolean> {
+  return prisma.$transaction((tx) => stopEvalRunTx(tx, input));
 }
 
 // ── Un caso ──────────────────────────────────────────────────────────────────────────
@@ -135,6 +136,8 @@ export interface StoredDecision {
   classify: { base: StoredClassify | null; alternative: StoredClassify | null };
   draft: { base: boolean | null; alternative: boolean | null };
   extract: { base: number | null; alternative: number | null };
+  /** Los dos modelos dieron una salida que se guardó, y no es la misma: hay que juzgar las dos. */
+  compare: { draft: boolean; extract: boolean };
   notSent: string[];
   calls: StoredCall[];
 }
@@ -239,6 +242,10 @@ async function runCase(row: { id: string; conversationId: string; cutAt: Date; f
     classify: { base: classifyOf(outputs.classify), alternative: classifyOf(alternatives.classify) },
     draft: { base: outputs.draft?.ok ?? null, alternative: alternatives.draft?.ok ?? null },
     extract: { base: outputs.extract?.ok ? outputs.extract.value.items.length : null, alternative: alternatives.extract?.ok ? alternatives.extract.value.items.length : null },
+    compare: {
+      draft: output.draft.base !== null && output.draft.alternative !== null && output.draft.base !== output.draft.alternative,
+      extract: output.extract.base !== null && output.extract.alternative !== null && output.extract.base.join("\n") !== output.extract.alternative.join("\n"),
+    },
     notSent,
     calls: calls.map((c) => {
       const r = modelCallRow(c, "evaluacion");
@@ -263,6 +270,8 @@ export interface BatchDeps {
   loadKnowledge: () => Promise<{ ok: true; knowledge: SimKnowledge } | { ok: false }>;
   actorUserId: string;
   clock: () => Date;
+  /** Para las pruebas: otros límites de tiempo. */
+  limits?: { roundStartMs: number; callsMs: number };
 }
 
 async function progressOf(prisma: PrismaClient, run: { id: string; capMicroUsd: number }): Promise<BatchProgress> {
@@ -299,7 +308,9 @@ export async function runEvalBatch(deps: BatchDeps): Promise<BatchResult> {
     await prisma.agentEvalCase.updateMany({ where: { runId: run.id, status: "RUNNING", attempts: { gte: MAX_ATTEMPTS } }, data: { status: "FAILED" satisfies CaseStatus, decision: json({ error: "attempts" }) } });
     await prisma.agentEvalCase.updateMany({ where: { runId: run.id, status: "RUNNING" }, data: { status: "PENDING" satisfies CaseStatus } });
 
-    while (elapsed() < ROUND_START_LIMIT_MS) {
+    const limits = deps.limits ?? { roundStartMs: ROUND_START_LIMIT_MS, callsMs: BATCH_CALLS_LIMIT_MS };
+    // Al menos una ronda por tanda.
+    do {
       const fit = casesThatFit(run.capMicroUsd, await loadRunSpend(prisma, run.id));
       const cases = await prisma.agentEvalCase.findMany({ where: { runId: run.id, status: "PENDING" }, orderBy: { position: "asc" }, take: BATCH_CASES, select: { id: true, conversationId: true, cutAt: true, frame: true, attempts: true } });
       if (cases.length === 0) break;
@@ -310,15 +321,19 @@ export async function runEvalBatch(deps: BatchDeps): Promise<BatchResult> {
       const outcomes = await Promise.all(round.map(async (row) => {
         let outcome: Outcome;
         // De un error inesperado no se guarda el mensaje: puede traer texto de la conversación.
-        try { outcome = await runCase(row, { prisma, client: deps.client, knowledge: loaded.knowledge, runId: run.id, timeUp: () => elapsed() >= BATCH_CALLS_LIMIT_MS }); }
+        try { outcome = await runCase(row, { prisma, client: deps.client, knowledge: loaded.knowledge, runId: run.id, timeUp: () => elapsed() >= limits.callsMs }); }
         catch { outcome = { kind: "retry", recordFailed: false }; }
-        if (outcome.kind === "done") await prisma.agentEvalCase.update({ where: { id: row.id }, data: { status: "DONE" satisfies CaseStatus, decision: json(outcome.decision), output: json(outcome.output) } });
-        else if (outcome.kind === "failed" || row.attempts + 1 >= MAX_ATTEMPTS) await prisma.agentEvalCase.update({ where: { id: row.id }, data: { status: "FAILED" satisfies CaseStatus, decision: json({ error: outcome.kind === "failed" ? outcome.code : "attempts" }) } });
-        else await prisma.agentEvalCase.update({ where: { id: row.id }, data: { status: "PENDING" satisfies CaseStatus } });
+        // Solo si la corrida sigue abierta: si la descartaron mientras corría, no se le escribe texto.
+        const mine = { id: row.id, run: { openSlot: OPEN } };
+        if (outcome.kind === "done") await prisma.agentEvalCase.updateMany({ where: mine, data: { status: "DONE" satisfies CaseStatus, decision: json(outcome.decision), output: json(outcome.output) } });
+        else if (outcome.kind === "failed" || row.attempts + 1 >= MAX_ATTEMPTS) await prisma.agentEvalCase.updateMany({ where: mine, data: { status: "FAILED" satisfies CaseStatus, decision: json({ error: outcome.kind === "failed" ? outcome.code : "attempts" }) } });
+        else await prisma.agentEvalCase.updateMany({ where: mine, data: { status: "PENDING" satisfies CaseStatus } });
         return outcome;
       }));
       if (outcomes.some((o) => o.kind === "retry" && o.recordFailed)) return { ok: false, code: "record_failed" };
-    }
+      // La descartaron o se detuvo mientras corría: no sigue.
+      if (!(await prisma.agentEvalRun.findFirst({ where: { id: run.id, openSlot: OPEN }, select: { id: true } }))) return { ok: false, code: "no_run" };
+    } while (elapsed() < limits.roundStartMs);
 
     const progress = await progressOf(prisma, run);
     const status: RunStatus = progress.pending === 0 ? "REVIEW" : "READY";
