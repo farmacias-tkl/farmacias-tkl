@@ -23,7 +23,7 @@
  * cerrada. Nunca un mensaje de error.
  */
 import Anthropic from "@anthropic-ai/sdk";
-import { AGENT_CLIENT_OPTIONS, MAX_REQUEST_BYTES, type ParseClient } from "./anthropic";
+import { AGENT_CLIENT_OPTIONS, MAX_REQUEST_BYTES, RequestNotSentError, type ParseClient } from "./anthropic";
 
 export const API_KEY_ENV = "ANTHROPIC_API_KEY";
 export const SDK_LOG_ENV = "ANTHROPIC_LOG";
@@ -65,9 +65,9 @@ export function buildAgentClient(): AgentClientResult {
  * El mismo cliente para las pruebas, con otro entorno. El transporte falso es obligatorio: no hay
  * forma de pasar un entorno armado a mano y terminar saliendo a la red.
  */
-export function buildAgentClientForTest(env: AgentClientEnv, transport: typeof fetch): AgentClientResult {
+export function buildAgentClientForTest(env: AgentClientEnv, transport: typeof fetch, timeoutMs: number = MODEL_CALL_TIMEOUT_MS): AgentClientResult {
   if (typeof transport !== "function") throw new Error("buildAgentClientForTest: falta el transporte falso");
-  return build(env, transport);
+  return build(env, transport, timeoutMs);
 }
 
 /** Un pedido más grande que el máximo no sale. El error no lleva nada del pedido. */
@@ -75,12 +75,13 @@ function bounded(send: typeof fetch): typeof fetch {
   return async (input, init) => {
     const body = init?.body;
     const bytes = typeof body === "string" ? Buffer.byteLength(body, "utf8") : body instanceof Uint8Array ? body.byteLength : Number.POSITIVE_INFINITY;
-    if (bytes > MAX_REQUEST_BYTES) throw new Error("pedido_demasiado_grande");
-    return send(input, init);
+    if (bytes > MAX_REQUEST_BYTES) throw new RequestNotSentError();
+    // Sin seguir redirecciones: una redirección llevaría el pedido y la clave a otra dirección.
+    return send(input, { ...init, redirect: "error" });
   };
 }
 
-function build(env: AgentClientEnv, transport: typeof fetch): AgentClientResult {
+function build(env: AgentClientEnv, transport: typeof fetch, timeoutMs: number = MODEL_CALL_TIMEOUT_MS): AgentClientResult {
   if (!modelCallsAllowed(env)) return { ok: false, code: "not_production" };
   if ((env[SDK_LOG_ENV] ?? "") !== "") return { ok: false, code: "sdk_log_enabled" };
   const key = env[API_KEY_ENV];
@@ -90,7 +91,7 @@ function build(env: AgentClientEnv, transport: typeof fetch): AgentClientResult 
     authToken: null,
     baseURL: ANTHROPIC_API_URL,
     maxRetries: 0,
-    timeout: MODEL_CALL_TIMEOUT_MS,
+    timeout: timeoutMs,
     logger: SILENT_LOGGER,
     ...AGENT_CLIENT_OPTIONS,
     // Sin trazas: con OpenTelemetry activo, el pedido y la respuesta podrían quedar en una traza.
@@ -98,5 +99,7 @@ function build(env: AgentClientEnv, transport: typeof fetch): AgentClientResult 
     fetch: bounded(transport),
   });
   // Solo la parte que usa el agente: quien recibe esto no tiene el cliente entero ni sus opciones.
-  return { ok: true, client: { messages: { parse: (params, options) => client.messages.parse(params as never, options) as never } } };
+  // El tiempo máximo del SDK se cumple al llegar los encabezados; esta señal sigue vigente
+  // hasta terminar de leer la respuesta, así una respuesta que se traba a mitad también se corta.
+  return { ok: true, client: { messages: { parse: (params, options) => client.messages.parse(params as never, { ...options, signal: AbortSignal.timeout(timeoutMs) }) as never } } };
 }

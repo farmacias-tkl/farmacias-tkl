@@ -71,15 +71,17 @@ export interface TryTurn {
   modelCalls: TryModelCall[];
   /** Lo que recibió el modelo en cada llamada. `null`: no se muestra, porque el control final le encontró algo. */
   modelInput: Array<{ task: string; texts: string[] }> | null;
-  /** Alguna llamada al modelo no se pudo registrar: el tope de gasto puede estar contando de menos. */
-  recordFailed: boolean;
+  /** Tareas cuyo pedido no salió por ser más grande que el máximo: no gastaron nada. */
+  notSent: string[];
 }
 
 export interface TryDeps {
   knowledge: SimKnowledge;
   options: TryOptions;
-  /** Arma el modelo con ese registrador. */
-  model: (record: ModelCallRecorder) => AgentModel;
+  /** Arma el modelo con ese registrador. `onNotSent`: avisa de un pedido que no salió por su tamaño. */
+  model: (record: ModelCallRecorder, onNotSent: (task: string) => void) => AgentModel;
+  /** El conocimiento al terminar, para revalidar. `null`: no se pudo leer. Si falta, es el mismo. */
+  reloadKnowledge?: () => Promise<SimKnowledge | null>;
   /** Dónde queda cada llamada (marcada como prueba). */
   record: ModelCallRecorder;
   loadSpend: () => Promise<TrySpend>;
@@ -94,7 +96,8 @@ export function tryOptionsOf(knowledge: SimKnowledge): TryOptions {
   if (!source) return { branches: [], insurers: [] };
   const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name, "es");
   return {
-    branches: source.publicBranchIds.map((id) => ({ id, name: knowledge.branchNames[id] ?? id })).sort(byName),
+    // Solo las que siguen activas (las que tienen nombre): una dada de baja puede seguir en el conocimiento.
+    branches: source.publicBranchIds.filter((id) => Object.hasOwn(knowledge.branchNames, id)).map((id) => ({ id, name: knowledge.branchNames[id] })).sort(byName),
     insurers: source.insurers.map((i) => ({ id: i.id, name: source.insurerDisplayName(i.id) ?? i.names[0] ?? i.id })).sort(byName),
   };
 }
@@ -124,7 +127,8 @@ export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResul
     try { await deps.record(call); } catch { recordFailed = true; }
   };
   // Si una llamada no se pudo registrar, no se hace ninguna más: no se gasta sin dejar registro.
-  const inner = deps.model(record);
+  const notSent: string[] = [];
+  const inner = deps.model(record, (task) => { notSent.push(task); });
   const guarded = <I, O>(call: (input: I) => Promise<O>) => async (input: I): Promise<O> => {
     if (recordFailed) throw new RecordFailed();
     return call(input);
@@ -138,22 +142,31 @@ export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResul
   let result;
   try { result = await runSnapshot(snapshot, deps.knowledge, model); }
   catch (e) { if (e instanceof RecordFailed) return { ok: false, code: "record_failed" }; throw e; }
-  const { decision, summary, note } = result;
+  // El agente toma una llamada frenada como una falla del modelo y sigue: acá el mensaje se corta.
+  if (recordFailed) return { ok: false, code: "record_failed" };
+  const { decision, summary } = result;
 
   // Como en una conversación real: antes de mandar, la decisión se revalida con la hora de ahora.
+  // y el conocimiento vigente en ese momento.
+  let fresh: SimKnowledge | null = deps.knowledge;
+  if (deps.reloadKnowledge) { try { fresh = await deps.reloadKnowledge(); } catch { fresh = null; } }
   const later = buildTryConversation(parsed.request, deps.options, deps.clock?.() ?? deps.now);
-  const check = revalidate(decision, buildSnapshot(later.messages, later.state, later.base), { knowledge: deps.knowledge.source, branchNames: deps.knowledge.branchNames });
+  const check = fresh === null ? { action: "discard", reason: "KNOWLEDGE_NOT_LOADED" } as const
+    : revalidate(decision, buildSnapshot(later.messages, later.state, later.base), { knowledge: fresh.source, branchNames: fresh.branchNames });
   const expired = check.action === "keep" ? null : check.reason;
+  // Una decisión que dejó de valer no deja nota: habría que decidir de nuevo.
+  const note = expired === null ? result.note : null;
 
   const replaced = replacedCounts(result);
   const text = decision.text;
   const byCode = decision.template !== null || decision.reason === "ANSWERED_BY_CODE";
-  const received = result.modelCalls.map((c) => ({ task: c.task, texts: [...c.received] }));
+  // Lo que recibió el modelo: sin los pedidos que no llegaron a salir.
+  const received = result.modelCalls.filter((c) => !notSent.includes(c.task)).map((c) => ({ task: c.task, texts: [...c.received] }));
   // El control final de la decisión y el del resumen del pedido, haya salido el resumen o no.
   const summaryCodes = summary === null ? [] : summary.ok ? summary.summary.leakCodes : summary.reason === "FINAL_CHECK" ? summary.leakCodes : [];
   const stopped = [...new Set([...decision.leakCodes, ...summaryCodes])];
   // Una derivación puede llevar un aviso para el cliente (obra social fuera de la lista): también le llega.
-  const reaches = (decision.action === "reply" || decision.action === "derive") && !recordFailed && expired === null;
+  const reaches = (decision.action === "reply" || decision.action === "derive") && expired === null;
   const inputHasData = stopped.length > 0 || received.some((c) => c.texts.some((t) => leakCodes(t).length > 0));
 
   const turn: TryTurn = {
@@ -169,7 +182,8 @@ export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResul
     replaced: replaced === null ? null : PLACEHOLDER_KINDS.filter((k) => replaced[k] > 0).map((k) => ({ label: PLACEHOLDER_LABELS[k], count: replaced[k] })),
     stopped,
     note,
-    noteState: summary === null ? "La decisión no deja armar un resumen de pedido"
+    noteState: expired !== null ? "La decisión dejó de valer: no hay nota"
+      : summary === null ? "La decisión no deja armar un resumen de pedido"
       : summary.ok ? (summary.summary.extraction === "FINAL_CHECK" ? "Hay resumen, sin leer los productos: el control final frenó el texto del pedido" : "Hay resumen")
       : SUMMARY_REASON_LABELS[summary.reason] ?? summary.reason,
     modelCalls: calls.map((c) => {
@@ -177,7 +191,7 @@ export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResul
       return { task: row.task, model: row.model, ok: row.result === "ok", inputTokens: row.inputTokens, outputTokens: row.outputTokens, costMicroUsd: row.costMicroUsd, ms: row.ms };
     }),
     modelInput: inputHasData ? null : received,
-    recordFailed,
+    notSent,
   };
   // El gasto de después se lee de nuevo: es lo que quedó registrado. Si la lectura falla, se informa el de antes.
   let budget = before;

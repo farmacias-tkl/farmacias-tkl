@@ -84,6 +84,26 @@ export function modelCallRow(call: ModelCallRecord, source: ModelCallSource | nu
   };
 }
 
+/** Lo que hace falta de Prisma para probar si se puede escribir. */
+export interface ModelCallProbeStore {
+  $transaction<T>(fn: (tx: ModelCallStore) => Promise<T>): Promise<T>;
+}
+
+/**
+ * ¿Se puede escribir en el registro de consumo, con esa marca? Escribe una fila y la deshace:
+ * no queda nada. Sirve para no llamar al modelo si después no se va a poder dejar anotado.
+ */
+export async function canRecordModelCalls(store: ModelCallProbeStore, source: ModelCallSource | null = null): Promise<boolean> {
+  const rollback = new Error("rollback");
+  try {
+    await store.$transaction(async (tx) => {
+      await modelCallRecorder(tx, source)({ conversationId: null, task: "other", model: "unknown", result: "error", failure: "error", inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, ms: 0 });
+      throw rollback;
+    });
+  } catch (e) { return e === rollback; }
+  return false;
+}
+
 /** Lo que se escribe: la fila, con la marca de origen solo si la tiene. */
 export type ModelCallData = Omit<ModelCallRow, "source"> & { source?: ModelCallSource };
 

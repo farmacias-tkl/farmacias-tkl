@@ -77,8 +77,37 @@ test("el cliente de verdad lee solo el entorno del proceso; con otro entorno el 
 });
 
 test("sin trazas: el cliente se construye con OpenTelemetry apagado, diga lo que diga el entorno", () => {
-  const source = fs.readFileSync(path.join(__dirname, "client.ts"), "utf8");
-  assert.ok(/openTelemetry:\s*false/.test(source));
+  // Solo las líneas de código: un comentario no cuenta.
+  const code = fs.readFileSync(path.join(__dirname, "client.ts"), "utf8").split("\n").filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line)).join("\n");
+  assert.ok(/^\s*openTelemetry:\s*false,\s*$/m.test(code));
+  assert.ok(!/openTelemetry:\s*(true|\{)/.test(code));
+});
+
+test("el pedido sale sin seguir redirecciones", async () => {
+  const seen: unknown[] = [];
+  const inner = fakeTransport(() => ({ output: { topic: "horarios", intent: "consulta", clear: true } }));
+  const transport = (async (input: unknown, init?: RequestInit) => { seen.push(init?.redirect); return inner.fetch(input as never, init); }) as unknown as typeof fetch;
+  const built = buildAgentClient(PROD, transport);
+  assert.ok(built.ok);
+  await built.client.messages.parse({ model: TASKS_FOR_BOUND.classify.model, max_tokens: 10, messages: [{ role: "user", content: "hola" }] } as never);
+  assert.deepEqual(seen, ["error"]);
+});
+
+test("el tiempo máximo corta también una respuesta que se traba después de los encabezados", async () => {
+  // Llegan los encabezados y el cuerpo no termina nunca, salvo que se corte el pedido.
+  const transport = (async (_input: unknown, init?: RequestInit) => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode("{"));
+      init?.signal?.addEventListener("abort", () => controller.error(new Error("cortado")));
+    },
+  }), { status: 200, headers: { "content-type": "application/json" } })) as unknown as typeof fetch;
+  const built = buildAgentClientForTest(PROD, transport, 300);
+  assert.ok(built.ok);
+  const started = Date.now();
+  const call = Promise.resolve(built.client.messages.parse({ model: TASKS_FOR_BOUND.classify.model, max_tokens: 10, messages: [{ role: "user", content: "hola" }] } as never)).then(() => "terminó", () => "cortada");
+  const outcome = await Promise.race([call, new Promise<string>((resolve) => setTimeout(() => resolve("sigue esperando"), 5000))]);
+  assert.equal(outcome, "cortada");
+  assert.ok(Date.now() - started < 4000);
 });
 
 test("un pedido más grande que el máximo no sale", async () => {

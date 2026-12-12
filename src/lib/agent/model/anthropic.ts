@@ -60,6 +60,8 @@ export interface AnthropicModelConfig {
   record: ModelCallRecorder;
   /** Aviso de que una llamada no se pudo registrar. Recibe la tarea y nada más. */
   onRecordError?: (task: ModelTask) => void;
+  /** Se llama cuando un pedido no salió por ser más grande que el máximo. Recibe solo la tarea. */
+  onNotSent?: (task: ModelTask) => void;
   /** Qué modelo y cuánto esfuerzo usa cada tarea. */
   tasks?: Partial<Record<ModelTask, { model: string; effort: Effort; maxTokens: number }>>;
   /** Reloj, para medir la duración. Las pruebas pasan el suyo. */
@@ -77,6 +79,18 @@ export interface AnthropicModelConfig {
  * grande no sale (model/client.ts): cuenta como falla del modelo y el agente deriva.
  */
 export const MAX_REQUEST_BYTES = 60_000;
+
+/** El pedido no salió hacia el servicio (era más grande que el máximo). No lleva nada del pedido. */
+export class RequestNotSentError extends Error {
+  constructor() { super("pedido_no_enviado"); this.name = "RequestNotSentError"; }
+}
+/** El SDK envuelve los errores del transporte: el original queda en `cause`. */
+function wasNotSent(e: unknown): boolean {
+  for (let at: unknown = e, depth = 0; at instanceof Error && depth < 5; at = (at as { cause?: unknown }).cause, depth++) {
+    if (at instanceof RequestNotSentError) return true;
+  }
+  return false;
+}
 
 export const DEFAULT_TASKS: Record<ModelTask, { model: string; effort: Effort; maxTokens: number }> = {
   classify: { model: "claude-haiku-5-5", effort: "low", maxTokens: 2000 },
@@ -190,7 +204,12 @@ export function anthropicModel(config: AnthropicModelConfig): AgentModel {
         messages: [{ role: "user", content: JSON.stringify(data) }],
         output_config: { effort: settings.effort, format: zodOutputFormat(schema) },
       }, { maxRetries: 0 }); // No se reintenta: ante una falla el agente deriva.
-    } catch {
+    } catch (e) {
+      // Un pedido que no llegó a salir no es una llamada: no gastó nada y no se anota. Se avisa a quien quiera saberlo.
+      if (wasNotSent(e)) {
+        try { config.onNotSent?.(task); } catch { /* el aviso no puede frenar la respuesta */ }
+        return { ok: false, failure: "error", usage: null };
+      }
       // El error puede traer el pedido adentro: no se guarda ni se muestra. La llamada se hizo: se anota, sin tokens.
       // Cuánto consumió no se sabe (una respuesta cortada, por ejemplo, se factura): queda sin costo estimado, no con costo cero.
       await log({ result: "error", failure: "error", inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, ms: now() - started, tokensUnknown: true });

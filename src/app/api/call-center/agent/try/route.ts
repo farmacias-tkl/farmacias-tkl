@@ -20,6 +20,7 @@ import { buildAgentClient } from "@/lib/agent/model/client";
 import { tryAccess } from "@/lib/agent/try/access";
 import { tryPost } from "@/lib/agent/try/handler";
 import { loadTryKnowledge } from "@/lib/agent/try/knowledge";
+import { canRecordModelCalls } from "@/lib/agent/usage/record";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -35,6 +36,7 @@ export async function POST(req: NextRequest) {
     body: access.status === 200 ? await readJsonBody(req) : null,
     loadKnowledge: () => loadTryKnowledge(prisma),
     store: prisma,
+    canRecord: () => canRecordModelCalls(prisma, "probar"),
     clock: () => new Date(),
     log: (errorName) => console.error("[call-center/agent/try]", errorName),
   });

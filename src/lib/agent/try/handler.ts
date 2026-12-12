@@ -26,6 +26,8 @@ export interface TryPostDeps {
   body: unknown;
   loadKnowledge: () => Promise<TryKnowledge>;
   store: TrySpendStore & ModelCallStore;
+  /** ¿Se puede escribir en el registro de consumo? Sin eso no se llama al modelo. */
+  canRecord: () => Promise<boolean>;
   clock: () => Date;
   /** Dónde se anota el nombre de un error inesperado. */
   log: (errorName: string) => void;
@@ -36,6 +38,8 @@ export const CLIENT_ERRORS: Record<AgentClientFailure, string> = {
   no_key: "Falta cargar la clave del modelo en el servidor.",
   sdk_log_enabled: "El servidor tiene activado el registro del SDK del modelo (ANTHROPIC_LOG). Hay que quitarlo antes de usar el chat de prueba.",
 };
+
+const RECORD_FAILED = "No se pudo registrar el consumo del modelo, y el mensaje se frenó para no gastar sin registro. Avisá a soporte.";
 
 /** La columna de la marca de prueba no existe: falta aplicar el cambio de base. */
 const isMissingColumn = (e: unknown) => typeof e === "object" && e !== null && ["P2022", "P2021"].includes(String((e as { code?: unknown }).code));
@@ -55,10 +59,13 @@ export async function tryPost(deps: TryPostDeps): Promise<TryHttp> {
       if (isMissingColumn(e)) return { status: 409, body: { error: "Falta aplicar el cambio de base de la página Probar. Avisá a soporte.", code: "gate_missing" } };
       throw e;
     }
+    // Y si no se va a poder dejar anotada cada llamada, tampoco.
+    if (!(await deps.canRecord())) return { status: 503, body: { error: RECORD_FAILED, code: "record_failed" } };
     const result = await runTryTurn(deps.body, {
       knowledge: loaded.knowledge,
       options: tryOptionsOf(loaded.knowledge),
-      model: (record) => anthropicModel({ client: built.client, conversationId: null, record }),
+      model: (record, onNotSent) => anthropicModel({ client: built.client, conversationId: null, record, onNotSent }),
+      reloadKnowledge: async () => { const again = await deps.loadKnowledge(); return again.ok ? again.knowledge : null; },
       record: modelCallRecorder(deps.store, "probar"),
       loadSpend: () => loadTrySpend(deps.store, now),
       now,
@@ -67,7 +74,7 @@ export async function tryPost(deps: TryPostDeps): Promise<TryHttp> {
     if (result.ok) return { status: 200, body: { data: { turn: result.turn, budget: result.budget } } };
     switch (result.code) {
       case "budget": return { status: 429, body: { error: "Se llegó al tope de gasto de hoy para las pruebas. Mañana se puede seguir.", code: "budget", budget: result.budget } };
-      case "record_failed": return { status: 503, body: { error: "No se pudo registrar el consumo de una llamada al modelo, y el mensaje se frenó para no gastar sin registro. Avisá a soporte.", code: "record_failed" } };
+      case "record_failed": return { status: 503, body: { error: RECORD_FAILED, code: "record_failed" } };
       case "expired": return { status: 409, body: { error: "Esta prueba empezó hace más de un día. Empezá una nueva.", code: "expired" } };
       case "too_long": return { status: 409, body: { error: "Esta prueba ya tiene demasiados mensajes. Empezá una nueva.", code: "too_long" } };
       default: return { status: 400, body: { error: "Pedido inválido" } };

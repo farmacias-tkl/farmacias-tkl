@@ -85,7 +85,11 @@ function Detail({ turn }: { turn: TryTurn }) {
             </ul>
           ))}
       </dl>
-      {turn.recordFailed && <p className="mt-2 text-xs text-red-700">Una llamada al modelo no se pudo registrar: el gasto de hoy puede estar contando de menos. Avisá a soporte.</p>}
+      {turn.notSent.length > 0 && (
+        <p className="mt-2 text-xs text-amber-800">
+          No salió hacia el modelo ({turn.notSent.map((t) => TASK_LABELS[t] ?? t).join(", ")}): el pedido era más grande que el máximo. No gastó nada, y el agente lo toma como una falla del modelo.
+        </p>
+      )}
     </details>
   );
 }

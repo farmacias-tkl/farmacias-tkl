@@ -9,12 +9,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { UserRole } from "@prisma/client";
 import { canTryAgent } from "../../permissions";
-import { BRANCH_A } from "../knowledge/fixture";
+import { BRANCH_A, sampleContent } from "../knowledge/fixture";
+import { knowledgeSource } from "../knowledge/source";
 import { anthropicModel } from "../model/anthropic";
 import { API_KEY_ENV, buildAgentClientForTest } from "../model/client";
 import { fakeTransport, type FakeReply, type FakeRequest } from "../model/fake-transport";
 import { KNOWLEDGE } from "../sim/cases";
-import { modelCallRecorder, type ModelCallData } from "../usage/record";
+import { canRecordModelCalls, modelCallRecorder, type ModelCallData } from "../usage/record";
 import { tryPost, type TryPostDeps } from "./handler";
 import { tryAccess } from "./access";
 import { TRY_DAILY_CAP_MICRO_USD, arDayStart, loadTrySpend, tryBudget, worstCallMicroUsd, worstSingleCallMicroUsd, worstTurnMicroUsd, type TrySpend } from "./budget";
@@ -63,7 +64,7 @@ function setup(reply: (q: FakeRequest) => FakeReply = goodReply, spend: TrySpend
   const recorder = modelCallRecorder({ agentModelCall: { create: async ({ data }) => { rows.push(data); return {}; } } }, "probar");
   const deps: TryDeps = {
     knowledge, options: OPTIONS, now: NOW,
-    model: (record) => anthropicModel({ client: built.client, conversationId: null, record }),
+    model: (record, onNotSent) => anthropicModel({ client: built.client, conversationId: null, record, onNotSent }),
     record: recorder,
     // Lo gastado hoy es lo que había más lo que esta prueba fue registrando.
     loadSpend: async () => ({ pricedMicroUsd: spend.pricedMicroUsd + rows.reduce((sum, r) => sum + (r.costMicroUsd ?? 0), 0), unpricedCalls: spend.unpricedCalls + rows.filter((r) => r.costMicroUsd === null).length }),
@@ -289,7 +290,37 @@ test("si una llamada no se pudo registrar, no se hace ninguna más en ese mensaj
   const { deps, transport } = setup();
   const r = await runTryTurn(request(NEW, [msg("Hola, ¿a qué hora cierran hoy?")]), { ...deps, record: async () => { throw new Error("la base no deja escribir"); } });
   assert.equal(transport.requests.length, 1);
-  assert.ok(r.ok ? r.turn.recordFailed && r.turn.reply === null : r.code === "record_failed");
+  assert.deepEqual(r, { ok: false, code: "record_failed" });
+});
+
+test("un pedido más grande que el máximo no sale, no gasta y no figura como recibido por el modelo", async () => {
+  const { deps, transport, rows } = setup();
+  // Letras de dos bytes: 30 mensajes del largo máximo pasan los 60.000 bytes. Con texto común no se llega.
+  const long = "ññññññññññ ".repeat(100).slice(0, MAX_MESSAGE_CHARS);
+  const messages = Array.from({ length: MAX_CHAT_MESSAGES }, (_, i) => msg(long, { at: STARTED + 1000 + i }));
+  const r = await runTryTurn(request(NEW, messages), deps);
+  assert.ok(r.ok);
+  assert.deepEqual(r.turn.notSent, ["classify"]);
+  assert.deepEqual([transport.requests.length, rows.length, r.budget.spentMicroUsd], [0, 0, 0]);
+  assert.ok(r.turn.modelInput !== null && r.turn.modelInput.every((c) => c.task !== "classify"));
+  assert.equal(r.turn.action, "derive");
+});
+
+test("una sucursal dada de baja no se ofrece ni se acepta, aunque siga en el conocimiento", () => {
+  const { [BRANCH_A]: _gone, ...active } = knowledge.branchNames;
+  const options = tryOptionsOf({ ...knowledge, branchNames: active });
+  assert.ok(_gone !== undefined && !options.branches.some((b) => b.id === BRANCH_A) && options.branches.length === OPTIONS.branches.length - 1);
+  assert.deepEqual(parseTryRequest(request(NEW, [msg("hola")]), options, NOW), { ok: false, code: "invalid" });
+});
+
+test("si el conocimiento cambió mientras se armaba la respuesta, la decisión no vale: ni texto ni nota", async () => {
+  const { deps } = setup();
+  const newer = { ...knowledge, source: knowledgeSource(sampleContent(), (knowledge.source?.version ?? 0) + 1) };
+  const turn = turnOf(await runTryTurn(request(NEW, [msg("Hola, ¿a qué hora cierran hoy?")]), { ...deps, reloadKnowledge: async () => newer }));
+  assert.equal(turn.expired, "KNOWLEDGE_VERSION_CHANGED");
+  assert.deepEqual([turn.reply, turn.note], [null, null]);
+  const unread = turnOf(await runTryTurn(request(NEW, [msg("Hola, ¿a qué hora cierran hoy?")]), { ...setup().deps, reloadKnowledge: async () => null }));
+  assert.equal(unread.expired, "KNOWLEDGE_NOT_LOADED");
 });
 
 test("un link de una plataforma de recetas conocida deriva sin llamar al modelo; uno de otro sitio no se reconoce como receta", async () => {
@@ -316,12 +347,13 @@ test("de un archivo elegido en la pantalla viaja solo el tipo: ni el nombre ni e
 });
 
 test("si el control final frena el texto del pedido del menú, el detalle lo dice y no muestra lo que iba al modelo", async () => {
-  const { deps } = setup();
+  const { deps, transport } = setup();
   const turn = turnOf(await runTryTurn(request({ kind: "envio", branchId: null, coverage: { type: "sin_contestar" }, order: "una crema hidratante, mi código es 12345" }, []), deps));
-  if (turn.note !== null && turn.noteState.includes("control final")) {
-    assert.ok(turn.stopped.length > 0);
-    assert.equal(turn.modelInput, null);
-  }
+  // Sale la nota, sin los productos: el texto del pedido no fue al modelo.
+  assert.ok(turn.note !== null && turn.noteState.includes("control final"));
+  assert.deepEqual(turn.stopped, ["DIGITS"]);
+  assert.equal(turn.modelInput, null);
+  assert.equal(transport.requests.length, 0);
 });
 
 test("la decisión se revalida al terminar: si no cambió nada, se mantiene", async () => {
@@ -347,6 +379,7 @@ function httpDeps(reply: (q: FakeRequest) => FakeReply, over: Partial<TryPostDep
       aggregate: async () => ({ _sum: { costMicroUsd: rows.reduce((sum, r) => sum + (r.costMicroUsd ?? 0), 0) } }),
       count: async () => rows.filter((r) => r.costMicroUsd === null).length,
     } },
+    canRecord: async () => true,
     clock: () => NOW, log: (name) => { logged.push(name); },
     ...over,
   };
@@ -395,6 +428,31 @@ test("quien no entra, un despliegue sin clave y una base sin el cambio aplicado:
   const missing = async () => { throw Object.assign(new Error("column does not exist"), { code: "P2022" }); };
   assert.deepEqual(await none({ store: { agentModelCall: { create: missing, aggregate: missing, count: missing } } }), [409, "gate_missing"]);
   assert.deepEqual(await none({ body: { cualquier: "cosa" } }), [400, null]);
+  // Si no se puede escribir en el registro de consumo, no se llama al modelo.
+  assert.deepEqual(await none({ canRecord: async () => false }), [503, "record_failed"]);
+});
+
+test("si el registro falla en la primera llamada, el servidor contesta 503 y no hace ninguna más", async () => {
+  const failing = async () => { throw new Error(`no se pudo guardar ${FAKE_KEY}`); };
+  const { deps, transport } = httpDeps(goodReply, { store: { agentModelCall: { create: failing, aggregate: async () => ({ _sum: { costMicroUsd: 0 } }), count: async () => 0 } } });
+  const { value, written } = await capturing(() => tryPost(deps));
+  assert.deepEqual([value.status, value.body.code, transport.requests.length], [503, "record_failed", 1]);
+  assertNoKey(JSON.stringify(value) + written, "la respuesta o la consola");
+});
+
+test("probar si se puede registrar no deja ninguna fila, y dice que no cuando la escritura falla", async () => {
+  const kept: unknown[] = [];
+  const store = (fails: boolean) => ({
+    $transaction: async <T>(fn: (tx: { agentModelCall: { create(args: { data: ModelCallData }): Promise<unknown> } }) => Promise<T>): Promise<T> => {
+      const pending: unknown[] = [];
+      const out = await fn({ agentModelCall: { create: async ({ data }) => { if (fails) throw new Error("sin permiso"); pending.push(data); return {}; } } });
+      kept.push(...pending);
+      return out;
+    },
+  });
+  assert.equal(await canRecordModelCalls(store(false), "probar"), true);
+  assert.equal(await canRecordModelCalls(store(true), "probar"), false);
+  assert.equal(kept.length, 0);
 });
 
 // ── La clave ─────────────────────────────────────────────────────────────────────────
@@ -431,7 +489,7 @@ for (const [name, reply] of KEY_REPLIES) {
 test("si no se puede registrar una llamada, la respuesta lo avisa sin mostrar el error", async () => {
   const { deps } = setup();
   const { value, written } = await capturing(() => runTryTurn(request(NEW, [msg("Hola, ¿a qué hora cierran hoy?")]), { ...deps, record: async () => { throw new Error(`no se pudo guardar ${FAKE_KEY}`); } }));
-  assert.ok(value.ok && value.turn.recordFailed === true);
+  assert.deepEqual(value, { ok: false, code: "record_failed" });
   assertNoKey(JSON.stringify(value), "la respuesta");
   assertNoKey(written, "la consola");
 });
