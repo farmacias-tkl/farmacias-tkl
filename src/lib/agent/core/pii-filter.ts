@@ -479,6 +479,45 @@ function replaceFollowing(text: string, formula: RegExp, stop: ReadonlySet<strin
   });
 }
 
+// ── Un bono o programa de laboratorio que no está en la lista ───────────────────────────
+
+/**
+ * Cómo se reconoce que el cliente nombró un bono o programa de descuento (12/12): una de estas
+ * palabras y, después, un nombre. "De", "del", "de descuento", "del laboratorio" pueden ir en el
+ * medio y no son el nombre. Sin un nombre no hay programa: "programa de puntos", "bono de
+ * regalo" o "¿tienen algún programa de descuentos?" siguen su camino normal.
+ *
+ * Los que están en la lista se reconocen antes, por su nombre: acá llega solo lo que no lo está.
+ * Es una regla gruesa: ante la duda marca de más, y lo que marca lo ve una persona.
+ */
+const PROGRAM_FORMULA = new RegExp(`(?<![${L}])((?:bonos?|programas?|cup[oó]n|cupones|vouchers?|beneficios?)(?![${L}]))((?:[^\\S\\n]+[${LN}'’-]+){1,8})`, "giu");
+const PROGRAM_LINK = new Set(["de", "del", "la", "el", "los", "las", "un", "una", "descuento", "descuentos", "laboratorio", "laboratorios", "lab", "ahorro"]);
+const PROGRAM_STOP = new Set([
+  ...INSURER_STOP, "puntos", "fidelidad", "regalo", "regalos", "tkl", "farmacia", "farmacias", "tarjeta", "tarjetas", "banco", "club", "jubilado", "jubilados",
+  "es", "son", "sigue", "siguen", "esta", "está", "estan", "están", "lo", "los", "te", "se", "a", "al", "en", "hoy", "ahora", "ese", "esa", "este", "nuevo", "nueva",
+  "vigente", "vigentes", "algun", "algún", "alguno", "medico", "médico", "vacunacion", "vacunación", "salud", "social",
+]);
+const PROGRAM_NAME_WORDS = 3;
+
+function replaceUnlistedPrograms(text: string, w: Work, onHit: () => void): string {
+  return text.replace(PROGRAM_FORMULA, (whole, lead: string, following: string) => {
+    let from = -1;
+    let to = -1;
+    let taken = 0;
+    for (const token of following.matchAll(WORD_TOKEN)) {
+      const word = token[0].toLowerCase();
+      if (from === -1 && PROGRAM_LINK.has(word)) continue;
+      if (PROGRAM_STOP.has(word) || PROGRAM_LINK.has(word) || taken === PROGRAM_NAME_WORDS) break;
+      if (from === -1) from = token.index;
+      to = token.index + token[0].length;
+      taken++;
+    }
+    if (from === -1) return whole;
+    onHit();
+    return lead + following.slice(0, from) + w.mark("OBRA_SOCIAL") + following.slice(to);
+  });
+}
+
 // ── Un texto ─────────────────────────────────────────────────────────────────────────
 
 /** Saca los caracteres reservados para las marcas. `null` si el texto es demasiado largo para filtrarlo. */
@@ -532,8 +571,10 @@ export interface FilteredConversation {
   coverage: CoverageState | null;
   /** Obras sociales de la lista que nombró el cliente, por su identificador. */
   insurerIds: string[];
-  /** El cliente nombró una obra social que no está en la lista. */
+  /** El cliente nombró una obra social, o un bono o programa de laboratorio, que no está en la lista. */
   unlistedInsurer: boolean;
+  /** Lo que nombró y no está en la lista es un bono o programa de laboratorio. */
+  unlistedProgram: boolean;
   /** Cuántos datos se reemplazaron, por tipo. */
   counts: PiiCounts;
   omitted: { internalNotes: number; withoutText: number; unknownAuthor: number };
@@ -557,6 +598,7 @@ export function filterConversation(messages: readonly SnapshotMessage[], config:
   const omitted = { internalNotes: 0, withoutText: 0, unknownAuthor: 0 };
   const insurerIds = new Set<string>();
   let unlistedInsurer = false;
+  let unlistedProgram = false;
   let coverage: CoverageState | null = null;
   const out: FilteredMessage[] = [];
 
@@ -577,7 +619,10 @@ export function filterConversation(messages: readonly SnapshotMessage[], config:
     if (SAYS_HAS_NONE.test(reply) && (named.size === 0 || !SAYS_HAS.test(reply))) { coverage = "particular"; return; }
     coverage = "obra_social";
     for (const id of named) insurerIds.add(id);
-    if (named.size === 0 && !SAYS_COVERED.test(reply)) unlistedInsurer = true;
+    if (named.size === 0 && !SAYS_COVERED.test(reply)) {
+      unlistedInsurer = true;
+      replaceUnlistedPrograms(reply, new Work(), () => { unlistedProgram = true; });
+    }
   };
 
   for (const m of messages) {
@@ -615,7 +660,11 @@ export function filterConversation(messages: readonly SnapshotMessage[], config:
     } else {
       const named = new Set<string>();
       filtered = applyRules(text, c, w, named, () => { if (m.author === "customer") unlistedInsurer = true; });
-      if (m.author === "customer") for (const id of named) insurerIds.add(id);
+      if (m.author === "customer") {
+        for (const id of named) insurerIds.add(id);
+        // Solo en lo que escribe el cliente: un texto de la farmacia puede nombrar un programa propio.
+        filtered = replaceUnlistedPrograms(filtered, w, () => { unlistedInsurer = true; unlistedProgram = true; });
+      }
     }
 
     for (const kind of PLACEHOLDER_KINDS) counts[kind] += w.counts[kind];
@@ -623,7 +672,7 @@ export function filterConversation(messages: readonly SnapshotMessage[], config:
   }
   closeCoverageTurn();
 
-  return { messages: out, coverage, insurerIds: [...insurerIds], unlistedInsurer, counts, omitted };
+  return { messages: out, coverage, insurerIds: [...insurerIds], unlistedInsurer, unlistedProgram, counts, omitted };
 }
 
 // ── Los textos del conocimiento ──────────────────────────────────────────────────────

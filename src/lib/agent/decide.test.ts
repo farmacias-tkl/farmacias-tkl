@@ -276,6 +276,23 @@ test("15 · el aviso de revisión no se repite si ya está en la conversación: 
   assert.equal(other.decision.text, INSURER_UNDER_REVIEW_TEXT);
 });
 
+test("15 · un bono o programa fuera de la lista: el mismo aviso que una obra social, y deriva", async () => {
+  for (const text of ["¿Trabajan con el bono Zeta?", "Tengo el programa de descuentos Zeta, ¿lo toman?", "tengo un bono del laboratorio zeta"]) {
+    const { decision: d, tasks } = await run([c(0, text)], {}, {}, withProgram());
+    assert.deepEqual([short(d), d.gate, d.text, d.needsHuman, tasks], ["derive:INSURER_NOT_LISTED", 15, INSURER_UNDER_REVIEW_TEXT, true, []], text);
+    const order = await run([c(0, text)], {}, PICKUP, withProgram());
+    assert.deepEqual([short(order.decision), order.decision.text], ["derive:INSURER_NOT_LISTED", INSURER_UNDER_REVIEW_ORDER_TEXT], text);
+  }
+  const written = await run([c(0, "Quiero una crema hidratante con el bono Zeta")], {}, {}, withProgram());
+  assert.deepEqual([short(written.decision), written.decision.text], ["derive:INSURER_NOT_LISTED", INSURER_UNDER_REVIEW_ORDER_TEXT]);
+  // Uno que sí está en la lista se confirma, también dicho con "bono" adelante.
+  assert.equal(short((await run([c(0, "¿Trabajan con el bono del Programa Gamma?")], { classify: CLASSIFY_INSURER }, {}, withProgram())).decision), "reply:PROGRAM_ACCEPTED");
+  // Sin un nombre no hay aviso: sigue el camino normal.
+  for (const text of ["¿Tienen programa de puntos?", "¿Tienen algún programa de descuentos?"]) {
+    assert.notEqual((await run([c(0, text)], HAPPY, {}, withProgram())).decision.reason, "INSURER_NOT_LISTED", text);
+  }
+});
+
 test("15 · fuera de la lista y haciendo un pedido: el aviso agradece el pedido, y deriva igual", async () => {
   const ORDER = "Gracias por tu pedido. Vamos a revisar si podemos atender tu obra social y te respondemos a la brevedad.";
   assert.equal(INSURER_UNDER_REVIEW_ORDER_TEXT, ORDER);

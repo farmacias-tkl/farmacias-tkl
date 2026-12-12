@@ -234,6 +234,37 @@ test("una respuesta de cobertura repartida en dos mensajes", () => {
   assert.equal(out.unlistedInsurer, false);
 });
 
+test("un bono o programa que no está en la lista: 'bono', 'programa', 'cupón' o 'beneficio' y un nombre", () => {
+  for (const [text, safe] of [
+    ["¿Trabajan con el bono Zeta?", "¿Trabajan con el bono [OBRA SOCIAL]?"],
+    ["Tengo el programa de descuentos Zeta Vital, ¿lo toman?", "Tengo el programa de descuentos [OBRA SOCIAL], ¿lo toman?"],
+    ["tengo un bono del laboratorio zeta", "tengo un bono del laboratorio [OBRA SOCIAL]"],
+    ["¿Aceptan cupones Zeta?", "¿Aceptan cupones [OBRA SOCIAL]?"],
+    ["Me dieron el beneficio Zeta para la crema", "Me dieron el beneficio [OBRA SOCIAL] para la crema"],
+  ]) {
+    const out = run([msg("customer", text)]);
+    assert.deepEqual([T(out.messages[0].text), out.unlistedInsurer, out.unlistedProgram], [safe, true, true], text);
+  }
+  // Sin un nombre no es un programa de laboratorio: un sistema de puntos, un bono de regalo, una pregunta general.
+  for (const text of [
+    "¿Tienen programa de puntos?", "¿Tienen algún programa de descuentos?", "¿Qué beneficio tengo con la tarjeta?", "Tengo un bono, ¿lo toman?",
+    "El programa que me dio el médico", "¿Tienen bonos de regalo?", "¿Hay algún beneficio para jubilados?", "Tengo un bono de descuento del laboratorio",
+    "¿Qué programas tienen?", "Quiero un bono por favor", "¿El programa de la farmacia sigue?", "¿Tienen programa de fidelidad?",
+  ]) {
+    const out = run([msg("customer", text)]);
+    assert.deepEqual([T(out.messages[0].text), out.unlistedInsurer, out.unlistedProgram], [text, false, false], text);
+  }
+  // Lo que escribe la farmacia no se mira así.
+  const bot = run([msg("bot", "Sumate al programa Zeta"), msg("customer", "Dale")]);
+  assert.deepEqual([T(bot.messages[0].text), bot.unlistedInsurer, bot.unlistedProgram], ["Sumate al programa Zeta", false, false]);
+  // Una obra social fuera de la lista no es un programa.
+  const insurer = run([msg("customer", "Tengo la obra social Nebulosa")]);
+  assert.deepEqual([insurer.unlistedInsurer, insurer.unlistedProgram], [true, false]);
+  // Contestando la pregunta de la cobertura.
+  const reply = run([msg("bot", "¿Cuál es tu obra social?"), msg("customer", "Solo tengo el bono Zeta")]);
+  assert.deepEqual([T(reply.messages[1].text), reply.unlistedInsurer, reply.unlistedProgram], ["[COBERTURA]", true, true]);
+});
+
 test("una obra social desconocida en el turno de cobertura queda marcada, sin su nombre", () => {
   const out = run([msg("bot", "¿Cuál es tu obra social?"), msg("customer", "Cobertura Fantasma")]);
   assert.equal(T(out.messages[1].text), "[COBERTURA]");

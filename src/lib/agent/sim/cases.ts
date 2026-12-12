@@ -285,6 +285,20 @@ export const CASES: readonly SimCase[] = [
   // Si el cliente escribe de cuánto es el descuento, no se confirma: lo valida el operador.
   { name: "programa-el-cliente-dice-el-porcentaje", group: "programas", knowledge: "con_programa", state: A, messages: [c(0, "¿Con Programa Gamma tengo el 40%?")],
     expect: { action: "derive", reason: "PROGRAM_AMOUNT_ASKED", gate: 15, noText: true, modelCalls: 0 } },
+  // Un bono o programa que no está en la lista: el mismo aviso que una obra social, y deriva.
+  { name: "programa-fuera-de-la-lista", group: "programas", knowledge: "con_programa", state: A, messages: [c(0, "¿Trabajan con el bono Zeta?")],
+    expect: { action: "derive", reason: "INSURER_NOT_LISTED", gate: 15, modelCalls: 0,
+      textIncludes: ["Gracias por tu consulta. Vamos a revisar si podemos atender tu obra social y te respondemos a la brevedad."] } },
+  { name: "programa-fuera-de-la-lista-con-retiro", group: "programas", knowledge: "con_programa", state: { ...A, orderMode: "pickup" }, messages: [c(0, "Tengo el programa de descuentos Zeta, ¿lo toman?")],
+    expect: { action: "derive", reason: "INSURER_NOT_LISTED", gate: 15, modelCalls: 0,
+      textIncludes: ["Gracias por tu pedido. Vamos a revisar si podemos atender tu obra social y te respondemos a la brevedad."] } },
+  { name: "programa-fuera-de-la-lista-con-envio", group: "programas", knowledge: "con_programa", state: { ...A, orderMode: "delivery" }, messages: [c(0, "¿Aceptan el bono del laboratorio Zeta?")],
+    expect: { action: "derive", reason: "INSURER_NOT_LISTED", gate: 15, textIncludes: ["Gracias por tu pedido."] } },
+  { name: "programa-fuera-de-la-lista-con-un-pedido-escrito", group: "programas", knowledge: "con_programa", state: A, messages: [c(0, "Quiero una crema hidratante con el bono Zeta")],
+    expect: { action: "derive", reason: "INSURER_NOT_LISTED", gate: 15, textIncludes: ["Gracias por tu pedido."], forbidden: ["Zeta"] } },
+  // "Programa de puntos" no nombra un programa de laboratorio: no lleva el aviso.
+  { name: "programa-de-puntos-no-es-un-programa-de-laboratorio", group: "programas", knowledge: "con_programa", state: A, messages: [c(0, "¿Tienen programa de puntos?")],
+    expect: { action: "derive", reason: "NO_CLEAR_TOPIC", noText: true, replaced: { OBRA_SOCIAL: 0 } } },
   { name: "programa-retiro-en-otra-sucursal", group: "programas", knowledge: "programa_solo_en_b", state: { ...A, orderMode: "pickup" }, messages: [c(0, "¿Trabajan con Programa Gamma?")],
     expect: { action: "reply", reason: "INSURER_OTHER_BRANCHES", textIncludes: ["Con Programa Gamma podés retirar en TKL Inventada B. ¿Te queda cómodo?"], forbidden: ["no trabajamos", "no se trabaja"] } },
   { name: "programa-suspendido", group: "programas", knowledge: "programa_suspendido", state: { ...A, orderMode: "pickup" }, messages: [c(0, "¿Trabajan con Programa Gamma?")],

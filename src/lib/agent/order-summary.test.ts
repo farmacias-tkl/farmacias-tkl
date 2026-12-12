@@ -90,6 +90,10 @@ test("un programa de laboratorio figura en la nota como programa de descuento, n
   // Particular, y nombró el programa en el pedido: el operador lo tiene que ver igual.
   const priv = await noteOf(c(2.5, "Tengo el Bono Gamma para la crema"), ask, c(4, "Particular"));
   assert.ok(priv.includes("Cobertura: particular — Programa de descuento (nombró: Programa Gamma)\n"), priv);
+  // Un bono que no está en la lista: se avisa, sin el nombre.
+  const unlisted = await noteOf(c(2.5, "Tengo el bono Zeta para la crema"), ask, c(4, "Particular"));
+  assert.ok(unlisted.includes("Cobertura: particular — nombró un bono o programa que no está en la lista\n"), unlisted);
+  assert.ok(!/zeta/i.test(unlisted), unlisted);
   // Sin contestar la cobertura.
   const pending = await noteOf(c(2.5, "Tengo el Bono Gamma para la crema"));
   assert.ok(pending.includes(`Cobertura: ${PENDING_TEXT} — Programa de descuento (nombró: Programa Gamma)\n`), pending);

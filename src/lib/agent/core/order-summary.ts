@@ -80,6 +80,8 @@ export interface OrderSummary {
   /** Programas de descuento de laboratorio que nombró en esta vuelta, haya contestado o no la pregunta de la cobertura. */
   programIds: string[];
   unlistedInsurer: boolean;
+  /** Lo que nombró y no está en la lista es un bono o programa de laboratorio. */
+  unlistedProgram: boolean;
   /** La sucursal que trae la conversación (su etiqueta). */
   branchId: string | null;
   /** Esa y las que nombró el cliente. Más de una, o una que solo nombró el cliente: falta confirmar. */
@@ -262,7 +264,7 @@ export async function summarizeOrder(s: ConversationSnapshot, deps: OrderSummary
     // Una obra social que solo mencionó no es su cobertura: se muestra solo si contestó que tiene.
     insurerIds: filtered.coverage === "obra_social" ? filtered.insurerIds.filter((id) => !isProgram(id)).sort() : [],
     // Un programa no es la cobertura: el operador tiene que verlo aunque el cliente pague particular.
-    programIds: filtered.insurerIds.filter(isProgram).sort(), unlistedInsurer: filtered.unlistedInsurer,
+    programIds: filtered.insurerIds.filter(isProgram).sort(), unlistedInsurer: filtered.unlistedInsurer, unlistedProgram: filtered.unlistedProgram,
     branchId: snapshotBranch, branchIds, prescriptionProviders,
     items: [], unverifiedItems: 0, cancellationSeen: false, correctionSeen: false, uncheckedCorrection: false,
     truncated: safe.length > MAX_MESSAGES || safe.some((m) => m.plain.includes(`[${PLACEHOLDER_LABELS.TEXTO_LARGO}`)),
@@ -423,7 +425,7 @@ export function renderOrderNote(summary: OrderSummary, deps: { knowledge: Knowle
   let coverage = field(summary.coverage, (v) => COVERAGE_TEXT[v]);
   // Las nombró en la conversación; cuál es la suya lo confirma el operador.
   if (insurers.length > 0) coverage += ` (nombró: ${insurers.join(" / ")})`;
-  if (summary.unlistedInsurer) coverage += " — nombró una obra social que no está en la lista";
+  if (summary.unlistedInsurer) coverage += summary.unlistedProgram ? " — nombró un bono o programa que no está en la lista" : " — nombró una obra social que no está en la lista";
   // Un programa de laboratorio no es una obra social (12/12). Si contestó la pregunta de la
   // cobertura solo con el programa, la línea dice eso y nada más.
   const program = programs.length > 0 ? `Programa de descuento (nombró: ${programs.join(" / ")})` : null;
