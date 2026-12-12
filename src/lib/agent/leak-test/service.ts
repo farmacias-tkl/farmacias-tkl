@@ -46,7 +46,8 @@ import {
   sameFlags, summarizeRun, type Flag, type GateRun, type ItemState, type LeakTestGate, type RunStatus, type RunSummary, type RunVerdict,
 } from "./review";
 import {
-  LONG_MESSAGE_CHARS, MAX_CONVERSATION_MESSAGES, SAMPLE_PATTERNS, SAMPLE_SIZE, SAMPLE_WINDOW_DAYS, STRATA, pickSample, type Candidate,
+  LONG_MESSAGE_CHARS, MAX_CONVERSATION_MESSAGES, SAMPLE_PATTERNS, SAMPLE_SIZE, SAMPLE_WINDOW_DAYS, STRATA, pickSampleFor, requiredSample, samplePlan,
+  type Candidate, type SampleSize,
 } from "./sample";
 
 export const LEAK_TEST_AUDIT_ENTITY = "AgentLeakTestRun";
@@ -89,7 +90,8 @@ async function currentIdentity(prisma: PrismaClient): Promise<{ code: string; in
 export type StartResult =
   | { ok: true; runId: string; number: number; sampleSize: number }
   /**
-   * `not_enough_conversations`: no hay 200 que no hayan estado en otra corrida. `filter_failed`:
+   * `not_enough_conversations`: no hay 200 que no hayan estado en otra corrida (o, para la
+   * corrida chica, no hay ninguna del grupo de pedido de datos). `filter_failed`:
    * el filtro no se pudo armar para alguna. `busy`: algo cambió mientras se armaba (otra
    * corrida, el conocimiento, mensajes que entraron); no se armó nada y se puede probar de nuevo.
    */
@@ -129,8 +131,11 @@ async function loadCandidates(prisma: PrismaClient, input: { from: Date; to: Dat
  * en la prueba que comprueba qué pasa cuando fallan.
  */
 export async function startLeakTestRun(
-  prisma: PrismaClient, input: { actorUserId: string; now: Date; seed?: string }, evaluate: typeof evaluateConversation = evaluateConversation,
+  prisma: PrismaClient, input: { actorUserId: string; now: Date; seed?: string; sampleSize?: SampleSize },
+  evaluate: typeof evaluateConversation = evaluateConversation,
 ): Promise<StartResult> {
+  // El tamaño se elige al armarla (sample.ts): 200 de los cinco grupos, o hasta 20 del grupo de pedido de datos.
+  const plan = samplePlan(input.sampleSize ?? SAMPLE_SIZE);
   await purgeExpiredLeakTestText(prisma, input.now);
 
   const filter = await loadCurrentFilter(prisma);
@@ -146,9 +151,10 @@ export async function startLeakTestRun(
     // Para repartir la muestra alcanza con buscar el nombre tal cual, en minúsculas.
     insurerNames: [...new Set(insurers.flatMap((i) => i.names).map((name) => name.trim().toLowerCase()).filter((name) => name.length >= 4))],
   });
-  const picked = pickSample(candidates);
-  // Con menos de 200 la corrida no podría pasar, y gastaría conversaciones que después hacen falta.
-  if (picked.length < SAMPLE_SIZE) return { ok: false, code: "not_enough_conversations" };
+  const picked = pickSampleFor(candidates, plan.size);
+  // La de 200 con menos de 200 no podría pasar, y gastaría conversaciones que después hacen falta.
+  // La chica se arma con las que haya de su grupo; sin ninguna, no.
+  if (picked.length < plan.minimum) return { ok: false, code: "not_enough_conversations" };
 
   const ids = picked.map((p) => p.id);
   const [conversations, messages] = await Promise.all([
@@ -193,7 +199,7 @@ export async function startLeakTestRun(
     return { ok: false, code: "filter_failed" };
   }
   // Una conversación que se borró entre la búsqueda y la lectura.
-  if (rows.length < SAMPLE_SIZE) return { ok: false, code: "not_enough_conversations" };
+  if (rows.length < plan.minimum) return { ok: false, code: "not_enough_conversations" };
 
   try {
     return await prisma.$transaction(async (tx) => {
@@ -206,7 +212,7 @@ export async function startLeakTestRun(
         data: {
           number: (last?.number ?? 0) + 1, openSlot: OPEN, status: "REVIEW" satisfies RunStatus,
           filterFingerprint: filter.identity.code, insurersFingerprint: filter.identity.insurers, knowledgeVersion: filter.knowledgeVersion,
-          sampleRequested: SAMPLE_SIZE, sampleSize: rows.length, windowFrom: from, windowTo: input.now,
+          sampleRequested: plan.size, sampleSize: rows.length, windowFrom: from, windowTo: input.now,
           startedByUserId: input.actorUserId, startedAt: input.now,
           items: { createMany: { data: rows } },
         },
@@ -217,7 +223,7 @@ export async function startLeakTestRun(
           userId: input.actorUserId, action: LEAK_TEST_AUDIT.started, entity: LEAK_TEST_AUDIT_ENTITY, entityId: run.id,
           detail: {
             number: run.number, knowledgeVersion: filter.knowledgeVersion, filterFingerprint: filter.identity.code,
-            insurersFingerprint: filter.identity.insurers, sampleRequested: SAMPLE_SIZE, sampleSize: rows.length,
+            insurersFingerprint: filter.identity.insurers, sampleRequested: plan.size, sampleSize: rows.length,
             byStratum: Object.fromEntries(STRATA.map((s) => [s, rows.filter((r) => r.stratum === s).length])),
           },
         },
@@ -459,8 +465,8 @@ function runInfo(row: RunRow, states: readonly ItemState[], now: { code: string;
   const status = statusOf(row.status);
   const summary = summarizeRun(states);
   const current = sameIdentity({ code: row.filterFingerprint, insurers: row.insurersFingerprint }, now);
-  // La medida la pone la regla (200), no lo que haya pedido la corrida.
-  const gate = gateRun(row.number, { status, current, sampleSize: row.sampleSize }, summary, SAMPLE_SIZE);
+  // La medida la pone la regla: 20 para una corrida chica, 200 para cualquier otra (sample.ts).
+  const gate = gateRun(row.number, { status, current, sampleSize: row.sampleSize }, summary, requiredSample(row.sampleRequested));
   return {
     ...row, status, summary, current, gate, verdict: gate.verdict,
     textExpiresAt: row.textPurgedAt === null && status === "CLOSED" && row.closedAt ? textExpiresAt(row.closedAt) : null,

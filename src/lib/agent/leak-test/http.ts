@@ -69,7 +69,7 @@ export function failure(code: string): { status: number; error: string } {
     case "no_knowledge": return { status: 409, error: "Primero cargá el conocimiento del agente: sin la lista de obras sociales la prueba no sirve." };
     case "knowledge_invalid": return { status: 409, error: "La versión vigente del conocimiento no se puede leer. Avisá a soporte." };
     case "run_open": return { status: 409, error: "Ya hay una corrida abierta. Terminá de revisarla o descartala antes de armar otra." };
-    case "not_enough_conversations": return { status: 409, error: "No hay 200 conversaciones de los últimos 30 días que no hayan estado en una corrida anterior. No se armó nada." };
+    case "not_enough_conversations": return { status: 409, error: "No hay conversaciones suficientes de los últimos 30 días que no hayan estado en una corrida anterior. No se armó nada." };
     case "filter_failed": return { status: 409, error: "El filtro falló en alguna conversación de la muestra. No se armó nada. Avisá a soporte: es un error para corregir." };
     case "busy": return { status: 409, error: "Algo cambió mientras se armaba la corrida (otra corrida, el conocimiento o mensajes que entraron). No se armó nada: probá de nuevo." };
     case "pending_marks": return { status: 409, error: "Hay algo marcado que la segunda persona todavía no confirmó. Primero se confirma, o quien lo marcó deshace su revisión." };

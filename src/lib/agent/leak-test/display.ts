@@ -7,6 +7,7 @@ import type { LeakCode } from "../core/final-check";
 import { PLACEHOLDER_KINDS, PLACEHOLDER_LABELS, type PlaceholderKind } from "../core/pii-filter";
 import type { LeakTestAuthor } from "./evaluate";
 import type { ItemState, RunVerdict } from "./review";
+import { STRATUM_LABELS, requiredSample, samplePlan, type SampleSize } from "./sample";
 
 export const AUTHOR_LABELS: Readonly<Record<LeakTestAuthor, string>> = { cliente: "Cliente", menu: "Menú", operador: "Operador", agente: "Agente" };
 
@@ -25,6 +26,14 @@ export const RUN_VERDICT_TEXT: Readonly<Record<RunVerdict, string>> = {
   failed: "No pasa: quedó un dato en un mensaje que el control final deja pasar",
   passed: "Pasa: ningún dato en los mensajes que el control final deja pasar",
 };
+
+/** Con qué muestra se armó una corrida: cuántas conversaciones tiene (y cuántas pedía, si son menos) y de qué grupo. */
+export function sampleText(sampleRequested: number, sampleSize: number): string {
+  const required = requiredSample(sampleRequested);
+  const only = samplePlan(required as SampleSize).only;
+  const count = sampleSize === required ? `${required} conversaciones` : `${sampleSize} de ${required} conversaciones`;
+  return only === null ? `${count} de los cinco grupos` : `${count}, todas del grupo «${STRATUM_LABELS[only]}»`;
+}
 
 const escape = (s: string) => s.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&");
 /** Las marcas que escribe el filtro, exactas. */

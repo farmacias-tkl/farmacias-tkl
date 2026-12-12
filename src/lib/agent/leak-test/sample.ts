@@ -28,6 +28,49 @@ export const STRATUM_LABELS: Readonly<Record<Stratum, string>> = {
 
 export const SAMPLE_SIZE = 200;
 export const SAMPLE_QUOTAS: Readonly<Record<Stratum, number>> = { menu: 50, obra_social: 40, receta: 40, largo: 20, azar: 50 };
+/**
+ * La corrida chica (decisión de Dirección/Supervisión del 12/12): hasta 20 conversaciones, todas
+ * del grupo "pedido de datos", que es donde el cliente contesta con sus datos. Si en la ventana
+ * hay menos de 20, se arma con las que haya.
+ */
+export const SMALL_SAMPLE_SIZE = 20;
+/** Los tamaños que se pueden elegir al armar una corrida. */
+export const SAMPLE_SIZES = [SMALL_SAMPLE_SIZE, SAMPLE_SIZE] as const;
+export type SampleSize = (typeof SAMPLE_SIZES)[number];
+
+export interface SamplePlan {
+  size: SampleSize;
+  /** Si la corrida toma de un solo grupo, cuál. `null`: de los cinco. */
+  only: Stratum | null;
+  /** Con menos conversaciones que esto la corrida no se arma. */
+  minimum: number;
+  quotas: Readonly<Record<Stratum, number>>;
+}
+
+export function samplePlan(size: SampleSize): SamplePlan {
+  if (size === SMALL_SAMPLE_SIZE) return { size, only: "menu", minimum: 1, quotas: { menu: SMALL_SAMPLE_SIZE, obra_social: 0, receta: 0, largo: 0, azar: 0 } };
+  // Con menos de 200 la corrida no podría pasar, y gastaría conversaciones que después hacen falta.
+  return { size: SAMPLE_SIZE, only: null, minimum: SAMPLE_SIZE, quotas: SAMPLE_QUOTAS };
+}
+
+/** El cuerpo del pedido que arma una corrida: `{ sampleSize }`, con un tamaño de la lista y nada más. `null`: no se acepta. */
+export function parseStartBody(body: unknown): { sampleSize: SampleSize } | null {
+  if (body === null || typeof body !== "object" || Array.isArray(body)) return null;
+  const keys = Object.keys(body);
+  if (keys.length !== 1 || keys[0] !== "sampleSize") return null;
+  const size = (body as { sampleSize: unknown }).sampleSize;
+  return (SAMPLE_SIZES as readonly unknown[]).includes(size) ? { sampleSize: size as SampleSize } : null;
+}
+
+/**
+ * Cuántas conversaciones le pide la regla de paso a una corrida, según el tamaño con que se
+ * armó (`sampleRequested`): 20 a la chica, 200 a cualquier otra. Lo que la corrida tenga de
+ * verdad se compara contra esto: una chica que juntó menos de 20 no pasa.
+ */
+export function requiredSample(sampleRequested: number): number {
+  return sampleRequested === SMALL_SAMPLE_SIZE ? SMALL_SAMPLE_SIZE : SAMPLE_SIZE;
+}
+
 /** De cuántos días para atrás se toma la muestra. */
 export const SAMPLE_WINDOW_DAYS = 30;
 /** Desde cuántos caracteres un mensaje del cliente cuenta como largo. */
@@ -98,6 +141,17 @@ export function pickSample(candidates: readonly Candidate[], quotas: Readonly<Re
     if (!stratumOf.has(c.id)) stratumOf.set(c.id, "azar");
   }
   return ordered.flatMap((c) => { const stratum = stratumOf.get(c.id); return stratum ? [{ id: c.id, stratum }] : []; });
+}
+
+/**
+ * La muestra de una corrida del tamaño elegido. La chica mira solo las conversaciones de su
+ * grupo: si no alcanzan, no completa con otras.
+ */
+export function pickSampleFor(candidates: readonly Candidate[], size: SampleSize): Picked[] {
+  const plan = samplePlan(size);
+  const only = plan.only;
+  if (only === null || only === "azar") return pickSample(candidates, plan.quotas);
+  return pickSample(candidates.filter((c) => c[FLAG[only]]), plan.quotas);
 }
 
 /**
