@@ -141,12 +141,21 @@ const entriesData = (entries: readonly ModelEntry[]) =>
 
 const entryTexts = (entries: readonly ModelEntry[]) => entries.flatMap((e) => Object.values(e.fields));
 
+/**
+ * Con qué opciones se construye el cliente del SDK que usa el agente. El SDK, con el registro
+ * en "debug" (o con ANTHROPIC_LOG=debug en el entorno), escribe en la consola el pedido y la
+ * respuesta enteros: el cliente del agente va siempre con el registro apagado.
+ */
+export const AGENT_CLIENT_OPTIONS = Object.freeze({ logLevel: "off" } as const);
+
 /** Línea fija: sin el error, que puede traer datos de la base o del pedido. */
 function reportRecordError(task: ModelTask): void {
   console.error(`[agente] no se pudo registrar una llamada al modelo (${task})`);
 }
 
 export function anthropicModel(config: AnthropicModelConfig): AgentModel {
+  // El tipo ya lo exige; esto lo exige también a quien llega sin tipos. Sin dónde registrar no hay modelo.
+  if (typeof config.record !== "function") throw new Error("anthropicModel: falta dónde registrar las llamadas (record)");
   const now = config.now ?? (() => Date.now());
 
   async function run<T>(task: ModelTask, texts: SafeText[], build: () => unknown): Promise<ModelResult<T>> {
@@ -157,7 +166,7 @@ export function anthropicModel(config: AnthropicModelConfig): AgentModel {
     const schema = SCHEMAS[task];
     const started = now();
     /** Se llamó al servicio: queda anotado, haya salido bien o mal. Un error al anotar no cambia el resultado. */
-    const log = async (call: Pick<ModelCallRecord, "result" | "failure" | "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWriteTokens" | "ms">) => {
+    const log = async (call: Pick<ModelCallRecord, "result" | "failure" | "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWriteTokens" | "ms" | "tokensUnknown">) => {
       try {
         await config.record({ conversationId: config.conversationId, task, model: settings.model, ...call });
       } catch {
@@ -175,7 +184,8 @@ export function anthropicModel(config: AnthropicModelConfig): AgentModel {
       }, { maxRetries: 0 }); // No se reintenta: ante una falla el agente deriva.
     } catch {
       // El error puede traer el pedido adentro: no se guarda ni se muestra. La llamada se hizo: se anota, sin tokens.
-      await log({ result: "error", failure: "error", inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, ms: now() - started });
+      // Cuánto consumió no se sabe (una respuesta cortada, por ejemplo, se factura): queda sin costo estimado, no con costo cero.
+      await log({ result: "error", failure: "error", inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, ms: now() - started, tokensUnknown: true });
       return { ok: false, failure: "error", usage: null };
     }
     const usage = {

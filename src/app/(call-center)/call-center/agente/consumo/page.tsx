@@ -68,14 +68,17 @@ function Month({ title, summary }: { title: string; summary: UsageSummary }) {
             <div><dt className="text-xs text-gray-500">Conversaciones</dt><dd className="text-lg font-semibold tabular-nums text-gray-900">{number.format(summary.conversations)}</dd></div>
             <div>
               <dt className="text-xs text-gray-500">Promedio por conversación</dt>
-              <dd className="text-lg font-semibold tabular-nums text-gray-900">{summary.averagePerConversationMicroUsd === null ? "—" : usd(summary.averagePerConversationMicroUsd)}</dd>
+              <dd className="text-lg font-semibold tabular-nums text-gray-900">
+                {summary.averagePerConversationMicroUsd === null ? "—" : usd(summary.averagePerConversationMicroUsd)}{total.unpricedCalls > 0 && summary.averagePerConversationMicroUsd !== null ? " *" : ""}
+              </dd>
             </div>
           </dl>
           <Table title="Por modelo" first="Modelo" rows={summary.byModel} label={(key) => key} />
           <Table title="Por función" first="Función" rows={summary.byTask} label={(key) => TASK_TEXT[key] ?? key} />
           {total.unpricedCalls > 0 && (
             <p className="mt-3 text-xs text-amber-800">
-              * {number.format(total.unpricedCalls)} llamadas son de un modelo sin precio cargado: están contadas, pero su costo no está en el total.
+              * {number.format(total.unpricedCalls)} llamadas no tienen costo estimado (el modelo no tiene precio cargado, o la llamada falló
+              sin informar cuánto consumió): están contadas, pero su costo no está en el total ni en el promedio, que por eso quedan por debajo del real.
             </p>
           )}
         </>
@@ -127,21 +130,36 @@ export default async function AgentUsagePage() {
 
       <section className="mt-6 rounded-lg border border-gray-200 bg-white p-4">
         <h2 className="text-sm font-semibold text-gray-800">Precios usados para estimar</h2>
-        <p className="mt-1 text-xs text-gray-500">Dólares por millón de tokens, al {day(PRICES_AS_OF)}. Cada llamada guarda con qué fecha de precios se estimó.</p>
-        <table className="mt-2 w-full max-w-md text-left text-sm">
-          <thead className="text-xs text-gray-500">
-            <tr><th className="py-1 pr-3 font-medium">Modelo</th><th className="py-1 pr-3 text-right font-medium">Entrada</th><th className="py-1 text-right font-medium">Salida</th></tr>
-          </thead>
-          <tbody>
-            {Object.entries(MODEL_PRICES).map(([model, price]) => (
-              <tr key={model} className="border-t border-gray-100">
-                <td className="py-1.5 pr-3 text-gray-900">{model}</td>
-                <td className="py-1.5 pr-3 text-right tabular-nums">{price.input.toLocaleString("es-AR")}</td>
-                <td className="py-1.5 text-right tabular-nums">{price.output.toLocaleString("es-AR")}</td>
+        <p className="mt-1 text-xs text-gray-500">
+          Dólares por millón de tokens, al {day(PRICES_AS_OF)}. Cada llamada guarda con qué fecha de precios se estimó: si los precios
+          cambiaron durante el mes, las llamadas anteriores quedan con el precio de su momento.
+        </p>
+        <div className="mt-2 overflow-x-auto">
+          <table className="w-full min-w-[520px] max-w-2xl text-left text-sm">
+            <thead className="text-xs text-gray-500">
+              <tr>
+                <th className="py-1 pr-3 font-medium">Modelo</th>
+                <th className="py-1 pr-3 text-right font-medium">Entrada</th>
+                <th className="py-1 pr-3 text-right font-medium">Salida</th>
+                <th className="py-1 pr-3 text-right font-medium">Lectura de caché</th>
+                <th className="py-1 text-right font-medium">Escritura de caché</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {Object.entries(MODEL_PRICES).flatMap(([model, price]) => [
+                { key: model, label: price.above ? `${model} (pedidos de hasta ${number.format(price.above.inputTokens)} tokens)` : model, rates: price },
+                ...(price.above ? [{ key: `${model}-above`, label: `${model} (pedidos más grandes)`, rates: price.above }] : []),
+              ]).map(({ key, label, rates }) => (
+                <tr key={key} className="border-t border-gray-100">
+                  <td className="py-1.5 pr-3 text-gray-900">{label}</td>
+                  {[rates.input, rates.output, rates.cacheRead, rates.cacheWrite].map((value, i) => (
+                    <td key={i} className={`py-1.5 text-right tabular-nums ${i < 3 ? "pr-3" : ""}`}>{value.toLocaleString("es-AR", { maximumFractionDigits: 4 })}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </section>
     </main>
   );

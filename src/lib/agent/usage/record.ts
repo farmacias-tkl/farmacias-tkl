@@ -32,19 +32,26 @@ export interface ModelCallRecord {
   cacheReadTokens: number;
   cacheWriteTokens: number;
   ms: number;
+  /**
+   * El servicio falló sin decir cuánto consumió (los tokens van en cero). Puede haberse
+   * facturado igual: la fila queda sin costo estimado, no con costo cero.
+   */
+  tokensUnknown?: boolean;
 }
 
 export type ModelCallRecorder = (call: ModelCallRecord) => Promise<void>;
 
 /** La fila de la tabla `AgentModelCall`. */
-export interface ModelCallRow extends Omit<ModelCallRecord, "task"> {
+export interface ModelCallRow extends Omit<ModelCallRecord, "task" | "tokensUnknown"> {
   task: ModelCallTask;
-  /** Costo estimado, en millonésimas de dólar. `null`: el modelo no tiene precio cargado. */
+  /** Costo estimado, en millonésimas de dólar. `null`: el modelo no tiene precio cargado, o no se supo cuánto consumió la llamada. */
   costMicroUsd: number | null;
   /** Con qué fecha de precios se estimó. */
   pricesAsOf: string | null;
 }
 
+const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:@/-]*$/;
+const CONVERSATION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const count = (n: number) => (Number.isFinite(n) && n > 0 ? Math.floor(n) : 0);
 
 /** La fila que se guarda. Lo que no es de la lista o no es un número no entra tal cual. */
@@ -54,10 +61,11 @@ export function modelCallRow(call: ModelCallRecord): ModelCallRow {
     inputTokens: count(call.inputTokens), outputTokens: count(call.outputTokens),
     cacheReadTokens: count(call.cacheReadTokens), cacheWriteTokens: count(call.cacheWriteTokens),
   };
-  const model = String(call.model).replace(/[^A-Za-z0-9._:@/-]/g, "").slice(0, 80);
-  const costMicroUsd = estimateCostMicroUsd({ model, ...tokens });
+  // Un identificador de modelo o de conversación tiene forma de identificador. Lo que no la tiene no se guarda: podría ser un texto.
+  const model = typeof call.model === "string" && MODEL_ID.test(call.model) ? call.model.slice(0, 80) : "unknown";
+  const costMicroUsd = call.tokensUnknown === true ? null : estimateCostMicroUsd({ model, ...tokens });
   return {
-    conversationId: typeof call.conversationId === "string" && call.conversationId !== "" ? call.conversationId.slice(0, 64) : null,
+    conversationId: typeof call.conversationId === "string" && CONVERSATION_ID.test(call.conversationId) ? call.conversationId : null,
     task: (MODEL_CALL_TASKS as readonly string[]).includes(call.task) ? (call.task as ModelCallTask) : "other",
     model, result,
     failure: result === "ok" ? null : FAILURES.includes(call.failure as ModelFailure) ? call.failure : "error",

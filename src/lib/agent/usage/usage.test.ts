@@ -91,6 +91,16 @@ test("una llamada que falla también se registra: negativa, salida inválida o e
   assert.deepEqual(thrown.r, { ok: false, failure: "error", usage: null });
   assert.deepEqual([thrown.count, thrown.record.result, thrown.record.failure, thrown.record.inputTokens, thrown.record.outputTokens], [1, "error", "error", 0, 0]);
   assert.ok(!JSON.stringify(thrown.record).includes("cierran"));
+  // No se sabe cuánto consumió (pudo haberse facturado): la fila no dice "costo cero", dice "sin costo estimado".
+  assert.equal(thrown.record.tokensUnknown, true);
+  assert.deepEqual([modelCallRow(thrown.record).costMicroUsd, modelCallRow(thrown.record).pricesAsOf], [null, null]);
+  assert.notEqual(modelCallRow(refusal.record).costMicroUsd, null);
+});
+
+test("sin dónde registrar no se arma el modelo, tampoco desde código sin tipos", () => {
+  for (const record of [undefined, null, "registro", {}]) {
+    assert.throws(() => anthropicModel({ client: client(() => response({})), conversationId: null, record: record as never }), /registr/);
+  }
 });
 
 test("si el control final frena el pedido no hay llamada, y entonces no hay registro", async () => {
@@ -135,6 +145,16 @@ test("la fila que se guarda: los datos de la llamada, el costo estimado y la fec
   const odd = modelCallRow({ conversationId: "c", task: "otra cosa" as never, model: "m".repeat(200), result: "raro" as never, failure: "texto libre del modelo" as never, inputTokens: -5, outputTokens: 1.7, cacheReadTokens: NaN, cacheWriteTokens: 3, ms: -1 });
   assert.deepEqual([odd.task, odd.result, odd.failure, odd.inputTokens, odd.outputTokens, odd.cacheReadTokens, odd.ms, odd.model.length], ["other", "error", "error", 0, 1, 0, 0, 80]);
   assert.deepEqual([...MODEL_CALL_RESULTS], ["ok", "error"]);
+  // Un texto en el lugar del identificador de la conversación o del modelo no se guarda.
+  const base = { task: "draft" as const, result: "ok" as const, failure: null, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, ms: 1 };
+  for (const bad of ["nota inventada de prueba", "hola, ¿a qué hora cierran?", "a".repeat(65), "con\nsalto", ""]) {
+    assert.equal(modelCallRow({ ...base, model: "claude-sonnet-5-5", conversationId: bad }).conversationId, null, bad);
+  }
+  assert.equal(modelCallRow({ ...base, model: "claude-sonnet-5-5", conversationId: "cmabc123_XY-9" }).conversationId, "cmabc123_XY-9");
+  for (const bad of ["etiqueta inventada", "¿a qué hora cierran?", "", "modelo\nnuevo"]) {
+    const row = modelCallRow({ ...base, conversationId: null, model: bad });
+    assert.deepEqual([row.model, row.costMicroUsd], ["unknown", null], bad);
+  }
   // El que escribe en la base recibe esa fila.
   const created: unknown[] = [];
   const store: ModelCallStore = { agentModelCall: { create: async (args) => { created.push(args.data); return {}; } } };
