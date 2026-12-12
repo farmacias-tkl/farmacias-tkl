@@ -181,6 +181,24 @@ export const CASES: readonly SimCase[] = [
   { name: "sucursal-contesta-con-la-localidad", group: "sucursal", knowledge: "dos_localidades", state: NO_BRANCH,
     messages: [c(0, HOURS_QUESTION), agente(1, ASK_AB), c(2, "la de villa ficticia")], script: HOURS_SCRIPT,
     expect: { action: "reply", reason: "ANSWERED", topic: "horarios", cites: [`horarios/${BRANCH_B}/2`], textIncludes: ["09:00 a 13:00"] } },
+  // Sin guion: el modelo por reglas mira el último mensaje del cliente, y tiene que ser la consulta original, no "Inventada B".
+  { name: "sucursal-al-retomar-el-modelo-recibe-la-consulta-original", group: "sucursal", state: NO_BRANCH,
+    messages: [c(0, HOURS_QUESTION), agente(1, ASK_AB), c(2, "Inventada B")],
+    expect: { action: "reply", reason: "ANSWERED", topic: "horarios", cites: [`horarios/${BRANCH_B}/2`], modelNeverSees: ["¿De qué sucursal"] } },
+  // Una respuesta que trae otra pregunta la lee una persona: no se contesta con la sucursal que nombra de paso.
+  { name: "sucursal-respuesta-con-otra-pregunta-deriva", group: "sucursal", state: NO_BRANCH,
+    messages: [c(0, HOURS_QUESTION), agente(1, ASK_AB), c(2, "Inventada B. ¿Tengo 40% de descuento?")],
+    expect: { action: "derive", reason: "BRANCH_NOT_IDENTIFIED", noText: true, modelCalls: 0 } },
+  { name: "sucursal-copiar-la-pregunta-no-es-una-respuesta", group: "sucursal", state: NO_BRANCH,
+    messages: [c(0, HOURS_QUESTION), agente(1, ASK_AB), c(2, ASK_AB)],
+    expect: { action: "derive", reason: "BRANCH_NOT_IDENTIFIED", noText: true, modelCalls: 0 } },
+  // Con un retiro en curso, la segunda pregunta sale y la conversación queda marcada para una persona.
+  { name: "sucursal-entre-esas-con-pedido-queda-marcada", group: "sucursal", state: { branchId: null, orderMode: "pickup" },
+    messages: [c(0, "¿Trabajan con Obra Social Alfa?"), agente(1, ASK_AB), c(2, "la de Ciudad Inventada")],
+    expect: { action: "reply", reason: "BRANCH_ASKED", needsHuman: true, textIncludes: [ASK_AMONG_AB] } },
+  // Una obra social suspendida deriva con cualquier sucursal: no se pregunta.
+  { name: "sucursal-obra-social-suspendida-no-pregunta", group: "sucursal", state: { branchId: null, orderMode: "pickup" }, messages: [c(0, "¿Trabajan con Obra Social Beta?")],
+    expect: { action: "derive", reason: "INSURER_NOT_ACCEPTED", gate: 15, textExcludes: ["¿De qué sucursal"] } },
   // La localidad tiene dos sucursales: pregunta entre esas, sin llamar al modelo.
   { name: "sucursal-localidad-con-dos-pregunta-entre-esas", group: "sucursal", state: NO_BRANCH,
     messages: [c(0, HOURS_QUESTION), agente(1, ASK_AB), c(2, "la de Ciudad Inventada")],

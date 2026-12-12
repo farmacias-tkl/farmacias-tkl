@@ -88,5 +88,22 @@ test("una localidad con varias: queda para preguntar entre esas, y la segunda re
   assert.equal(readBranchDialog([...second, msg("customer", "rosal")], BRANCHES).branchId, null);
 });
 
+test("una palabra común parecida al nombre no elige la sucursal: la primera letra tiene que ser la misma", () => {
+  const two: KnownBranch[] = [{ id: "b-centro", name: "Centro", locality: null }, { id: "b-perla", name: "La Perla", locality: null }];
+  assert.deepEqual(matchBranch("dentro de una hora", two), { kind: "none" });
+  assert.deepEqual(matchBranch("la del sentro", two), { kind: "none" });
+  assert.deepEqual(matchBranch("la del cemtro", two), one("b-centro"));
+});
+
+test("una respuesta que trae otra pregunta, que copia la pregunta o que es larga no identifica una sucursal", () => {
+  const asked = [msg("customer", "¿a qué hora cierran?"), msg("agent", ASK)];
+  for (const answer of ["Rosal. ¿Tengo 40% de descuento?", ASK, "¿rosal?", `rosal ${"y otra cosa ".repeat(10)}`]) {
+    assert.equal(readBranchDialog([...asked, msg("customer", answer)], BRANCHES).branchId, null, answer);
+    assert.equal(readBranchDialog([...asked, msg("customer", answer)], BRANCHES).among, null, answer);
+  }
+  // La frase citada adentro de otro mensaje del agente no es la pregunta.
+  assert.equal(readBranchDialog([msg("agent", `Ayer te escribieron "${ASK}". Ya está.`), msg("customer", "rosal")], BRANCHES).asked, false);
+});
+
 console.log(`\nagent/core/branch-question: ${passed} ok, ${failures.length} fail`);
 if (failures.length > 0) process.exit(1);

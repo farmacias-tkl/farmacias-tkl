@@ -335,6 +335,8 @@ test("la pregunta por la sucursal: se mantiene si nada cambió, y se rehace si c
   assert.equal(r(snap(messages, none), null), "recalculate:BRANCH_NAME_CHANGED");
   assert.equal(r(snap(messages, none), names, knowledgeSource(sampleContent(), 8)), "recalculate:KNOWLEDGE_VERSION_CHANGED");
   assert.equal(r(snap(messages, { ...none, config: { ...CONFIG, mode: "suggest" } })), "discard:MODE_NO_LONGER_ALLOWS");
+  // "¿A qué hora cierran hoy?" y pasó la medianoche: la pregunta ya no sirve.
+  assert.equal(r(snap(messages, { ...none, now: new Date(new Date(decision.decidedAt).getTime() + 13 * 60 * 60 * 1000) })), "recalculate:CITED_DATA_EXPIRED");
   // Mientras tanto la conversación quedó con sucursal: ya no hay que preguntar.
   assert.equal(r(snap(messages)), "recalculate:BRANCH_CHANGED");
 });

@@ -27,17 +27,25 @@ const list = (items: string[]) => (items.length === 1 ? items[0] : `${items.slic
 export const askBranchText = (names: readonly string[]) => `${ASK_BRANCH_START} ${list(names.map(tkl))}.`;
 export const askBranchAmongText = (names: readonly string[]) => `${ASK_BRANCH_AMONG_START} ${list(names.map(tkl))}.`;
 
-const isAsk = (text: string | null) => text !== null && text.includes(ASK_BRANCH_START);
-const isAskAmong = (text: string | null) => text !== null && text.includes(ASK_BRANCH_AMONG_START);
+// La pregunta es el mensaje entero del agente: la misma frase citada adentro de otro texto no lo es.
+const isAsk = (text: string | null) => text !== null && text.trimStart().startsWith(ASK_BRANCH_START);
+const isAskAmong = (text: string | null) => text !== null && text.trimStart().startsWith(ASK_BRANCH_AMONG_START);
+
+/** Una respuesta más larga que esto, o que trae otra pregunta, es más que el nombre de una sucursal: la lee una persona. */
+export const BRANCH_ANSWER_MAX_CHARS = 80;
+const isPlainAnswer = (text: string) => text.length <= BRANCH_ANSWER_MAX_CHARS && !/[?¿]/.test(text);
 
 /** Sin acentos, en minúsculas, y solo letras y números. */
 const words = (text: string): string[] => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().split(/[^\p{L}\p{Nd}]+/u).filter((w) => w !== "");
 const nameWords = (name: string) => { const w = words(name); return w[0] === "tkl" ? w.slice(1) : w; };
 
-/** A lo sumo una letra cambiada, de más o de menos. Solo para palabras de cinco letras o más: en las cortas, una letra es otra palabra. */
+/**
+ * A lo sumo una letra cambiada, de más o de menos. Solo para palabras de cinco letras o más (en
+ * las cortas, una letra es otra palabra) y con la misma primera letra ("dentro" no es "Centro").
+ */
 function near(a: string, b: string): boolean {
   if (a === b) return true;
-  if (Math.min(a.length, b.length) < 5 || Math.abs(a.length - b.length) > 1) return false;
+  if (Math.min(a.length, b.length) < 5 || Math.abs(a.length - b.length) > 1 || a[0] !== b[0]) return false;
   let i = 0;
   while (i < a.length && i < b.length && a[i] === b[i]) i++;
   const rest = (s: string, from: number) => s.slice(from);
@@ -106,7 +114,8 @@ export function readBranchDialog(publicMessages: ReadonlyArray<Pick<SnapshotMess
 
   let lastReply = -1;
   for (let i = publicMessages.length - 1; i >= 0 && lastReply === -1; i--) if (publicMessages[i].author !== "customer") lastReply = i;
-  const first = matchBranch(answerTo(ask), branches);
+  const read = (text: string, among: readonly KnownBranch[], byNameOnly = false): BranchMatch => (isPlainAnswer(text) ? matchBranch(text, among, byNameOnly) : { kind: "none" });
+  const first = read(answerTo(ask), branches);
   // La segunda pregunta, si la hubo: el primer mensaje que no es del cliente después de la respuesta.
   let next = ask + 1;
   while (next < publicMessages.length && publicMessages[next].author === "customer") next++;
@@ -117,7 +126,7 @@ export function readBranchDialog(publicMessages: ReadonlyArray<Pick<SnapshotMess
   else if (first.kind === "several") {
     if (among === -1) result.among = first.ids;
     else {
-      const second = matchBranch(answerTo(among), branches.filter((b) => first.ids.includes(b.id)), true);
+      const second = read(answerTo(among), branches.filter((b) => first.ids.includes(b.id)), true);
       if (second.kind === "one") result.branchId = second.id;
     }
   }

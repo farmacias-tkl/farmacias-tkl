@@ -105,7 +105,12 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
   // Un texto fijo que no cita nada del conocimiento no se vence con él.
   if (decision.reason === "IDENTITY_QUESTION" || decision.reason === "GREETING") return { action: "keep", reason: "UNCHANGED" };
   // La pregunta por la sucursal no cita el conocimiento, pero nombra las sucursales: con otra versión se arma de nuevo (más arriba).
-  if (decision.reason === "BRANCH_ASKED") return { action: "keep", reason: "UNCHANGED" };
+  if (decision.reason === "BRANCH_ASKED") {
+    // "¿A qué hora cierran hoy?" y ya es otro día: la respuesta a la pregunta no serviría para contestar.
+    const day = (at: Date) => new Date(new Date(at).getTime() - 3 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    if (decision.topic === "horarios" && day(decision.decidedAt) !== day(s.now)) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
+    return { action: "keep", reason: "UNCHANGED" };
+  }
 
   // 5. Una respuesta lista: lo que cita tiene que seguir valiendo, y el modo la tiene que permitir.
   if (!deps.knowledge) return { action: "recalculate", reason: "KNOWLEDGE_NOT_LOADED" };

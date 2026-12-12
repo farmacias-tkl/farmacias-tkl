@@ -297,7 +297,11 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   const sinceLastReply = publicMessages.slice(lastReply + 1).filter((m) => m.author === "customer");
   // El cliente acaba de contestar la pregunta por la sucursal y ya se sabe cuál es: lo que está
   // sin contestar es la consulta original, la de antes de la pregunta. Su respuesta ya la leyó el código.
-  const resumes = dialog.pending && dialog.pendingFrom !== null && sinceLastReply.length > 0 && branchId !== null;
+  // Una pregunta de un tramo anterior ya no espera respuesta: después de una reapertura, lo que escribe el cliente es otra consulta.
+  const askedAt = dialog.pendingFrom === null ? null : publicMessages[dialog.pendingFrom]?.at ?? null;
+  const segmentFrom = segmentMs(s);
+  const pending = dialog.pending && askedAt !== null && (segmentFrom === null || askedAt.getTime() >= segmentFrom);
+  const resumes = pending && sinceLastReply.length > 0 && branchId !== null;
   const original = () => {
     const before = publicMessages.slice(0, dialog.pendingFrom as number);
     return before.slice(lastIndex(before, (m) => m.author !== "customer") + 1).filter((m) => m.author === "customer");
@@ -349,12 +353,12 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   const question = (text: string) => (text.length <= MAX_REPLY_CHARS && leakCodes(text).length === 0 && !mentionsContact(text, contactNames) ? text : null);
   // Contestó la pregunta y no se sabe qué sucursal es. Si nombró una localidad con varias, se le
   // pregunta entre esas, una vez. Si no, o si tampoco así, pasa a una persona.
-  if (dialog.pending && sinceLastReply.length > 0 && branchId === null) {
+  if (pending && sinceLastReply.length > 0 && branchId === null) {
     const among = dialog.among === null || branches === null ? null : branches.filter((b) => (dialog.among as string[]).includes(b.id));
     const text = among === null ? null : question(askBranchAmongText(among.map((b) => b.name)));
     const allowed = identityAction(mode, enabledTopics);
     // Los nombres que escribe quedan anotados: si cambian antes de mandar, la pregunta se arma de nuevo.
-    if (among !== null && text !== null && allowed !== null) return { ...base, action: allowed, reason: "BRANCH_ASKED", template: "ASK_BRANCH_AMONG", text, usedBranchNames: named(among) };
+    if (among !== null && text !== null && allowed !== null) return { ...base, ...handoff, action: allowed, reason: "BRANCH_ASKED", template: "ASK_BRANCH_AMONG", text, usedBranchNames: named(among) };
     return derive("BRANCH_NOT_IDENTIFIED");
   }
   /** La pregunta, si el modo deja decir algo de ese tema. `null`: no se pregunta, y sigue como siempre (deriva). */
@@ -411,7 +415,9 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
     const asksProgram = asked.insurerIds.some((id) => knowledgeOrNull.insurers.find((i) => i.id === id)?.kind === "programa");
     if (asksProgram && asked.messages.some((m) => STATES_AN_AMOUNT.test(readSafeText(m.text)))) return derive("PROGRAM_AMOUNT_ASKED", { gate: 15, topic: "obras_sociales" });
     // Para retirar, lo que se puede decir de una obra social depende de la sucursal: sin sucursal, se pregunta.
-    if (insurerMode === "pickup" && branchId === null) {
+    // Solo si la nombra lo que está sin contestar, y si con la sucursal se le puede decir algo: una suspendida deriva con cualquier sucursal.
+    const worthAsking = asked.insurerIds.some((id) => knowledgeOrNull.insurers.find((i) => i.id === id)?.status === "se_trabaja");
+    if (insurerMode === "pickup" && branchId === null && worthAsking) {
       const ask = askBranch("obras_sociales", { gate: 15, needsHuman: orderInProgress });
       if (ask) return ask;
     }
@@ -430,7 +436,10 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
 
   // 4. Lo que se manda: los últimos mensajes públicos del tramo. Control final antes de la primera llamada.
   const start = s.segmentStartAt;
-  const inSegment = filtered.messages.filter((m) => start === null || m.at >= start).slice(-MAX_MODEL_MESSAGES);
+  // Al retomar la consulta original, el modelo recibe la conversación como estaba en ese momento:
+  // la pregunta por la sucursal y lo que contestó el cliente ya los leyó el código.
+  const upTo = resumes && askedAt !== null ? askedAt.getTime() : null;
+  const inSegment = filtered.messages.filter((m) => (start === null || m.at >= start) && (upTo === null || new Date(m.at).getTime() < upTo)).slice(-MAX_MODEL_MESSAGES);
   const sent: ModelMessage[] = inSegment.map((m, i) => ({ n: i + 1, author: AUTHOR[m.author], text: m.text }));
   /** Una copia por llamada: lo que un modelo le haga a lo que recibió no llega a la llamada siguiente. */
   const messages = () => sent.map((m) => ({ ...m }));
