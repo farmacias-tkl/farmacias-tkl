@@ -4,9 +4,10 @@
  * igual que el control de datos personales: si algo no cumple, no se envía y se deriva.
  *
  *  - Frases de trato formal o de trámite ("estimado cliente", "su solicitud", "asistirle",
- *    "procesando") y tecnicismos ("sistema", "base de datos", "derivando", "un agente").
+ *    "procesando") y tecnicismos ("el sistema", "base de datos", "derivando", "te paso con un
+ *    agente"). "Sistema" y "agente" sueltos no cuentan: "tenemos sistema de puntos" sale.
  *  - Decir que es una persona, o negar que es un bot. El agente nunca lo dice.
- *  - Más de una pregunta en el mismo mensaje.
+ *  - Más de una pregunta, más de un emoji o más de un signo de exclamación en el mismo mensaje.
  *
  * Lo que no se puede comprobar así (voseo, calidez, adaptarse a un cliente formal) va en las
  * instrucciones del modelo y se mira en la evaluación.
@@ -16,11 +17,14 @@
  * PURO.
  */
 
-export const TONE_RULES = ["IDENTITY_CLAIM", "TONE_PHRASE", "MULTIPLE_QUESTIONS"] as const;
+export const TONE_RULES = ["IDENTITY_CLAIM", "TONE_PHRASE", "MULTIPLE_QUESTIONS", "TOO_MANY_EMOJIS", "TOO_MANY_EXCLAMATIONS"] as const;
 export type ToneRule = (typeof TONE_RULES)[number];
 
 /** Cuántas preguntas puede llevar un mensaje. */
 export const MAX_QUESTIONS = 1;
+/** Cuántos emojis y cuántos signos de exclamación. Definido por Dirección y Supervisión (11/12). */
+export const MAX_EMOJIS = 1;
+export const MAX_EXCLAMATIONS = 1;
 
 /** Lo que responde el agente cuando le preguntan si es un bot o una persona. Texto fijo, definido por Dirección. */
 export const ASSISTANT_IDENTITY_TEXT = "Soy el asistente de TKL. Si preferís, te paso con una persona del equipo.";
@@ -43,11 +47,26 @@ const IDENTITY_CLAIM = word(
 
 const TONE_PHRASE = word(
   "estimad[oa]s?\\s+client[ea]s?|su\\s+solicitud|asistir(?:le|lo|la|les|los|las|te)|procesando|procesad[oa]s?"
-  + "|sistemas?|base\\s+de\\s+datos|derivando|(?:te|lo|la|los|las|le|les)\\s+deriv(?:o|amos|are|aremos)|(?:un|una)\\s+agente");
+  // "El sistema", "nuestro sistema", "en el sistema": el de la farmacia por dentro. Un sistema de puntos es un beneficio, no un tecnicismo.
+  + "|(?:el|del|al|los|nuestros?)\\s+sistemas?(?!\\s+de\\s+(?:puntos|beneficios|descuentos))|base\\s+de\\s+datos"
+  + "|derivando|(?:te|lo|la|los|las|le|les)\\s+deriv(?:o|amos|are|aremos)"
+  // "Te paso con un agente", "te comunico con un agente". "Un agente hidratante" es otra cosa.
+  + "|(?:pas|comunic|conect|contact|transf)[a-z]*\\s+(?:con|a)\\s+(?:un|una|el|la|nuestr[oa])\\s+agente");
 
 /** Cuántas preguntas trae el texto: cada cierre cuenta una, "??" cuenta una. */
 export function questionCount(text: string): number {
   return text.match(/\?+/g)?.length ?? 0;
+}
+
+/** Un emoji compuesto (con tono de piel, con unión, una bandera, una tecla) cuenta uno. */
+const EMOJI = /\p{Regional_Indicator}{2}|[0-9#*]\uFE0F?\u20E3|\p{Extended_Pictographic}(?:\uFE0F|[\u{1F3FB}-\u{1F3FF}]|\u200D\p{Extended_Pictographic})*/gu;
+export function emojiCount(text: string): number {
+  return text.match(EMOJI)?.length ?? 0;
+}
+
+/** Cuántos signos de exclamación de cierre: "¡Hola!" es uno, "!!" son dos. */
+export function exclamationCount(text: string): number {
+  return text.match(/!/g)?.length ?? 0;
 }
 
 /** La primera regla de tono que no cumple, o `null`. */
@@ -56,6 +75,8 @@ export function toneViolation(text: string): ToneRule | null {
   if (IDENTITY_CLAIM.test(t)) return "IDENTITY_CLAIM";
   if (TONE_PHRASE.test(t)) return "TONE_PHRASE";
   if (questionCount(text) > MAX_QUESTIONS) return "MULTIPLE_QUESTIONS";
+  if (emojiCount(text) > MAX_EMOJIS) return "TOO_MANY_EMOJIS";
+  if (exclamationCount(text) > MAX_EXCLAMATIONS) return "TOO_MANY_EXCLAMATIONS";
   return null;
 }
 

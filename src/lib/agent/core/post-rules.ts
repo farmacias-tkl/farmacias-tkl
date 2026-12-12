@@ -4,7 +4,8 @@
  * Sin cita no se envía. Se rechaza un importe, una dosis, una indicación, una promesa de
  * entrega o de cobertura, un texto demasiado largo, una marca del filtro repetida por el
  * modelo, y cualquier cosa con forma de dato personal. Al final, el tono (tone-rules.ts): una
- * frase que no va, decir que es una persona, o más de una pregunta.
+ * frase que no va, decir que es una persona, o más de una pregunta, de un emoji o de un signo
+ * de exclamación.
  *
  * Son reglas gruesas: rechazan de más. Un rechazo deriva a una persona; no se reintenta.
  * Devuelven el código de la regla, nunca el texto.
@@ -21,8 +22,10 @@ export const POST_RULES = [
 ] as const;
 export type PostRule = (typeof POST_RULES)[number];
 
-/** Largo máximo de una respuesta al cliente, en caracteres. */
+/** Largo máximo de una respuesta al cliente, en caracteres. Vale para los textos que arma el código. */
 export const MAX_REPLY_CHARS = 600;
+/** Largo máximo de lo que redacta el modelo. Definido por Dirección y Supervisión (11/12). */
+export const MAX_DRAFT_CHARS = 300;
 
 const L = "\\p{L}";
 const word = (source: string) => new RegExp(`(?<![${L}])(?:${source})(?![${L}])`, "iu");
@@ -48,7 +51,7 @@ const PATTERNS: [PostRule, RegExp][] = [
 /** La primera regla que no cumple, o `null`. `sentKeys`: las claves de las entradas que se le mandaron al modelo. */
 export function checkDraft(draft: DraftOutput, sentKeys: readonly string[]): PostRule | null {
   if (typeof draft.text !== "string" || draft.text.trim() === "") return "EMPTY";
-  if (draft.text.length > MAX_REPLY_CHARS) return "TOO_LONG";
+  if (draft.text.length > MAX_DRAFT_CHARS) return "TOO_LONG";
   if (!Array.isArray(draft.citations) || draft.citations.length === 0) return "NO_CITATION";
   if (draft.citations.some((key) => typeof key !== "string" || !sentKeys.includes(key))) return "UNKNOWN_CITATION";
   for (const [rule, rx] of PATTERNS.slice(0, 1)) if (rx.test(draft.text)) return rule;

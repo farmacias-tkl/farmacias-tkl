@@ -239,8 +239,8 @@ test("la guía de tono va en las instrucciones de quien redacta, y en ninguna ot
   for (const task of ["classify", "verify", "extract"] as const) assert.ok(!SYSTEM_PROMPTS[task].includes(TONE_GUIDE), task);
   // Cada punto de la guía está dicho.
   for (const part of [
-    "De vos", "rioplatense", "mostrador", "primera persona del plural", "una o dos oraciones", "una sola pregunta", "emojis", "exclamación",
-    "estimado cliente", "su solicitud", "asistirle", "sistema", "base de datos", "procesando", "derivando a un agente",
+    "De vos", "rioplatense", "mostrador", "primera persona del plural", "una o dos oraciones", "una sola pregunta", "un emoji", "un signo de exclamación",
+    "estimado cliente", "su solicitud", "asistirle", "el sistema", "base de datos", "procesando", "derivando a un agente",
     "más formal, sin dejar el voseo", "Nunca digas que sos una persona", "no lo contestes",
   ]) assert.ok(TONE_GUIDE.includes(part), part);
   // Y llega al servicio tal cual.

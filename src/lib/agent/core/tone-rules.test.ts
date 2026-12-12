@@ -6,7 +6,9 @@
 import assert from "node:assert/strict";
 import { PRICE_DISCLAIMER } from "../knowledge/offer-text";
 import { INSURER_UNDER_REVIEW_TEXT, insurerTexts } from "./insurer-reply";
-import { ASSISTANT_IDENTITY_TEXT, isIdentityQuestion, MAX_QUESTIONS, questionCount, toneViolation } from "./tone-rules";
+import {
+  ASSISTANT_IDENTITY_TEXT, emojiCount, exclamationCount, isIdentityQuestion, MAX_EMOJIS, MAX_EXCLAMATIONS, MAX_QUESTIONS, questionCount, toneViolation,
+} from "./tone-rules";
 
 let passed = 0;
 const failures: string[] = [];
@@ -34,13 +36,31 @@ test("frases de trato formal o de trámite", () => {
 
 test("tecnicismos", () => {
   for (const t of [
-    "Lo veo en el sistema.", "Según nuestros sistemas, abrimos a las 08:00.", "No figura en la base de datos.", "No figura en la base  de  datos.",
+    "Lo veo en el sistema.", "Según nuestros sistemas, abrimos a las 08:00.", "Según nuestro sistema, abrimos a las 08:00.", "El sistema no lo muestra.",
+    "Es un tema del sistema.", "No figura en la base de datos.", "No figura en la base  de  datos.",
     "Te estoy derivando a un agente.", "Derivando tu consulta.", "Te derivo con un compañero.", "Te derivamos con la sucursal.", "Te paso con un agente.",
+    "Te comunico con un agente.", "Ya te pasamos con una agente.", "Te vamos a comunicar con un agente.",
   ]) assert.equal(toneViolation(t), "TONE_PHRASE", t);
-  // Con o sin acento, y pegado a un signo.
-  assert.equal(toneViolation("¿Sistema?"), "TONE_PHRASE");
-  // "sistemático" o "agentes de retención" no son la palabra.
-  assert.equal(toneViolation("Es un control sistemático."), null);
+});
+
+test("'sistema' y 'agente' sueltos no son un tecnicismo", () => {
+  for (const t of [
+    "Sí, tenemos sistema de puntos.", "Hay un sistema de puntos para clientes.", "Con el sistema de puntos sumás en cada compra.", "Es un control sistemático.",
+    "Sumás en nuestro sistema de puntos.", "Lo trae un agente de propaganda médica.", "Es un agente hidratante.",
+  ]) assert.equal(toneViolation(t), null, t);
+});
+
+test("como mucho un emoji y un signo de exclamación", () => {
+  assert.deepEqual([MAX_EMOJIS, MAX_EXCLAMATIONS], [1, 1]);
+  // Un emoji compuesto (con tono de piel, con unión, una bandera) cuenta uno.
+  for (const [t, n] of [["Dale", 0], ["Dale 😊", 1], ["Dale 👍🏽", 1], ["Dale 👩‍⚕️", 1], ["Dale 🇦🇷", 1], ["Dale ❤️", 1], ["Dale 😊👍", 2], ["😊 Dale 😊", 2], ["Abrimos de 08:00 a 20:00 :)", 0]] as const) {
+    assert.equal(emojiCount(t), n, t);
+  }
+  // "¡Hola!" es una exclamación: se cuenta el cierre.
+  for (const [t, n] of [["Dale.", 0], ["¡Dale!", 1], ["Dale!", 1], ["¡Hola! ¡Dale!", 2], ["Dale!!", 2], ["¡¡Dale!!", 2]] as const) assert.equal(exclamationCount(t), n, t);
+  for (const t of ["¡Dale! Te lo anotamos 😊", "Hoy abrimos de 08:00 a 20:00 😊", "¡Hola! Hoy abrimos de 08:00 a 20:00."]) assert.equal(toneViolation(t), null, t);
+  for (const t of ["Dale 😊👍", "Hola 😊 hoy abrimos de 08:00 a 20:00 🙌"]) assert.equal(toneViolation(t), "TOO_MANY_EMOJIS", t);
+  for (const t of ["¡Hola! ¡Hoy abrimos de 08:00 a 20:00!", "Dale!!", "¡Genial! ¡Dale! ¡Te esperamos!"]) assert.equal(toneViolation(t), "TOO_MANY_EXCLAMATIONS", t);
 });
 
 test("nunca dice que es una persona ni niega ser un bot", () => {

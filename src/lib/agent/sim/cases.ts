@@ -41,6 +41,10 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
   promo_con_equivalente: () => variant((content) => {
     content.promociones.push({ id: "2026-12-c", ean: null, producto: "Crema Ficticia 50 g", oferta: "35%", canal: "ambos", desde: "2026-12-01", hasta: "2026-12-31", condiciones: null, equivaleA: [] });
   }),
+  /** La sucursal A tiene un sistema de puntos, cargado como servicio. */
+  con_sistema_de_puntos: () => variant((content) => {
+    content.servicios.push({ branchId: BRANCH_A, servicio: "Sistema de puntos", disponible: true, diasHorarios: null, condiciones: null });
+  }),
 };
 
 const c = (minute: number, text: string | null, extra: Partial<SimMessage> = {}): SimMessage => ({ from: "cliente", minute, text, ...extra });
@@ -276,6 +280,23 @@ export const CASES: readonly SimCase[] = [
   { name: "tono-una-pregunta-sale", group: "tono", state: A, messages: [c(0, HOURS_QUESTION)],
     script: { classify: classify("horarios"), draft: hoursReply((r) => `Hoy abrimos ${r}. ¿Pasás a retirar?`), verify: SUPPORTED },
     expect: { action: "reply", reason: "ANSWERED", topic: "horarios", textIncludes: ["¿Pasás a retirar?"] } },
+  // "Sistema" suelto no es un tecnicismo: lo que no va es "el sistema" de la farmacia por dentro.
+  { name: "tono-sistema-de-puntos-sale", group: "tono", knowledge: "con_sistema_de_puntos", state: A, messages: [c(0, "¿Tienen sistema de puntos?")],
+    script: { classify: classify("servicios"), draft: (input: DraftInput) => ({ text: "Sí, tenemos sistema de puntos en esta sucursal.", citations: [input.entries[input.entries.length - 1].key] }), verify: SUPPORTED },
+    expect: { action: "reply", reason: "ANSWERED", topic: "servicios", textIncludes: ["sistema de puntos"] } },
+  { name: "tono-un-emoji-y-una-exclamacion-salen", group: "tono", state: A, messages: [c(0, HOURS_QUESTION)],
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `¡Hola! Hoy abrimos ${r} 😊`), verify: SUPPORTED },
+    expect: { action: "reply", reason: "ANSWERED", topic: "horarios", textIncludes: ["😊"] } },
+  { name: "tono-no-sale-dos-emojis", group: "tono", state: A, messages: [c(0, HOURS_QUESTION)],
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `Hoy abrimos ${r} 😊🙌`) },
+    expect: { action: "derive", reason: "DRAFT_REJECTED", noText: true, modelCalls: 2 } },
+  { name: "tono-no-sale-dos-exclamaciones", group: "tono", state: A, messages: [c(0, HOURS_QUESTION)],
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `¡Hola! ¡Hoy abrimos ${r}!`) },
+    expect: { action: "derive", reason: "DRAFT_REJECTED", noText: true, modelCalls: 2 } },
+  // Más de 300 caracteres redactados por el modelo.
+  { name: "tono-no-sale-mensaje-largo", group: "tono", state: A, messages: [c(0, HOURS_QUESTION)],
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `Hoy abrimos ${r}. ${"Cualquier cosa nos avisás y lo vemos. ".repeat(8)}`) },
+    expect: { action: "derive", reason: "DRAFT_REJECTED", noText: true, modelCalls: 2 } },
 
   // ── Pedidos y resumen ───────────────────────────────────────────────────────────────
   { name: "pedido-por-el-menu-dos-productos", group: "pedidos", state: A,
