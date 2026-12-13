@@ -49,6 +49,7 @@ import { GREETING_TEXT, isGreetingOnly } from "./greeting";
 import { branchLabel, hoursText, joinHoursTexts, namesOnlyBranch, type HoursDay } from "./hours-text";
 import { ORDER_HOURS_PREFIX, OUT_OF_HOURS_PREFIX, chatDayText, chatWeekText, isOpenAt, orderHoursText, outOfHoursText, resumesText } from "./call-center-hours";
 import { asksAddress, asksSeveralBranches, branchAddressText, mentionsBranch, withoutStreetWord } from "./branch-address";
+import { relevantPromotions } from "./promo-relevance";
 import { asksCap, asksCapClearly, asksClinical, COMPOUNDED_TEXT, insistsInText, MATTER_RULES, matterAction, matterInText, PAYMENT_RECEIPT_TEXT, saysCancellation, type MatterReason, type MatterTemplate } from "./operator-matters";
 import { runGates, type DeriveReason, type SilentReason } from "./gates";
 import {
@@ -706,6 +707,8 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps): Promise<De
   /** Los días del horario que trae el conocimiento, con la clave que ve el modelo. */
   const knownDays: Array<KnownDay & { alias: string }> = [];
   const approved = new Map<string, string>();
+  /** Las entradas que se pueden usar, con lo que se cargó de cada una. */
+  const usable: Array<{ fields: Readonly<Record<string, string | null>>; related?: readonly string[]; key: string; sent: Record<string, SafeText> }> = [];
   for (const raw of selected.entries) {
     // La clave queda en la decisión: si quien cargó le puso algo con forma de dato, la entrada no se usa.
     // Se mira solo lo que escribió una persona: una huella o un id de sucursal traen cifras seguidas sin ser un dato.
@@ -744,8 +747,20 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps): Promise<De
     if (raw.noData) noData.add(alias);
     if (raw.day) knownDays.push({ alias, ...raw.day });
     entries.push({ key: alias, fields });
+    usable.push({ fields: raw.fields, related: raw.related, key: raw.key, sent: fields });
   }
   if (entries.length === 0) return derive("KNOWLEDGE_ENTRY_REJECTED", known);
+  // Promociones (revisión del 13/12, M7): si el cliente nombra un producto, al modelo le van solo las de ese
+  // producto, para no pasar el tamaño de la llamada. Se elige entre las que se pueden usar: si la del
+  // producto nombrado no se puede ofrecer, van las demás, como antes.
+  if (topic === "promociones") {
+    const named = relevantPromotions(usable, unanswered.map((m) => m.text ?? "").join("\n"));
+    if (named.length < usable.length) {
+      entries.length = 0;
+      realKey.clear();
+      named.forEach((u, i) => { realKey.set(`e${i + 1}`, u.key); entries.push({ key: `e${i + 1}`, fields: u.sent }); });
+    }
+  }
   const entriesCheck = finalCheck(entries.flatMap((e) => Object.values(e.fields)));
   if (!entriesCheck.ok) return { ...base, ...known, action: "silent", reason: "FINAL_CHECK", needsHuman: true, leakCodes: entriesCheck.codes };
   const sentKeys = entries.map((e) => e.key);

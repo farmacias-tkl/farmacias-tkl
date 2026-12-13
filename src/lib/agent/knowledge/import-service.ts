@@ -12,6 +12,7 @@ import { Prisma, type PrismaClient } from "@prisma/client";
 import { buildSiafProposal, type SalesDay } from "./obras-sociales-proposal";
 import { promotionOfferText } from "./offer-text";
 import { sectionsDenyingInsurer } from "./denial";
+import { overlappingPromotions } from "./promo-overlap";
 import {
   SECTION_NAMES, activePromotions, arDayISO, branchCoverage, buildDocument, contentHash, diffContent,
   type BranchCoverage, type KnowledgeContent, type KnowledgeDocument, type SectionName,
@@ -144,6 +145,13 @@ function buildWarnings(content: KnowledgeContent, counts: ImportCounts, changes:
   if (expired.length > 0) w.push(`${plural(expired.length, "promoción ya está vencida", "promociones ya están vencidas")}: ${expired.map((p) => p.id).join(", ")}.`);
   const soon = content.promociones.filter((p) => p.hasta >= today && p.hasta <= addDays(today, 7));
   if (soon.length > 0) w.push(`${plural(soon.length, "promoción vence", "promociones vencen")} en los próximos siete días: ${soon.map((p) => p.id).join(", ")}.`);
+
+  // Dos promociones del mismo producto y canal con fechas que se pisan (13/12, M7): no frena la carga, avisa. Las vencidas no cuentan.
+  const overlapping = overlappingPromotions(content.promociones.filter((p) => p.hasta >= today));
+  if (overlapping.length > 0) {
+    const shown = overlapping.slice(0, 10).map(([a, b]) => `${a} y ${b}`).join("; ");
+    w.push(`${plural(overlapping.length, "par de promociones se superpone", "pares de promociones se superponen")} (mismo producto y canal, con fechas que se pisan): ${shown}${overlapping.length > 10 ? "; y más" : ""}. El agente puede informar cualquiera de las dos: revisá si es a propósito.`);
+  }
 
   // Un texto para el cliente que dice que no se trabaja con una obra social (13/12): no frena la carga, avisa.
   const denying = sectionsDenyingInsurer(content);

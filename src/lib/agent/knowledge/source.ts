@@ -130,6 +130,7 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
     const entries = activePromotions(content, at).map((p): RawEntry => ({
       key: entryKey("promociones", p), typedKey: p.id,
       fields: { producto: p.producto, oferta: p.oferta, canal: p.canal, condiciones: p.condiciones },
+      related: p.equivaleA,
       // Si las condiciones nombran una obra social no llegan al modelo, pero la promoción se puede elegir igual.
       optional: ["condiciones"],
     }));

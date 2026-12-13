@@ -140,6 +140,8 @@ export interface RawEntry {
    */
   typedKey?: string;
   fields: Readonly<Record<string, string | null>>;
+  /** Otros nombres que identifican la entrada (los productos equivalentes de una promoción). Sirven para elegir qué se manda; no van al modelo. */
+  related?: readonly string[];
   /** Campos que se pueden ocultar sin perder la entrada (las condiciones de una promoción). */
   optional: readonly string[];
   /** La entrada dice que de eso NO hay dato (un feriado sin fila). Si el modelo la cita, se deriva. */

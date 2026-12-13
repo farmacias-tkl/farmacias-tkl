@@ -1149,7 +1149,8 @@ test("las condiciones de una promoción nunca van al modelo, y el texto aprobado
   const content = sampleContent();
   const source = knowledgeSource(content, 7);
   const model = scriptedModel({ classify: CLASSIFY_PROMO, draft: () => { content.promociones[1].condiciones = "A nombre de Lunoria"; return { text: "", citations: ["e2"] }; } });
-  const d = await decide(snap(PROMO_QUESTION()), { model, knowledge: source });
+  // Pregunta por las promociones en general: van las dos (si nombrara un producto, iría solo la de ese producto).
+  const d = await decide(snap([c(0, "¿Qué promociones tienen este mes?")]), { model, knowledge: source });
   for (const e of (model.calls[1].input as DraftInput).entries) assert.deepEqual(Object.keys(e.fields).sort(), ["canal", "oferta", "producto"]);
   assert.equal(short(d), "reply:ANSWERED_BY_CODE");
   assert.ok(d.text?.includes("Hasta 2 unidades") && !d.text.includes("Lunoria"));
@@ -1740,6 +1741,20 @@ test("rama 2 · un pedido para una sucursal con horario de pedidos propio, fuera
   assert.equal((await order(BRANCH_A, evening)).decision.template, null);
   // Con el Call Center cerrado manda el aviso general, no este.
   assert.equal((await order(BRANCH_B, arTime("20:30"))).decision.template, "OUT_OF_HOURS");
+});
+
+test("rama 2 (M7) · si el cliente nombra un producto, al modelo le va solo la promoción de ese producto; si no, todas", async () => {
+  const script = { classify: CLASSIFY_PROMO, draft: { value: { text: "", citations: ["e1"] } } };
+  const entriesSent = (r: Awaited<ReturnType<typeof run>>) => ((r.model.calls.find((call) => call.task === "draft")!.input as DraftInput).entries).map((e) => readSafeText(e.fields.producto as never));
+  const named = await run([c(0, "¿Tienen alguna promo del shampoo?")], script);
+  assert.deepEqual(entriesSent(named), ["Shampoo Inventado 400 ml"]);
+  assert.deepEqual([named.decision.action, named.decision.usedKeys], ["reply", ["promociones/2026-12-b"]]);
+  // Por el nombre de un producto equivalente cargado en la promoción. Ese nombre no viaja al modelo.
+  const equivalent = await run([c(0, "¿La crema ficticia tiene promo?")], script);
+  assert.deepEqual(entriesSent(equivalent), ["Crema Inventada 50 g"]);
+  assert.equal((equivalent.model.calls.find((call) => call.task === "draft")!.input as DraftInput).entries.some((e) => Object.values(e.fields).some((v) => v !== null && readSafeText(v as never).includes("Ficticia 50"))), false);
+  const general = await run([c(0, "¿Qué promociones tienen?")], script);
+  assert.deepEqual(entriesSent(general), ["Crema Inventada 50 g", "Shampoo Inventado 400 ml"]);
 });
 
 Promise.all(pending).then(() => {
