@@ -9,6 +9,7 @@
  * error: un error puede traer el texto escrito o datos de la base. De un error se informa solo
  * su nombre, por `log`.
  */
+import { errorCode } from "../error-code";
 import { anthropicModel } from "../model/anthropic";
 import type { AgentClientFailure, AgentClientResult } from "../model/client";
 import { modelCallRecorder, type ModelCallStore } from "../usage/record";
@@ -80,7 +81,7 @@ export async function tryPost(deps: TryPostDeps): Promise<TryHttp> {
       default: return { status: 400, body: { error: "Pedido inválido" } };
     }
   } catch (e) {
-    deps.log(e instanceof Error ? e.name : "error");
+    deps.log(errorCode(e));
     return { status: 500, body: { error: "Error interno" } };
   }
 }

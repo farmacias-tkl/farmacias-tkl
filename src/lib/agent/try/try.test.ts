@@ -21,7 +21,8 @@ import { tryAccess } from "./access";
 import { TRY_DAILY_CAP_MICRO_USD, arDayStart, loadTrySpend, tryBudget, worstCallMicroUsd, worstSingleCallMicroUsd, worstTurnMicroUsd, type TrySpend } from "./budget";
 import { REASON_LABELS } from "./display";
 import { MAX_CHAT_MESSAGES, MAX_MESSAGE_CHARS, MAX_SESSION_MS, MENU_TEXTS, chatPayload, parseTryRequest, presetMessages, type TryOptions, type TryScenario } from "./scenario";
-import { runTryTurn, tryOptionsOf, type TryDeps, type TryResult } from "./service";
+import { TRY_CALL_MAX_MS, TRY_TURN_BUDGET_MS, runTryTurn, tryOptionsOf, type TryDeps, type TryResult } from "./service";
+import { MODEL_CALL_TIMEOUT_MS } from "../model/client";
 
 let passed = 0;
 const failures: string[] = [];
@@ -507,6 +508,11 @@ test("un error inesperado: texto fijo, sin la clave ni lo escrito, y del error s
     assert.equal(written, "");
     assert.equal(transport.requests.length, 0);
   }
+  // Un error con un nombre armado a mano (revisión del 13/12, B3): a la consola va un código de la lista, no ese nombre.
+  const named = async () => { throw Object.assign(new Error("x"), { name: `Fallo ${MARKER}` }); };
+  const { deps, logged } = httpDeps(goodReply, { loadKnowledge: named });
+  await capturing(() => tryPost(deps));
+  assert.deepEqual(logged, ["desconocido"]);
 });
 
 test("quien no entra, un despliegue sin clave y una base sin el cambio aplicado: ninguna llamada", async () => {
@@ -615,6 +621,24 @@ test("el código de la página no importa el canal ni Emozion, no guarda la conv
     // Lo único que se escribe en la base es el registro de consumo, y no desde acá.
     assert.ok(!/[.](create|createMany|update|updateMany|upsert|delete|deleteMany|[$]executeRaw)\(/.test(source), `${file} escribe en la base`);
   }
+});
+
+test("revisión 13/12 (M8): el mensaje tiene un plazo total; una llamada que no entra no arranca", async () => {
+  assert.equal(TRY_CALL_MAX_MS, MODEL_CALL_TIMEOUT_MS);
+  // Queda margen dentro de los 60 segundos de la función para registrar, revalidar y derivar.
+  assert.ok(TRY_TURN_BUDGET_MS <= 60_000 - MODEL_CALL_TIMEOUT_MS);
+  const { deps, transport, rows } = setup();
+  // Cada vez que se mira la hora pasaron 20 segundos: la primera llamada entra, la segunda ya no.
+  let looks = 0;
+  const r = await runTryTurn(request(NEW, [msg("¿A qué hora cierran hoy?")]), { ...deps, clock: () => new Date(NOW.getTime() + ++looks * 20_000) });
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.deepEqual([transport.requests.length, rows.length, r.turn.outOfTime], [1, 1, ["draft"]]);
+  assert.equal(r.turn.action, "derive");
+  // Con tiempo de sobra no cambia nada.
+  const calm = setup();
+  const ok = await runTryTurn(request(NEW, [msg("¿A qué hora cierran hoy?")]), { ...calm.deps, clock: () => new Date(NOW.getTime() + 1000) });
+  assert.ok(ok.ok);
+  assert.deepEqual([ok.turn.outOfTime, ok.turn.action], [[], "reply"]);
 });
 
 chain.then(() => {

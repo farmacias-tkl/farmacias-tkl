@@ -24,7 +24,8 @@ import { canRecordModelCalls } from "@/lib/agent/usage/record";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-// Hasta cuatro llamadas al modelo de 12 segundos cada una (model/client.ts), con margen para la base.
+// Cada llamada al modelo tarda 12 segundos como mucho (model/client.ts) y el mensaje entero tiene un
+// plazo de 45 (try/service.ts): una llamada que no entra no arranca. El resto es margen para la base.
 export const maxDuration = 60;
 
 export async function POST(req: NextRequest) {

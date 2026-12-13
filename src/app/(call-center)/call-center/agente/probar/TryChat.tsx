@@ -90,6 +90,11 @@ function Detail({ turn }: { turn: TryTurn }) {
           No salió hacia el modelo ({turn.notSent.map((t) => TASK_LABELS[t] ?? t).join(", ")}): el pedido era más grande que el máximo. No gastó nada, y el agente lo toma como una falla del modelo.
         </p>
       )}
+      {turn.outOfTime.length > 0 && (
+        <p className="mt-2 text-xs text-amber-800">
+          No se llamó al modelo ({turn.outOfTime.map((t) => TASK_LABELS[t] ?? t).join(", ")}): ya no entraba en el plazo del mensaje. No gastó nada, y el agente lo toma como una falla del modelo.
+        </p>
+      )}
     </details>
   );
 }
