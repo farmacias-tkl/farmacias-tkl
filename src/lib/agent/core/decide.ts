@@ -47,6 +47,7 @@ import { FAREWELL_START, farewellText, isClosingOnly } from "./closing";
 import { finalCheck, finalCheckMessages, leakCodes, type LeakCode } from "./final-check";
 import { GREETING_TEXT, isGreetingOnly } from "./greeting";
 import { branchLabel, hoursText, joinHoursTexts, namesOnlyBranch, type HoursDay } from "./hours-text";
+import { asksAddress, branchAddressText } from "./branch-address";
 import { asksClinical, COMPOUNDED_TEXT, insistsInText, MATTER_RULES, matterAction, matterInText, PAYMENT_RECEIPT_TEXT, saysCancellation, type MatterReason, type MatterTemplate } from "./operator-matters";
 import { runGates, type DeriveReason, type SilentReason } from "./gates";
 import {
@@ -94,7 +95,7 @@ export type DecisionReason =
   | "DRAFT_REJECTED" | "NOT_SUPPORTED" | "INSURER_ACCEPTED" | "INSURER_OTHER_BRANCHES" | "PROGRAM_ACCEPTED" | "ANSWERED" | "ANSWERED_BY_CODE";
 
 /** Respuestas que arma el código con un texto fijo. El texto lo pone quien ejecuta la decisión, con la redacción aprobada. */
-export type DecisionTemplate = InsurerTemplate | "ASSISTANT_IDENTITY" | "GREETING" | "ASK_BRANCH" | "ASK_BRANCH_AMONG" | "HOURS" | "FAREWELL" | MatterTemplate;
+export type DecisionTemplate = InsurerTemplate | "ASSISTANT_IDENTITY" | "GREETING" | "ASK_BRANCH" | "ASK_BRANCH_AMONG" | "HOURS" | "BRANCH_ADDRESS" | "FAREWELL" | MatterTemplate;
 
 export interface Decision {
   action: DecisionAction;
@@ -240,7 +241,7 @@ export function segmentMs(s: ConversationSnapshot): number | null {
 export const looseOrderSummaryAllowed = (s: ConversationSnapshot): boolean => s.segmentStartAt !== null && asksForProduct(s.messages, s.segmentStartAt);
 
 /** Los temas en que, sin sucursal, el agente la pregunta. Las promociones y lo demás no dependen de eso o derivan como siempre. */
-export const TOPICS_THAT_ASK_BRANCH: readonly Topic[] = ["horarios", "servicios", "retiro", "obras_sociales"];
+export const TOPICS_THAT_ASK_BRANCH: readonly Topic[] = ["horarios", "servicios", "retiro", "obras_sociales", "sucursales"];
 
 /** Las sucursales que atienden público y tienen un nombre que el código puede escribir. `null` si falta el nombre de alguna: no se arma una lista a medias. */
 export function knownBranches(knowledge: KnowledgeSource | null, branchNames: Readonly<Record<string, string>>): KnownBranch[] | null {
@@ -606,6 +607,20 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
     // "Todas": con qué lista de sucursales se dijo. Si aparece una nueva, deja de valer.
     const branchSet = outcome.all ? Object.keys(branchNames).sort().join("|") : null;
     return { ...base, ...known, ...handoff, action, reason, template: outcome.template, text: withIdentity(outcome.text), usedBranchNames, branchSet };
+  }
+
+  // La dirección de una sucursal (revisión del 13/12, B1): la arma el código con la dirección cargada.
+  // Solo eso: un listado de sucursales u otra pregunta sobre el local pasa a una persona, como antes.
+  if (topic === "sucursales") {
+    if (!unansweredSays(asksAddress)) return derive("TOPIC_NOT_DRAFTED", known);
+    if (branchId === null) return askBranch(topic, { ...known, ...handoff }) ?? derive("NO_BRANCH", known);
+    const name = Object.hasOwn(branchNames, branchId) && isPlainName(String(branchNames[branchId])) ? String(branchNames[branchId]) : null;
+    const address = knowledge.branchAddress?.(branchId) ?? null;
+    if (name === null || address === null) return derive("NO_ENTRY", known);
+    const text = branchAddressText(name, address.address, address.locality);
+    // Una dirección lleva un número: lo único que se le perdona al control es "calle 12". Cifras largas o una arroba, no.
+    if (text.length > MAX_REPLY_CHARS || leakCodes(text).some((code) => code !== "LABELED_NUMBER") || mentionsContact(text, contactNames)) return derive("NO_ENTRY", known);
+    return { ...base, ...known, ...handoff, action, reason: "ANSWERED_BY_CODE", template: "BRANCH_ADDRESS", text: withIdentity(text), usedKeys: [`sucursales/${branchId}`], usedBranchNames: { [branchId]: name } };
   }
 
   // 6. El conocimiento de ese tema, para esa sucursal y esa fecha.

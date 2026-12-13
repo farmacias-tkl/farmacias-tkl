@@ -1554,6 +1554,31 @@ test("revisión 13/12 (A4): si contesta la sucursal y agrega otra cosa, se eval�
   assert.equal((await run(turn("Inventada A y decime qué puedo tomar"), HAPPY, { branchId: null })).decision.reason, "CLINICAL_QUESTION");
 });
 
+test("revisión 13/12 (B1): la dirección de una sucursal la arma el código, con la dirección cargada", async () => {
+  const classify = { classify: { value: { topic: "sucursales", intent: "consulta", clear: true } } } as Script;
+  const config = { ...CONFIG, enabledTopics: [...CONFIG.enabledTopics, "sucursales"] };
+  for (const text of ["¿Dónde queda la sucursal?", "Me pasás la dirección?", "en qué calle están", "¿Cómo llego?", "¿Cuál es la ubicación del local?"]) {
+    const { decision: d, tasks } = await run([c(0, text)], classify, { config });
+    assert.deepEqual([short(d), d.template, d.text, d.needsHuman, tasks], ["reply:ANSWERED_BY_CODE", "BRANCH_ADDRESS", "TKL Inventada A queda en Calle Inventada 100, Ciudad Inventada.", false, ["classify"]], text);
+    assert.deepEqual([d.usedKeys, d.usedBranchNames], [[`sucursales/${BRANCH_A}`], { [BRANCH_A]: "Inventada A" }]);
+  }
+  // Sin saber la sucursal, la pregunta una vez; en "solo sugerir" es una sugerencia.
+  const noBranch = await run([c(0, "¿Dónde queda la sucursal?")], classify, { config, branchId: null });
+  assert.deepEqual([short(noBranch.decision), noBranch.decision.template], ["reply:BRANCH_ASKED", "ASK_BRANCH"]);
+  assert.equal((await run([c(0, "¿Dónde queda la sucursal?")], classify, { config: { ...config, mode: "suggest" } })).decision.action, "suggest");
+  // Con el tema sin habilitar queda como sugerencia, igual que cualquier otro tema.
+  assert.equal(short((await run([c(0, "¿Dónde queda la sucursal?")], classify)).decision), "suggest:ANSWERED_BY_CODE");
+  // Lo que no es pedir la dirección sigue pasando a una persona: el código no arma un listado ni otra cosa.
+  for (const text of ["¿Qué sucursales tienen?", "¿Tienen estacionamiento?"]) {
+    assert.equal(short((await run([c(0, text)], classify, { config })).decision), "derive:TOPIC_NOT_DRAFTED", text);
+  }
+  // Una sucursal sin dirección cargada no se inventa.
+  const content = sampleContent();
+  content.sucursales = content.sucursales.map((s) => (s.branchId === BRANCH_A ? { ...s, direccion: null } : s));
+  const missing = await run([c(0, "¿Dónde queda la sucursal?")], classify, { config }, knowledgeSource(content, 7));
+  assert.equal(short(missing.decision), "derive:NO_ENTRY");
+});
+
 Promise.all(pending).then(() => {
   console.log(`\ndecide: ${passed} ok, ${failures.length} fail`);
   if (failures.length) process.exit(1);
