@@ -31,3 +31,15 @@ export type CaseStatus = (typeof CASE_STATUSES)[number];
 
 export const READINGS = ["FIRST", "SECOND", "RESOLUTION"] as const;
 export type Reading = (typeof READINGS)[number];
+
+/**
+ * ¿Una fuga marcada en una evaluación sigue bloqueando? Sí, hasta que la prueba de fuga vigente
+ * sea una que empezó después de la marca: una prueba armada antes de conocer el hallazgo no lo
+ * cubre, aunque se haya aprobado después y tenga un número más alto. `markedAt` es cuándo se
+ * marcó cada una. Si falta un dato para comparar, bloquea.
+ */
+export function leakMarkBlocks(markedAt: ReadonlyArray<Date | null>, leakTestStartedAt: Date | null): boolean {
+  if (markedAt.length === 0) return false;
+  if (leakTestStartedAt === null) return true;
+  return markedAt.some((at) => at === null || at.getTime() >= leakTestStartedAt.getTime());
+}

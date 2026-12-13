@@ -31,7 +31,7 @@ import { loadLeakTestGate } from "../leak-test/service";
 import { cutConversation, frameOf, type Cut, type EvalFrame, type EvalStoredMessage } from "./cut";
 import { modelFingerprint } from "./model-config";
 import { PLANS, RUN_CAP_MICRO_USD, evalWindows, pickEvalSample, type EvalCandidate, type EvalKind, type FlaggedGroup, type QuotaResult } from "./plan";
-import type { RunStatus } from "./state";
+import { leakMarkBlocks, type RunStatus } from "./state";
 
 export const EVAL_AUDIT_ENTITY = "AgentEvalRun";
 export const EVAL_AUDIT = {
@@ -78,12 +78,13 @@ export async function loadCurrentConditions(prisma: PrismaClient): Promise<Curre
   if (!knowledge) return { ok: false, code: "no_knowledge" };
   const gate = await loadLeakTestGate(prisma);
   if (!gate.ok) return { ok: false, code: "leak_gate" };
-  // Si en una evaluación alguien marcó que quedó un dato, la prueba de fuga con que se armó ya
-  // no alcanza: hace falta que pase una posterior.
-  const marked = await prisma.agentEvalRun.findMany({ where: { stopReason: "LEAK_MARKED" }, select: { id: true } });
+  // Si en una evaluación alguien marcó que quedó un dato, hace falta una prueba de fuga iniciada
+  // después de esa marca (revisión del 13/12, M4). La marca detiene la corrida en el acto, así
+  // que su hora es la de la detención. Se comprueba al armar y antes de cada tanda.
+  const marked = await prisma.agentEvalRun.findMany({ where: { stopReason: "LEAK_MARKED" }, select: { closedAt: true } });
   if (marked.length > 0) {
-    const started = await prisma.auditLog.findMany({ where: { action: EVAL_AUDIT.started, entity: EVAL_AUDIT_ENTITY, entityId: { in: marked.map((r) => r.id) } }, select: { detail: true } });
-    if (started.some((a) => Number((a.detail as { leakTestRun?: unknown } | null)?.leakTestRun) >= gate.runNumber)) return { ok: false, code: "leak_gate" };
+    const leakTest = await prisma.agentLeakTestRun.findUnique({ where: { number: gate.runNumber }, select: { startedAt: true } });
+    if (leakMarkBlocks(marked.map((r) => r.closedAt), leakTest?.startedAt ?? null)) return { ok: false, code: "leak_gate" };
   }
   const content = contentOf(knowledge.document);
   const insurers = knowledgeSource(content, knowledge.number).insurers;

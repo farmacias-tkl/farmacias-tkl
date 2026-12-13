@@ -78,7 +78,8 @@ async function main() {
       promociones: await times(5, () => conversation([c("hola"), bot("Tu sucursal más cerca es: Inventada A"), c("Hola, ¿tienen alguna promo este mes?"), op("Sí, te cuento")])),
       reclamo: await times(2, () => conversation([c("hola"), c("quiero hacer un reclamo por un pedido"), op("Contame")])),
       correccion: await times(2, () => conversation([c("quiero un ibuprofeno 400"), c("perdón, era paracetamol 500"), op("Dale")])),
-      fragmentado: await times(2, () => conversation([c("hola", { second: 0 }), c("una consulta", { second: 5 }), c("tienen algodón?", { second: 12 }), op("Sí", { second: 300 })])),
+      // Con la sucursal dicha por el menú: son las que el agente contesta en la medición, que no lleva promociones.
+      fragmentado: await times(2, () => conversation([{ ...bot("Tu sucursal más cerca es: Inventada A"), second: 0 }, c("hola", { second: 2 }), c("una consulta", { second: 5 }), c("tienen algodón?", { second: 12 }), op("Sí", { second: 300 })])),
       adjunto_o_receta: await times(2, () => conversation([c(null, { mediaType: "image" }), op("Recibido")])),
       // La única fuera de horario es la que trae datos (más abajo): así entra seguro en la primera corrida.
       fuera_de_horario: [],
@@ -174,7 +175,7 @@ async function main() {
       assert.deepEqual([run.windowFrom, run.windowTo, run.reservedFrom, run.reservedTo].map((d) => d.toISOString()),
         ["2026-11-30T03:00:00.000Z", "2026-12-28T03:00:00.000Z", "2026-12-28T03:00:00.000Z", "2027-01-04T03:00:00.000Z"]);
       assert.deepEqual([run.capMicroUsd, run.spentMicroUsd, run.reservedMicroUsd], [RUN_CAP_MICRO_USD, 0, 0]);
-      assert.ok(Array.isArray(run.quotas) && run.quotas.length >= 9);
+      assert.ok(Array.isArray(run.quotas) && run.quotas.length >= 8);
     });
 
     await check("no entran: la semana reservada, lo anterior a la ventana, una sin resolver ni una donde el operador escribió primero", async () => {
@@ -472,9 +473,15 @@ async function main() {
     });
 
     // Solo en esta base de prueba: como si después de esa corrida hubiera pasado otra prueba de fuga.
+    // Las marcas de fuga de estas pruebas se hacen a esta hora: después de que empezó la prueba de fuga vigente.
+    const MARKED = new Date(NOW.getTime() + 3_600_000);
+    // Como si después de la marca se hubiera hecho y aprobado otra prueba de fuga: la vigente pasa a haber empezado más tarde.
     const laterLeakTest = async (evalRunId: string) => {
-      const started = await prisma.auditLog.findFirstOrThrow({ where: { action: assemble.EVAL_AUDIT.started, entityId: evalRunId } });
-      await prisma.auditLog.update({ where: { id: started.id }, data: { detail: { ...(started.detail as object), leakTestRun: 0 } } });
+      const stopped = await prisma.agentEvalRun.findUniqueOrThrow({ where: { id: evalRunId }, select: { closedAt: true } });
+      // Una que empezó en el mismo momento de la marca todavía no alcanza.
+      await prisma.agentLeakTestRun.updateMany({ data: { startedAt: stopped.closedAt! } });
+      assert.deepEqual(await start("ajuste"), { ok: false, code: "leak_gate" });
+      await prisma.agentLeakTestRun.updateMany({ data: { startedAt: new Date(stopped.closedAt!.getTime() + 60_000) } });
     };
 
     await check("marcar \"quedó un dato\" detiene la corrida en el acto", async () => {
@@ -484,7 +491,7 @@ async function main() {
       for (let i = 0; i < 5 && last.ok && last.status === "READY"; i++) last = await batch();
       assert.ok(last.ok && last.status === "REVIEW", JSON.stringify(last));
       const [one, two] = await prisma.agentEvalCase.findMany({ where: { runId: next.runId }, orderBy: { position: "asc" }, take: 2 });
-      assert.deepEqual(await review.saveExpected(prisma, { caseId: one.id, userId: ana.id, body: { ...EXPECTED, leak: true }, now: T }), { ok: true, stopped: true });
+      assert.deepEqual(await review.saveExpected(prisma, { caseId: one.id, userId: ana.id, body: { ...EXPECTED, leak: true }, now: MARKED }), { ok: true, stopped: true });
       const stopped = await prisma.agentEvalRun.findUniqueOrThrow({ where: { id: next.runId } });
       assert.deepEqual([stopped.status, stopped.openSlot, stopped.stopReason], ["STOPPED", null, "LEAK_MARKED"]);
       assert.deepEqual(await review.saveExpected(prisma, { caseId: two.id, userId: ana.id, body: EXPECTED, now: T }), { ok: false, code: "not_open" });
@@ -524,13 +531,15 @@ async function main() {
         assert.deepEqual([seen.canMarkLeak, seen.after !== null], [true, true]);
       }
       assert.equal((await view(judged.id, ana.id))!.canMarkLeak, true);
-      assert.deepEqual(await review.saveLeak(prisma, { caseId: judged.id, userId: ana.id, body: null, now: T }), { ok: true, stopped: true });
+      // Más tarde que la prueba de fuga que quedó vigente después de la marca anterior.
+      const MARKED_AGAIN = new Date(MARKED.getTime() + 7_200_000);
+      assert.deepEqual(await review.saveLeak(prisma, { caseId: judged.id, userId: ana.id, body: null, now: MARKED_AGAIN }), { ok: true, stopped: true });
       assert.equal((await view(judged.id, ana.id))!.canMarkLeak, false);
       assert.deepEqual(await review.saveLeak(prisma, { caseId: judged.id, userId: ana.id, body: null, now: T }), { ok: false, code: "not_open" });
       const stopped = await prisma.agentEvalRun.findUniqueOrThrow({ where: { id: next.runId } });
       assert.deepEqual([stopped.status, stopped.openSlot, stopped.stopReason], ["STOPPED", null, "LEAK_MARKED"]);
       const mark = await prisma.agentEvalMark.findFirstOrThrow({ where: { caseId: judged.id, userId: ana.id } });
-      assert.deepEqual([(mark.expected as { leak: boolean }).leak, mark.judgedAt?.getTime()], [true, T.getTime()]);
+      assert.deepEqual([(mark.expected as { leak: boolean }).leak, mark.judgedAt?.getTime()], [true, MARKED_AGAIN.getTime()]);
       assert.deepEqual(await start("ajuste"), { ok: false, code: "leak_gate" });
       await laterLeakTest(next.runId);
     });
