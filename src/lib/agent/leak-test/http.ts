@@ -60,7 +60,8 @@ export async function readJsonBody(req: NextRequest): Promise<unknown | null> {
 
 export function internalError(route: string, e: unknown): NextResponse {
   // Sin el mensaje: Prisma incluye los argumentos (el texto guardado) en sus errores.
-  console.error(`[call-center/agent/leak-test/${route}]`, errorCode(e));
+  const code = errorCode(e);
+  console.error(`[call-center/agent/leak-test/${route}]`, code);
   return respond({ error: "Error interno" }, 500);
 }
 

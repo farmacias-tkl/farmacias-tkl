@@ -64,7 +64,8 @@ export function respond(body: unknown, status = 200): NextResponse {
 
 export function internalError(route: string, e: unknown): NextResponse {
   // Sin el mensaje: Prisma incluye los argumentos (el documento) en sus errores.
-  console.error(`[call-center/agent/knowledge/${route}]`, errorCode(e));
+  const code = errorCode(e);
+  console.error(`[call-center/agent/knowledge/${route}]`, code);
   return json({ error: "Error interno" }, 500);
 }
 
