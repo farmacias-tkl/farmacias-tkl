@@ -16,7 +16,7 @@ import { AR_HOLIDAYS_2027 } from "../../holidays/ar-2027";
 import type { SiafProposal, SiafProposalRow } from "./obras-sociales-proposal";
 import { piiKind, piiMessage } from "./pii";
 import {
-  SECTION_NAMES, isBusinessEmail, isValidDayISO, isWhatsappNumber, normalizeName, parseKnowledgeContent, splitIds,
+  CALL_CENTER_HOLIDAY, SECTION_NAMES, isBusinessEmail, isValidDayISO, isWhatsappNumber, normalizeName, parseKnowledgeContent, splitIds,
   type KnowledgeContent, type SectionName,
 } from "./schema";
 import { XLSX_LIMITS, openXlsxSafely, xlsxRejectionMessage } from "./xlsx-safe";
@@ -37,6 +37,8 @@ interface SheetDef {
   info?: readonly string[];
   /** Columnas que pueden faltar: una planilla descargada antes de que existieran se sigue importando, con esas celdas vacías. */
   optional?: readonly string[];
+  /** La hoja puede faltar: una planilla descargada antes de que existiera se sigue importando, con esa parte vacía. */
+  optionalSheet?: boolean;
   /** Campo del documento → columna, para ubicar un error del documento en la planilla. */
   fields: Record<string, string>;
 }
@@ -52,8 +54,8 @@ export const SHEETS: readonly SheetDef[] = [
     fields: { branchId: "sucursal id", dia: "día", franjas: "abre 1" } },
   { section: "feriados", name: "Feriados", columns: ["fecha", "feriado", ...BRANCH, "abre", "cierra", "cerrado"], prefilled: ["fecha", "feriado", ...BRANCH],
     fields: { fecha: "fecha", branchId: "sucursal id", franjas: "abre" } },
-  { section: "obrasSociales", name: "Obras sociales", columns: ["identificador", "nombre", "tipo", "estado", "nota para el operador"], prefilled: [], optional: ["tipo"],
-    fields: { id: "identificador", nombre: "nombre", tipo: "tipo", estado: "estado", nota: "nota para el operador" } },
+  { section: "obrasSociales", name: "Obras sociales", columns: ["identificador", "nombre", "tipo", "estado", "nota para el operador", "pide token"], prefilled: [], optional: ["tipo", "pide token"],
+    fields: { id: "identificador", nombre: "nombre", tipo: "tipo", estado: "estado", nota: "nota para el operador", pideToken: "pide token" } },
   { section: "obrasSocialesAlias", name: "Alias de obras sociales", columns: ["obra social", "alias"], prefilled: [],
     fields: { obraSocialId: "obra social", alias: "alias" } },
   { section: "obrasSocialesSiaf", name: "Obras sociales en SIAF", columns: [...BRANCH, "código siaf", "nombre en siaf", "obra social", "se trabaja"],
@@ -76,6 +78,12 @@ export const SHEETS: readonly SheetDef[] = [
     fields: { id: "identificador", ean: "ean", producto: "producto", oferta: "oferta", canal: "canal", desde: "desde", hasta: "hasta", condiciones: "condiciones", equivaleA: "equivale a" } },
   { section: "promocionesPorSucursal", name: "Promociones por sucursal", columns: [...BRANCH, "tiene promociones", "texto"], prefilled: BRANCH,
     fields: { branchId: "sucursal id", tienePromociones: "tiene promociones", texto: "texto" } },
+  // El horario del Call Center principal: una fila por día y una para los feriados.
+  { section: "atencionCallCenter", name: "Atención del Call Center", columns: ["día", "abre 1", "cierra 1", "abre 2", "cierra 2", "cerrado"], prefilled: ["día"], optionalSheet: true,
+    fields: { dia: "día", franjas: "abre 1" } },
+  // Solo las sucursales donde los pedidos se toman en un horario distinto al del local.
+  { section: "horarioPedidos", name: "Horario de pedidos por sucursal", columns: [...BRANCH, "abre", "cierra"], prefilled: [], optionalSheet: true,
+    fields: { branchId: "sucursal id", franjas: "abre" } },
 ];
 
 const README_SHEET = "Leeme";
@@ -83,6 +91,8 @@ const README_SHEET = "Leeme";
 export const SIAF_REST_SHEET = "Obras sociales en SIAF, resto";
 const IGNORED_SHEETS = new Set([README_SHEET, SIAF_REST_SHEET].map(normalizeName));
 const DAYS = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"] as const;
+/** Cómo se escribe la fila de los feriados en la hoja del Call Center. */
+const HOLIDAYS_ROW = "feriados";
 
 const ENVIO_RULES: Array<[label: string, value: KnowledgeContent["envios"][number]["regla"]]> = [
   ["información general", "informacion_general"], ["punto de salida", "punto_de_salida"],
@@ -146,6 +156,9 @@ const README = [
   ["Envíos, \"sucursales de despacho\": en \"valor\" van los ids de las sucursales de las que salen los envíos, separados por coma."],
   ["Obras sociales: en la hoja \"Obras sociales\" va una fila por obra social, con el identificador que elijas (por ejemplo os-alfa)."],
   ["Los bonos y programas de descuento de un laboratorio van en la misma hoja, con \"programa de laboratorio\" en la columna \"tipo\". En una obra social, \"tipo\" va en \"obra social\" o vacío. Si la planilla no tiene la columna, es un programa la fila cuyo identificador empieza con prog-."],
+  ["Obras sociales, \"pide token\": sí si la obra social pide el token de la credencial para validar la orden. Vacía o \"no\": no lo pide."],
+  ["Atención del Call Center: el horario del Call Center principal (el WhatsApp de la cadena), una fila por día y una para los feriados. Un día en que no atiende va con \"cerrado\" en sí. Un día sin completar queda sin dato."],
+  ["Horario de pedidos por sucursal: solo las sucursales donde los pedidos se toman en un horario distinto al del local. Las demás no van."],
   ["Obras sociales en SIAF: sale de las ventas de los últimos 90 días, una fila por sucursal, código y nombre. Escribir en \"obra social\" el identificador que le corresponde."],
   ["Dos filas son la misma obra social solo si les escribís el mismo identificador. La plataforma no une nombres por su cuenta."],
   ["\"se trabaja\" viene en \"sí\" si hubo al menos un día con venta. Si viene vacío, decidirlo. Una fila sin obra social o sin \"se trabaja\" no se importa."],
@@ -175,6 +188,7 @@ export function buildTemplateWorkbook(input: { branches: TemplateBranch[]; today
     retiro: [["todas", "Todas las sucursales", ""]],
     tiendaOnline: TIENDA_TEMAS.map(([label]) => [label, "", "", "", "", "", "", "", ""]),
     promocionesPorSucursal: branches.map((x) => [...b(x), "", ""]),
+    atencionCallCenter: [...DAYS, HOLIDAYS_ROW].map((d) => [d, "", "", "", "", ""]),
   };
   const wb = XLSX.utils.book_new();
   const unreadable = input.siaf?.filasIlegibles ?? 0;
@@ -301,7 +315,7 @@ function readWorkbook(file: Uint8Array): ReadResult {
     sheets.set(def.section, { def, col, rows, shown });
   }
   for (const def of SHEETS) {
-    if (!sheets.has(def.section)) issues.push({ sheet: def.name, row: null, column: null, message: "falta la hoja" });
+    if (!sheets.has(def.section) && !def.optionalSheet) issues.push({ sheet: def.name, row: null, column: null, message: "falta la hoja" });
   }
   // Un libro puede contar las fechas desde 1904 (Excel viejo de Mac) en vez de 1900.
   const date1904 = Boolean((wb.Workbook?.WBProps as { date1904?: boolean } | undefined)?.date1904);
@@ -473,13 +487,31 @@ export function importWorkbook(file: Uint8Array, input: { branches: TemplateBran
     push("feriados", r, { fecha: fecha!, branchId: branchId!, franjas: franjas! });
   });
 
+  eachRow("atencionCallCenter", (r) => {
+    const diaText = r.required("día");
+    const n = diaText === null ? "" : normalizeName(diaText);
+    const dia = n === normalizeName(HOLIDAYS_ROW) || n === normalizeName("feriado") ? CALL_CENTER_HOLIDAY : DAYS.findIndex((d) => normalizeName(d) === n) + 1;
+    if (diaText !== null && dia === 0) r.fail("día", "tiene que ser un día de la semana o \"feriados\"");
+    const franjas = r.ranges([["abre 1", "cierra 1"], ["abre 2", "cierra 2"]], "cerrado", null);
+    push("atencionCallCenter", r, { dia, franjas: franjas! });
+  });
+
+  eachRow("horarioPedidos", (r) => {
+    const branchId = r.branch();
+    const abre = r.required("abre"), cierra = r.required("cierra");
+    const franjas = abre === null || cierra === null ? null : r.ranges([["abre", "cierra"]], null, null);
+    push("horarioPedidos", r, { branchId: branchId!, franjas: franjas! });
+  });
+
   eachRow("obrasSociales", (r) => {
     const id = r.required("identificador");
     const nombre = r.text("nombre", true);
     const estado = r.choice("estado", OS_ESTADOS, "tiene que ser: se trabaja, suspendida o no se trabaja");
     // Vacío no es un error: la fila queda sin tipo y lo decide el identificador.
     const tipo = r.plain("tipo") === null ? undefined : r.choice("tipo", OS_TIPOS, "tiene que ser: obra social o programa de laboratorio");
-    push("obrasSociales", r, { id: id!, nombre: nombre!, ...(tipo ? { tipo } : {}), estado: estado!, nota: r.text("nota para el operador") });
+    // "Pide token": solo queda escrito cuando es que sí. Vacía o "no", la fila es la de siempre.
+    const pideToken = r.yesNo("pide token");
+    push("obrasSociales", r, { id: id!, nombre: nombre!, ...(tipo ? { tipo } : {}), estado: estado!, nota: r.text("nota para el operador"), ...(pideToken === true ? { pideToken } : {}) });
   });
 
   eachRow("obrasSocialesAlias", (r) => {
@@ -748,8 +780,8 @@ class RowReader {
   }
 
   /** Franjas de un día. "Cerrado" y "abierto 24 h" no llevan horas. */
-  ranges(pairs: Array<[open: string, close: string]>, closedColumn: string, allDayColumn: string | null): Array<{ from: string; to: string }> | null {
-    const closed = this.yesNo(closedColumn) === true;
+  ranges(pairs: Array<[open: string, close: string]>, closedColumn: string | null, allDayColumn: string | null): Array<{ from: string; to: string }> | null {
+    const closed = closedColumn !== null && this.yesNo(closedColumn) === true;
     const allDay = allDayColumn !== null && this.yesNo(allDayColumn) === true;
     const hours = pairs.map(([o, c]) => ({ o, c, from: asHour(this.get(o), false), to: asHour(this.get(c), true) }));
     for (const h of hours) {
@@ -758,7 +790,7 @@ class RowReader {
     }
     if (this.failed) return null;
     const anyHour = hours.some((h) => h.from !== null || h.to !== null);
-    if (closed && allDay) { this.fail(closedColumn, "no puede estar cerrado y abierto 24 h a la vez"); return null; }
+    if (closed && allDay) { this.fail(closedColumn as string, "no puede estar cerrado y abierto 24 h a la vez"); return null; }
     if (closed || allDay) {
       if (anyHour) { this.fail(hours[0].o, "con \"cerrado\" o \"abierto 24 h\" no van horas"); return null; }
       return closed ? [] : [{ from: "00:00", to: "24:00" }];

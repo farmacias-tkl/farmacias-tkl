@@ -583,5 +583,73 @@ test("con muchos errores se devuelven los primeros 200 y el total", () => {
   if (!r.ok) assert.deepEqual([r.issues.length, r.totalIssues], [200, 250]);
 });
 
+// ── Rama 2 (12/12 y 13/12): "pide token", atención del Call Center y horario de pedidos ──
+
+const CC = "Atención del Call Center";
+const ORDERS = "Horario de pedidos por sucursal";
+
+test("la planilla modelo trae 'pide token', la hoja del Call Center con sus días y la del horario de pedidos", () => {
+  const t = templateTables();
+  assert.ok(t["Obras sociales"][0].includes("pide token"));
+  assert.deepEqual(t[CC].map((row) => row[0]), ["día", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo", "feriados"]);
+  assert.deepEqual(t[ORDERS], [["sucursal id", "sucursal", "abre", "cierra"]]);
+});
+
+test("atención del Call Center: una fila por día y una para los feriados; un día sin completar queda sin dato", () => {
+  const t = filled();
+  for (const dia of ["lunes", "martes", "miércoles", "jueves", "viernes"]) set(t, CC, { "día": dia }, { "abre 1": "9:00", "cierra 1": "19:00" });
+  set(t, CC, { "día": "sábado" }, { "abre 1": "8:00", "cierra 1": "13:00" });
+  set(t, CC, { "día": "feriados" }, { cerrado: "sí" });
+  const r = run(t);
+  assert.equal(r.ok, true, r.ok ? "" : r.issues.map(formatIssue).join(" | "));
+  if (!r.ok) return;
+  assert.deepEqual(r.content.atencionCallCenter.map((d) => [d.dia, d.franjas.map((f) => `${f.from}-${f.to}`).join(",")]),
+    [[1, "09:00-19:00"], [2, "09:00-19:00"], [3, "09:00-19:00"], [4, "09:00-19:00"], [5, "09:00-19:00"], [6, "08:00-13:00"], [8, ""]]);
+  // Un día que no es ninguno frena la carga, en su celda.
+  const bad = filled();
+  const row = add(bad, CC, { "día": "quincena", "abre 1": "9:00", "cierra 1": "19:00" });
+  expectIssue(bad, CC, row, "día");
+});
+
+test("horario de pedidos por sucursal: solo las sucursales donde difiere del horario del local", () => {
+  const t = filled();
+  add(t, ORDERS, { ...B, sucursal: "Sucursal Inventada B", abre: "9:30", cierra: "18:00" });
+  const r = run(t);
+  assert.equal(r.ok, true, r.ok ? "" : r.issues.map(formatIssue).join(" | "));
+  if (r.ok) assert.deepEqual(r.content.horarioPedidos, [{ branchId: B["sucursal id"], franjas: [{ from: "09:30", to: "18:00" }] }]);
+  // Sin horas no dice nada: frena la carga.
+  const bad = filled();
+  const row = add(bad, ORDERS, { ...B, sucursal: "Sucursal Inventada B" });
+  assert.ok(issuesOf(run(bad)).some((i) => i.includes(ORDERS) && i.includes(`fila ${row}`)));
+});
+
+test("obras sociales: 'pide token' es sí o no; vacía o 'no', la fila queda sin el campo", () => {
+  const OS = "Obras sociales";
+  const t = filled();
+  set(t, OS, { identificador: "os-alfa" }, { "pide token": "sí" });
+  set(t, OS, { identificador: "os-beta" }, { "pide token": "no" });
+  add(t, OS, { identificador: "os-epsilon", nombre: "Obra Social Epsilon", estado: "se trabaja" });
+  const r = run(t);
+  assert.equal(r.ok, true, r.ok ? "" : r.issues.map(formatIssue).join(" | "));
+  if (!r.ok) return;
+  assert.deepEqual(r.content.obrasSociales.map((o) => [o.id, o.pideToken, Object.hasOwn(o, "pideToken")]), [["os-alfa", true, true], ["os-beta", undefined, false], ["os-epsilon", undefined, false]]);
+  const bad = filled();
+  const row = set(bad, OS, { identificador: "os-alfa" }, { "pide token": "a veces" });
+  expectIssue(bad, OS, row, "pide token");
+});
+
+test("una planilla descargada antes de estos cambios se sigue importando, y su conocimiento tiene la misma huella", () => {
+  const old = filled();
+  delete old[CC];
+  delete old[ORDERS];
+  const at = old["Obras sociales"][0].indexOf("pide token");
+  old["Obras sociales"] = old["Obras sociales"].map((row) => row.filter((_, i) => i !== at));
+  const r = run(old);
+  assert.equal(r.ok, true, r.ok ? "" : r.issues.map(formatIssue).join(" | "));
+  if (!r.ok) return;
+  assert.deepEqual([r.content.atencionCallCenter, r.content.horarioPedidos], [[], []]);
+  assert.equal(contentHash(r.content), contentHash(sampleContent()));
+});
+
 console.log(`\nagent/knowledge/workbook: ${passed} ok, ${failures.length} fail`);
 if (failures.length) process.exit(1);
