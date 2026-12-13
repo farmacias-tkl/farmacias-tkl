@@ -10,6 +10,7 @@ import { DEFAULT_PRESCRIPTION_DOMAINS } from "./core/gate-patterns";
 import type { ClassifyInput, DraftInput, KnowledgeSource, VerifyInput } from "./core/model";
 import type { KnowledgeContent } from "./knowledge/schema";
 import { readSafeText } from "./core/pii-filter";
+import { revalidate } from "./core/revalidate";
 import type { AgentConfig, ConversationSnapshot, MessageAuthor, SnapshotMessage } from "./core/types";
 import { INSURER_UNDER_REVIEW_ORDER_TEXT, INSURER_UNDER_REVIEW_TEXT, insurerTexts, programTexts } from "./core/insurer-reply";
 import { ASSISTANT_IDENTITY_PREFIX, ASSISTANT_IDENTITY_TEXT } from "./core/tone-rules";
@@ -1741,6 +1742,51 @@ test("rama 2 · un pedido para una sucursal con horario de pedidos propio, fuera
   assert.equal((await order(BRANCH_A, evening)).decision.template, null);
   // Con el Call Center cerrado manda el aviso general, no este.
   assert.equal((await order(BRANCH_B, arTime("20:30"))).decision.template, "OUT_OF_HOURS");
+});
+
+test("rama 2 · el aviso de horario no sale con la ventana vencida, con el menú activo ni sin permiso del tema; y no se repite en el mismo cierre", async () => {
+  const night = arTime("20:30");
+  const CLAIM_TEXT = "Quiero hacer un reclamo, me llegó mal el pedido";
+  // El último mensaje del cliente es de hace más de 24 horas: no se le puede escribir.
+  const stale = await run([c(minuteOf(night) - 24 * 60 - 10, CLAIM_TEXT)], HAPPY, { now: night }, withCallCenter());
+  assert.equal(stale.decision.text, null);
+  // El menú todavía tiene la conversación.
+  const menu = await run([c(minuteOf(night) - 2, CLAIM_TEXT)], HAPPY, { now: night, status: "pending" }, withCallCenter());
+  assert.deepEqual([menu.decision.needsHuman, menu.decision.text], [true, null]);
+  // Una derivación de un tema sin habilitar: sin aviso, así la revalidación no la manda a decidir de nuevo sin fin.
+  const config = { ...CONFIG, enabledTopics: ["promociones"] };
+  const insurer = await run([c(minuteOf(night) - 2, "¿Trabajan con Mar Azul Salud?")], { classify: CLASSIFY_INSURER }, { now: night, config }, withCallCenter());
+  assert.equal(insurer.decision.action, "derive");
+  if (insurer.decision.text !== null) assert.equal(revalidate(insurer.decision, snap([c(minuteOf(night) - 2, "¿Trabajan con Mar Azul Salud?")], { now: night, config }), { knowledge: withCallCenter() }).reason, "UNCHANGED");
+  // Sábado 15 h: avisó "el lunes". Domingo 8 h, otro reclamo: es el mismo cierre, no repite.
+  const sunday = new Date("2026-12-20T08:00:00.000-03:00");
+  const saturday = new Date("2026-12-19T15:00:00.000-03:00");
+  const sameClosure = await run([c(minuteOf(saturday), "Hola"), msg("agent", minuteOf(saturday) + 1, "En este momento no estamos atendiendo por este chat. Retomamos el lunes a las 9 h."), c(minuteOf(sunday) - 2, CLAIM_TEXT)], HAPPY, { now: sunday }, withCallCenter());
+  assert.equal(sameClosure.decision.text, null);
+  // Avisó el lunes a la noche; el martes abrió y volvió a cerrar: el martes a la noche avisa de nuevo.
+  const monday = new Date("2026-12-14T21:00:00.000-03:00");
+  const reopened = await run([c(minuteOf(monday), "Hola"), msg("agent", minuteOf(monday) + 1, "En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9 h."), c(minuteOf(night) - 2, CLAIM_TEXT)], HAPPY, { now: night }, withCallCenter());
+  assert.equal(reopened.decision.template, "OUT_OF_HOURS");
+});
+
+test("rama 2 · el aviso del horario de pedidos necesita un pedido, y usa la sucursal que el cliente eligió por chat", async () => {
+  const evening = arTime("18:30");
+  const cost = await run([c(minuteOf(evening) - 2, "¿Cuánto cuesta el envío?")], {}, { now: evening, branchId: BRANCH_B }, withCallCenter());
+  assert.deepEqual([cost.decision.action, cost.decision.template], ["derive", null]);
+  const ASK = "¿De qué sucursal? Tenemos TKL Inventada A y TKL Inventada B.";
+  const chosen = await run([c(minuteOf(evening) - 6, "Quiero pedir dos ibuprofeno 600 para retirar"), msg("agent", minuteOf(evening) - 5, ASK), c(minuteOf(evening) - 2, "Inventada B")],
+    { classify: { value: { topic: null, intent: "pedido", clear: true } } }, { now: evening, branchId: null, orderMode: "pickup" }, withCallCenter());
+  if (chosen.decision.branchId === BRANCH_B && chosen.decision.action === "derive") assert.equal(chosen.decision.template, "ORDER_HOURS");
+});
+
+test("rama 2 · el horario del chat dicho por un día relativo vence si cambia el día antes de enviar", async () => {
+  const lateSaturday = new Date("2026-12-19T23:59:00.000-03:00");
+  const messages = [c(minuteOf(lateSaturday) - 1, "¿Atienden mañana por WhatsApp?")];
+  const d = (await run(messages, CLASSIFY_CHAT, { config: CHAT_CONFIG, now: lateSaturday }, withCallCenter())).decision;
+  assert.equal(d.text, "Mañana, domingo, no atendemos por este chat.");
+  const check = (now: Date) => revalidate(d, snap(messages, { config: CHAT_CONFIG, now }), { knowledge: withCallCenter() });
+  assert.equal(check(lateSaturday).action, "keep");
+  assert.deepEqual([check(new Date("2026-12-20T00:01:00.000-03:00")).action, check(new Date("2026-12-20T00:01:00.000-03:00")).reason], ["recalculate", "CITED_DATA_EXPIRED"]);
 });
 
 test("rama 2 (M7) · si el cliente nombra un producto, al modelo le va solo la promoción de ese producto; si no, todas", async () => {

@@ -4,7 +4,7 @@
  *   npx tsx src/lib/agent/core/call-center-hours.test.ts
  */
 import assert from "node:assert/strict";
-import { chatDayText, chatWeekText, isOpenAt, orderHoursText, outOfHoursText, resumesText, OUT_OF_HOURS_PREFIX, type CallCenterDay } from "./call-center-hours";
+import { chatDayText, chatWeekText, isOpenAt, nextOpening, orderHoursText, outOfHoursText, resumesText, OUT_OF_HOURS_PREFIX, type CallCenterDay } from "./call-center-hours";
 
 let passed = 0;
 const failures: string[] = [];
@@ -72,7 +72,12 @@ test("cuándo retoma: hoy más tarde, mañana, o el próximo día que atiende", 
 test("los avisos", () => {
   assert.equal(outOfHoursText("mañana a las 9 h"), "En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9 h.");
   assert.ok(outOfHoursText("hoy a las 9 h").startsWith(OUT_OF_HOURS_PREFIX));
-  assert.equal(orderHoursText("Inventada B", [{ from: "09:30", to: "18:00" }]), "Los pedidos para TKL Inventada B se toman de 9:30 a 18 h. Podés comprar en la sucursal, o lo tomamos al día siguiente.");
+  // Después del cierre de pedidos del día; antes de que abran, solo el horario (el local puede estar cerrado, y se toman hoy).
+  assert.equal(orderHoursText("Inventada B", [{ from: "09:30", to: "18:00" }], "18:30"), "Los pedidos para TKL Inventada B se toman de 9:30 a 18 h. Podés comprar en la sucursal, o lo tomamos al día siguiente.");
+  assert.equal(orderHoursText("Inventada B", [{ from: "09:30", to: "18:00" }], "09:05"), "Los pedidos para TKL Inventada B se toman de 9:30 a 18 h.");
+  // La próxima apertura, con su fecha: sirve para saber si un aviso anterior es del mismo cierre.
+  assert.deepEqual(nextOpening(days(6), "15:00"), { date: "2026-12-16", from: "09:00", offset: 2, dayName: "lunes" });
+  assert.equal(nextOpening(days(2, [], [1]), "20:30"), null);
 });
 
 console.log(`\ncall-center-hours: ${passed} ok, ${failures.length} fail`);

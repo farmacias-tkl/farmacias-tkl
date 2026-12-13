@@ -47,7 +47,7 @@ import { FAREWELL_START, farewellText, isClosingOnly } from "./closing";
 import { finalCheck, finalCheckMessages, leakCodes, type LeakCode } from "./final-check";
 import { GREETING_TEXT, isGreetingOnly } from "./greeting";
 import { branchLabel, hoursText, joinHoursTexts, namesOnlyBranch, type HoursDay } from "./hours-text";
-import { ORDER_HOURS_PREFIX, OUT_OF_HOURS_PREFIX, chatDayText, chatWeekText, isOpenAt, orderHoursText, outOfHoursText, resumesText } from "./call-center-hours";
+import { ORDER_HOURS_PREFIX, OUT_OF_HOURS_PREFIX, chatDayText, chatWeekText, isOpenAt, nextOpening, orderHoursText, outOfHoursText, resumesText, type CallCenterDay } from "./call-center-hours";
 import { asksAddress, asksSeveralBranches, branchAddressText, mentionsBranch, withoutStreetWord } from "./branch-address";
 import { relevantPromotions } from "./promo-relevance";
 import { asksCap, asksCapClearly, asksClinical, COMPOUNDED_TEXT, insistsInText, MATTER_RULES, matterAction, matterInText, PAYMENT_RECEIPT_TEXT, saysCancellation, type MatterReason, type MatterTemplate } from "./operator-matters";
@@ -268,8 +268,8 @@ export function effectiveBranchId(s: ConversationSnapshot, deps: Pick<DecideDeps
   return s.branchId ?? branchDialogOf(s, deps).branchId;
 }
 
-/** Hace cuánto, como mucho, un aviso de fuera de horario ya dicho vale para no repetirlo: es el mismo cierre. */
-const NOTICE_REPEAT_MS = 12 * 3_600_000;
+/** La ventana para escribirle al cliente: 24 horas desde su último mensaje. */
+const NOTICE_WINDOW_MS = 24 * 3_600_000;
 
 /**
  * La decisión, y encima el aviso de fuera de horario (decisión del 12/12). Cuando la
@@ -289,10 +289,26 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
 export function hoursNoticeFor(d: Decision, s: ConversationSnapshot, deps: Pick<DecideDeps, "knowledge" | "branchNames">): { template: DecisionTemplate; text: string } | null {
   if (d.action !== "derive" || !d.needsHuman || d.text !== null || d.gate === 0 || deps.knowledge === null) return null;
   if (identityAction(s.config.mode, s.config.enabledTopics) !== "reply") return null;
+  // El aviso de una derivación de un tema necesita el permiso de ese tema, igual que al revalidar.
+  if (d.topic !== null && effectiveAction(s.config.mode, d.topic, s.config.enabledTopics) !== "reply") return null;
   const now = new Date(s.now);
-  const said = (prefix: string) => s.messages.some((m) => m.author === "agent" && !m.isInternalNote && m.text !== null && m.text.includes(prefix) && now.getTime() - new Date(m.at).getTime() <= NOTICE_REPEAT_MS);
+  const knowledge = deps.knowledge;
+  // No se le escribe al cliente con el menú todavía a cargo, ni con la ventana de 24 horas vencida.
+  const lastCustomer = [...s.messages].reverse().find((m) => m.author === "customer" && !m.isInternalNote);
+  if (s.status === "pending" || d.reason === "WINDOW_CLOSED" || lastCustomer === undefined || now.getTime() - new Date(lastCustomer.at).getTime() >= NOTICE_WINDOW_MS) return null;
+  const moment = (c: { days: readonly CallCenterDay[]; time: string }) => `${c.days.find((day) => day.offset === 0)?.date ?? ""}T${c.time}`;
+  /** ¿Ya se lo dijo en este mismo cierre? Lo es si desde ese aviso el Call Center todavía no volvió a abrir. */
+  const said = (prefix: string) => s.messages.some((m) => {
+    if (m.author !== "agent" || m.isInternalNote || m.text === null || !m.text.includes(prefix)) return false;
+    const then = knowledge.callCenter?.(new Date(m.at)) ?? null;
+    const reopens = then === null ? null : nextOpening(then.days, then.time);
+    const today = knowledge.callCenter?.(now) ?? null;
+    // Sin poder saber cuándo reabría, vale si es del mismo día.
+    if (then === null || today === null || reopens === null) return then !== null && today !== null && moment(then).slice(0, 10) === moment(today).slice(0, 10);
+    return prefix === ORDER_HOURS_PREFIX ? moment(then).slice(0, 10) === moment(today).slice(0, 10) : `${reopens.date}T${reopens.from}` > moment(today);
+  });
   const withNotice = (template: DecisionTemplate, text: string) => (text.length > MAX_REPLY_CHARS || leakCodes(text).length > 0 ? null : { template, text });
-  const callCenter = deps.knowledge.callCenter?.(now) ?? null;
+  const callCenter = knowledge.callCenter?.(now) ?? null;
   const today = callCenter?.days.find((day) => day.offset === 0) ?? null;
   // Sin el dato de hoy no se sabe si está atendiendo: no se dice nada.
   if (callCenter === null || today === null || today.ranges === null) return null;
@@ -300,13 +316,15 @@ export function hoursNoticeFor(d: Decision, s: ConversationSnapshot, deps: Pick<
     const resumes = resumesText(callCenter.days, callCenter.time);
     return resumes === null || said(OUT_OF_HOURS_PREFIX) ? null : withNotice("OUT_OF_HOURS", outOfHoursText(resumes));
   }
-  const branchId = typeof s.branchId === "string" ? s.branchId : null;
-  const isOrder = d.intent === "pedido" || d.gate === 14 || d.orderSummary !== null;
-  const orderHours = branchId === null || !isOrder ? null : deps.knowledge.orderHours?.(branchId) ?? null;
+  // La sucursal de la decisión: puede ser la que el cliente eligió por chat, sin etiqueta todavía.
+  const branchId = d.branchId ?? (typeof s.branchId === "string" ? s.branchId : null);
+  // Tiene que haber un pedido: una consulta por el costo del envío no lo es.
+  const isOrder = d.intent === "pedido" || d.orderSummary !== null || (d.gate === 14 && asksForProduct(s.messages, s.segmentStartAt));
+  const orderHours = branchId === null || !isOrder ? null : knowledge.orderHours?.(branchId) ?? null;
   const names = deps.branchNames ?? {};
   const name = branchId !== null && Object.hasOwn(names, branchId) ? String(names[branchId]) : null;
   if (orderHours === null || name === null || !isPlainName(name) || isOpenAt(orderHours, callCenter.time) || said(ORDER_HOURS_PREFIX)) return null;
-  return withNotice("ORDER_HOURS", orderHoursText(name, orderHours));
+  return withNotice("ORDER_HOURS", orderHoursText(name, orderHours, callCenter.time));
 }
 
 async function decideTurn(s: ConversationSnapshot, deps: DecideDeps): Promise<Decision> {

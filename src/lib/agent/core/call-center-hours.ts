@@ -39,6 +39,9 @@ export function chatDayText(day: CallCenterDay): string | null {
   return day.ranges.length === 0 ? `${when} no atendemos por este chat.` : `${when} atendemos por este chat ${rangesText(day.ranges)}.`;
 }
 
+/** Con esto empieza el horario de la semana entera: no depende del día en que se diga. */
+export const CHAT_WEEK_PREFIX = "Por este chat atendemos";
+
 const NAMES = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"];
 const plural = (dia: number) => (dia >= 6 ? `${NAMES[dia - 1]}s` : NAMES[dia - 1]);
 const list = (parts: readonly string[]) => (parts.length <= 1 ? parts.join("") : `${parts.slice(0, -1).join(", ")} y ${parts[parts.length - 1]}`);
@@ -68,7 +71,7 @@ export function chatWeekText(rows: readonly CallCenterWeekRow[]): string | null 
   if (open.length === 0) return null;
   const closed = (week as CallCenterWeekRow[]).filter((r) => r.ranges.length === 0).map((r) => plural(r.dia));
   if (holidays && holidays.ranges.length === 0) closed.push("feriados");
-  return `Por este chat atendemos ${list(open)}.${closed.length > 0 ? ` Los ${list(closed)} no atendemos.` : ""}`;
+  return `${CHAT_WEEK_PREFIX} ${list(open)}.${closed.length > 0 ? ` Los ${list(closed)} no atendemos.` : ""}`;
 }
 
 /** ¿A esa hora ("HH:MM", de Argentina) está dentro de alguna franja? */
@@ -80,12 +83,18 @@ export const isOpenAt = (ranges: Ranges, hhmm: string): boolean => ranges.some((
  * los próximos atiende.
  */
 export function resumesText(days: readonly CallCenterDay[], hhmm: string): string | null {
+  const next = nextOpening(days, hhmm);
+  if (next === null) return null;
+  const when = next.offset === 0 ? "hoy" : next.offset === 1 ? "mañana" : `el ${next.dayName}`;
+  return `${when} a las ${hour(next.from)} h`;
+}
+
+/** La próxima apertura, con su fecha. Con las mismas reglas: un día sin dato no se saltea. */
+export function nextOpening(days: readonly CallCenterDay[], hhmm: string): { date: string; from: string; offset: number; dayName: string } | null {
   for (const day of [...days].sort((a, b) => a.offset - b.offset)) {
     if (day.ranges === null) return null;
-    const next = day.ranges.map((r) => r.from).filter((from) => day.offset > 0 || from > hhmm).sort()[0];
-    if (next === undefined) continue;
-    const when = day.offset === 0 ? "hoy" : day.offset === 1 ? "mañana" : `el ${day.dayName}`;
-    return `${when} a las ${hour(next)} h`;
+    const from = day.ranges.map((r) => r.from).filter((f) => day.offset > 0 || f > hhmm).sort()[0];
+    if (from !== undefined) return { date: day.date, from, offset: day.offset, dayName: day.dayName };
   }
   return null;
 }
@@ -96,5 +105,11 @@ export const outOfHoursText = (resumes: string): string => `${OUT_OF_HOURS_PREFI
 
 /** Con esto empieza el aviso del horario de pedidos de una sucursal. */
 export const ORDER_HOURS_PREFIX = "Los pedidos para";
-export const orderHoursText = (branchName: string, ranges: Ranges): string =>
-  `${ORDER_HOURS_PREFIX} ${branchLabel(branchName)} se toman ${rangesText(ranges)}. Podés comprar en la sucursal, o lo tomamos al día siguiente.`;
+/**
+ * Después del último cierre de pedidos del día dice además qué puede hacer. Antes de que abran,
+ * solo el horario: se toman hoy mismo, y no se sabe si el local ya abrió.
+ */
+export function orderHoursText(branchName: string, ranges: Ranges, hhmm: string): string {
+  const hours = `${ORDER_HOURS_PREFIX} ${branchLabel(branchName)} se toman ${rangesText(ranges)}.`;
+  return ranges.every((r) => r.to <= hhmm) ? `${hours} Podés comprar en la sucursal, o lo tomamos al día siguiente.` : hours;
+}

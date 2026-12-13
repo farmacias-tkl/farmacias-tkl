@@ -37,5 +37,15 @@ test("las palabras comunes no eligen una promoción: 'inventado' sí, 'para', 't
   assert.deepEqual(keys("¿la promo del solar sigue?"), ["p3"]);
 });
 
+test("el nombre completo de un producto le gana a una palabra compartida", () => {
+  const creams = [entry("a", "Crema Alba"), entry("n", "Crema Nube"), entry("s", "Shampoo Brisa", ["Shampoo Viento"])];
+  const of = (text: string) => relevantPromotions(creams, text).map((e) => e.key);
+  assert.deepEqual(of("¿Tienen promo de Crema Alba?"), ["a"]);
+  assert.deepEqual(of("¿la CREMA  nube está en promo?"), ["n"]);
+  assert.deepEqual(of("promo del shampoo viento"), ["s"]);
+  // Sin el nombre completo, por palabras: las dos cremas.
+  assert.deepEqual(of("¿Tienen promo de cremas?"), ["a", "n"]);
+});
+
 console.log(`\ncore/promo-relevance: ${passed} ok, ${failures.length} fail`);
 if (failures.length > 0) process.exit(1);

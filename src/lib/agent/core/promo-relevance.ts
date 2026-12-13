@@ -20,6 +20,11 @@ function words(text: string): Set<string> {
 }
 
 export function relevantPromotions<T extends PromoEntry>(entries: readonly T[], customerText: string): T[] {
+  // El nombre completo le gana a una palabra compartida: "Crema Alba" no trae la promoción de "Crema Nube".
+  const fold = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^a-zñ0-9]+/g, " ").trim();
+  const text = ` ${fold(customerText)} `;
+  const exact = entries.filter((e) => [e.fields.producto ?? "", ...(e.related ?? [])].some((name) => fold(name) !== "" && text.includes(` ${fold(name)} `)));
+  if (exact.length > 0) return exact;
   const said = words(customerText);
   if (said.size === 0) return [...entries];
   const named = entries.filter((e) => [e.fields.producto ?? "", ...(e.related ?? [])].some((name) => [...words(name)].some((w) => said.has(w))));
