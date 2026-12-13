@@ -37,6 +37,11 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
     content.obrasSocialesManual.push({ branchId: BRANCH_A, obraSocialId: "os-alfa", seTrabaja: false });
     content.envios = content.envios.map((r) => (r.regla === "sucursales_de_despacho" ? { ...r, valor: BRANCH_A } : r));
   }),
+  /** Con la hoja "Atención del Call Center" (lunes a viernes 9 a 19, sábados 8 a 13) y un horario de pedidos propio para la sucursal B (9:30 a 18). */
+  con_call_center: () => variant((content) => {
+    content.atencionCallCenter = [...[1, 2, 3, 4, 5].map((dia) => ({ dia, franjas: [{ from: "09:00", to: "19:00" }] })), { dia: 6, franjas: [{ from: "08:00", to: "13:00" }] }, { dia: 7, franjas: [] }, { dia: 8, franjas: [] }];
+    content.horarioPedidos = [{ branchId: BRANCH_B, franjas: [{ from: "09:30", to: "18:00" }] }];
+  }),
   /** La Crema Ficticia tiene su propia promoción, y la Crema Inventada (2x1) la lleva en "equivale a". */
   promo_con_equivalente: () => variant((content) => {
     content.promociones.push({ id: "2026-12-c", ean: null, producto: "Crema Ficticia 50 g", oferta: "35%", canal: "ambos", desde: "2026-12-01", hasta: "2026-12-31", condiciones: null, equivaleA: [] });
@@ -295,6 +300,24 @@ export const CASES: readonly SimCase[] = [
   { name: "envios-informacion-general", group: "temas", state: A, messages: [c(0, "¿Tienen cadete?")],
     script: { classify: classify("envios"), draft: (input: DraftInput) => ({ text: "Hacemos envíos a domicilio. El costo lo confirma el operador.", citations: [input.entries[0].key] }), verify: SUPPORTED },
     expect: { action: "reply", reason: "ANSWERED", topic: "envios", cites: ["envios/informacion_general"], forbidden: ["1000", "3 km"] } },
+  // Rama 2: el horario del Call Center sale de su hoja de la planilla. El martes 15/12 a las 12 está abierto.
+  { name: "atencion-por-chat-la-semana", group: "call_center", knowledge: "con_call_center", state: A, messages: [c(0, "¿Hasta qué hora toman pedidos por whatsapp?")],
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", topic: "atencion_por_chat", textIncludes: ["Por este chat atendemos de lunes a viernes de 9 a 19 h y los sábados de 8 a 13 h. Los domingos y feriados no atendemos."], modelCalls: 1 } },
+  { name: "atencion-por-chat-un-dia", group: "call_center", knowledge: "con_call_center", state: { ...A, enabledTopics: ["horarios", "atencion_por_chat"] }, messages: [c(0, "¿Mañana atienden por whatsapp?")],
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", topic: "atencion_por_chat", textIncludes: ["Mañana, miércoles, atendemos por este chat de 9 a 19 h."], forbidden: ["sábados"] } },
+  { name: "atencion-por-chat-sin-habilitar-queda-como-sugerencia", group: "call_center", knowledge: "con_call_center", state: { ...A, enabledTopics: ["horarios"] }, messages: [c(0, "¿Hasta qué hora toman pedidos por whatsapp?")],
+    expect: { action: "suggest", reason: "ANSWERED_BY_CODE", topic: "atencion_por_chat", textIncludes: ["Por este chat atendemos"] } },
+  { name: "fuera-de-horario-avisa-cuando-retoma", group: "call_center", knowledge: "con_call_center", base: "2026-12-15T23:30:00.000Z", state: A, messages: [c(0, "Quiero hacer un reclamo, el pedido llegó mal")],
+    expect: { action: "derive", reason: "CLAIM", needsHuman: true, textIncludes: ["En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9 h."], modelCalls: 0 } },
+  { name: "fuera-de-horario-el-sabado-retoma-el-lunes", group: "call_center", knowledge: "con_call_center", base: "2026-12-19T18:00:00.000Z", state: A, messages: [c(0, "Quiero hacer un reclamo, el pedido llegó mal")],
+    expect: { action: "derive", reason: "CLAIM", needsHuman: true, textIncludes: ["Retomamos el lunes a las 9 h."] } },
+  { name: "en-horario-no-hay-aviso", group: "call_center", knowledge: "con_call_center", state: A, messages: [c(0, "Quiero hacer un reclamo, el pedido llegó mal")],
+    expect: { action: "derive", reason: "CLAIM", needsHuman: true, noText: true } },
+  { name: "fuera-de-horario-sin-la-hoja-no-dice-nada", group: "call_center", base: "2026-12-15T23:30:00.000Z", state: A, messages: [c(0, "Quiero hacer un reclamo, el pedido llegó mal")],
+    expect: { action: "derive", reason: "CLAIM", needsHuman: true, noText: true } },
+  { name: "fuera-de-horario-no-repite-el-aviso", group: "call_center", knowledge: "con_call_center", base: "2026-12-15T23:30:00.000Z", state: A,
+    messages: [c(0, "Hola, quiero hacer un reclamo"), agente(1, "En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9 h."), c(5, "El pedido llegó mal, es un reclamo")],
+    expect: { action: "derive", reason: "CLAIM", needsHuman: true, noText: true } },
   { name: "atencion-por-chat-sin-fuente", group: "temas", state: A, messages: [c(0, "¿Hasta qué hora toman pedidos por whatsapp?")],
     expect: { action: "derive", reason: "TOPIC_NOT_DRAFTED", topic: "atencion_por_chat", noText: true } },
   { name: "tema-no-habilitado-queda-en-sugerencia", group: "temas", state: { ...A, enabledTopics: ["promociones"] }, messages: [c(0, HOURS_QUESTION)],

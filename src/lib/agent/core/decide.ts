@@ -281,26 +281,31 @@ const NOTICE_REPEAT_MS = 12 * 3_600_000;
  */
 export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise<Decision> {
   const d = await decideTurn(s, deps);
-  if (d.action !== "derive" || !d.needsHuman || d.text !== null || d.gate === 0 || deps.knowledge === null) return d;
-  if (identityAction(s.config.mode, s.config.enabledTopics) !== "reply") return d;
+  const notice = hoursNoticeFor(d, s, deps);
+  return notice === null ? d : { ...d, ...notice };
+}
+
+/** El aviso de horario que le corresponde a esa decisión en ese momento, o `null`. También lo usa la revalidación antes de enviar. */
+export function hoursNoticeFor(d: Decision, s: ConversationSnapshot, deps: Pick<DecideDeps, "knowledge" | "branchNames">): { template: DecisionTemplate; text: string } | null {
+  if (d.action !== "derive" || !d.needsHuman || d.text !== null || d.gate === 0 || deps.knowledge === null) return null;
+  if (identityAction(s.config.mode, s.config.enabledTopics) !== "reply") return null;
   const now = new Date(s.now);
   const said = (prefix: string) => s.messages.some((m) => m.author === "agent" && !m.isInternalNote && m.text !== null && m.text.includes(prefix) && now.getTime() - new Date(m.at).getTime() <= NOTICE_REPEAT_MS);
-  const withNotice = (template: DecisionTemplate, text: string): Decision =>
-    text.length > MAX_REPLY_CHARS || leakCodes(text).length > 0 ? d : { ...d, template, text };
+  const withNotice = (template: DecisionTemplate, text: string) => (text.length > MAX_REPLY_CHARS || leakCodes(text).length > 0 ? null : { template, text });
   const callCenter = deps.knowledge.callCenter?.(now) ?? null;
   const today = callCenter?.days.find((day) => day.offset === 0) ?? null;
   // Sin el dato de hoy no se sabe si está atendiendo: no se dice nada.
-  if (callCenter === null || today === null || today.ranges === null) return d;
+  if (callCenter === null || today === null || today.ranges === null) return null;
   if (!isOpenAt(today.ranges, callCenter.time)) {
     const resumes = resumesText(callCenter.days, callCenter.time);
-    return resumes === null || said(OUT_OF_HOURS_PREFIX) ? d : withNotice("OUT_OF_HOURS", outOfHoursText(resumes));
+    return resumes === null || said(OUT_OF_HOURS_PREFIX) ? null : withNotice("OUT_OF_HOURS", outOfHoursText(resumes));
   }
   const branchId = typeof s.branchId === "string" ? s.branchId : null;
   const isOrder = d.intent === "pedido" || d.gate === 14 || d.orderSummary !== null;
   const orderHours = branchId === null || !isOrder ? null : deps.knowledge.orderHours?.(branchId) ?? null;
   const names = deps.branchNames ?? {};
   const name = branchId !== null && Object.hasOwn(names, branchId) ? String(names[branchId]) : null;
-  if (orderHours === null || name === null || !isPlainName(name) || isOpenAt(orderHours, callCenter.time) || said(ORDER_HOURS_PREFIX)) return d;
+  if (orderHours === null || name === null || !isPlainName(name) || isOpenAt(orderHours, callCenter.time) || said(ORDER_HOURS_PREFIX)) return null;
   return withNotice("ORDER_HOURS", orderHoursText(name, orderHours));
 }
 

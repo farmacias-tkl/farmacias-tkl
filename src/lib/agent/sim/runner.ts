@@ -119,7 +119,7 @@ export interface SimResult {
 
 const AUTHOR: Record<SimAuthor, MessageAuthor> = { cliente: "customer", menu: "bot", operador: "operator", agente: "agent", desconocido: "unknown" };
 const SCOPE = { provider: "simulador", accountId: "cuenta-1", inboxId: "inbox-1", channel: "whatsapp" };
-export const DEFAULT_TOPICS = ["horarios", "promociones", "obras_sociales", "envios", "retiro", "servicios", "tienda_online", "medios_de_pago", "pedidos_y_pagos"];
+export const DEFAULT_TOPICS = ["horarios", "promociones", "obras_sociales", "envios", "retiro", "servicios", "tienda_online", "medios_de_pago", "pedidos_y_pagos", "atencion_por_chat"];
 
 export function buildSnapshot(messages: readonly SimMessage[], state: SimState, base: Date): ConversationSnapshot {
   const at = (minute: number) => new Date(base.getTime() + minute * 60_000);
