@@ -1529,6 +1529,31 @@ test("revisión 13/12 (A3): reclamo, urgencia y devolución en un mensaje mixto 
   }
 });
 
+test("revisión 13/12 (A4): si contesta la sucursal y agrega otra cosa, se evalúa el turno completo", async () => {
+  const ASK = "¿De qué sucursal? Tenemos TKL Inventada A y TKL Inventada B.";
+  const turn = (answer: string) => [c(0, "¿A qué hora cierran hoy?"), msg("agent", 1, ASK), c(2, answer)];
+  const read = (r: Awaited<ReturnType<typeof run>>) => (r.model.calls[0].input as ClassifyInput).messages.map((m) => readSafeText(m.text));
+  // Solo la sucursal: se retoma la consulta original, y el modelo no lee la respuesta.
+  for (const answer of ["Inventada A", "En la Inventada A, gracias", "la de inventada a por favor"]) {
+    const plain = await run(turn(answer), HAPPY, { branchId: null });
+    assert.deepEqual([plain.decision.action, read(plain)], ["reply", ["¿A qué hora cierran hoy?"]], answer);
+    assert.doesNotMatch(plain.decision.text ?? "", /mañana/i, answer);
+  }
+  // Con una corrección: el modelo lee el turno entero y el día corregido entra en la respuesta.
+  const corrected = await run(turn("Inventada A, mejor para mañana"), HAPPY, { branchId: null });
+  assert.equal(read(corrected).length, 3);
+  assert.ok(read(corrected).some((t) => t.includes("mejor para mañana")));
+  assert.equal(corrected.decision.action, "reply");
+  assert.match(corrected.decision.text ?? "", /mañana/i);
+  assert.match(corrected.decision.text ?? "", /Inventada A/);
+  // Con otra cosa que no se entiende sola: también se lee entero, no se contesta a ciegas la consulta original.
+  const extra = await run(turn("Inventada A y también necesito una receta"), HAPPY, { branchId: null });
+  assert.equal(read(extra).length, 3);
+  // Con una cancelación o una consulta clínica agregadas: pasa a una persona.
+  assert.equal(short((await run(turn("Inventada A y cancelen el pedido"), HAPPY, { branchId: null })).decision), "derive:CANCELLATION");
+  assert.equal((await run(turn("Inventada A y decime qué puedo tomar"), HAPPY, { branchId: null })).decision.reason, "CLINICAL_QUESTION");
+});
+
 Promise.all(pending).then(() => {
   console.log(`\ndecide: ${passed} ok, ${failures.length} fail`);
   if (failures.length) process.exit(1);

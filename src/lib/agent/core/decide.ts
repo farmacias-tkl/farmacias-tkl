@@ -41,7 +41,7 @@
  *
  * PURO, salvo el modelo, que se pasa desde afuera.
  */
-import { askBranchAmongText, askBranchText, readBranchDialog, type BranchDialog, type KnownBranch } from "./branch-question";
+import { answersOnlyBranch, askBranchAmongText, askBranchText, readBranchDialog, type BranchDialog, type KnownBranch } from "./branch-question";
 import { askedDays, resolveDays, type KnownDay } from "./asked-day";
 import { FAREWELL_START, farewellText, isClosingOnly } from "./closing";
 import { finalCheck, finalCheckMessages, leakCodes, type LeakCode } from "./final-check";
@@ -334,12 +334,15 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   // Se retoma solo si la sucursal la dijo el cliente al contestar. Si apareció por la etiqueta, lo que escribió es un mensaje más.
   // Y solo si no trae además un asunto para una persona ("Inventada A, ya pagué") o una insistencia: eso no se pierde, se lee.
   const moreThanBranch = sinceLastReply.some((m) => m.text !== null && (matterInText(m.text) !== null || insistsInText(m.text)));
-  const resumes = pending && sinceLastReply.length > 0 && dialog.branchId !== null && !moreThanBranch;
+  const answered = pending && sinceLastReply.length > 0 && dialog.branchId !== null;
+  // Y solo si la respuesta se limita a elegir la sucursal (revisión del 13/12, A4). Con algo más
+  // ("…, mejor para mañana") se evalúa el turno completo: la consulta original y lo que contestó.
+  const resumes = answered && !moreThanBranch && answersOnlyBranch(sinceLastReply.map((m) => m.text ?? "").join("\n"), branches ?? []);
   const original = () => {
     const before = publicMessages.slice(0, dialog.pendingFrom as number);
     return before.slice(lastIndex(before, (m) => m.author !== "customer") + 1).filter((m) => m.author === "customer");
   };
-  const unanswered = resumes ? original() : sinceLastReply;
+  const unanswered = resumes ? original() : answered ? [...original(), ...sinceLastReply] : sinceLastReply;
   let asked;
   try { asked = filterConversation(unanswered, filterConfig); } catch { return invalid; }
   // La pregunta por quién atiende junto con otra consulta: la consulta sigue su camino y, si tiene
