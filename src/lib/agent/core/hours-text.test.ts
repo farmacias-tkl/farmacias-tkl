@@ -4,7 +4,7 @@
  *   npx tsx src/lib/agent/core/hours-text.test.ts
  */
 import assert from "node:assert/strict";
-import { hoursText, joinHoursTexts, namesBranch } from "./hours-text";
+import { hoursText, joinHoursTexts, namesBranch, namesOnlyBranch } from "./hours-text";
 
 let passed = 0;
 const failures: string[] = [];
@@ -42,7 +42,8 @@ test("un feriado lo dice", () => {
 
 test("todo el día: las 24 horas", () => {
   assert.equal(hoursText(day({ ranges: [{ from: "00:00", to: "24:00" }] }), "Inventada A"), "Hoy TKL Inventada A abre las 24 horas.");
-  assert.equal(hoursText(day({ ranges: [{ from: "00:00", to: "23:59" }] }), "Inventada A"), "Hoy TKL Inventada A abre las 24 horas.");
+  // Hasta las 23:59 no es todo el día: se dice la hora cargada.
+  assert.equal(hoursText(day({ ranges: [{ from: "00:00", to: "23:59" }] }), "Inventada A"), "Hoy TKL Inventada A abre de 0 a 23:59.");
 });
 
 test("hasta la medianoche", () => {
@@ -57,6 +58,16 @@ test("si un texto nombra a la sucursal: sin mirar mayúsculas, acentos ni espaci
   for (const text of ["Hoy TKL Inventada A abre de 8 a 20.", "hoy tkl inventada a abre", "En TKL  Inventada A, de 8 a 20"]) assert.equal(namesBranch(text, "Inventada A"), true, text);
   assert.equal(namesBranch("Hoy TKL Depósito abre de 8 a 20.", "TKL Deposito"), true);
   for (const text of ["Hoy abrimos de 8 a 20.", "Hoy Inventada A abre de 8 a 20.", "Hoy TKL Inventada B abre de 8 a 20.", ""]) assert.equal(namesBranch(text, "Inventada A"), false, text);
+});
+
+test("nombrar otra sucursal no alcanza: ni una de nombre más largo que empieza igual, ni otra al lado", () => {
+  const all = ["Centro", "Centro Norte", "Inventada B"];
+  assert.equal(namesOnlyBranch("Hoy TKL Centro abre de 8 a 20.", "Centro", all), true);
+  assert.equal(namesOnlyBranch("Hoy TKL Centro Norte abre de 8 a 20.", "Centro", all), false);
+  assert.equal(namesOnlyBranch("Hoy TKL Centro y TKL Inventada B abren de 8 a 20.", "Centro", all), false);
+  // "TKL Centro Norte" trae adentro "TKL Centro": para la de nombre largo eso no es otra sucursal.
+  assert.equal(namesOnlyBranch("Hoy TKL Centro Norte abre de 8 a 20.", "Centro Norte", all), true);
+  assert.equal(namesOnlyBranch("Hoy abrimos de 8 a 20.", "Centro", all), false);
 });
 
 console.log(`\n${passed} ok, ${failures.length} con error`);

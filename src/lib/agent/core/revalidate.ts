@@ -50,6 +50,12 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
     return decision.action === "derive" && decision.reason === "WINDOW_CLOSED" ? { action: "keep", reason: "UNCHANGED" } : { action: "derive", reason: "WINDOW_CLOSED" };
   }
   // El modo y los temas también son frenos: van antes que el mensaje nuevo.
+  // El pedido del comprobante y el aviso del magistral llevan la marca para el operador: si el
+  // modo ya no deja mandar el texto, no se descartan. Se decide de nuevo y la marca queda.
+  if ((decision.action === "reply" || decision.action === "suggest") && MATTER_TEXT_REASONS.includes(decision.reason)) {
+    const allowed = identityAction(s.config.mode, s.config.enabledTopics);
+    if (allowed === null || (decision.action === "reply" && allowed !== "reply")) return { action: "recalculate", reason: "MODE_NO_LONGER_ALLOWS" };
+  }
   if (decision.action === "reply" || decision.action === "suggest") {
     // La respuesta a "¿sos un bot?" no es de ningún tema: tiene su propio permiso.
     // Tampoco la pregunta entre las sucursales de una localidad, que se hace sin saber todavía el tema.

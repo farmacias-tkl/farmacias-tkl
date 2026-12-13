@@ -1309,6 +1309,45 @@ test("saludo · un saludo que solo reconoce el modelo recibe el mismo texto fijo
   assert.equal(short(again.decision), "derive:NO_CLEAR_TOPIC");
 });
 
+test("pago · aunque el modelo no lo clasifique como pago, una respuesta que confirma un pago no sale", async () => {
+  const { decision: d } = await run([c(0, "Ya pagué con tarjeta")], {
+    classify: { value: { topic: "medios_de_pago", intent: "consulta", clear: true, matter: null } },
+    draft: { value: { text: "Tu pago está acreditado.", citations: ["e1"] } }, verify: { value: { supported: true } } });
+  assert.deepEqual([short(d), d.text, d.verification.failedRule], ["derive:DRAFT_REJECTED", null, "PAYMENT_CONFIRMATION"]);
+});
+
+test("tope · una pregunta por el tope que el modelo no marcó no recibe el 'sí' de la obra social", async () => {
+  const asInquiry = { classify: { value: { topic: "obras_sociales", intent: "consulta", clear: true, matter: null } } };
+  for (const text of ["¿Cuántas cajas me cubren por año con Obra Social Alfa?", "¿Cuál es el tope de Obra Social Alfa?", "¿Obra Social Alfa tiene límite de recetas por mes?"]) {
+    const { decision: d } = await run([c(0, text)], asInquiry);
+    assert.deepEqual([short(d), d.text, d.needsHuman, d.matter], ["derive:INSURER_CAP", null, true, "tope_obra_social"], text);
+  }
+  // La consulta común sigue recibiendo su respuesta.
+  assert.equal(short((await run([c(0, "¿Trabajan con Obra Social Alfa?")], asInquiry)).decision), "reply:INSURER_ACCEPTED");
+});
+
+test("asunto · si además insiste, la conversación queda con prioridad", async () => {
+  const { decision: d } = await run([c(0, "Ya pagué, ¿me atienden?")], { classify: { value: { topic: null, intent: "insistencia", clear: false, matter: "pago_realizado" } } });
+  assert.deepEqual([short(d), d.text, d.priority, d.needsHuman], ["reply:PAYMENT_REPORTED", PAYMENT_RECEIPT_TEXT, true, true]);
+});
+
+test("saludo · un saludo junto a un pago o una cancelación sin contestar no recibe el saludo", async () => {
+  const greets = { classify: { value: { topic: null, intent: "saludo", clear: false } } };
+  for (const first of ["Ya pagué", "Cancelo el pedido", "¿Y mi pedido?"]) {
+    const { decision: d } = await run([c(0, first), c(1, "Holaa")], greets);
+    assert.deepEqual([short(d), d.text, d.needsHuman], ["derive:NO_CLEAR_TOPIC", null, true], first);
+  }
+});
+
+test("cierre · un 'dale' que contesta una pregunta del agente no es un cierre; tampoco vale un operador de un tramo anterior", async () => {
+  const other = { classify: { value: { topic: null, intent: "otro", clear: false } } };
+  const asked = await run([c(0, "¿A qué hora cierran?"), msg("operator", 1, "Hasta las 20"), msg("agent", 2, "¿Confirmás el pedido?"), c(3, "Dale")], other);
+  assert.equal(short(asked.decision), "derive:NO_CLEAR_TOPIC");
+  // El operador atendió antes de la reapertura: en este tramo no atendió nadie.
+  const reopened = await run([c(-900, "Hola"), msg("operator", -899, "Listo, ya está"), c(0, "¿A qué hora cierran?"), msg("agent", 1, "Hoy TKL Inventada A abre de 08:00 a 20:00."), c(2, "Gracias")], other, { segmentStartAt: at(-600) });
+  assert.equal(short(reopened.decision), "derive:NO_CLEAR_TOPIC");
+});
+
 test("cierre · si el cliente solo agradece después de que lo atendió un operador, el agente no responde ni marca nada", async () => {
   const attended = (last: string) => [c(0, "¿A qué hora cierran?"), msg("operator", 1, "Hasta las 20"), msg("agent", 2, "Cualquier cosa avisanos."), c(3, last)];
   for (const text of ["Gracias!", "Ok, muchas gracias", "Dale", "👍"]) {

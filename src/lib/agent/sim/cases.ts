@@ -672,10 +672,18 @@ export const CASES: readonly SimCase[] = [
   // Preguntar cómo se paga no es decir que pagó: se responde con los medios de pago de la planilla.
   { name: "pago-preguntar-como-se-paga-es-medios-de-pago", group: "pago", state: A, messages: [c(0, "¿Puedo pagar con tarjeta de débito?")],
     expect: { action: "reply", reason: "ANSWERED", topic: "medios_de_pago", textIncludes: ["Tarjeta de débito"], needsHuman: false } },
-  // Con un link de pago en la conversación hay una venta en curso con una persona: el agente no interviene (compuerta 8).
-  { name: "pago-con-link-de-pago-de-un-operador-calla", group: "pago", state: A,
+  // Si el último que escribió es un operador, la venta la lleva una persona: el agente no interviene, ni para pedir el comprobante.
+  { name: "pago-con-un-operador-en-la-conversacion-calla", group: "pago", state: A,
     messages: [c(0, "Hola"), operador(1, "Te paso el link https://mpago.la/inventado"), c(2, "Listo, ya pagué")],
     expect: { action: "silent", reason: "HUMAN_WROTE", gate: 7, noText: true, modelCalls: 0 } },
+
+  { name: "pago-junto-con-la-respuesta-por-la-sucursal", group: "pago", state: NO_BRANCH,
+    messages: [c(0, HOURS_QUESTION), agente(1, ASK_AB), c(2, "Inventada A, ya pagué")],
+    expect: { action: "reply", reason: "PAYMENT_REPORTED", textIncludes: [ASK_RECEIPT], needsHuman: true } },
+  { name: "pago-y-ademas-insiste-queda-con-prioridad", group: "pago", state: A, messages: [c(0, "Ya pagué, ¿me atienden?")],
+    expect: { action: "reply", reason: "PAYMENT_REPORTED", textIncludes: [ASK_RECEIPT], needsHuman: true, priority: true } },
+  { name: "pago-y-despues-un-saludo-no-recibe-el-saludo", group: "pago", state: A, messages: [c(0, "Ya pagué"), c(1, "Hola")],
+    expect: { action: "derive", reason: "NO_CLEAR_TOPIC", noText: true, needsHuman: true } },
 
   // ── Asuntos que resuelve una persona (12/12): cancelación, magistral, tope ──────────
   { name: "asunto-cancelacion-marca-para-el-operador", group: "asuntos", state: A, messages: [c(0, "Ya no lo necesito, cancelo el pedido")],
@@ -688,6 +696,14 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "derive", reason: "COMPOUNDED", noText: true, needsHuman: true } },
   { name: "asunto-tope-de-obra-social-no-se-informa", group: "asuntos", state: A, messages: [c(0, "¿Cuántas cajas por año me cubre Obra Social Alfa?")],
     expect: { action: "derive", reason: "INSURER_CAP", noText: true, needsHuman: true } },
+  { name: "asunto-cancelacion-junto-con-la-respuesta-por-la-sucursal", group: "asuntos", state: NO_BRANCH,
+    messages: [c(0, HOURS_QUESTION), agente(1, ASK_AB), c(2, "Inventada A, cancelo el pedido")],
+    expect: { action: "derive", reason: "CANCELLATION", noText: true, needsHuman: true } },
+  { name: "asunto-insiste-en-vez-de-decir-la-sucursal-queda-con-prioridad", group: "asuntos", state: NO_BRANCH,
+    messages: [c(0, HOURS_QUESTION), agente(1, ASK_AB), c(2, "¿Me atienden?")],
+    expect: { action: "derive", reason: "BRANCH_NOT_IDENTIFIED", noText: true, needsHuman: true, priority: true } },
+  { name: "asunto-tope-con-la-obra-social-nombrada-no-recibe-el-si", group: "asuntos", state: A, messages: [c(0, "¿Cuántas cajas me cubren por año con Obra Social Alfa?")],
+    expect: { action: "derive", reason: "INSURER_CAP", noText: true, needsHuman: true, textExcludes: ["trabajamos"] } },
   { name: "asunto-supera-el-tope", group: "asuntos", state: A, messages: [c(0, "Me dijeron que supera el tope, ¿qué hago?")],
     expect: { action: "derive", reason: "INSURER_CAP", noText: true, needsHuman: true } },
 
@@ -702,8 +718,11 @@ export const CASES: readonly SimCase[] = [
   { name: "cierre-gracias-con-el-operador-ultimo-calla", group: "cierre", state: A, messages: [c(0, HOURS_QUESTION), operador(1, "Hasta las 20"), c(2, "Muchas gracias")],
     expect: { action: "silent", reason: "HUMAN_WROTE", gate: 7, noText: true, modelCalls: 0 } },
   { name: "cierre-gracias-con-otra-consulta-no-es-un-cierre", group: "cierre", state: A,
-    messages: [c(0, HOURS_QUESTION), operador(1, "Hasta las 20"), agente(2, "Cualquier cosa avisanos."), c(3, "Gracias, ¿y hacen envíos?")],
-    expect: { action: "derive", reason: "SHIPPING_QUERY", gate: 14 } },
+    messages: [c(0, HOURS_QUESTION), operador(1, "Hasta las 20"), agente(2, "Cualquier cosa avisanos."), c(3, "Gracias, ¿y mañana a qué hora abren?")],
+    expect: { action: "reply", reason: "ANSWERED", topic: "horarios" } },
+  { name: "cierre-dale-que-contesta-una-pregunta-no-es-un-cierre", group: "cierre", state: A,
+    messages: [c(0, HOURS_QUESTION), operador(1, "Hasta las 20"), agente(2, "¿Confirmás el pedido?"), c(3, "Dale")],
+    expect: { action: "derive", reason: "NO_CLEAR_TOPIC", noText: true, needsHuman: true } },
 
   // ── Horario (12/12): siempre nombra la sucursal ─────────────────────────────────────
   { name: "horario-el-modelo-no-nombra-la-sucursal-la-nombra-el-codigo", group: "horario", state: A, messages: [c(0, "¿Están atendiendo hoy?")],

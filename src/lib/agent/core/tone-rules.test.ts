@@ -178,6 +178,10 @@ test("una respuesta informativa no cierra con una pregunta que empuja: se saca l
     ["¡Dale! Se retira en el mostrador. ¿Venís hoy?", "¡Dale! Se retira en el mostrador."],
     ["Se retira en el mostrador.\n¿Te lo guardo?", "Se retira en el mostrador."],
     ["Aceptamos débito. ¿Pasás a retirar? ¿O preferís que te lo guardemos?", "Aceptamos débito."],
+    // La pregunta empieza en su signo de apertura: lo de antes de la coma es contenido y queda.
+    ["Aceptamos débito. Con crédito hay recargo, ¿venís?", "Aceptamos débito. Con crédito hay recargo."],
+    ["Aceptamos débito ¿pasás hoy?", "Aceptamos débito."],
+    ["Aceptamos débito. ¿Pasás? 👍🏻", "Aceptamos débito."],
   ] as const) assert.equal(dropClosingQuestion(text), expected, text);
 });
 

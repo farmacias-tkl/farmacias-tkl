@@ -45,8 +45,8 @@ import { askBranchAmongText, askBranchText, readBranchDialog, type BranchDialog,
 import { isClosingOnly } from "./closing";
 import { finalCheck, leakCodes, type LeakCode } from "./final-check";
 import { GREETING_TEXT, isGreetingOnly } from "./greeting";
-import { branchLabel, hoursText, joinHoursTexts, namesBranch, type HoursDay } from "./hours-text";
-import { MATTER_RULES, type MatterReason, type MatterTemplate } from "./operator-matters";
+import { branchLabel, hoursText, joinHoursTexts, namesOnlyBranch, type HoursDay } from "./hours-text";
+import { insistsInText, MATTER_RULES, matterInText, type MatterReason, type MatterTemplate } from "./operator-matters";
 import { runGates, type DeriveReason, type SilentReason } from "./gates";
 import {
   INTENTS, MATTERS, TOPICS, type AgentModel, type Intent, type KnowledgeSource, type Matter, type ModelEntry, type ModelFailure, type ModelMessage, type ModelResult,
@@ -327,7 +327,9 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   const segmentFrom = segmentMs(s);
   const pending = dialog.pending && askedAt !== null && (segmentFrom === null || askedAt.getTime() >= segmentFrom);
   // Se retoma solo si la sucursal la dijo el cliente al contestar. Si apareció por la etiqueta, lo que escribió es un mensaje más.
-  const resumes = pending && sinceLastReply.length > 0 && dialog.branchId !== null;
+  // Y solo si no trae además un asunto para una persona ("Inventada A, ya pagué") o una insistencia: eso no se pierde, se lee.
+  const moreThanBranch = sinceLastReply.some((m) => m.text !== null && (matterInText(m.text) !== null || insistsInText(m.text)));
+  const resumes = pending && sinceLastReply.length > 0 && dialog.branchId !== null && !moreThanBranch;
   const original = () => {
     const before = publicMessages.slice(0, dialog.pendingFrom as number);
     return before.slice(lastIndex(before, (m) => m.author !== "customer") + 1).filter((m) => m.author === "customer");
@@ -374,8 +376,11 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   }
   // El cierre (12/12): el cliente solo agradece o cierra ("gracias", "ok", "dale") después de que
   // lo atendió un operador. El agente no responde ni marca nada: el cierre lo hace el operador.
-  const operatorAttended = publicMessages.some((m) => m.author === "operator");
-  if (operatorAttended && sinceLastReply.length > 0 && sinceLastReply.every((m) => m.text !== null && m.attachment === null && isClosingOnly(m.text))) {
+  // El operador tiene que haber atendido en este tramo, y lo último que se le dijo al cliente no
+  // puede ser una pregunta: un "dale" que la contesta no es un cierre.
+  const operatorAttended = publicMessages.some((m) => m.author === "operator" && (segmentStart === null || m.at.getTime() >= segmentStart));
+  const answersQuestion = lastReply !== -1 && /[?？]/.test(publicMessages[lastReply].text ?? "");
+  if (operatorAttended && !answersQuestion && sinceLastReply.length > 0 && sinceLastReply.every((m) => m.text !== null && m.attachment === null && isClosingOnly(m.text))) {
     return { ...base, action: "silent", reason: "CLOSING_AFTER_OPERATOR" };
   }
   // La pregunta por la sucursal. Va una vez por conversación, con todas las que atienden público;
@@ -389,6 +394,8 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
     const among = dialog.among === null || branches === null ? null : branches.filter((b) => (dialog.among as string[]).includes(b.id));
     const text = among === null ? null : question(askBranchAmongText(among.map((b) => b.name)));
     const allowed = identityAction(mode, enabledTopics);
+    // En vez de decir la sucursal, insiste ("¿Me atienden?"): pasa a una persona, con prioridad.
+    if (sinceLastReply.some((m) => m.text !== null && insistsInText(m.text))) return derive("BRANCH_NOT_IDENTIFIED", { priority: true });
     // Los nombres que escribe quedan anotados: si cambian antes de mandar, la pregunta se arma de nuevo.
     if (among !== null && text !== null && allowed !== null) return { ...base, ...handoff, action: allowed, reason: "BRANCH_ASKED", template: "ASK_BRANCH_AMONG", text, usedBranchNames: named(among) };
     return derive("BRANCH_NOT_IDENTIFIED");
@@ -498,15 +505,23 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   const intent = (INTENTS as readonly string[]).includes(c?.intent) ? (c.intent as Intent) : null;
   const classifiedTopic = c?.topic === null ? null : (TOPICS as readonly string[]).includes(c?.topic as string) ? (c.topic as Topic) : undefined;
   // El asunto es opcional: sin el campo no hay ninguno. Uno que no es de la lista es una salida inválida.
-  const matter = c?.matter === undefined || c?.matter === null ? null : (MATTERS as readonly string[]).includes(c.matter) ? (c.matter as Matter) : undefined;
-  if (intent === null || classifiedTopic === undefined || matter === undefined || typeof c.clear !== "boolean") return derive("MODEL_INVALID_OUTPUT", { modelUsage: usage });
+  const modelMatter = c?.matter === undefined || c?.matter === null ? null : (MATTERS as readonly string[]).includes(c.matter) ? (c.matter as Matter) : undefined;
+  if (intent === null || classifiedTopic === undefined || modelMatter === undefined || typeof c.clear !== "boolean") return derive("MODEL_INVALID_OUTPUT", { modelUsage: usage });
+  // Resguardo, por palabras: una pregunta por el tope ("¿cuántas cajas me cubren por año?") que el
+  // modelo leyó como una consulta por la obra social no recibe el "sí, trabajamos".
+  const unansweredSays = (reads: (text: string) => boolean) => unanswered.some((m) => m.text !== null && reads(m.text));
+  const capAsked = (classifiedTopic === "obras_sociales" || asked.insurerIds.length > 0) && unansweredSays((t) => matterInText(t) === "tope_obra_social");
+  const matter: Matter | null = modelMatter ?? (capAsked ? "tope_obra_social" : null);
+  // Lo que escribió nombra un asunto para una persona o insiste, lo haya marcado el modelo o no.
+  const operatorWords = unansweredSays((t) => matterInText(t) !== null || insistsInText(t));
 
   // Lo que resuelve una persona (12/12). Va antes que el tema: "ya pagué con tarjeta" no es una consulta por los medios de pago.
   // Un asunto: el agente no lo responde. Pago y magistral llevan un texto fijo, una vez por
   // conversación; los cuatro marcan la conversación para el operador. Nunca se confirma un pago.
   if (matter !== null) {
     const rule = MATTER_RULES[matter];
-    const about = { matter, intent, modelUsage: usage };
+    // Si además insiste ("Ya pagué, ¿me atienden?"), queda con prioridad.
+    const about = { matter, intent, modelUsage: usage, priority: intent === "insistencia" || unansweredSays(insistsInText) };
     const said = rule.text !== null && publicMessages.some((m) => m.author === "agent" && m.text !== null && m.text.includes(rule.text as string));
     const allowed = identityAction(mode, enabledTopics);
     if (rule.text === null || said || allowed === null) return derive(rule.reason, about);
@@ -518,7 +533,7 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   if (intent === "pedido") return derive("ORDER_REQUESTED", { intent, modelUsage: usage, topic: classifiedTopic, topicEnabled: classifiedTopic === null ? null : enabledTopics.includes(classifiedTopic) });
   // Un saludo que el código no reconoció como tal ("Holis, ¿todo bien?"): el mismo texto fijo, una vez.
   // Un "gracias" no es un saludo, lo clasifique como lo clasifique el modelo: no se le contesta "¡Hola!".
-  if (intent === "saludo" && classifiedTopic === null && !orderInProgress && unanswered.every(inThisSegment) && !unanswered.some((m) => m.text !== null && isClosingOnly(m.text))) {
+  if (intent === "saludo" && classifiedTopic === null && !orderInProgress && unanswered.every(inThisSegment) && !unanswered.some((m) => m.text !== null && isClosingOnly(m.text)) && !operatorWords) {
     const allowed = greeted ? null : identityAction(mode, enabledTopics);
     if (allowed !== null) return { ...base, intent, modelUsage: usage, action: allowed, reason: "GREETING", template: "GREETING", text: GREETING_TEXT };
     return derive("NO_CLEAR_TOPIC", { intent, modelUsage: usage });
@@ -663,7 +678,7 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   // horario cargado de esos días y el nombre de la sucursal. Ese texto no pasa por la segunda
   // lectura: no lo redactó el modelo, sale del horario cargado.
   const hoursNames = hoursOf.size > 0 && branchId !== null ? { usedBranchNames: { [branchId]: hoursBranchName as string } } : {};
-  if (hoursOf.size > 0 && !namesBranch(draft.text, hoursBranchName as string)) {
+  if (hoursOf.size > 0 && !namesOnlyBranch(draft.text, hoursBranchName as string, Object.values(branchNames))) {
     if (draft.citations.some((key) => !hoursOf.has(key))) return rejected("UNKNOWN_CITATION");
     if (draft.citations.length > MAX_CODE_ENTRIES) return rejected("TOO_LONG");
     // Los días van en orden (hoy, mañana…), los haya citado como los haya citado.

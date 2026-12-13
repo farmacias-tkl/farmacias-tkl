@@ -238,6 +238,11 @@ test("reglas: recorre el camino completo con el conocimiento de prueba", async (
   assert.deepEqual(await said("¿Cuál es el tope de mi cobertura?"), ["derive", "INSURER_CAP", "tope_obra_social", false]);
   assert.deepEqual(await said("¿Y mi pedido?"), ["derive", "CUSTOMER_INSISTS", null, true]);
   assert.deepEqual(await said("Quiero hablar con una persona"), ["derive", "NO_CLEAR_TOPIC", null, false]);
+  // Lo que se parece y no es: preguntar si se puede transferir, decir que no pagó, preguntar si atienden un día, un cupo que no es de la cobertura.
+  for (const text of ["¿Puedo transferir?", "No pagué todavía, ¿aceptan tarjeta?", "¿Me atienden los sábados?", "¿Hay cupos para vacunarse?"]) {
+    const [, reason, matter, priority] = await said(text);
+    assert.ok(!["PAYMENT_REPORTED", "CUSTOMER_INSISTS", "INSURER_CAP"].includes(reason as string) && matter === null && priority === false, `${text}: ${reason}`);
+  }
   // Preguntar cómo se paga no es decir que pagó.
   assert.deepEqual((await said("¿Puedo pagar con tarjeta de débito?")).slice(1, 3), ["ANSWERED", null]);
 });

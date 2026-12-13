@@ -28,5 +28,9 @@ test("con una consulta, un pedido, una queja o cualquier otra cosa, no", () => {
   }
 });
 
+test("un signo de pregunta de ancho completo también es una pregunta", () => {
+  assert.equal(isClosingOnly("Ok？"), false);
+});
+
 console.log(`\n${passed} ok, ${failures.length} con error`);
 if (failures.length > 0) process.exit(1);

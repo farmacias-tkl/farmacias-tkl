@@ -47,6 +47,9 @@ test("un importe, una dosis, una indicación, una promesa de entrega o de cobert
     ["Viene de 600 mg.", "DOSE"], ["Uno cada 8 horas.", "DOSE"], ["Dos veces al día.", "DOSE"], ["Son 20 comprimidos.", "DOSE"],
     ["Te recomiendo un antiácido.", "INDICATION"], ["Tomá mucha agua.", "INDICATION"], ["Eso sirve para la tos.", "INDICATION"],
     ["Te lo llevamos hoy.", "DELIVERY_PROMISE"], ["Llega mañana.", "DELIVERY_PROMISE"], ["Está en 30 minutos.", "DELIVERY_PROMISE"],
+    // Un pago lo confirma el operador (12/12): el agente nunca.
+    ["Tu pago está acreditado.", "PAYMENT_CONFIRMATION"], ["Recibimos tu pago.", "PAYMENT_CONFIRMATION"], ["Ya quedó registrado el pago.", "PAYMENT_CONFIRMATION"],
+    ["Pago confirmado, pasá cuando quieras.", "PAYMENT_CONFIRMATION"], ["Ya se acreditó la transferencia.", "PAYMENT_CONFIRMATION"],
     ["Tu obra social te cubre eso.", "COVERAGE_PROMISE"], ["Está cubierto.", "COVERAGE_PROMISE"], ["El envío es gratis.", "COVERAGE_PROMISE"],
   ];
   for (const [text, rule] of cases) assert.equal(check(text), rule, text);
@@ -84,8 +87,12 @@ test("el tono: frases que no van, decir que es una persona, y más de una pregun
 test("la lista de reglas es cerrada y cada una tiene un caso", () => {
   assert.deepEqual([...POST_RULES].sort(), [
     "AMOUNT", "COVERAGE_PROMISE", "DELIVERY_PROMISE", "DOSE", "EMPTY", "IDENTITY_CLAIM", "INDICATION", "INSURER_CLAIM", "MULTIPLE_QUESTIONS", "NO_CITATION",
-    "PERSONAL_DATA_SHAPE", "PLACEHOLDER", "TONE_PHRASE", "TOO_LONG", "TOO_MANY_EMOJIS", "TOO_MANY_EXCLAMATIONS", "UNKNOWN_CITATION",
+    "PAYMENT_CONFIRMATION", "PERSONAL_DATA_SHAPE", "PLACEHOLDER", "TONE_PHRASE", "TOO_LONG", "TOO_MANY_EMOJIS", "TOO_MANY_EXCLAMATIONS", "UNKNOWN_CITATION",
   ]);
+});
+
+test("decir cómo se paga no es confirmar un pago", () => {
+  for (const t of ["Podés pagar con tarjeta de débito.", "El pago se hace al retirar.", "Aceptamos transferencia.", "Pasanos el comprobante y lo revisa un compañero."]) assert.equal(check(t), null, t);
 });
 
 console.log(`\npost-rules: ${passed} ok, ${failures.length} fail`);

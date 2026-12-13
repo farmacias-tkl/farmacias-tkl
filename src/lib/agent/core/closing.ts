@@ -24,7 +24,7 @@ const CLOSING_EMOJIS = /[👍🙏😊🙂☺❤👌🙌😀😁🤝✅]|️|[\u{
 export function isClosingOnly(text: string): boolean {
   if (text.length > CLOSING_MAX_CHARS) return false;
   // Una pregunta es otra consulta, aunque empiece con "gracias".
-  if (/[?¿]/.test(text)) return false;
+  if (/[?¿？]/.test(text)) return false;
   const withoutEmojis = text.replace(CLOSING_EMOJIS, "");
   // Otro emoji puede ser un pedido ("💊").
   if (/\p{Extended_Pictographic}/u.test(withoutEmojis)) return false;

@@ -362,9 +362,10 @@ test("12/12 · el pedido del comprobante y el aviso del magistral: textos fijos,
     assert.equal(r(), "keep:UNCHANGED", matter);
     // No cita nada del conocimiento: pasan las horas del mismo tramo y sigue valiendo.
     assert.equal(r({ now: at(300) }), "keep:UNCHANGED", matter);
-    // En "solo sugerir", o sin ningún tema habilitado, ya no sale como respuesta.
-    assert.equal(r({ config: { ...CONFIG, mode: "suggest" } }), "discard:MODE_NO_LONGER_ALLOWS", matter);
-    assert.equal(r({ config: { ...CONFIG, enabledTopics: [] } }), "discard:MODE_NO_LONGER_ALLOWS", matter);
+    // En "solo sugerir", o sin ningún tema habilitado, ya no sale como respuesta. No se descarta:
+    // la marca para el operador sigue haciendo falta. Se decide de nuevo.
+    assert.equal(r({ config: { ...CONFIG, mode: "suggest" } }), "recalculate:MODE_NO_LONGER_ALLOWS", matter);
+    assert.equal(r({ config: { ...CONFIG, enabledTopics: [] } }), "recalculate:MODE_NO_LONGER_ALLOWS", matter);
     // Si escribió un operador, se descarta: ya lo atiende una persona.
     const taken = revalidate(decision, snap([...messages, msg("operator", 1, "Hola, te ayudo")]), { knowledge: KNOWLEDGE, branchNames: BN });
     assert.deepEqual(taken, { action: "discard", reason: "HUMAN_WROTE" }, matter);

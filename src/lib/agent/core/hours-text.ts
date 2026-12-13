@@ -16,6 +16,25 @@ export function namesBranch(text: string, branchName: string): boolean {
   return fold(text).includes(fold(branchLabel(branchName)));
 }
 
+/**
+ * ¿El texto nombra a esa sucursal y a ninguna otra? "TKL Centro Norte" no nombra a "TKL Centro",
+ * aunque empiece igual; y un texto que además nombra otra sucursal tampoco sirve como horario de esta.
+ */
+export function namesOnlyBranch(text: string, branchName: string, allNames: readonly string[]): boolean {
+  if (!namesBranch(text, branchName)) return false;
+  const own = fold(branchLabel(branchName));
+  let rest = fold(text);
+  // Primero se sacan las de nombre más largo: lo que queda dice si la propia está nombrada por sí sola.
+  const others = allNames.map((n) => fold(branchLabel(n))).filter((n) => n !== own).sort((a, b) => b.length - a.length);
+  let other = false;
+  for (const name of others) {
+    // Una de nombre más corto que está adentro del propio ("TKL Centro" en "TKL Centro Norte") no cuenta.
+    if (own.includes(name)) continue;
+    if (rest.includes(name)) { other = true; rest = rest.split(name).join(" "); }
+  }
+  return !other && rest.includes(own);
+}
+
 /** Un día del horario de una sucursal, como lo deja elegido el conocimiento. */
 export interface HoursDay {
   /** Hoy, mañana, o uno de los días siguientes de la semana. */
@@ -37,7 +56,7 @@ function hour(hhmm: string): string {
   return m === "00" ? String(Number(h)) : `${Number(h)}:${m}`;
 }
 
-const allDay = (ranges: HoursDay["ranges"]) => ranges.length === 1 && ranges[0].from === "00:00" && (ranges[0].to === "24:00" || ranges[0].to === "23:59");
+const allDay = (ranges: HoursDay["ranges"]) => ranges.length === 1 && ranges[0].from === "00:00" && ranges[0].to === "24:00";
 
 export function hoursText(day: HoursDay, branchName: string): string {
   const holiday = day.holiday ? ", feriado," : "";
