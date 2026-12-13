@@ -149,9 +149,11 @@ function bounded(text: string, at: number, length: number): boolean {
   const before = text[at - 1], after = text[end];
   if (before !== undefined && JOINS.test(before)) return false;
   if (after !== undefined && JOINS.test(after)) return false;
-  // "1 250" también es un solo número: un espacio entre dígitos no es un borde.
-  if (before === " " && DIGIT.test(text[at] ?? "") && DIGIT.test(text[at - 2] ?? "")) return false;
-  if (after === " " && DIGIT.test(text[end - 1] ?? "") && DIGIT.test(text[end + 1] ?? "")) return false;
+  // "1 250" también es un solo número: un espacio entre dígitos no es un borde si lo que sigue
+  // es un grupo de miles (tres cifras). "400 1 venda" son dos números: dos productos seguidos.
+  const digitsFrom = (i: number) => { let n = 0; while (DIGIT.test(text[i + n] ?? "")) n++; return n; };
+  if (before === " " && DIGIT.test(text[at - 2] ?? "") && digitsFrom(at) === 3) return false;
+  if (after === " " && DIGIT.test(text[end - 1] ?? "") && digitsFrom(end + 1) === 3) return false;
   // "2,5" y "1/2" son un solo número: un fragmento no puede empezar ni terminar en el medio.
   if (before !== undefined && /[.,/]/.test(before) && DIGIT.test(text[at] ?? "") && DIGIT.test(text[at - 2] ?? "")) return false;
   if (after !== undefined && /[.,/]/.test(after) && DIGIT.test(text[end - 1] ?? "") && DIGIT.test(text[end + 1] ?? "")) return false;

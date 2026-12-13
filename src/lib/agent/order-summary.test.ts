@@ -278,6 +278,15 @@ test("un fragmento que corta un número o una palabra no vale: '60 mg' dentro de
   // Un número escrito con espacio es un solo número.
   const spaced = await summaryOf(flow(c(2, "quiero ibuprofeno 1 250 mg")), [item({ span: "ibuprofeno 1 250 mg", product: "ibuprofeno", concentration: "250 mg" })]);
   assert.equal(show(spaced.items[0].concentration), "?");
+  // Dos productos seguidos, sin "y" ni coma ("400 1"): son dos números, no uno. Un grupo de miles tiene tres cifras.
+  const run = await summaryOf(flow(c(2, "1 analgesico inventado 400 1 venda inventada")), [
+    item({ span: "1 analgesico inventado 400", product: "analgesico inventado", concentration: "400", quantity: "1" }),
+    item({ span: "1 venda inventada", product: "venda inventada", quantity: "1" }),
+  ]);
+  assert.deepEqual([run.items.map((i) => `${show(i.product)} ${show(i.concentration)} ${show(i.quantity)}`), run.unverifiedItems], [["analgesico inventado 400 1", "venda inventada ? 1"], 0]);
+  // Con tres cifras después del espacio puede ser un número solo: ante la duda, no vale.
+  const doubt = await summaryOf(flow(c(2, "quiero analgesico inventado 400 100 comprimidos")), [item({ span: "analgesico inventado 400", product: "analgesico inventado", concentration: "400" })]);
+  assert.deepEqual([doubt.items.length, doubt.unverifiedItems], [0, 1]);
   // Un valor que aparece dos veces en el tramo: no se sabe cuál es.
   const twice = await summaryOf(flow(c(2, "quiero 2 cajas de 2 mg de clonazepam")), [item({ span: "2 cajas de 2 mg de clonazepam", product: "clonazepam", quantity: "2", concentration: "2 mg" })]);
   assert.deepEqual([show(twice.items[0].quantity), show(twice.items[0].concentration)], ["?", "2 mg"]);
