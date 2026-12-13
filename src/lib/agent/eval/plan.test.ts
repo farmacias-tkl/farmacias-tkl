@@ -44,9 +44,10 @@ test("solo la de ajuste no cuenta; las chicas llevan segunda lectura de todos lo
   assert.ok(PLANS.medicion.notice?.includes("modo sombra"));
 });
 
-test("el reparto de la medición de 20: 15 representativas y 5 difíciles, con prioridad a pedidos, obra social y promociones", () => {
+test("el reparto de la medición de 20: 15 representativas y 5 difíciles, con 7 envíos fijos y ninguna promoción", () => {
   const q = PLANS.medicion.quotas;
-  assert.deepEqual(q, { pedido_envio: 4, pedido_retiro: 4, obra_social: 4, promociones: 3, reclamo: 1, correccion: 1, fragmentado: 1, adjunto_o_receta: 1, fuera_de_horario: 1 });
+  assert.deepEqual(q, { pedido_envio: 7, pedido_retiro: 4, obra_social: 4, reclamo: 1, correccion: 1, fragmentado: 1, adjunto_o_receta: 1, fuera_de_horario: 1 });
+  assert.deepEqual([PLANS.medicion.excludePromo, PLANS.ajuste.excludePromo, PLANS.medicion_amplia.excludePromo], [true, false, false]);
   const of = (kind: string) => (Object.entries(q) as Array<[EvalGroup, number]>).filter(([g]) => GROUP_SAMPLE[g] === kind).reduce((n, [, v]) => n + v, 0);
   assert.deepEqual([of("representativa"), of("dificil")], [15, 5]);
   assert.deepEqual(PLANS.ajuste.quotas, { pedido_envio: 2, pedido_retiro: 2, obra_social: 2, promociones: 2, reclamo: 1, correccion: 1 });
@@ -78,6 +79,7 @@ test("con candidatas de sobra, cada grupo sale con su cupo y la lista va en el o
   serial = 0;
   const { picked, quotas } = pickEvalSample(plenty(), PLANS.medicion);
   assert.deepEqual(count(picked), PLANS.medicion.quotas);
+  assert.equal(count(picked).promociones, undefined);
   assert.equal(picked.length, 20);
   assert.deepEqual(picked.map((p) => p.id), [...picked.map((p) => p.id)].sort());
   assert.ok(quotas.every((q) => q.wanted === q.got));
@@ -86,22 +88,44 @@ test("con candidatas de sobra, cada grupo sale con su cupo y la lista va en el o
 
 test("lo que le falta a un grupo pasa al de respaldo, y queda dicho cuánto se pidió y cuánto salió", () => {
   serial = 0;
-  // No hay ninguna consulta de promociones y hay un solo reclamo... que no existe: faltan 3 + 1.
+  // No hay ningún reclamo: falta 1, que pasa a los envíos.
   const candidates = [...many(30, "pedido_envio"), ...many(30, "pedido_retiro"), ...many(30, "obra_social"), ...many(5, "correccion"), ...many(5, "fragmentado"), ...many(5, "adjunto_o_receta"), ...many(5, "fuera_de_horario")];
   const { picked, quotas } = pickEvalSample(candidates, PLANS.medicion);
   assert.equal(picked.length, 20);
   assert.deepEqual(count(picked), { pedido_envio: 8, pedido_retiro: 4, obra_social: 4, correccion: 1, fragmentado: 1, adjunto_o_receta: 1, fuera_de_horario: 1 });
-  assert.deepEqual(quotas.find((q) => q.group === "promociones"), { group: "promociones", wanted: 3, got: 0 });
-  assert.deepEqual(quotas.find((q) => q.group === "pedido_envio"), { group: "pedido_envio", wanted: 4, got: 8 });
+  assert.deepEqual(quotas.find((q) => q.group === "reclamo"), { group: "reclamo", wanted: 1, got: 0 });
+  assert.deepEqual(quotas.find((q) => q.group === "pedido_envio"), { group: "pedido_envio", wanted: 7, got: 8 });
 });
 
 test("una conversación que sirve para dos grupos no se lleva el lugar del más escaso", () => {
   serial = 0;
-  // Las únicas de promociones también son pedidos con envío, y salen primeras en el orden.
-  const both = many(3, "promociones", "pedido_envio");
-  const { picked } = pickEvalSample([...both, ...plenty().filter((c) => !c.flags.promociones)], PLANS.medicion);
-  assert.deepEqual(both.map((c) => picked.find((p) => p.id === c.id)?.group), ["promociones", "promociones", "promociones"]);
-  assert.equal(count(picked).pedido_envio, 4);
+  // Los únicos reclamos también son pedidos con envío, y salen primeros en el orden.
+  const both = many(1, "reclamo", "pedido_envio");
+  const { picked } = pickEvalSample([...both, ...plenty().filter((c) => !c.flags.reclamo)], PLANS.medicion);
+  assert.deepEqual(both.map((c) => picked.find((p) => p.id === c.id)?.group), ["reclamo"]);
+  assert.equal(count(picked).pedido_envio, 7);
+});
+
+test("revisión 13/12 (M2): en la medición no entra ninguna conversación con señal de promoción, por ningún grupo, y queda dicho cuántas se sacaron", () => {
+  serial = 0;
+  const promo = (list: EvalCandidate[]): EvalCandidate[] => list.map((c) => ({ ...c, promoSignal: true }));
+  // Las primeras en el orden: un pedido con envío que además pregunta por una promo (caso mixto), una consulta
+  // de promo con oferta vigente, y una de un mes sin promociones cargadas (señal sin marca de grupo).
+  const mixed = promo(many(2, "pedido_envio"));
+  const active = promo(many(2, "promociones"));
+  const noOffer = promo(many(2, "obra_social"));
+  const out = pickEvalSample([...mixed, ...active, ...noOffer, ...plenty().filter((c) => !c.flags.promociones)], PLANS.medicion);
+  const banned = new Set([...mixed, ...active, ...noOffer].map((c) => c.id));
+  assert.equal(out.picked.some((p) => banned.has(p.id)), false);
+  assert.deepEqual([out.picked.length, count(out.picked).pedido_envio, out.excluded], [20, 7, 6]);
+  // Si faltan envíos, el lugar no lo ocupa una promoción: la muestra sale más chica.
+  serial = 0;
+  const few = pickEvalSample([...many(3, "pedido_envio"), ...promo(many(30, "pedido_envio")), ...many(4, "pedido_retiro"), ...many(4, "obra_social")], PLANS.medicion);
+  assert.deepEqual([few.picked.length, count(few.picked).pedido_envio, few.excluded], [11, 3, 30]);
+  // El ajuste de 10 queda como estaba: sus promociones entran.
+  serial = 0;
+  const tune = pickEvalSample([...promo(many(5, "promociones")), ...plenty().filter((c) => !c.flags.promociones)], PLANS.ajuste);
+  assert.deepEqual([count(tune.picked).promociones, tune.excluded], [2, 0]);
 });
 
 test("si no alcanzan ni con el respaldo, la muestra sale más chica; sin candidatas, vacía", () => {

@@ -175,7 +175,7 @@ export function candidateOf(row: CandidateRow, context: { content: KnowledgeCont
     adjunto_o_receta: row.attachment,
     fuera_de_horario: !isWithinHours(row.lastAt, context.callCenterHours),
   };
-  return { id: row.id, order: row.order, flags };
+  return { id: row.id, order: row.order, flags, promoSignal: row.promo };
 }
 
 // ── Armar ────────────────────────────────────────────────────────────────────────────
@@ -257,7 +257,7 @@ export async function startEvalRun(
   let candidates = rows.map((row) => candidateOf(row, { content, callCenterHours: input.callCenterHours }));
 
   // Elegir, leer y cortar. Una conversación que al leerla no se puede cortar sale de las candidatas y se elige de nuevo.
-  let picked: ReturnType<typeof pickEvalSample> = { picked: [], quotas: [] };
+  let picked: ReturnType<typeof pickEvalSample> = { picked: [], quotas: [], excluded: 0 };
   const cuts = new Map<string, Cut>();
   const names = new Map<string, { displayName: string | null; closureType: string | null }>();
   for (let round = 0; round < 4; round++) {
@@ -330,7 +330,7 @@ export async function startEvalRun(
       await tx.auditLog.create({
         data: {
           userId: input.actorUserId, action: EVAL_AUDIT.started, entity: EVAL_AUDIT_ENTITY, entityId: run.id,
-          detail: { number: run.number, kind: plan.kind, ...conditions, leakTestRun: current.leakRun, sampleRequested: plan.size, sampleSize: cases.length, quotas: json(quotas) },
+          detail: { number: run.number, kind: plan.kind, ...conditions, leakTestRun: current.leakRun, sampleRequested: plan.size, sampleSize: cases.length, quotas: json(quotas), excludedPromo: picked.excluded },
         },
       });
       return { ok: true as const, runId: run.id, number: run.number, sampleSize: cases.length };

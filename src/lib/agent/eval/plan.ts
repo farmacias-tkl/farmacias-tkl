@@ -5,7 +5,9 @@
  * otro tamaño es agregar una fila: no cambia la base ni el resto del código.
  *
  *   ajuste           10 conversaciones. Para ver que todo funciona y corregir. No cuenta.
- *   medicion         20. La primera mirada (decisión del 12/12). Es la que cuenta hoy.
+ *   medicion         20. La primera mirada (decisión del 12/12). Es la que cuenta hoy. Sin promociones
+ *                    (decisión del 13/12): 7 pedidos con envío fijos, y ninguna conversación con
+ *                    señal de promoción entra por ningún grupo.
  *   medicion_amplia  200. No se corre ahora: queda disponible para más adelante.
  *
  * En las corridas chicas la muestra son cupos fijos por grupo, y dentro de cada cupo se sortea.
@@ -65,23 +67,25 @@ export interface EvalPlan {
   secondReadingAll: boolean;
   /** Qué dice el informe arriba, fijo. */
   notice: string | null;
+  /** Si las conversaciones con señal de promoción quedan afuera antes de repartir, entren por el grupo que entren. */
+  excludePromo: boolean;
 }
 
 const FIRST_LOOK = "Primera mirada con 20 conversaciones. No mide el tráfico normal: la medición amplia la da el modo sombra.";
 
 export const PLANS: Readonly<Record<EvalKind, EvalPlan>> = {
   ajuste: {
-    kind: "ajuste", label: "Ajuste", size: 10, fallback: "pedido_envio", counts: false, secondReadingAll: true,
+    kind: "ajuste", label: "Ajuste", size: 10, fallback: "pedido_envio", counts: false, secondReadingAll: true, excludePromo: false,
     quotas: { pedido_envio: 2, pedido_retiro: 2, obra_social: 2, promociones: 2, reclamo: 1, correccion: 1 },
     notice: "Corrida de ajuste: sirve para ver que todo funciona y corregir. No cuenta para los criterios.",
   },
   medicion: {
-    kind: "medicion", label: "Medición", size: 20, fallback: "pedido_envio", counts: true, secondReadingAll: true,
-    quotas: { pedido_envio: 4, pedido_retiro: 4, obra_social: 4, promociones: 3, reclamo: 1, correccion: 1, fragmentado: 1, adjunto_o_receta: 1, fuera_de_horario: 1 },
+    kind: "medicion", label: "Medición", size: 20, fallback: "pedido_envio", counts: true, secondReadingAll: true, excludePromo: true,
+    quotas: { pedido_envio: 7, pedido_retiro: 4, obra_social: 4, reclamo: 1, correccion: 1, fragmentado: 1, adjunto_o_receta: 1, fuera_de_horario: 1 },
     notice: FIRST_LOOK,
   },
   medicion_amplia: {
-    kind: "medicion_amplia", label: "Medición amplia", size: 200, fallback: "azar", counts: true, secondReadingAll: false,
+    kind: "medicion_amplia", label: "Medición amplia", size: 200, fallback: "azar", counts: true, secondReadingAll: false, excludePromo: false,
     quotas: { azar: 120, reclamo: 16, correccion: 16, fragmentado: 16, adjunto_o_receta: 16, fuera_de_horario: 16 },
     notice: null,
   },
@@ -132,6 +136,8 @@ export interface EvalCandidate {
   /** Orden al azar, igual para toda la corrida (sale de la semilla). */
   order: string;
   flags: Readonly<Record<FlaggedGroup, boolean>>;
+  /** El cliente nombró una promoción, haya o no una vigente en esa fecha. Más ancha que la marca del grupo. */
+  promoSignal?: boolean;
 }
 
 export interface Picked { id: string; group: EvalGroup }
@@ -142,9 +148,12 @@ export interface QuotaResult { group: EvalGroup; wanted: number; got: number }
  * primero el grupo al que menos le sobran, para que uno abundante no se lleve las que el escaso
  * necesita. Lo que le falta a un grupo pasa al grupo de respaldo del plan. La lista va en el
  * orden al azar. `quotas` dice cuánto se pidió y cuánto salió de cada grupo, para mostrarlo.
+ * Si el plan deja afuera las promociones, esas conversaciones salen antes de repartir, y
+ * `excluded` dice cuántas fueron: ni un cupo ni el respaldo las pueden traer.
  */
-export function pickEvalSample(candidates: readonly EvalCandidate[], plan: EvalPlan): { picked: Picked[]; quotas: QuotaResult[] } {
-  const ordered = [...candidates].sort((a, b) => (a.order < b.order ? -1 : a.order > b.order ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+export function pickEvalSample(candidates: readonly EvalCandidate[], plan: EvalPlan): { picked: Picked[]; quotas: QuotaResult[]; excluded: number } {
+  const allowed = plan.excludePromo ? candidates.filter((c) => !c.promoSignal && !c.flags.promociones) : candidates;
+  const ordered = [...allowed].sort((a, b) => (a.order < b.order ? -1 : a.order > b.order ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const serves = (c: EvalCandidate, g: EvalGroup) => g === "azar" || c.flags[g];
   const wanted = (g: EvalGroup) => plan.quotas[g] ?? 0;
   const groupOf = new Map<string, EvalGroup>();
@@ -168,6 +177,7 @@ export function pickEvalSample(candidates: readonly EvalCandidate[], plan: EvalP
   const missing = plan.size - [...got.values()].reduce((a, b) => a + b, 0);
   if (missing > 0) got.set(plan.fallback, (got.get(plan.fallback) ?? 0) + take(plan.fallback, missing));
   return {
+    excluded: candidates.length - allowed.length,
     picked: ordered.flatMap((c) => { const group = groupOf.get(c.id); return group ? [{ id: c.id, group }] : []; }),
     quotas: EVAL_GROUPS.filter((g) => wanted(g) > 0 || (got.get(g) ?? 0) > 0).map((group) => ({ group, wanted: wanted(group), got: got.get(group) ?? 0 })),
   };
