@@ -52,7 +52,7 @@ import {
 
 export const LEAK_TEST_AUDIT_ENTITY = "AgentLeakTestRun";
 export const LEAK_TEST_AUDIT = {
-  started: "AGENT_LEAK_TEST_RUN_STARTED", closed: "AGENT_LEAK_TEST_RUN_CLOSED", discarded: "AGENT_LEAK_TEST_RUN_DISCARDED",
+  started: "AGENT_LEAK_TEST_RUN_STARTED", closed: "AGENT_LEAK_TEST_RUN_CLOSED", discarded: "AGENT_LEAK_TEST_RUN_DISCARDED", inconclusive: "AGENT_LEAK_TEST_RUN_INCONCLUSIVE",
   filterFailed: "AGENT_LEAK_TEST_FILTER_FAILED",
   reviewUndone: "AGENT_LEAK_TEST_REVIEW_UNDONE", confirmationUndone: "AGENT_LEAK_TEST_CONFIRMATION_UNDONE",
 } as const;
@@ -418,6 +418,39 @@ export async function closeLeakTestRun(prisma: PrismaClient, input: { runId: str
   });
 }
 
+export type InconclusiveResult = { ok: true } | { ok: false; code: "not_found" | "not_open" | "not_expired" };
+
+/**
+ * Cierra como inconclusa una corrida que venció abierta (30 días desde la captura): su texto ya
+ * no se puede leer, así que lo que faltaba revisar o confirmar no se puede terminar, y con algo
+ * marcado tampoco se puede descartar. Sin esto quedaba ocupando el lugar de la corrida abierta.
+ * No aprueba nunca, las marcas quedan guardadas, y si había algo marcado sin confirmar la
+ * compuerta pide una corrida posterior (review.ts). Mientras el texto está, no se puede usar.
+ */
+export async function closeLeakTestRunInconclusive(prisma: PrismaClient, input: { runId: string; actorUserId: string; now: Date }): Promise<InconclusiveResult> {
+  return prisma.$transaction(async (tx) => {
+    const run = await lockRun(tx, input.runId);
+    if (!run) return { ok: false, code: "not_found" };
+    if (run.status !== "REVIEW") return { ok: false, code: "not_open" };
+    const stored = await tx.agentLeakTestRun.findUnique({ where: { id: input.runId }, select: { startedAt: true, textPurgedAt: true } });
+    if (stored === null) return { ok: false, code: "not_found" };
+    if (stored.textPurgedAt === null && stored.startedAt.getTime() > retentionCutoff(input.now).getTime()) return { ok: false, code: "not_expired" };
+    const summary = summarizeRun((await tx.agentLeakTestConversation.findMany({ where: { runId: input.runId }, select: STATE })).map(toState));
+    await tx.agentLeakTestConversation.updateMany({ where: { runId: input.runId }, data: { messages: [] } });
+    await tx.agentLeakTestRun.update({
+      where: { id: input.runId },
+      data: { status: "INCONCLUSIVE" satisfies RunStatus, openSlot: null, closedByUserId: input.actorUserId, closedAt: input.now, textPurgedAt: stored.textPurgedAt ?? input.now },
+    });
+    await tx.auditLog.create({
+      data: {
+        userId: input.actorUserId, action: LEAK_TEST_AUDIT.inconclusive, entity: LEAK_TEST_AUDIT_ENTITY, entityId: input.runId,
+        detail: { number: run.number, summary: json(summary) },
+      },
+    });
+    return { ok: true };
+  });
+}
+
 /** `pending_marks`: hay algo marcado que la segunda persona todavía no confirmó ni descartó. */
 export type DiscardResult = { ok: true } | { ok: false; code: "not_found" | "not_open" | "pending_marks" };
 
@@ -464,7 +497,7 @@ export interface LeakTestRunInfo extends Omit<RunRow, "status"> {
   textExpiresAt: Date | null;
 }
 
-const statusOf = (value: string): RunStatus => (value === "CLOSED" || value === "DISCARDED" ? value : "REVIEW");
+const statusOf = (value: string): RunStatus => (value === "CLOSED" || value === "DISCARDED" || value === "INCONCLUSIVE" ? value : "REVIEW");
 
 function runInfo(row: RunRow, items: ReadonlyArray<{ state: ItemState; stratum: string }>, now: { code: string; insurers: string | null }): LeakTestRunInfo {
   const status = statusOf(row.status);
@@ -548,7 +581,7 @@ export async function loadLeakTestItem(
   // Vence a los 30 días de cerrada; si sigue abierta, a los 30 días de capturada (revisión del 13/12).
   const cutoff = retentionCutoff(input.now).getTime();
   const expired = (row.run.closedAt !== null && row.run.closedAt.getTime() <= cutoff) || (status === "REVIEW" && row.run.startedAt.getTime() <= cutoff);
-  const textAvailable = row.run.textPurgedAt === null && status !== "DISCARDED" && !expired;
+  const textAvailable = row.run.textPurgedAt === null && status !== "DISCARDED" && status !== "INCONCLUSIVE" && !expired;
   const stored = textAvailable && input.includeText
     ? await prisma.agentLeakTestConversation.findUnique({ where, select: { messages: true } })
     : null;

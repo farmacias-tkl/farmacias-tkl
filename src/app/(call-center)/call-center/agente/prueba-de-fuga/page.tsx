@@ -22,6 +22,7 @@ function gateText(gate: Exclude<LeakTestGate, { ok: true }>): string {
     case "open": return `La corrida ${gate.runNumber} está en revisión. Mientras haya una corrida abierta la regla no se cumple, aunque una anterior haya pasado.`;
     case "stale": return `Hace falta una corrida nueva con el filtro que está en uso. La corrida ${gate.runNumber} se hizo con otro (cambió el filtro, el control o la lista de obras sociales), o encontró un dato después de la última que pasó.`;
     case "incomplete": return `La corrida ${gate.runNumber} no tiene la muestra que pide la regla.`;
+    case "inconclusive": return `La corrida ${gate.runNumber} venció sin terminar la revisión y tenía algo marcado sin confirmar. Hace falta una corrida nueva.`;
     case "failed": return `En la corrida ${gate.runNumber} quedó un dato en un mensaje que el control final deja pasar. Mientras el filtro sea el mismo no se cumple: primero se corrige el filtro y después se hace otra corrida.`;
   }
 }

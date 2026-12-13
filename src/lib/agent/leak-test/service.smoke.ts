@@ -684,6 +684,37 @@ async function main() {
       assert.deepEqual(await small(), { ok: false, code: "not_enough_conversations" });
     });
 
+    // ── Una corrida que venció abierta ────────────────────────────────────────────────
+    await check("una corrida que venció abierta con algo marcado sin confirmar se cierra como inconclusa: no aprueba, no bloquea la próxima y pide otra corrida", async () => {
+      await prisma.agentLeakTestRun.updateMany({ where: { status: "REVIEW" }, data: { status: "DISCARDED", openSlot: null, closedAt: NOW, textPurgedAt: NOW } });
+      await plain(SAMPLE_SIZE, "I");
+      const r = await start(ana.id);
+      assert.ok(r.ok);
+      const [one] = await items(r.runId);
+      assert.deepEqual(await review(one.id, ana.id, { verdict: "LEAK", flags: [{ i: 0, kind: "otro" }] }), { ok: true });
+      const inconclusive = (now: Date) => quiet(() => service.closeLeakTestRunInconclusive(prisma, { runId: r.runId, actorUserId: bea.id, now }));
+      // Mientras el texto está, se termina de revisar: no hay atajo.
+      assert.deepEqual(await inconclusive(new Date(NOW.getTime() + 29 * DAY)), { ok: false, code: "not_expired" });
+      const day30 = new Date(NOW.getTime() + 30 * DAY);
+      // Vencida, ni se puede descartar (hay una marca sin confirmar) ni cerrar (falta revisar): quedaba trabada.
+      assert.deepEqual(await quiet(() => service.discardLeakTestRun(prisma, { runId: r.runId, actorUserId: ana.id, now: day30 })), { ok: false, code: "pending_marks" });
+      assert.deepEqual(await quiet(() => service.closeLeakTestRun(prisma, { runId: r.runId, actorUserId: ana.id, now: day30 })), { ok: false, code: "not_ready" });
+      assert.deepEqual(await inconclusive(day30), { ok: true });
+      const run = await prisma.agentLeakTestRun.findUniqueOrThrow({ where: { id: r.runId } });
+      assert.deepEqual([run.status, run.openSlot, run.closedByUserId, run.closedAt?.getTime(), run.textPurgedAt?.getTime()], ["INCONCLUSIVE", null, bea.id, day30.getTime(), day30.getTime()]);
+      for (const row of await items(r.runId)) assert.deepEqual(row.messages, []);
+      // La marca queda guardada como estaba.
+      assert.deepEqual([(await items(r.runId))[0].review, (await items(r.runId))[0].confirmation], ["LEAK", null]);
+      assert.equal(await verdictOf(r.runId), "inconclusive");
+      assert.deepEqual(await gate(), { ok: false, reason: "inconclusive", runNumber: r.number });
+      assert.deepEqual(await inconclusive(day30), { ok: false, code: "not_open" });
+      // Ya no ocupa el lugar de la corrida abierta.
+      const next = await start(ana.id);
+      assert.notEqual(next.ok ? "ok" : next.code, "run_open");
+      const audit = await prisma.auditLog.findFirst({ where: { entity: service.LEAK_TEST_AUDIT_ENTITY, entityId: r.runId, action: service.LEAK_TEST_AUDIT.inconclusive } });
+      assert.equal(audit?.userId, bea.id);
+    });
+
     await check("en todo el recorrido el servicio no escribió texto en el registro (a lo sumo, el aviso de Prisma por los dos pedidos a la vez), y la auditoría no lleva texto", async () => {
       // El cliente de Prisma avisa cuando la base rechaza la segunda corrida abierta. En
       // desarrollo ese aviso trae un recorte del código; fuera de desarrollo, una línea fija

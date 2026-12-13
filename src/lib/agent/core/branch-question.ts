@@ -42,7 +42,7 @@ const NOT_A_CHOICE = /(?<!\p{L})(?:no|ni|tampoco|menos|salvo|excepto|otra|otro|p
  * ahí: nombrada adentro de una pregunta ("¿Rosal abre mañana?") no está elegida. Una pregunta
  * sin el signo de apertura va desde la coma, el punto o el renglón anterior.
  */
-const outsideQuestions = (text: string) => text.replace(/¿[^?]*\?/g, " ").replace(/[^,.;\n]*\?/g, " ").replace(/¿.*/s, " ");
+const outsideQuestions = (text: string) => text.replace(/¿[^?]*\?/g, " ").replace(/[^,.;\n]*\?/g, " ").replace(/¿[\s\S]*/, " ");
 // Copiar la pregunta del agente (que nombra a todas) no es elegir.
 const isPlainAnswer = (text: string) => text.length <= BRANCH_ANSWER_MAX_CHARS && !text.includes(ASK_BRANCH_START) && !text.includes(ASK_BRANCH_AMONG_START) && !NOT_A_CHOICE.test(text) && words(outsideQuestions(text)).length <= BRANCH_ANSWER_MAX_WORDS;
 

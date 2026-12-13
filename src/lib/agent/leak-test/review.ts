@@ -161,7 +161,8 @@ export function parseStoredFlags(value: unknown): Flag[] | null {
 
 // ── El resumen y la regla de paso ────────────────────────────────────────────────────
 
-export const RUN_STATUSES = ["REVIEW", "CLOSED", "DISCARDED"] as const;
+/** INCONCLUSIVE: venció abierta (su texto ya no está) y se cerró sin terminar la revisión. No aprueba nunca. */
+export const RUN_STATUSES = ["REVIEW", "CLOSED", "DISCARDED", "INCONCLUSIVE"] as const;
 export type RunStatus = (typeof RUN_STATUSES)[number];
 
 export interface RunState {
@@ -286,11 +287,13 @@ export function summarizeRun(items: readonly ItemState[]): RunSummary {
  *  - failed      con el filtro de ahora, quedó un dato en un mensaje que pasa el control (o hay
  *                una revisión que no se entiende). Vale para una corrida abierta, cerrada o descartada;
  *  - discarded   descartada sin ningún dato confirmado: no cuenta;
+ *  - inconclusive venció abierta y se cerró sin terminar la revisión: no aprueba. Si tenía algo
+ *                marcado sin confirmar, la compuerta pide una corrida posterior;
  *  - incomplete  la muestra no es la que pide la regla: no puede pasar;
  *  - open        todavía en revisión;
  *  - passed      cerrada, completa, con el filtro de ahora y sin ningún dato.
  */
-export type RunVerdict = "open" | "discarded" | "stale" | "incomplete" | "failed" | "passed";
+export type RunVerdict = "open" | "discarded" | "inconclusive" | "stale" | "incomplete" | "failed" | "passed";
 
 /** ¿Quedó un dato para la regla? Un dato confirmado en un mensaje que pasa el control, o una revisión que no se entiende. */
 export function hasLeak(summary: RunSummary): boolean {
@@ -299,6 +302,7 @@ export function hasLeak(summary: RunSummary): boolean {
 
 /** Qué vale una corrida para la regla de paso. `requiredSample`: cuántas conversaciones pide la regla, ni más ni menos. */
 export function runVerdict(run: RunState, summary: RunSummary, requiredSample: number): RunVerdict {
+  if (run.status === "INCONCLUSIVE" && !(run.current && hasLeak(summary))) return "inconclusive";
   if (!run.current) return run.status === "DISCARDED" ? "discarded" : "stale";
   if (hasLeak(summary)) return "failed";
   if (run.status === "DISCARDED") return "discarded";
@@ -312,6 +316,9 @@ export type LeakTestGate =
   | { ok: false; reason: "no_run" }
   | { ok: false; reason: Exclude<RunVerdict, "passed" | "discarded">; runNumber: number };
 
+/** En una inconclusa, lo marcado que la segunda persona no llegó a ver puede ser un dato: cuenta para pedir otra corrida. */
+const possibleLeak = (run: RunState, summary: RunSummary) => run.status === "INCONCLUSIVE" && summary.awaitingConfirmation > 0;
+
 /** Lo que la compuerta mira de una corrida. */
 export interface GateRun {
   number: number;
@@ -323,7 +330,7 @@ export interface GateRun {
 }
 
 export function gateRun(number: number, run: RunState, summary: RunSummary, requiredSample: number): GateRun {
-  return { number, verdict: runVerdict(run, summary, requiredSample), leak: hasLeak(summary), open: run.status === "REVIEW" };
+  return { number, verdict: runVerdict(run, summary, requiredSample), leak: hasLeak(summary) || possibleLeak(run, summary), open: run.status === "REVIEW" };
 }
 
 /**
@@ -342,8 +349,8 @@ export function leakTestGate(runs: readonly GateRun[]): LeakTestGate {
   if (open) return { ok: false, reason: "open", runNumber: open.number };
   const passed = newestFirst.find((r) => r.verdict === "passed");
   if (passed && !newestFirst.some((r) => r.leak && r.number > passed.number)) return { ok: true, runNumber: passed.number };
-  // Una descartada sin dato no cuenta para nada. Una con dato sí: después de ella hace falta otra corrida.
-  const last = newestFirst.find((r) => r.leak || r.verdict !== "discarded");
+  // Una descartada o una inconclusa sin dato no cuentan para nada. Con dato sí: después de ella hace falta otra corrida.
+  const last = newestFirst.find((r) => r.leak || (r.verdict !== "discarded" && r.verdict !== "inconclusive"));
   if (!last) return { ok: false, reason: "no_run" };
-  return { ok: false, reason: last.verdict === "incomplete" || last.verdict === "open" ? last.verdict : "stale", runNumber: last.number };
+  return { ok: false, reason: last.verdict === "incomplete" || last.verdict === "open" || last.verdict === "inconclusive" ? last.verdict : "stale", runNumber: last.number };
 }

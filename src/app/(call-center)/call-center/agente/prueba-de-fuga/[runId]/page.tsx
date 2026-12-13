@@ -69,7 +69,7 @@ export default async function LeakTestRunPage({ params, searchParams }: { params
       <p className="mt-1 text-xs text-gray-500">
         Armada el {formatDateTimeAR(run.startedAt)} · conocimiento versión {run.knowledgeVersion} · filtro y control {run.filterFingerprint.slice(0, 12)}
         {" · "}obras sociales {run.insurersFingerprint.slice(0, 12)}
-        {run.closedAt && ` · ${run.status === "DISCARDED" ? "descartada" : "cerrada"} el ${formatDateTimeAR(run.closedAt)}`}
+        {run.closedAt && ` · ${run.status === "DISCARDED" ? "descartada" : run.status === "INCONCLUSIVE" ? "cerrada como inconclusa" : "cerrada"} el ${formatDateTimeAR(run.closedAt)}`}
       </p>
 
       <section className={`mt-4 rounded-lg border px-4 py-3 ${tone}`}>
@@ -130,6 +130,7 @@ export default async function LeakTestRunPage({ params, searchParams }: { params
       {open && (
         <RunActions
           runId={run.id} readyToClose={s.readyToClose} canDiscard={s.awaitingConfirmation === 0} canWrite={canWrite}
+          expired={run.textExpiresAt === null || run.textExpiresAt.getTime() <= Date.now()}
           nextHref={next ? `${base}/${next.position}` : null}
           nextLabel={toReview ? "Revisar la siguiente sin revisar" : "Confirmar la siguiente marcada"}
         />
