@@ -12,6 +12,7 @@
  *
  * Va en un archivo aparte para que la bandeja lo pueda llamar sin traer el resto de la prueba.
  */
+import { errorCode, UNKNOWN_ERROR_CODE } from "../error-code";
 import type { PrismaClient } from "@prisma/client";
 import { leakTestWritesAllowed } from "./access";
 
@@ -49,11 +50,12 @@ export async function purgeExpiredLeakTestText(prisma: PrismaClient, now: Date):
 }
 
 /**
- * El tipo de un error, para el registro. Va solo si es un nombre simple (letras, números y
- * guion bajo): el nombre de un error se puede cambiar, y un texto no va al registro.
+ * El tipo de un error, para el registro. Va solo si es de la lista cerrada (error-code.ts): el
+ * nombre de un error se puede cambiar, y un texto no va al registro.
  */
 export function errorKind(e: unknown): string {
-  return e instanceof Error && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(e.name) ? e.name : "error";
+  const code = errorCode(e);
+  return code === UNKNOWN_ERROR_CODE ? "error" : code;
 }
 
 /**

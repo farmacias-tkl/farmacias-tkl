@@ -6,6 +6,7 @@
  * devuelven identificadores y cantidades. Ningún registro lleva contenido: solo el nombre del
  * error.
  */
+import { errorCode } from "../error-code";
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
@@ -59,7 +60,7 @@ export async function readJsonBody(req: NextRequest): Promise<unknown | null> {
 
 export function internalError(route: string, e: unknown): NextResponse {
   // Sin el mensaje: Prisma incluye los argumentos (el texto guardado) en sus errores.
-  console.error(`[call-center/agent/leak-test/${route}]`, e instanceof Error ? e.name : "error");
+  console.error(`[call-center/agent/leak-test/${route}]`, errorCode(e));
   return respond({ error: "Error interno" }, 500);
 }
 

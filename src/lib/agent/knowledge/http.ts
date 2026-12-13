@@ -3,6 +3,7 @@
  *
  * Ningún registro de estas rutas lleva contenido: solo el nombre del error.
  */
+import { errorCode } from "../error-code";
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
@@ -63,7 +64,7 @@ export function respond(body: unknown, status = 200): NextResponse {
 
 export function internalError(route: string, e: unknown): NextResponse {
   // Sin el mensaje: Prisma incluye los argumentos (el documento) en sus errores.
-  console.error(`[call-center/agent/knowledge/${route}]`, e instanceof Error ? e.name : "error");
+  console.error(`[call-center/agent/knowledge/${route}]`, errorCode(e));
   return json({ error: "Error interno" }, 500);
 }
 
