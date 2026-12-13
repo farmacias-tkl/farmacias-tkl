@@ -139,6 +139,12 @@ export function closedOrderRound(s: ConversationSnapshot): { from: number; closi
   return null;
 }
 
+/** La ventana de 24 horas desde el último mensaje del cliente ya cerró: no se le puede escribir. */
+export function windowClosed(s: ConversationSnapshot): boolean {
+  const customer = s.messages.filter((m) => m.author === "customer");
+  return customer.length > 0 && new Date(s.now).getTime() - Math.max(...customer.map((m) => new Date(m.at).getTime())) >= WINDOW_HOURS * 3_600_000;
+}
+
 /** Compuerta 11. El menú tiene la palabra: la conversación está pendiente, o el bot escribió después del cliente. */
 function menuGate(s: ConversationSnapshot): GateOutcome | null {
   const lastBot = lastIndex(s.messages, (m) => m.author === "bot" && !m.isInternalNote);

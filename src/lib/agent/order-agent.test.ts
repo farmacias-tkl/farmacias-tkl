@@ -278,6 +278,54 @@ test("antes de enviar: la pregunta se mantiene con la misma foto y se decide de 
   assert.deepEqual(revalidate(decision, withOrderForm(t.snap(), order.form), deps), { action: "recalculate", reason: "NEW_CUSTOMER_MESSAGE" });
 });
 
+// ── Revisión de la rama 3 (13/12) ──────────────────────────────────────────────────────
+
+function menuOrder() {
+  const t = conversation();
+  t.add("customer", MENU_ORDER_OPTION);
+  t.add("bot", `¿Tenés ${MENU_ORDER_FLOW_FRAGMENT} particular?`);
+  t.add("customer", "Particular");
+  t.add("bot", "¿Qué necesitás?");
+  t.add("customer", "analgesico inventado 400");
+  t.add("bot", "¿Cómo lo recibís?");
+  t.add("customer", HOME_DELIVERY_OPTION);
+  t.add("bot", `${MENU_CLOSING_PREFIX} Un asesor va a continuar con tu pedido.`);
+  return t;
+}
+
+test("la pregunta que sigue al cierre del menú no se manda si el menú volvió a tener la palabra o pasaron 24 horas", async () => {
+  const t = menuOrder();
+  const deps = { model: scriptedModel({ extract }), knowledge: KNOWLEDGE, branchNames: NAMES };
+  const s = t.snap();
+  const { decision, order } = await decideWithOrder(s, deps, null);
+  assert.equal(short(decision), "reply:ORDER_QUESTION");
+  assert.equal(revalidate(decision, withOrderForm(s, order.form), deps).action, "keep");
+  assert.deepEqual(revalidate(decision, withOrderForm({ ...s, status: "pending" }, order.form), deps), { action: "recalculate", reason: "GATE_CHANGED" });
+  const later = { ...s, now: new Date(s.now.getTime() + 25 * 3_600_000) };
+  assert.deepEqual(revalidate(decision, withOrderForm(later, order.form), deps), { action: "recalculate", reason: "GATE_CHANGED" });
+  // Y al decidir de nuevo, un día después, no pregunta: queda el resumen para el operador.
+  const again = await decideWithOrder(later, deps, order.form);
+  assert.deepEqual([short(again.decision), again.decision.text], ["silent:ORDER_FLOW_CLOSED", null]);
+});
+
+test("lo que el cliente eligió por chat vale más que la etiqueta: la foto con la ficha lleva su modalidad y su sucursal", async () => {
+  const t = conversation({ orderMode: "pickup", branchId: BRANCH_B });
+  await t.say("quiero un jarabe inventado, lo retiro en la Inventada A");
+  assert.deepEqual([t.form().mode.value, t.form().branch.value], ["pickup", BRANCH_A]);
+  const withForm = withOrderForm(t.snap(), t.form());
+  assert.deepEqual([withForm.orderMode, withForm.branchId], ["pickup", BRANCH_A]);
+  const u = conversation({ orderMode: "pickup", branchId: BRANCH_B });
+  await u.say("quiero un jarabe inventado, mandámelo a domicilio");
+  assert.deepEqual([withOrderForm(u.snap(), u.form()).orderMode, withOrderForm(u.snap(), u.form()).branchId], ["delivery", null]);
+});
+
+test("cancela mientras se arma el pedido: se deriva, y la ficha queda cancelada", async () => {
+  const t = conversation();
+  await t.say("quiero un jarabe inventado");
+  const r = await t.say("cancelá el pedido");
+  assert.deepEqual([short(r.decision), t.form().status], ["derive:CANCELLATION", "cancelada"]);
+});
+
 Promise.all(pending).then(() => {
   console.log(`\norder-agent: ${passed} ok, ${failures.length} fail`);
   if (failures.length) process.exit(1);

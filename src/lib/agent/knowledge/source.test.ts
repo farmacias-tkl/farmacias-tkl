@@ -261,6 +261,18 @@ test("rama 3 · la promoción de una opción: mismo producto con esa opción, vi
   assert.equal(s.optionPromotion?.("Analgésico Inventado 400", "x20", TUESDAY), null);
 });
 
+test("rama 3 · la promoción de una opción no se nombra si es de otra variante, si tiene condiciones, o si esa sucursal no tiene las promociones", () => {
+  const content = sampleContent();
+  const promo = (id: string, producto: string, condiciones: string | null = null) => ({ id, ean: null, producto, oferta: "2x1", canal: "ambos" as const, desde: "2026-12-01", hasta: "2026-12-31", condiciones, equivaleA: [] });
+  content.promociones = [promo("p-forte", "Analgésico Inventado 400 Forte x10"), promo("p-cond", "Jarabe Inventado x1", "Solo con tarjeta inventada"), promo("p-crema", "Crema Inventada x1")];
+  content.promocionesPorSucursal = [{ branchId: BRANCH_A, tienePromociones: true, texto: null }, { branchId: BRANCH_B, tienePromociones: false, texto: null }];
+  const s = knowledgeSource(content, 4);
+  assert.equal(s.optionPromotion?.("Analgésico Inventado 400", "x10", TUESDAY), null);
+  assert.equal(s.optionPromotion?.("Jarabe Inventado", "x1", TUESDAY), null);
+  assert.equal(s.optionPromotion?.("Crema Inventada", "x1", TUESDAY, BRANCH_A)?.key, "promociones/p-crema");
+  assert.equal(s.optionPromotion?.("Crema Inventada", "x1", TUESDAY, BRANCH_B), null);
+});
+
 test("rama 3 · los medios de pago para ofrecer salen de la hoja, según la modalidad", () => {
   const content = sampleContent();
   content.mediosDePago = [

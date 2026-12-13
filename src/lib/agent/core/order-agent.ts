@@ -48,11 +48,11 @@ export interface OrderOutcome {
 export function withOrderForm(s: ConversationSnapshot, form: OrderForm | null): ConversationSnapshot {
   if (form === null || !hasOrder(form) || !isActive(form)) return s;
   const labelled = s.orderMode === "pickup" || s.orderMode === "delivery";
-  return {
-    ...s,
-    orderMode: labelled ? s.orderMode : form.mode.value,
-    branchId: s.branchId ?? (form.mode.value === "pickup" && form.branch.state === "confirmado" ? form.branch.value : null),
-  };
+  // Lo que el cliente dijo por chat vale más que la etiqueta, que puede haber quedado de antes.
+  const orderMode = form.mode.source === "cliente" && form.mode.value !== null ? form.mode.value : labelled ? s.orderMode : form.mode.value;
+  const chosen = form.mode.value === "pickup" && form.branch.state === "confirmado" ? form.branch.value : null;
+  const branchId = form.mode.source === "cliente" && orderMode === "delivery" ? null : form.branch.source === "cliente" && chosen !== null ? chosen : s.branchId ?? chosen;
+  return { ...s, orderMode, branchId };
 }
 
 export async function decideWithOrder(s: ConversationSnapshot, deps: DecideDeps, prior: OrderForm | null): Promise<{ decision: Decision; order: OrderOutcome }> {

@@ -493,7 +493,7 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
         const text = m.text;
         if (item && item.label !== null && form.offer === null) {
           for (const option of item.details[asked.detail as number].options) {
-            const promotion = knowledge?.optionPromotion?.(item.label, option, m.at) ?? null;
+            const promotion = knowledge?.optionPromotion?.(item.label, option, m.at, form.mode.value === "pickup" ? form.branch.value : null) ?? null;
             if (promotion !== null && text.includes(optionPromotionText(option, promotion.period, promotion.offer))) { form.offer = { key: promotion.key, messageId: m.id }; break; }
           }
         }

@@ -14,7 +14,7 @@
  * PURO.
  */
 import { conversationKey, effectiveAction, effectiveBranchId, hoursNoticeFor, identityAction, lastCustomerMessageId, lastPublicMessage, looseOrderSummaryAllowed, segmentMs, type Decision } from "./decide";
-import { runGates, type SilentReason } from "./gates";
+import { runGates, windowClosed, type SilentReason } from "./gates";
 import type { KnowledgeSource } from "./model";
 import { CHAT_WEEK_PREFIX, OUT_OF_HOURS_PREFIX, isOpenAt } from "./call-center-hours";
 import { ORDER_TEXT_REASONS } from "./order-flow";
@@ -112,6 +112,8 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
     : gate.action === "order_summary" ? (decision.reason === "ORDER_FLOW_CLOSED" || orderText) && decision.orderSummary?.closingMessageId === gate.closingMessageId
     : decision.gate === gate.gate && (decision.reason === gate.reason || orderText);
   if (!sameGate) return { action: "recalculate", reason: "GATE_CHANGED" };
+  // La pregunta que sigue al cierre del menú: si el menú volvió a tener la palabra, o cerró la ventana de 24 horas, ya no se manda.
+  if (orderText && gate.action === "order_summary" && (s.status === "pending" || windowClosed(s))) return { action: "recalculate", reason: "GATE_CHANGED" };
 
   // El permiso para armar el resumen de un pedido suelto se vence si alguien ya lo contestó.
   if (gate.action === "pass" && decision.orderSummaryAllowed !== looseOrderSummaryAllowed(s)) return { action: "recalculate", reason: "ORDER_SUMMARY_CHANGED" };

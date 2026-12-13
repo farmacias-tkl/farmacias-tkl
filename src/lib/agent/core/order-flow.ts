@@ -93,7 +93,7 @@ export function nextOrderStep(form: OrderForm, ctx: OrderStepContext): OrderStep
     // La promoción de una de las opciones va en la misma pregunta, y es la oferta de la conversación: una sola.
     if (form.offer === null) {
       for (const option of detail.options) {
-        const promotion = knowledge.optionPromotion?.(item.label, option, now) ?? null;
+        const promotion = knowledge.optionPromotion?.(item.label, option, now, form.mode.value === "pickup" ? form.branch.value : null) ?? null;
         if (promotion === null) continue;
         text = `${text} ${optionPromotionText(option, promotion.period, promotion.offer)}`;
         usedKeys.push(promotion.key);

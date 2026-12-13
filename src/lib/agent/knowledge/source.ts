@@ -272,11 +272,14 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
     };
   }
   /** La promoción vigente de ese producto con esa opción, para un pedido por chat (sucursales). Con más de una, ninguna: no se elige. */
-  function optionPromotion(product: string, option: string, at: Date) {
-    const wanted = [...wordsOf(product), ...wordsOf(option)];
+  function optionPromotion(product: string, option: string, at: Date, branchId: string | null = null) {
+    // La sucursal elegida dice que no tiene las promociones de la cadena: no se nombra.
+    if (branchId !== null && content.promocionesPorSucursal.some((p) => p.branchId === branchId && !p.tienePromociones)) return null;
+    const wanted = new Set([...wordsOf(product), ...wordsOf(option)]);
     const found = activePromotions(content, at).filter((p) => {
       const have = new Set(wordsOf(p.producto));
-      return p.canal !== "online" && wanted.length > 0 && wanted.every((w) => have.has(w));
+      // Ese producto con esa opción, ni una palabra más (otra variante es otro producto). Con condiciones no se nombra: la pregunta no las puede decir.
+      return p.canal !== "online" && p.condiciones === null && wanted.size > 0 && have.size === wanted.size && [...wanted].every((w) => have.has(w));
     });
     return found.length === 1 ? { key: entryKey("promociones", found[0]), ...promotionParts(found[0], at) } : null;
   }

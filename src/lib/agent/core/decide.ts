@@ -51,7 +51,7 @@ import { ORDER_HOURS_PREFIX, OUT_OF_HOURS_PREFIX, chatDayText, chatWeekText, isO
 import { asksAddress, asksSeveralBranches, branchAddressText, mentionsBranch, withoutStreetWord } from "./branch-address";
 import { relevantPromotions } from "./promo-relevance";
 import { asksCap, asksCapClearly, asksClinical, COMPOUNDED_TEXT, insistsInText, MATTER_RULES, matterAction, matterInText, PAYMENT_RECEIPT_TEXT, saysCancellation, type MatterReason, type MatterTemplate } from "./operator-matters";
-import { runGates, type DeriveReason, type SilentReason } from "./gates";
+import { runGates, windowClosed, type DeriveReason, type SilentReason } from "./gates";
 import { nextOrderStep, type OrderReason, type OrderTemplate } from "./order-flow";
 import { hasOrder, isActive, type OrderForm } from "./order-form";
 import {
@@ -422,7 +422,8 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     const closed: Decision = { ...base, action: "silent", reason: gate.reason, gate: gate.gate, orderSummary: { closingMessageId: gate.closingMessageId }, orderSummaryAllowed: true };
     // El menú cerró el pedido y cedió la palabra: si un producto quedó sin definir y está en la
     // hoja de aclaraciones, el agente lo pregunta mientras el cliente espera (13/12).
-    const ask = s.status === "pending" ? null : orderStep({ gate: gate.gate, orderSummary: closed.orderSummary, orderSummaryAllowed: true });
+    // Con el menú otra vez con la palabra, o con la ventana de 24 horas cerrada, no se le escribe.
+    const ask = s.status === "pending" || windowClosed(s) ? null : orderStep({ gate: gate.gate, orderSummary: closed.orderSummary, orderSummaryAllowed: true });
     return ask !== null && ask.reason === "ORDER_QUESTION" ? ask : closed;
   }
   if (gate.action === "derive" && (gate.gate === 13 || gate.gate === 14) && order?.consumed === true && !turnAsks && (gate.gate === 14 || form?.prescription.received === true)) {

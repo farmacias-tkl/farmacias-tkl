@@ -212,7 +212,7 @@ export interface KnowledgeSource {
   /** Qué preguntar de ese producto (hoja "Aclaraciones de productos"): hasta dos preguntas, cada una con sus opciones. `null`: no está en la hoja, y no se pregunta. */
   productClarification?(product: string): ProductClarification | null;
   /** La promoción vigente de ese producto con esa opción, para un pedido por chat: cuándo vale ("Este mes") y qué es ("está 2x1"). */
-  optionPromotion?(product: string, option: string, at: Date): { key: string; period: string; offer: string } | null;
+  optionPromotion?(product: string, option: string, at: Date, branchId?: string | null): { key: string; period: string; offer: string } | null;
   /** Los medios de pago cargados que valen para esa modalidad (hoja "Medios de pago"). */
   paymentMethods?(mode: "pickup" | "delivery"): string[];
   /** Las sucursales que atienden público y están abiertas en ese momento, con la hora hasta la que atienden (hojas Horarios y Feriados). */
