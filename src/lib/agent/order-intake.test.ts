@@ -227,6 +227,174 @@ test("al leer la conversación entera, lo que se pidió antes de un reclamo se l
   assert.deepEqual([lines(whole.form), whole.extracts], [["jarabe inventado|-|vigente|"], 1]);
 });
 
+// ── Revisión de la rama 3 (13/12) ──────────────────────────────────────────────────────
+
+const TAKEN = () => chat().c(0, "quiero un jarabe inventado y una crema inventada, lo retiro en la Inventada B").a(1, ASK_COVERAGE_TEXT).c(2, "particular").a(3, ORDER_TAKEN_TEXT);
+
+test("una dirección escrita junto al producto no va al modelo: el producto lo lee el operador", async () => {
+  const r = await advance(null, chat().c(0, "quiero un jarabe inventado, mandámelo a Los Inventados 742").snap());
+  assert.deepEqual([r.extracts, r.form.itemsUnread, r.form.started, r.form.mode.value], [0, true, true, "delivery"]);
+  const file = await advance(null, chat().c(0, "quiero un jarabe inventado, va la receta_lunoria.pdf").snap());
+  assert.deepEqual([file.extracts, file.form.itemsUnread], [0, true]);
+});
+
+test("una respuesta libre con forma de dato (un token, un número largo) no se anota: queda que hay que leer la conversación", async () => {
+  const ask = clarificationText("Analgésico Inventado 400", "presentación", ["x10", "x20"]);
+  for (const answer of ["mi token es AB7C", "el del código 99887766", "la clave que me dieron es zeta9"]) {
+    const r = await advance(null, chat().c(0, "quiero un analgesico inventado 400").a(1, ask).c(2, answer).snap());
+    const detail = r.form.items[0].details[0].answer;
+    assert.deepEqual([detail.state, detail.value], ["a_confirmar_operador", "leer la conversación"], answer);
+    assert.equal(/AB7C|99887766|zeta9/.test(JSON.stringify(r.form) + (r.notice ?? "")), false, answer);
+  }
+});
+
+test("las opciones de una aclaración pendiente son las de la planilla de ahora: lo que trae la ficha no vale si no coincide", async () => {
+  const t = chat().c(0, "quiero un analgesico inventado 400");
+  const first = await advance(null, t.snap());
+  const tampered = JSON.parse(JSON.stringify(first.form)) as OrderForm;
+  tampered.items[0].details[0].options = ["x10", "x999"];
+  tampered.items[0].label = "Otro Producto Inventado";
+  tampered.items.push({ ...JSON.parse(JSON.stringify(tampered.items[0])), id: 2, product: "jarabe inventado", label: "Jarabe Falso" });
+  tampered.nextId = 3;
+  t.a(1, ASK_MODE_TEXT).c(2, "lo retiro");
+  const next = await advance(tampered, t.snap());
+  assert.deepEqual([next.form.items[0].label, next.form.items[0].details[0].options], ["Analgésico Inventado 400", ["x10", "x20"]]);
+  // Un producto que no está en la hoja no lleva aclaración, diga lo que diga la ficha.
+  assert.deepEqual([next.form.items[1].label, next.form.items[1].details], [null, []]);
+});
+
+test("sin tramo conocido, la ficha de otra conversación no se usa", async () => {
+  const other = await advance(null, chat().c(0, "quiero un jarabe inventado").snap());
+  const foreign = { ...other.form, conversationKey: "otra-conversacion" };
+  const r = await advance(foreign, chat().c(0, "hola").snap({ segmentStartAt: null }));
+  assert.deepEqual([r.form.items, r.form.started, r.form.conversationKey === "otra-conversacion"], [[], false, false]);
+});
+
+test("varios mensajes seguidos se aplican en orden: leerlos juntos da lo mismo que de a uno", async () => {
+  const cancelled = await advance(null, chat().c(0, "Quiero un jarabe inventado").c(1, "Cancelá el pedido").snap());
+  assert.deepEqual([cancelled.form.status, lines(cancelled.form)], ["cancelada", ["jarabe inventado|-|vigente|"]]);
+  const changed = await advance(null, chat().c(0, "Quiero un jarabe inventado").a(1, ASK_MODE_TEXT).c(2, "lo retiro").c(3, "mejor a domicilio").snap());
+  assert.equal(changed.form.mode.value, "delivery");
+});
+
+test("una baja nombra el producto por una parte: se quita ese solo; si no se sabe cuál, no se quita ninguno", async () => {
+  const t = TAKEN();
+  const taken = await advance(null, t.snap());
+  t.c(5, "cancelá la crema");
+  const one = await advance(taken.form, t.snap());
+  assert.deepEqual([one.form.status, lines(one.form)], ["modificada", ["jarabe inventado|-|vigente|", "crema inventada|-|quitado|"]]);
+  // "el inventado" puede ser cualquiera de los dos: queda para el operador.
+  const u = chat().c(0, "quiero un jarabe inventado y un analgesico inventado 400, lo retiro en la Inventada B").a(1, ASK_COVERAGE_TEXT).c(2, "particular").a(3, ORDER_TAKEN_TEXT);
+  const before = await advance(null, u.snap());
+  u.c(5, "sacame el inventado");
+  const doubt = await advance(before.form, u.snap());
+  assert.deepEqual([doubt.form.status === "cancelada", lines(doubt.form).filter((l) => l.includes("quitado")).length, doubt.form.itemsUnread], [false, 0, true]);
+  // Sin nombrar ninguno, o nombrando el pedido: es el pedido entero.
+  const w = TAKEN();
+  const whole = await advance(null, w.snap());
+  w.c(5, "cancelá el pedido, la crema ya la conseguí");
+  assert.equal((await advance(whole.form, w.snap())).form.status, "cancelada");
+});
+
+test("una baja que el modelo no pudo atar a un producto no quita el único ítem", async () => {
+  const t = chat().c(0, "quiero un jarabe inventado").a(1, ASK_MODE_TEXT).c(2, "retiro").a(3, ORDER_TAKEN_TEXT).c(5, "ese último mejor no");
+  const model = scriptedModel({ extract: (input: ExtractInput) => ({ items: input.messages.flatMap((m) => {
+    const text = readSafeText(m.text);
+    if (text.includes("jarabe inventado")) return [{ message: m.n, span: "jarabe inventado", product: "jarabe inventado", presentation: null, concentration: null, quantity: null, kind: "item" }];
+    // Una baja con un producto que no está escrito en el mensaje: el código la rechaza.
+    return text.includes("mejor no") ? [{ message: m.n, span: "ese último mejor no", product: "pomada", presentation: null, concentration: null, quantity: null, kind: "cancellation" }] : [];
+  }) }) });
+  const r = await advanceOrderForm(null, t.snap(), { model, knowledge: KNOWLEDGE, branchNames: NAMES });
+  assert.deepEqual([lines(r.form), r.form.itemsUnread], [["jarabe inventado|-|vigente|"], true]);
+});
+
+test("un pedido por el menú después de uno por chat es otra ficha: nada queda dos veces", async () => {
+  const t = chat().c(0, "quiero un jarabe inventado").a(1, ASK_MODE_TEXT);
+  const first = await advance(null, t.snap());
+  t.c(2, MENU_ORDER_OPTION).b(2.1, "¿Qué necesitás?").c(3, "una crema inventada").b(3.1, `${MENU_CLOSING_PREFIX} Un asesor va a continuar con tu pedido.`);
+  const second = await advance(first.form, t.snap());
+  const products = second.form.items.map((i) => i.product);
+  assert.deepEqual([new Set(products).size, products.length, products.includes("crema inventada"), second.form.status], [products.length, products.length, true, "lista"]);
+});
+
+test("un comprobante mandado en el menú no queda como receta", async () => {
+  const t = chat().c(0, MENU_ORDER_OPTION).b(0.1, "¿Qué necesitás?").c(1, "una crema inventada").c(2, "Te mando el comprobante de pago", { attachment: "image" }).b(3, `${MENU_CLOSING_PREFIX} Un asesor va a continuar con tu pedido.`);
+  const r = await advance(null, t.snap());
+  assert.deepEqual([r.form.prescription.received, r.form.paymentReceipt], [false, true]);
+  const u = chat().c(0, MENU_ORDER_OPTION).b(0.1, "¿Qué necesitás?").c(1, "Va la receta", { attachment: "image" }).b(3, `${MENU_CLOSING_PREFIX} Un asesor va a continuar con tu pedido.`);
+  assert.deepEqual((await advance(null, u.snap())).form.prescription, { received: true, providers: [], attachments: 1 });
+});
+
+test("contesta la logística y agrega un producto en el mismo mensaje: se leen las dos cosas", async () => {
+  const t = chat().c(0, "quiero un jarabe inventado").a(1, ASK_MODE_TEXT).c(2, "lo retiro y agregame una crema inventada");
+  const r = await advance(null, t.snap());
+  assert.deepEqual([lines(r.form), r.form.mode.value], [["jarabe inventado|-|vigente|", "crema inventada|-|vigente|"], "pickup"]);
+});
+
+test("le está contestando al menú (el bot preguntó y todavía no cerró): no se lee, aunque la conversación figure abierta", async () => {
+  const t = chat().c(0, MENU_ORDER_OPTION).b(0.1, "¿Qué necesitás?").c(1, "quiero un jarabe inventado");
+  const r = await advance(null, t.snap());
+  assert.deepEqual([r.extracts, r.form.started, r.form.items], [0, false, []]);
+});
+
+test("el menú manda el cierre dos veces: el pedido se lee una sola", async () => {
+  const closing = `${MENU_CLOSING_PREFIX} Un asesor va a continuar con tu pedido.`;
+  const t = chat().c(0, MENU_ORDER_OPTION).b(0.1, "¿Qué necesitás?").c(1, "una crema inventada").b(2, closing);
+  const first = await advance(null, t.snap());
+  t.b(3, closing);
+  const again = await advance(first.form, t.snap());
+  assert.deepEqual([again.extracts, lines(again.form)], [0, ["crema inventada|-|vigente|"]]);
+  assert.deepEqual([(await advance(null, t.snap())).extracts], [1]);
+});
+
+test("cambia de obra social después de pasado el pedido: queda la nueva y sale el aviso", async () => {
+  const t = chat().c(0, "quiero un jarabe inventado, lo retiro en la Inventada B").a(1, ASK_COVERAGE_TEXT).c(2, "tengo Obra Social Alfa").a(3, ORDER_TAKEN_TEXT);
+  const taken = await advance(null, t.snap());
+  assert.deepEqual(taken.form.insurerIds, ["os-alfa"]);
+  t.c(5, "me corrijo, tengo Obra Social Beta");
+  const changed = await advance(taken.form, t.snap());
+  assert.deepEqual([changed.form.insurerIds, changed.notice], [["os-beta"], "Cambios en el pedido:\n- obra social: Obra Social Alfa → Obra Social Beta"]);
+  t.c(6, "al final es particular");
+  const priv = await advance(changed.form, t.snap());
+  assert.deepEqual([priv.form.coverage.value, priv.form.insurerIds, priv.form.unlistedInsurer], ["particular", [], false]);
+});
+
+test("la dirección y el DNI: 'todavía no la sé' no es una dirección, y un DNI pedido por el operador queda como recibido", async () => {
+  const t = chat().c(0, "quiero un jarabe inventado, mandámelo a casa").a(1, ASK_ADDRESS_TEXT).c(2, "todavía no la sé");
+  const r = await advance(null, t.snap());
+  assert.deepEqual([r.form.billing.address, r.form.asked?.kind], [false, "address"]);
+  const u = chat().c(0, "quiero un jarabe inventado").o(1, "¿Me pasás tu DNI?").c(2, "30111222").o(3, "¿Y el número de afiliado?").c(4, "es el 445566778899");
+  const billing = await advance(null, u.snap());
+  assert.deepEqual([billing.form.billing.dni, billing.form.billing.affiliate, /30111222|445566778899/.test(JSON.stringify(billing.form))], [true, true, false]);
+});
+
+test("una modalidad negada no se da por elegida", async () => {
+  const r = await advance(null, chat().c(0, "quiero un jarabe inventado").a(1, ASK_MODE_TEXT).c(2, "no lo retiro").snap());
+  assert.equal(r.form.mode.value, null);
+  const s = await advance(null, chat().c(0, "quiero un jarabe inventado").a(1, ASK_MODE_TEXT).c(2, "no me lo manden, lo retiro").snap());
+  assert.equal(s.form.mode.value, "pickup");
+});
+
+test("dos ítems con la misma aclaración: cada respuesta va a su ítem", async () => {
+  const ask = clarificationText("Analgésico Inventado 400", "presentación", ["x10", "x20"]);
+  const t = chat().c(0, "quiero un analgesico inventado 400").c(1, "y para mi mamá otro analgesico inventado 400").a(2, ask).c(3, "el de 10").a(4, ask).c(5, "el de 20");
+  const r = await advance(null, t.snap());
+  assert.deepEqual(r.form.items.map((i) => i.details[0].answer.value), ["x10", "x20"]);
+});
+
+test("un mensaje de cortesía del operador no da por cumplido lo que prometió", async () => {
+  const t = chat().c(0, "quiero un jarabe inventado").a(1, ASK_MODE_TEXT).c(2, "retiro").a(3, ORDER_TAKEN_TEXT).o(5, "ahora te averiguo si hay stock").o(6, "gracias por esperar");
+  const waiting = await advance(null, t.snap());
+  assert.deepEqual(waiting.form.commitments.map((c) => c.status), ["pendiente"]);
+  t.o(7, "Sí, tenemos. Te lo preparo.");
+  assert.deepEqual((await advance(waiting.form, t.snap())).form.commitments.map((c) => c.status), ["cumplido"]);
+});
+
+test("cancelar mientras se arma el pedido no es un cambio 'después de pasado': no lleva aviso", async () => {
+  const r = await advance(null, chat().c(0, "quiero un jarabe inventado").a(1, ASK_MODE_TEXT).c(2, "cancelá el pedido").snap());
+  assert.deepEqual([r.form.status, r.notice], ["cancelada", null]);
+});
+
 test("vuelve en otro tramo: la ficha empieza de nuevo, y la compra anterior no se da por válida", async () => {
   const t = chat().c(0, "quiero un jarabe inventado").a(1, ASK_MODE_TEXT).c(2, "retiro").a(3, ORDER_TAKEN_TEXT);
   const before = await advance(null, t.snap());

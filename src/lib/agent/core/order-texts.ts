@@ -59,11 +59,18 @@ export function openTodayText(open: ReadonlyArray<{ name: string; until: string 
  */
 export function askedIn(text: string, form: OrderForm): { kind: QuestionKind; itemId: number | null; detail: number | null } | null {
   const plain = (kind: QuestionKind) => ({ kind, itemId: null, detail: null });
+  // Con dos ítems del mismo producto la pregunta es la misma: es la del primero que todavía la tiene pendiente y sin preguntar.
+  let first: { kind: QuestionKind; itemId: number; detail: number } | null = null;
   for (const item of form.items) {
+    if (item.status === "quitado") continue;
     for (let d = 0; d < item.details.length; d++) {
-      if (item.label !== null && text.includes(clarificationStart(item.label, item.details[d].ask))) return { kind: "clarification", itemId: item.id, detail: d };
+      if (item.label === null || !text.includes(clarificationStart(item.label, item.details[d].ask))) continue;
+      const found = { kind: "clarification" as const, itemId: item.id, detail: d };
+      if (item.details[d].answer.state === "a_confirmar" && !form.askedKinds.includes(`clarification:${item.id}:${d}`)) return found;
+      first ??= found;
     }
   }
+  if (first !== null) return first;
   if (text.includes(ASK_ITEMS_TEXT)) return plain("items");
   if (text.includes(ASK_MODE_TEXT) || text.includes(ASK_MODE_PRESCRIPTION_TEXT)) return plain("mode");
   if (text.includes(ASK_PICKUP_BRANCH_START)) return plain("pickup_branch");

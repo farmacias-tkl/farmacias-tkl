@@ -173,8 +173,14 @@ export function setField<K extends FieldName>(f: OrderForm, name: K, value: Valu
     const before = f.mode.value === null ? null : MODE_TEXT[f.mode.value];
     const changed = f.mode.value !== null && f.mode.value !== v;
     put(f.mode, v);
-    // Al cambiar la modalidad, lo que dependía de la anterior deja de valer.
-    if (changed) { f.billing.address = false; f.branch = field("falta_confirmar"); }
+    // Al cambiar la modalidad, lo que dependía de la anterior deja de valer: la dirección, la
+    // sucursal y el medio de pago (los de un envío no son los de una sucursal). Se preguntan de nuevo.
+    if (changed) {
+      f.billing.address = false;
+      f.branch = field("falta_confirmar");
+      f.payment = field("no_se_pregunto");
+      f.askedKinds = f.askedKinds.filter((k) => k !== "payment" && k !== "address" && k !== "pickup_branch");
+    }
     if (v === "delivery" && f.branch.value === null) f.branch = field("no_aplica");
     if (v === "pickup" && f.branch.state === "no_aplica") f.branch = field("falta_confirmar");
     return [record(f, meta, "modalidad", before, MODE_TEXT[v], before !== null)];
@@ -215,6 +221,37 @@ export function notePrescription(f: OrderForm, got: { providers: readonly string
   f.prescription.providers = [...f.prescription.providers, ...fresh].sort();
   f.prescription.attachments += got.attachments;
   return [record(f, meta, "receta", null, "recibida", false)];
+}
+
+/**
+ * Las obras sociales que nombró el cliente. Si ya había otras, las nuevas las reemplazan: es un
+ * cambio, con su aviso si el pedido ya pasó. `name`: cómo se muestra cada una.
+ */
+export function setInsurers(f: OrderForm, ids: readonly string[], name: (id: string) => string, meta: Meta): FormEvent[] {
+  const next = [...new Set(ids)].sort();
+  if (next.join("|") === f.insurerIds.join("|")) return [];
+  const before = f.insurerIds;
+  f.insurerIds = next;
+  if (before.length === 0 || next.length === 0) return [];
+  return [record(f, meta, "obra social", before.map(name).join(", "), next.map(name).join(", "), true)];
+}
+
+/**
+ * Las aclaraciones pendientes de cada ítem, puestas al día con la hoja de ahora. Lo que la ficha
+ * traía (el nombre del producto para preguntar, las opciones) no vale por sí solo: una ficha
+ * puede venir de afuera, y la hoja puede haber cambiado. Lo ya contestado se conserva.
+ */
+export function refreshClarifications(f: OrderForm, lookup: (product: string) => ItemClarification | null): void {
+  for (const item of f.items) {
+    const clarification = lookup(item.product);
+    const answered = item.details.filter((d) => d.answer.state !== "a_confirmar");
+    if (clarification === null) { item.label = null; item.details = answered; continue; }
+    item.label = clarification.product;
+    item.details = clarification.questions.slice(0, 2).map((q) => {
+      const kept = answered.find((d) => d.ask === q.ask);
+      return kept ? { ...kept, options: [...q.options] } : { ask: q.ask, options: [...q.options], answer: field<string>("a_confirmar") };
+    });
+  }
 }
 
 export function noteReceipt(f: OrderForm, meta: Meta): FormEvent[] {
@@ -431,9 +468,8 @@ export function settleCommitments(f: OrderForm, status: "cumplido" | "cancelado"
 
 export function cancelForm(f: OrderForm, meta: Meta): FormEvent[] {
   if (f.status === "cancelada") return [];
+  // Con el pedido ya pasado es un cambio importante, con su aviso. Durante el armado no hay a quién avisarle todavía.
   const event = record(f, meta, "pedido", null, "cancelado por el cliente", true);
-  // Una cancelación avisa siempre que hubiera un pedido, también durante el armado.
-  event.important = true;
   f.status = "cancelada";
   f.asked = null;
   settleCommitments(f, "cancelado", meta);
@@ -491,7 +527,7 @@ export function renderFormNote(f: OrderForm, deps: NoteDeps): string {
       const mark = item.status === "quitado" ? " — quitado por el cliente" : item.status === "a_confirmar" ? ` — puede ser una corrección: ${PENDING}` : "";
       lines.push(`${i + 1}. ${parts.join(" · ")}${mark}`);
     });
-    if (f.itemsUnread) lines.push("Hay productos que el agente no pudo leer: revisar la conversación.");
+    if (f.itemsUnread) lines.push("Hay productos, o una baja o un cambio, que el agente no pudo leer: revisar la conversación.");
   }
   if (f.prescription.received) {
     const what = [...f.prescription.providers.map((p) => p || "link recibido"), ...(f.prescription.attachments > 0 ? [`${f.prescription.attachments} ${f.prescription.attachments === 1 ? "adjunto" : "adjuntos"}`] : [])];

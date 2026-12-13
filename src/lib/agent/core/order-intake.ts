@@ -21,14 +21,14 @@ import { answersOnlyBranch, matchBranch, type KnownBranch } from "./branch-quest
 import { isClosingOnly } from "./closing";
 import { cleanUsage, conversationKey, knownBranches, segmentMs } from "./decide";
 import { crossMessageCodes, finalCheck, type LeakCode } from "./final-check";
-import { HOME_DELIVERY_OPTION, PICKUP_OPTION, prescriptionLinkRegex } from "./gate-patterns";
+import { HOME_DELIVERY_OPTION, MENU_LEAVE_ORDER_OPTIONS, MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION, PICKUP_OPTION, prescriptionLinkRegex } from "./gate-patterns";
 import { closedOrderRound, runGates } from "./gates";
 import { isGreetingOnly } from "./greeting";
 import type { AgentModel, ExtractOutput, KnowledgeSource, ModelMessage, ModelResult, ModelUsage } from "./model";
 import { saysCancellation } from "./operator-matters";
 import {
   addCommitment, addItem, cancelForm, commitmentKind, detailKey, emptyForm, eventsNotice, hasOrder, isActive, markReady, markTaken, matchOption, notePrescription, noteReceipt,
-  removeItem, setDetail, setField, setItemField, settleCommitments, settleModified, tickCommitments, type FormEvent, type FormItem, type Meta, type OrderForm,
+  refreshClarifications, removeItem, setDetail, setField, setInsurers, setItemField, settleCommitments, settleModified, tickCommitments, type FormEvent, type FormItem, type Meta, type OrderForm,
 } from "./order-form";
 import { checkItems, MAX_MESSAGES, summarizeOrder, wellFormed, type OrderSummaryResult } from "./order-summary";
 import { NONE_OPEN_TODAY_TEXT, OPEN_TODAY_START, ORDER_TAKEN_TEXT, askedIn, optionPromotionText } from "./order-texts";
@@ -79,6 +79,27 @@ const SAYS_YES = word("s[ií]|dale|hoy|urgente|ya|cuanto antes|lo antes posible|
 const SAYS_TODAY = word("(?:para|lo necesito|lo quiero|la necesito|la quiero) hoy|hoy mismo");
 const SAYS_NOT_TODAY = word("para ma[nñ]ana|no es para hoy|no (?:lo|la) necesito hoy");
 const QUESTION = /[?¿]/;
+/** "No lo retiro", "no me lo manden": una modalidad negada no es una elección. */
+const NOT_PICKUP = /(?<![\p{L}])no\s+(?:(?:lo|la|los|las|me|te|se)\s+){0,2}(?:retir|busc|pas[oa])[\p{L}]*/giu;
+const NOT_DELIVERY = /(?<![\p{L}])no\s+(?:(?:lo|la|los|las|me|te|se)\s+){0,2}(?:mand|env[ií]|tra[eéi]|llev)[\p{L}]*/giu;
+/** "Mandámelo a Los Inventados 742": pide el envío y escribe adónde, con palabras que el filtro no reconoce como una dirección. */
+const SENDS_TO = /(?<![\p{L}])(?:mand|env[ií]|llev|tra[eé])[\p{L}]*\s+(?:\p{L}+\s+){0,2}?a(?:l)?\s+(?:\p{L}+\s+){1,4}\d{2,5}(?![\p{Nd}])/iu;
+/** El nombre de un archivo escrito a mano puede llevar el nombre de una persona. */
+const FILE_NAME = /[\p{L}\p{Nd}_-]+\.(?:pdf|jpe?g|png|heic|webp|gif|docx?)(?![\p{L}])/iu;
+/** Una respuesta libre que nombra un dato, o trae un número largo, no se copia en la ficha. */
+const SENSITIVE_ANSWER = /(?<![\p{L}])(?:token|clave|c[oó]digo|contrase[nñ]a|pin|dni|documento|afiliad[oa]|credencial|carnet|tarjeta|cvv|cbu|alias)(?![\p{L}])|\d{4,}|\[/iu;
+export const READ_CONVERSATION = "leer la conversación";
+const NOT_YET = word("todav[ií]a no|no (?:la |lo )?s[eé]|no (?:la |lo )?tengo|despu[eé]s te (?:la |lo )?(?:paso|digo|mando)|ahora te (?:la |lo )?(?:paso|digo|mando)");
+const ADDS = word("agreg[a-záéíóú]*|sum[aá](?:me|le|les)|tambi[eé]n (?:quiero|necesito|llevo)|adem[aá]s");
+const WHOLE_ORDER = word("pedido|compra|todo");
+/** "Sacame la crema", "sin el jarabe": una baja de un producto, dicha sin la palabra cancelar. */
+const REMOVES = word("sac[aá](?:me|lo|la|los|las|le)?|quit[aá](?:me|lo|la|los|las|le)?|sin (?:el|la|los|las)");
+const takesOut = (text: string) => saysCancellation(text) || REMOVES.test(text);
+/** Palabras que no nombran un producto en un mensaje de baja. */
+const CANCEL_FILLER = new Set("el la los las lo un una unos unas de del al a y o que me te se por favor porfa mejor ya no si quiero necesito gracias hola dar baja final es eso ese esa esto".split(" "));
+const ASKS_DNI = word("dni|documento");
+const ASKS_AFFILIATE = word("afiliad[oa]|credencial|carnet");
+const COURTESY = word("gracias por (?:esperar|la espera|aguardar)|disculp[aáe]\\p{L}* la demora|perd[oó]n por la demora|ya estoy con vos|un momento|un segundo|aguardame");
 const mark = (kind: keyof typeof PLACEHOLDER_LABELS) => `[${PLACEHOLDER_LABELS[kind]}`;
 /** Hasta cuánto de una respuesta libre se anota tal cual. */
 const MAX_FREE_ANSWER = 120;
@@ -87,8 +108,11 @@ function readMode(text: string, answering: boolean): OrderMode | null {
   const exact = text.trim();
   if (exact === HOME_DELIVERY_OPTION) return "delivery";
   if (exact === PICKUP_OPTION) return "pickup";
-  const pickup = (answering ? ANSWERS_PICKUP : SAYS_PICKUP).test(text) || SAYS_PICKUP.test(text);
-  const delivery = (answering ? ANSWERS_DELIVERY : SAYS_DELIVERY).test(text) || SAYS_DELIVERY.test(text);
+  const sends = SENDS_TO.test(text);
+  const pickupText = text.replace(NOT_PICKUP, " ");
+  const deliveryText = text.replace(NOT_DELIVERY, " ");
+  const pickup = (answering ? ANSWERS_PICKUP : SAYS_PICKUP).test(pickupText) || SAYS_PICKUP.test(pickupText);
+  const delivery = sends || (answering ? ANSWERS_DELIVERY : SAYS_DELIVERY).test(deliveryText) || SAYS_DELIVERY.test(deliveryText);
   return pickup === delivery ? null : pickup ? "pickup" : "delivery";
 }
 
@@ -99,7 +123,8 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
   const start = segmentMs(s);
   const untouched = (form: OrderForm): IntakeResult => ({ form, events: [], notice: null, consumed: form.turnConsumed, seededSummary: null, modelUsage: [], leakCodes: [], replaced: null });
   // Sin tramo conocido no se sabe qué es de esta compra y qué de una anterior: no se lee nada.
-  if (start === null) return untouched(prior ? clone(prior) : emptyForm(key, 0));
+  const own = prior !== null && prior.conversationKey === key ? prior : null;
+  if (start === null) return untouched(own ? clone(own) : emptyForm(key, 0));
   // Otro tramo, u otra conversación: la ficha empieza de nuevo. Una compra anterior no se da por válida.
   let form = prior !== null && prior.conversationKey === key && prior.segmentStartAt === start ? clone(prior) : emptyForm(key, start);
 
@@ -135,7 +160,9 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
 
   const filterConfig: PiiFilterConfig = { ...DEFAULT_PII_FILTER_CONFIG, prescriptionDomains: s.config.prescriptionDomains, insurers: knowledge?.insurers ?? [], contactNames: [...(s.contactNames ?? [])] };
   let whole;
-  try { whole = filterConversation(all, filterConfig); } catch { return untouched(prior ? clone(prior) : emptyForm(key, start)); }
+  try { whole = filterConversation(all, filterConfig); } catch { return untouched(own && own.segmentStartAt === start ? clone(own) : emptyForm(key, start)); }
+  // El nombre para preguntar y las opciones de cada aclaración pendiente son los de la hoja de ahora, no los que traiga la ficha.
+  if (knowledge !== null) refreshClarifications(form, (product) => knowledge.productClarification?.(product) ?? null);
   result.replaced = whole.counts;
   const safeById = new Map<string, FilteredMessage>(whole.messages.map((m) => [m.id, m]));
   const cross = crossMessageCodes(whole.messages);
@@ -155,6 +182,8 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
     const texts = run.flatMap((m) => { const safe = safeById.get(m.id); return safe ? [{ id: m.id, text: safe.text, plain: readSafeText(safe.text) }] : []; }).slice(-MAX_MESSAGES);
     // Solo marcas del filtro (un link de receta, un dato tapado): no hay nada que leer.
     if (!texts.some((t) => /\p{L}{3}/u.test(t.plain.replace(/\[[^\]]*\]/g, "")))) return [];
+    // Una dirección o el nombre de un archivo que el filtro no tapó: ese mensaje no sale. Los productos los lee el operador.
+    if (texts.some((t) => SENDS_TO.test(t.plain) || FILE_NAME.test(t.plain))) return null;
     const alone = finalCheck(texts.map((t) => t.text));
     const found = new Set<LeakCode>([...(alone.ok ? [] : alone.codes), ...texts.flatMap((t) => crossById.get(t.id) ?? [])]);
     if (found.size > 0) { result.leakCodes = [...new Set([...result.leakCodes, ...found])]; return null; }
@@ -172,7 +201,7 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
   const active = () => form.items.filter((i) => i.status !== "quitado");
   /** El ítem al que se refiere ese producto: el de igual nombre, o el único que lo contiene o está contenido. */
   const itemFor = (product: string | null): FormItem | null => {
-    if (product === null) return active().length === 1 ? active()[0] : null;
+    if (product === null) return null;
     const wanted = wordsOf(product);
     const same = active().filter((i) => wordsOf(i.product).join(" ") === wanted.join(" "));
     if (same.length === 1) return same[0];
@@ -180,8 +209,40 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
     return same.length === 0 && related.length === 1 ? related[0] : null;
   };
 
-  /** Una tanda de mensajes seguidos del cliente. `previous`: el último mensaje público de otro, antes de la tanda. */
+  /** Lo que se puede anotar de una respuesta libre. Con forma de dato, solo que hay que leerla. */
+  const freeAnswer = (run: readonly SnapshotMessage[], safe: string, raw: string): string => {
+    const filtered = run.flatMap((m) => { const f = safeById.get(m.id); return f ? [f.text] : []; });
+    return SENSITIVE_ANSWER.test(safe) || SENSITIVE_ANSWER.test(raw) || filtered.length !== run.length || !finalCheck(filtered).ok ? READ_CONVERSATION : safe.slice(0, MAX_FREE_ANSWER);
+  };
+
+  /**
+   * Una tanda de mensajes seguidos del cliente, en orden. Se lee junta, salvo que un mensaje
+   * cancele o cambie la modalidad que dijo otro de la misma tanda: ahí se corta, para que leerla
+   * entera dé lo mismo que haberla leído mensaje por mensaje.
+   */
   async function readCustomer(run: readonly SnapshotMessage[], previous: SnapshotMessage | null): Promise<void> {
+    const answering = form.asked?.kind === "mode";
+    const parts: SnapshotMessage[][] = [[]];
+    let said: OrderMode | null = null;
+    for (const m of run) {
+      const text = m.text ?? "";
+      const mode = text === "" || QUESTION.test(text) ? null : readMode(text, answering);
+      const cancels = text !== "" && takesOut(text);
+      const current = parts[parts.length - 1];
+      if (current.length > 0 && (cancels || (mode !== null && said !== null && mode !== said))) parts.push([m]);
+      else current.push(m);
+      if (mode !== null) said = mode;
+    }
+    let consumed = false;
+    for (const part of parts) {
+      form.turnConsumed = false;
+      await readPart(part, previous);
+      consumed = consumed || form.turnConsumed;
+    }
+    form.turnConsumed = consumed;
+  }
+
+  async function readPart(run: readonly SnapshotMessage[], previous: SnapshotMessage | null): Promise<void> {
     const last = run[run.length - 1];
     const meta: Meta = { at: last.at.getTime(), messageId: last.id, by: "cliente" };
     const raw = run.map((m) => m.text ?? "").join("\n").trim();
@@ -200,13 +261,21 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
     if (providers.length > 0 || (attachments > 0 && prescription)) { took(notePrescription(form, { providers, attachments: prescription ? attachments : 0 }, meta)); resolved = true; }
     // Un comprobante se anota, pero lo mira una persona: no cuenta como parte de la toma del pedido.
     else if (attachments > 0 && SAYS_RECEIPT.test(raw)) noteReceipt(form, meta);
+    // Un adjunto que no es una receta (un comprobante, o no se sabe qué): lo mira una persona, diga lo que diga el resto del mensaje.
+    const otherAttachment = attachments > 0 && !prescription;
 
     // Una cancelación. Si nombra uno solo de varios productos, se quita ese; si no, es el pedido.
-    if (raw !== "" && saysCancellation(raw) && hasOrder(form) && isActive(form)) {
-      const said = new Set(wordsOf(raw));
-      const namedItems = active().filter((i) => wordsOf(i.product).every((w) => said.has(w)));
-      if (namedItems.length === 1 && active().length > 1) removeItem(form, namedItems[0].id, meta);
-      else cancelForm(form, meta);
+    if (raw !== "" && takesOut(raw) && hasOrder(form) && isActive(form)) {
+      const said = wordsOf(raw);
+      // Un producto queda nombrado por una palabra suya que no comparte con los demás.
+      const named = active().filter((i) => wordsOf(i.product).some((w) => said.includes(w) && !active().some((other) => other !== i && wordsOf(other.product).includes(w))));
+      const shared = active().some((i) => wordsOf(i.product).some((w) => said.includes(w)));
+      const other = said.filter((w) => !CANCEL_FILLER.has(w) && !/^(?:cancel|sac|quit|sin$)/.test(w) && !active().some((i) => wordsOf(i.product).includes(w)));
+      if (WHOLE_ORDER.test(raw) || (named.length === active().length && named.length > 0)) cancelForm(form, meta);
+      else if (named.length === 1) removeItem(form, named[0].id, meta);
+      // No nombra nada: es el pedido. Si nombra algo que no se pudo atar a un producto, lo lee el operador.
+      else if (named.length === 0 && !shared && other.length === 0 && (saysCancellation(raw) || active().length <= 1)) cancelForm(form, meta);
+      else form.itemsUnread = true;
       form.turnConsumed = true;
       return;
     }
@@ -232,9 +301,12 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
     }
 
     // Datos de facturación y de entrega: solo que llegaron. El filtro ya los tapó.
-    if (safe.includes(mark("DNI"))) took(setField(form, "dni", true, "cliente", meta));
-    if (safe.includes(mark("AFILIADO"))) took(setField(form, "affiliate", true, "cliente", meta));
-    if (form.mode.value !== "pickup" && (safe.includes(mark("DIRECCION")) || (q?.kind === "address" && !modeChanged && raw !== "" && !asks && !isClosingOnly(raw)))) {
+    // Si se lo pidió una persona o el agente, la respuesta entera queda tapada: vale como recibido si trae un número.
+    const asked = previous !== null && previous.text !== null && previous.author !== "bot" ? previous.text : "";
+    const gave = !asks && /\d{5,}/.test(raw);
+    if (safe.includes(mark("DNI")) || (gave && ASKS_DNI.test(asked))) took(setField(form, "dni", true, "cliente", meta));
+    if (safe.includes(mark("AFILIADO")) || (gave && ASKS_AFFILIATE.test(asked))) took(setField(form, "affiliate", true, "cliente", meta));
+    if (form.mode.value !== "pickup" && (safe.includes(mark("DIRECCION")) || (q?.kind === "address" && !modeChanged && raw !== "" && !asks && !isClosingOnly(raw) && !NOT_YET.test(raw)))) {
       took(setField(form, "address", true, "cliente", meta));
       resolved = true;
       if (q?.kind === "address") answered();
@@ -248,7 +320,10 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
       const coverage = turn.coverage ?? (asks || raw === "" ? null : SAYS_PRIVATE.test(raw) ? "particular" : insurers.length > 0 ? "obra_social" : null);
       if (coverage !== null) {
         took(setField(form, "coverage", coverage, "cliente", meta));
-        form.insurerIds = coverage === "obra_social" ? [...new Set([...form.insurerIds, ...insurers])].sort() : [];
+        // Otra obra social reemplaza a la que había: es un cambio, con su aviso si el pedido ya pasó.
+        const name = (id: string) => knowledge?.insurerDisplayName(id) ?? id;
+        if (coverage !== "obra_social") { form.insurerIds = []; form.unlistedInsurer = false; }
+        else if (insurers.length > 0) { took(setInsurers(form, insurers, name, meta)); form.unlistedInsurer = false; }
         resolved = true;
         if (q?.kind === "coverage") answered();
       }
@@ -263,7 +338,7 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
       if (detail && detail.answer.state === "a_confirmar" && !modeChanged) {
         const option = matchOption(raw, detail.options);
         // Una de las opciones la confirma. Otra cosa se anota como la escribió, para que la confirme el operador.
-        took(option !== null ? setDetail(form, q.itemId, q.detail, option, "confirmado", meta) : setDetail(form, q.itemId, q.detail, safe.slice(0, MAX_FREE_ANSWER), "a_confirmar_operador", meta));
+        took(option !== null ? setDetail(form, q.itemId, q.detail, option, "confirmado", meta) : setDetail(form, q.itemId, q.detail, freeAnswer(run, safe, raw), "a_confirmar_operador", meta));
         answered();
       }
     }
@@ -277,13 +352,13 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
     // El medio de pago, entre los de la hoja.
     if (q?.kind === "payment" && !asks && safe !== "" && !isClosingOnly(raw) && form.mode.value !== null) {
       const option = matchOption(raw, knowledge?.paymentMethods?.(form.mode.value) ?? []);
-      took(option !== null ? setField(form, "payment", option, "cliente", meta) : setField(form, "payment", safe.slice(0, MAX_FREE_ANSWER), "cliente", meta, "a_confirmar_operador"));
+      took(option !== null ? setField(form, "payment", option, "cliente", meta) : setField(form, "payment", freeAnswer(run, safe, raw), "cliente", meta, "a_confirmar_operador"));
       answered();
     }
 
     // Los productos: lo único que lee el modelo. Solo si el mensaje pide algo, contesta "¿qué
     // necesitás?", o hay un pedido en marcha y el código no supo de qué habla.
-    const requests = asksForProduct(run, null);
+    const requests = asksForProduct(run, null) || (hasOrder(form) && !asks && ADDS.test(raw));
     // Pide algo: el pedido empezó, se pueda o no leer qué producto es.
     if (requests) { form.started = true; resolved = true; }
     const itemsBefore = form.items.length;
@@ -303,7 +378,8 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
             form.started = true;
             resolved = true;
           } else if (x.kind === "cancellation") {
-            const target = itemFor(product);
+            // Solo si se sabe sin dudas de qué producto habla, y el código pudo comprobarlo en el mensaje.
+            const target = x.rejected ? null : itemFor(product);
             if (target) took(removeItem(form, target.id, at)); else form.itemsUnread = true;
           } else if (x.kind === "correction") {
             const target = x.rejected ? null : itemFor(product);
@@ -327,17 +403,19 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
       // Contestó qué necesita y no quedó ningún producto leído: no se le pregunta de nuevo. Lo lee el operador.
       if (q?.kind === "items" && form.items.length === itemsBefore && !form.prescription.received) form.itemsUnread = true;
     }
-    if (resolved) form.turnConsumed = true;
+    if (resolved && !otherAttachment) form.turnConsumed = true;
   }
 
   /** El pedido que cerró el menú: se lee entero, una vez, con las mismas reglas que su resumen. */
   async function readMenuClosing(index: number): Promise<void> {
-    const closing = all[index];
+    const prefix: ConversationSnapshot = { ...s, messages: all.slice(0, index + 1), triggerMessageId: all[index].id };
+    const round = closedOrderRound(prefix);
+    if (round === null) return;
+    // Si el menú mandó el cierre dos veces seguidas, el pedido es uno: queda atado al primero.
+    const closing = all[round.closing];
     if (form.seeded.includes(closing.id)) return;
-    const prefix: ConversationSnapshot = { ...s, messages: all.slice(0, index + 1), triggerMessageId: closing.id };
-    if (closedOrderRound(prefix) === null) return;
-    // Otro pedido por el menú es otra ficha (un cierre nuevo es un pedido nuevo, 07/12): la anterior no se mezcla.
-    if (form.seeded.length > 0) Object.assign(form, emptyForm(key, start as number), { seeded: [...form.seeded], taken: false });
+    // Un pedido por el menú es otra ficha (un cierre nuevo es un pedido nuevo, 07/12): lo anterior, del menú o del chat, no se mezcla.
+    if (form.seeded.length > 0 || hasOrder(form)) Object.assign(form, emptyForm(key, start as number), { seeded: [...form.seeded], taken: false });
     form.seeded.push(closing.id);
     form.started = true;
     const menu: Meta = { at: closing.at.getTime(), messageId: closing.id, by: "menu" };
@@ -354,7 +432,11 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
       form.insurerIds = [...summary.insurerIds];
       form.programIds = [...summary.programIds];
       form.unlistedInsurer = summary.unlistedInsurer;
-      if (summary.prescriptionProviders.length > 0 || summary.attachments > 0) notePrescription(form, { providers: summary.prescriptionProviders, attachments: summary.attachments }, menu);
+      // Un adjunto que el cliente llama comprobante no es una receta.
+      const receipts = all.slice(round.from, round.closing).filter((m) => m.author === "customer" && isPublic(m) && m.attachment !== null && m.text !== null && SAYS_RECEIPT.test(m.text) && !SAYS_PRESCRIPTION.test(m.text)).length;
+      if (receipts > 0) noteReceipt(form, menu);
+      const attachments = Math.max(0, summary.attachments - receipts);
+      if (summary.prescriptionProviders.length > 0 || attachments > 0) notePrescription(form, { providers: summary.prescriptionProviders, attachments }, menu);
       for (const item of summary.items) {
         if (item.product.status !== "ok") { form.itemsUnread = true; continue; }
         const value = (f: typeof item.quantity) => (f.status === "ok" ? f.value : null);
@@ -362,10 +444,23 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
         addItem(form, { product, presentation: value(item.presentation), concentration: value(item.concentration), quantity: value(item.quantity) }, knowledge?.productClarification?.(product) ?? null,
           { ...menu, by: "cliente", messageId: item.messageId }, item.note === null || item.note === "CORRECTED" ? "vigente" : "a_confirmar");
       }
-      if (summary.needsHuman || summary.extraction !== "ok") form.itemsUnread = true;
+      if (summary.needsHuman || summary.cancellationSeen || summary.extraction !== "ok") form.itemsUnread = true;
     }
     markReady(form, menu);
   }
+
+  /** El cliente entró al pedido por el menú, el menú le preguntó algo y todavía no cerró: le contesta al menú. */
+  const answersMenu = (index: number, previous: SnapshotMessage | null): boolean => {
+    if (previous === null || previous.author !== "bot" || isMenuClosing(previous)) return false;
+    const leave = MENU_LEAVE_ORDER_OPTIONS as readonly string[];
+    for (let p = index - 1; p >= 0 && all[p].at.getTime() >= (start as number); p--) {
+      const m = all[p];
+      if (!isPublic(m) || m.text === null) continue;
+      if (isMenuClosing(m) || (m.author === "customer" && leave.includes(m.text))) return false;
+      if ((m.author === "customer" && m.text === MENU_ORDER_OPTION) || (m.author === "bot" && m.text.includes(MENU_ORDER_FLOW_FRAGMENT))) return true;
+    }
+    return false;
+  };
 
   for (let i = from; i < all.length; i++) {
     const m = all[i];
@@ -379,7 +474,7 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
       let previous: SnapshotMessage | null = null;
       for (let p = i - 1; p >= 0 && previous === null; p--) if (isPublic(all[p]) && all[p].author !== "customer") previous = all[p];
       // Lo que el cliente le contesta al menú no se lee acá: se lee con el cierre.
-      const menuTurn = next !== null ? next.author === "bot" : s.status === "pending";
+      const menuTurn = next !== null ? next.author === "bot" : s.status === "pending" || answersMenu(i, previous);
       readingLatest = !all.slice(end + 1).some((x) => x.author === "customer" && isPublic(x));
       if (!menuTurn) await readCustomer(run, previous);
       i = end;
@@ -409,7 +504,8 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
       markTaken(form, meta);
       const kind = m.text === null ? null : commitmentKind(m.text);
       if (kind !== null && isActive(form)) addCommitment(form, kind, meta);
-      else settleCommitments(form, "cumplido", meta);
+      // Un mensaje de cortesía ("gracias por esperar") no es lo que prometió.
+      else if (m.text === null || !(isClosingOnly(m.text) || isGreetingOnly(m.text) || (m.text.length <= 60 && COURTESY.test(m.text)))) settleCommitments(form, "cumplido", meta);
     } else if (m.author === "bot") {
       form.asked = null;
       if (isMenuClosing(m)) await readMenuClosing(i);
