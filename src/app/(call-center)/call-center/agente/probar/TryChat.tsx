@@ -48,7 +48,7 @@ function Detail({ turn }: { turn: TryTurn }) {
         {turn.actionLabel}: {turn.reasonLabel}
       </summary>
       <dl className="mt-2 divide-y divide-gray-200">
-        {row("Qué decidió", <>{turn.actionLabel}{turn.needsHuman ? " · queda marcada para una persona" : ""}</>)}
+        {row("Qué decidió", <>{turn.actionLabel}{turn.needsHuman ? " · queda marcada para una persona" : ""}{turn.priority ? " · prioridad para el operador" : ""}</>)}
         {row("Por qué", <>{turn.reasonLabel} <span className="text-gray-400">({turn.reason}{turn.gate !== null ? `, compuerta ${turn.gate}` : ""})</span></>)}
         {row("Qué clasificó", turn.topic === null && turn.intent === null ? "No llegó a clasificar" : <>Tema: {turn.topic ?? "ninguno"} · Intención: {turn.intent ?? "—"}</>)}
         {row("Texto para el cliente", turn.reply ?? "Ninguno")}

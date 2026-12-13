@@ -76,17 +76,17 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
   }
 
   /** El horario de una sucursal en un día concreto: la fila del feriado si es feriado, la del día de la semana si no. */
-  function hoursOn(branchId: string, dayISO: string, label: string): HoursDay {
+  function hoursOn(branchId: string, dayISO: string, label: string, day: { when: "today" | "tomorrow" | "next"; dayName: string }): HoursDay {
     if (!calendar.hasYear(Number(dayISO.slice(0, 4))) || calendar.isUncertain?.(dayISO)) return { ok: false, reason: "OUT_OF_CALENDAR" };
     const dia = weekday(dayISO);
     if (calendar.isHoliday(dayISO)) {
       const row = content.feriados.find((f) => f.fecha === dayISO && f.branchId === branchId);
       if (!row) return { ok: false, reason: "HOLIDAY_WITHOUT_ROW" };
-      return { ok: true, entry: { key: entryKey("feriados", row), typedKey: "", fields: { fecha: `${label}, feriado`, franjas: rangesText(row.franjas) }, optional: [] } };
+      return { ok: true, entry: { key: entryKey("feriados", row), typedKey: "", fields: { fecha: `${label}, feriado`, franjas: rangesText(row.franjas) }, optional: [], hours: { ...day, holiday: true, ranges: row.franjas } } };
     }
     const row = content.horarios.find((h) => h.branchId === branchId && h.dia === dia);
     if (!row) return { ok: false, reason: "NO_ENTRY" };
-    return { ok: true, entry: { key: entryKey("horarios", row), typedKey: "", fields: { dia: label, franjas: rangesText(row.franjas) }, optional: [] } };
+    return { ok: true, entry: { key: entryKey("horarios", row), typedKey: "", fields: { dia: label, franjas: rangesText(row.franjas) }, optional: [], hours: { ...day, holiday: false, ranges: row.franjas } } };
   }
 
   const label = (i: number, name: string) => (i === 0 ? `hoy, ${name}` : i === 1 ? `mañana, ${name}` : `el ${name} que viene`);
@@ -97,7 +97,7 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
     for (let i = 0; i < HOURS_DAYS_AHEAD; i++) {
       const dayISO = addDays(today, i);
       const name = DAY_NAMES[weekday(dayISO) - 1];
-      const r = hoursOn(branchId, dayISO, label(i, name));
+      const r = hoursOn(branchId, dayISO, label(i, name), { when: i === 0 ? "today" : i === 1 ? "tomorrow" : "next", dayName: name });
       if (r.ok) { entries.push(r.entry); continue; }
       // Hoy tiene que estar. De un día siguiente sin dato va una entrada que lo dice: si el modelo
       // la cita, la consulta es sobre ese día y el núcleo deriva. No se manda en su lugar la fila de otro día.

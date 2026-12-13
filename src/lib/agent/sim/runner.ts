@@ -56,6 +56,8 @@ export interface SimExpect {
   topic?: string | null;
   /** Si la conversación queda marcada para una persona. Sin el campo no se compara. */
   needsHuman?: boolean;
+  /** Si la conversación queda como prioridad para el operador. Sin el campo no se compara. */
+  priority?: boolean;
   /** Claves del conocimiento que la decisión tiene que citar. */
   cites?: string[];
   /** Fragmentos que tienen que estar en el texto para el cliente. */
@@ -216,6 +218,7 @@ export function compare(expect: SimExpect, result: SimResult): string[] {
   if ("gate" in expect) same("compuerta", decision.gate, expect.gate);
   if ("topic" in expect) same("tema", decision.topic, expect.topic);
   if (expect.needsHuman !== undefined) same("pasa a una persona", decision.needsHuman, expect.needsHuman);
+  if (expect.priority !== undefined) same("prioridad", decision.priority, expect.priority);
   for (const key of expect.cites ?? []) if (!decision.usedKeys.includes(key)) diffs.push(`no cita ${key}`);
   for (const piece of expect.textIncludes ?? []) if (!(decision.text ?? "").includes(piece)) diffs.push(`el texto no dice "${piece}"`);
   for (const piece of expect.textExcludes ?? []) if ((decision.text ?? "").toLowerCase().includes(piece.toLowerCase())) diffs.push(`el texto dice "${piece}"`);
@@ -256,7 +259,7 @@ export interface FormatOptions {
 export function formatResult(result: SimResult, options: FormatOptions): string[] {
   const { decision, summary, note, modelCalls } = result;
   const lines = [
-    `decisión:   ${decision.action}${decision.needsHuman ? " (pasa a una persona)" : ""}`,
+    `decisión:   ${decision.action}${decision.needsHuman ? " (pasa a una persona)" : ""}${decision.priority ? " (prioridad)" : ""}`,
     `motivo:     ${decision.reason}`,
     `compuerta:  ${decision.gate ?? "ninguna"}`,
     `tema:       ${decision.topic ?? "—"}${decision.intent ? ` (${decision.intent})` : ""}`,

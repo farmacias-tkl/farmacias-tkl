@@ -45,12 +45,12 @@ const request = (scenario: unknown, messages: unknown[]) => ({ startedAt: STARTE
 
 /** El modelo falso: clasifica horarios, redacta con el horario de la entrada, verifica que sí y lee un pedido de un ítem. */
 const goodReply = (q: FakeRequest): FakeReply => {
-  if (q.task === "classify") return { output: { topic: "horarios", intent: "consulta", clear: true } };
+  if (q.task === "classify") return { output: { topic: "horarios", intent: "consulta", clear: true, matter: null } };
   if (q.task === "verify") return { output: { supported: true } };
   const data = JSON.parse(String((q.body.messages as Array<{ content: string }>)[0].content));
   if (q.task === "draft") {
     const entry = data.entradas.find((e: { campos: Record<string, string> }) => typeof e.campos.franjas === "string") ?? data.entradas[0];
-    return { output: { text: `Hoy abrimos de ${entry.campos.franjas}.`, citations: [entry.clave] } };
+    return { output: { text: `Hoy ${entry.campos.sucursal} abre ${entry.campos.franjas}.`, citations: [entry.clave] } };
   }
   const first = data.mensajes.find((m: { texto: string }) => m.texto.includes("crema"));
   return { output: { items: first ? [{ message: first.n, span: "una crema hidratante", product: "crema hidratante", presentation: null, concentration: null, quantity: "una", kind: "item" }] : [] } };
@@ -241,6 +241,71 @@ test("en una conversación nueva (sin bot) un saludo solo recibe el saludo del c
   const turn = turnOf(await runTryTurn(request({ ...NEW, branchId: null }, [msg("Buenas")]), deps));
   assert.deepEqual([turn.action, turn.reason, turn.writtenBy, turn.reply], ["reply", "GREETING", "codigo", "¡Hola! ¿En qué te puedo ayudar?"]);
   assert.equal(transport.requests.length, 0);
+});
+
+// ── Decisiones del 12/12, de punta a punta: lo que escribe el cliente, el modelo (falso) y lo que se muestra ──
+
+/** El modelo falso con otra clasificación; lo demás, como `goodReply`. */
+const classifying = (output: Record<string, unknown>, draft?: (entry: { clave: string; campos: Record<string, string> }) => string) => (q: FakeRequest): FakeReply => {
+  if (q.task === "classify") return { output: { topic: null, intent: "consulta", clear: false, matter: null, ...output } };
+  if (q.task === "draft" && draft) {
+    const data = JSON.parse(String((q.body.messages as Array<{ content: string }>)[0].content));
+    return { output: { text: draft(data.entradas[0]), citations: [data.entradas[0].clave] } };
+  }
+  return goodReply(q);
+};
+
+test("12/12 · obra social sin saber si retira o es con envío: responde con la regla de la consulta, no deriva", async () => {
+  const { deps } = setup(classifying({ topic: "obras_sociales", clear: true }));
+  const chosen = turnOf(await runTryTurn(request(NEW, [msg("¿Atienden Obra Social Alfa?")]), deps));
+  assert.deepEqual([chosen.action, chosen.reason, chosen.writtenBy, chosen.reply], ["reply", "INSURER_ACCEPTED", "codigo", "Sí, en TKL Inventada A trabajamos con Obra Social Alfa, como en todas nuestras sucursales."]);
+  const none = turnOf(await runTryTurn(request({ ...NEW, branchId: null }, [msg("¿Atienden Obra Social Alfa?")]), deps));
+  assert.deepEqual([none.action, none.reply], ["reply", "Sí, trabajamos con Obra Social Alfa en todas nuestras sucursales."]);
+});
+
+test("12/12 · el horario siempre nombra la sucursal: si el modelo no la nombra, sale la oración del código", async () => {
+  const { transport, deps } = setup(classifying({ topic: "horarios", clear: true }, (entry) => `Sí, ${entry.campos.franjas}.`));
+  const turn = turnOf(await runTryTurn(request(NEW, [msg("¿Están atendiendo hoy?")]), deps));
+  assert.deepEqual([turn.action, turn.reason, turn.writtenBy, turn.reply], ["reply", "ANSWERED_BY_CODE", "codigo", "Hoy TKL Inventada A abre de 8 a 20."]);
+  // Clasificó y redactó; no hay segunda lectura porque el texto no es del modelo.
+  assert.deepEqual(transport.requests.map((q) => q.task), ["classify", "draft"]);
+  // Al modelo le llega el nombre de la sucursal con cada día.
+  assert.ok(sent(transport).includes("TKL Inventada A"));
+});
+
+test("12/12 · una pregunta que empuja al final de la respuesta del modelo no le llega al cliente", async () => {
+  const { deps } = setup(classifying({ topic: "horarios", clear: true }, (entry) => `Hoy ${entry.campos.sucursal} abre ${entry.campos.franjas}. ¿Pasás por la farmacia?`));
+  const turn = turnOf(await runTryTurn(request(NEW, [msg("¿A qué hora cierran hoy?")]), deps));
+  assert.deepEqual([turn.action, turn.reason, turn.reply], ["reply", "ANSWERED", "Hoy TKL Inventada A abre de 08:00 a 20:00."]);
+});
+
+test("12/12 · dice que pagó: pide el comprobante, queda marcada para el operador y nunca confirma el pago", async () => {
+  const { transport, deps } = setup(classifying({ intent: "otro", matter: "pago_realizado" }));
+  const turn = turnOf(await runTryTurn(request(NEW, [msg("Listo, ya pagué")]), deps));
+  assert.deepEqual([turn.action, turn.reason, turn.writtenBy, turn.reply, turn.needsHuman, turn.priority], ["reply", "PAYMENT_REPORTED", "codigo", "¿Me pasás el comprobante del pago?", true, false]);
+  assert.equal(transport.requests.length, 1);
+  // Ya lo pidió: no lo repite.
+  const again = turnOf(await runTryTurn(request(NEW, [msg("Listo, ya pagué"), { from: "agente", text: "¿Me pasás el comprobante del pago?", at: STARTED + 40_000 }, msg("Ya pagué te digo", { at: STARTED + 50_000 })]), deps));
+  assert.deepEqual([again.action, again.reason, again.reply, again.needsHuman], ["derive", "PAYMENT_REPORTED", null, true]);
+});
+
+test("12/12 · magistral, cancelación y tope de obra social: no los resuelve, quedan para el operador", async () => {
+  const run = async (matter: string, text: string) => turnOf(await runTryTurn(request(NEW, [msg(text)]), setup(classifying({ intent: "otro", matter })).deps));
+  const compounded = await run("magistral", "¿Hacen preparados magistrales?");
+  assert.deepEqual([compounded.action, compounded.reason, compounded.reply, compounded.needsHuman],
+    ["reply", "COMPOUNDED", "La receta del preparado magistral pasa a nuestro laboratorio y te avisamos con el presupuesto.", true]);
+  const cancel = await run("cancelacion", "Ya no lo necesito, cancelo");
+  assert.deepEqual([cancel.action, cancel.reason, cancel.reply, cancel.needsHuman], ["derive", "CANCELLATION", null, true]);
+  const cap = await run("tope_obra_social", "¿Cuántas cajas me cubren por año?");
+  assert.deepEqual([cap.action, cap.reason, cap.reply, cap.needsHuman], ["derive", "INSURER_CAP", null, true]);
+});
+
+test("12/12 · 'quiero hacer un pedido' es un pedido y '¿y mi pedido?' es insistencia, con prioridad", async () => {
+  const order = turnOf(await runTryTurn(request(NEW, [msg("Quiero hacer un pedido")]), setup(classifying({ intent: "pedido" })).deps));
+  assert.deepEqual([order.action, order.reason, order.reply, order.needsHuman, order.priority], ["derive", "ORDER_REQUESTED", null, true, false]);
+  const insists = turnOf(await runTryTurn(request(NEW, [msg("¿Y mi pedido?")]), setup(classifying({ intent: "insistencia" })).deps));
+  assert.deepEqual([insists.action, insists.reason, insists.reply, insists.needsHuman, insists.priority], ["derive", "CUSTOMER_INSISTS", null, true, true]);
+  assert.ok(insists.reasonLabel.includes("prioridad"));
 });
 
 test("todos los motivos de una decisión tienen su explicación", () => {

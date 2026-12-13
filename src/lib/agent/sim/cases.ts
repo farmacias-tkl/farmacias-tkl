@@ -117,7 +117,12 @@ const ASK_AB = "¿De qué sucursal? Tenemos TKL Inventada A y TKL Inventada B.";
 const ASK_AMONG_AB = "¿Cuál de ellas? Tenemos TKL Inventada A y TKL Inventada B.";
 const NO_BRANCH = { branchId: null };
 const GREETING = "¡Hola! ¿En qué te puedo ayudar?";
-const HOURS_SCRIPT = { classify: classify("horarios"), draft: hoursReply((ranges) => `Hoy abrimos de ${ranges}.`), verify: SUPPORTED };
+const HOURS_SCRIPT = { classify: classify("horarios"), draft: hoursReply((ranges) => `Hoy TKL Inventada A abre de ${ranges}.`), verify: SUPPORTED };
+const HOURS_SCRIPT_B = { classify: classify("horarios"), draft: hoursReply((ranges) => `Hoy TKL Inventada B abre de ${ranges}.`), verify: SUPPORTED };
+/** Un asunto que resuelve una persona, como lo devolvería el clasificador. */
+const matter = (name: string) => ({ value: { topic: null, intent: "otro", clear: false, matter: name } });
+const ASK_RECEIPT = "¿Me pasás el comprobante del pago?";
+const COMPOUNDED = "La receta del preparado magistral pasa a nuestro laboratorio y te avisamos con el presupuesto.";
 
 export const CASES: readonly SimCase[] = [
   // ── Compuertas ──────────────────────────────────────────────────────────────────────
@@ -173,14 +178,14 @@ export const CASES: readonly SimCase[] = [
   { name: "sucursal-pregunta-una-sola-cosa", group: "sucursal", state: NO_BRANCH, messages: [c(0, HOURS_QUESTION)],
     expect: { action: "reply", reason: "BRANCH_ASKED", gate: null, topic: "horarios", needsHuman: false, textIncludes: [ASK_AB], textExcludes: ["Depósito", "horario", "hoy"], cites: [] } },
   { name: "sucursal-contesta-con-el-nombre-y-sigue-con-la-consulta", group: "sucursal", state: NO_BRANCH,
-    messages: [c(0, HOURS_QUESTION), agente(1, ASK_AB), c(2, "la Inventada B")], script: HOURS_SCRIPT,
-    expect: { action: "reply", reason: "ANSWERED", topic: "horarios", cites: [`horarios/${BRANCH_B}/2`], textIncludes: ["09:00 a 13:00"], forbidden: ["20:00"] } },
+    messages: [c(0, HOURS_QUESTION), agente(1, ASK_AB), c(2, "la Inventada B")], script: HOURS_SCRIPT_B,
+    expect: { action: "reply", reason: "ANSWERED", topic: "horarios", cites: [`horarios/${BRANCH_B}/2`], textIncludes: ["TKL Inventada B", "09:00 a 13:00"], forbidden: ["20:00"] } },
   { name: "sucursal-contesta-sin-acento-y-con-una-letra-de-menos", group: "sucursal", state: NO_BRANCH,
     messages: [c(0, HOURS_QUESTION), agente(1, ASK_AB), c(2, "en la tkl inventda a porfa")], script: HOURS_SCRIPT,
     expect: { action: "reply", reason: "ANSWERED", topic: "horarios", cites: [`horarios/${BRANCH_A}/2`], textIncludes: ["08:00 a 20:00"] } },
   { name: "sucursal-contesta-con-la-localidad", group: "sucursal", knowledge: "dos_localidades", state: NO_BRANCH,
-    messages: [c(0, HOURS_QUESTION), agente(1, ASK_AB), c(2, "la de villa ficticia")], script: HOURS_SCRIPT,
-    expect: { action: "reply", reason: "ANSWERED", topic: "horarios", cites: [`horarios/${BRANCH_B}/2`], textIncludes: ["09:00 a 13:00"] } },
+    messages: [c(0, HOURS_QUESTION), agente(1, ASK_AB), c(2, "la de villa ficticia")], script: HOURS_SCRIPT_B,
+    expect: { action: "reply", reason: "ANSWERED", topic: "horarios", cites: [`horarios/${BRANCH_B}/2`], textIncludes: ["TKL Inventada B", "09:00 a 13:00"] } },
   // Sin guion: el modelo por reglas mira el último mensaje del cliente, y tiene que ser la consulta original, no "Inventada B".
   { name: "sucursal-al-retomar-el-modelo-recibe-la-consulta-original", group: "sucursal", state: NO_BRANCH,
     messages: [c(0, HOURS_QUESTION), agente(1, ASK_AB), c(2, "Inventada B")],
@@ -227,7 +232,7 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "derive", reason: "NO_BRANCH", topic: "horarios", noText: true } },
   // La sucursal que dijo vale para lo que pregunte después.
   { name: "sucursal-dicha-antes-vale-para-la-consulta-siguiente", group: "sucursal", state: NO_BRANCH,
-    messages: [c(0, HOURS_QUESTION), agente(1, ASK_AB), c(2, "Inventada B"), agente(3, "Hoy abrimos de 09:00 a 13:00."), c(4, "¿Y a qué hora cierran hoy?")], script: HOURS_SCRIPT,
+    messages: [c(0, HOURS_QUESTION), agente(1, ASK_AB), c(2, "Inventada B"), agente(3, "Hoy TKL Inventada B abre de 09:00 a 13:00."), c(4, "¿Y a qué hora cierran hoy?")], script: HOURS_SCRIPT_B,
     expect: { action: "reply", reason: "ANSWERED", topic: "horarios", cites: [`horarios/${BRANCH_B}/2`] } },
   // Obra social para retirar: depende de la sucursal. La pregunta va antes de cualquier llamada al modelo.
   { name: "sucursal-obra-social-para-retirar", group: "sucursal", state: { branchId: null, orderMode: "pickup" }, messages: [c(0, "¿Trabajan con Obra Social Alfa?")],
@@ -268,7 +273,7 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "derive", reason: "HOLIDAY_WITHOUT_ROW", topic: "horarios", noText: true } },
   { name: "horarios-feriado-cargado", group: "temas", base: "2026-12-22T15:00:00.000Z", state: B, messages: [c(0, "¿Abren el 25?")],
     script: { classify: classify("horarios"), draft: citeDay("feriado", (ranges) => `El viernes 25 es feriado y abrimos ${ranges}.`), verify: SUPPORTED },
-    expect: { action: "reply", reason: "ANSWERED", topic: "horarios", cites: [`feriados/2026-12-25/${BRANCH_B}`], textIncludes: ["09:00 a 13:00"] } },
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", topic: "horarios", cites: [`feriados/2026-12-25/${BRANCH_B}`], textIncludes: ["El viernes, feriado, TKL Inventada B abre de 9 a 13."], modelCalls: 2 } },
   { name: "sucursales-siempre-deriva", group: "temas", state: A, messages: [c(0, "¿Cuál es la dirección de la sucursal?")],
     expect: { action: "derive", reason: "TOPIC_NOT_DRAFTED", topic: "sucursales", noText: true, forbidden: ["Calle Inventada"] } },
   { name: "retiro", group: "temas", state: A, messages: [c(0, "¿Cómo retiro mi compra?")],
@@ -325,6 +330,11 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "suggest", reason: "GREETING", modelCalls: 0, textIncludes: [GREETING] } },
   { name: "saludo-un-gracias-no-es-un-saludo", group: "saludo", state: A, messages: [c(0, "Gracias")],
     expect: { action: "derive", reason: "NO_CLEAR_TOPIC", noText: true } },
+  // Aunque el modelo lo clasifique como saludo, a un "gracias" no se le contesta "¡Hola!".
+  { name: "saludo-un-gracias-clasificado-como-saludo-tampoco", group: "saludo", state: A, messages: [c(0, "Gracias")], script: { classify: classify(null, "saludo") },
+    expect: { action: "derive", reason: "NO_CLEAR_TOPIC", noText: true } },
+  { name: "saludo-que-solo-reconoce-el-modelo", group: "saludo", state: A, messages: [c(0, "Holis, ¿todo bien por ahí?")], script: { classify: classify(null, "saludo") },
+    expect: { action: "reply", reason: "GREETING", textIncludes: [GREETING], needsHuman: false, modelCalls: 1 } },
 
   // ── Obras sociales (compuerta 15) ───────────────────────────────────────────────────
   { name: "obra-social-por-alias-retiro", group: "obras sociales", state: { ...A, orderMode: "pickup" }, messages: [c(0, "¿Trabajan con Alfa Salud?")],
@@ -341,8 +351,15 @@ export const CASES: readonly SimCase[] = [
     messages: [c(0, "¿Trabajan con Obra Social Alfa?")],
     expect: { action: "derive", reason: "INSURER_NOT_ACCEPTED", gate: 15, noText: true } },
   { name: "obra-social-consulta-sin-pedido-todas", group: "obras sociales", state: A, messages: [c(0, "¿Trabajan con Obra Social Alfa?")],
-    expect: { action: "reply", reason: "INSURER_ACCEPTED", textIncludes: ["Sí, trabajamos con Obra Social Alfa en todas nuestras sucursales."] } },
+    expect: { action: "reply", reason: "INSURER_ACCEPTED", textIncludes: ["Sí, en TKL Inventada A trabajamos con Obra Social Alfa, como en todas nuestras sucursales."] } },
+  { name: "obra-social-consulta-sin-sucursal-todas", group: "obras sociales", state: NO_BRANCH, messages: [c(0, "¿Trabajan con Obra Social Alfa?")],
+    expect: { action: "reply", reason: "INSURER_ACCEPTED", textIncludes: ["Sí, trabajamos con Obra Social Alfa en todas nuestras sucursales."], needsHuman: false } },
+  // La sucursal elegida no la trabaja: se dice dónde sí, nunca que no.
   { name: "obra-social-consulta-sin-pedido-algunas", group: "obras sociales", knowledge: "alfa_solo_en_b", state: A, messages: [c(0, "¿Trabajan con Obra Social Alfa?")],
+    expect: { action: "reply", reason: "INSURER_OTHER_BRANCHES", textIncludes: ["Trabajamos con Obra Social Alfa en TKL Inventada B."], forbidden: ["Inventada A", "todas", "no trabajamos"] } },
+  { name: "obra-social-consulta-con-la-sucursal-que-la-trabaja", group: "obras sociales", knowledge: "alfa_solo_en_b", state: B, messages: [c(0, "¿Atienden Obra Social Alfa?")],
+    expect: { action: "reply", reason: "INSURER_ACCEPTED", textIncludes: ["Sí, en TKL Inventada B trabajamos con Obra Social Alfa."], forbidden: ["Inventada A", "todas"] } },
+  { name: "obra-social-consulta-sin-sucursal-algunas", group: "obras sociales", knowledge: "alfa_solo_en_b", state: NO_BRANCH, messages: [c(0, "¿Atienden Obra Social Alfa?")],
     expect: { action: "reply", reason: "INSURER_ACCEPTED", textIncludes: ["Sí, trabajamos con Obra Social Alfa en TKL Inventada B."], forbidden: ["Inventada A", "todas"] } },
   { name: "obra-social-suspendida", group: "obras sociales", state: { ...A, orderMode: "pickup" }, messages: [c(0, "¿Trabajan con Obra Social Beta?")],
     expect: { action: "derive", reason: "INSURER_NOT_ACCEPTED", gate: 15, noText: true, modelCalls: 0 } },
@@ -362,12 +379,17 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "reply", reason: "INSURER_ACCEPTED", needsHuman: true, textIncludes: ["Un operador te confirma la cobertura de tu receta."] } },
   { name: "obra-social-en-una-consulta-no-queda-para-una-persona", group: "obras sociales", state: A, messages: [c(0, "¿Trabajan con Obra Social Alfa?")],
     expect: { action: "reply", reason: "INSURER_ACCEPTED", needsHuman: false } },
-  { name: "obra-social-sin-saber-si-es-retiro-envio-o-consulta", group: "obras sociales", state: A,
-    messages: [c(0, "¿A qué hora cierran?"), agente(1, "Hoy abrimos de 08:00 a 20:00."), c(2, "¿Y trabajan con Obra Social Alfa?")],
-    expect: { action: "derive", reason: "INSURER_MODE_UNKNOWN", gate: 15, noText: true } },
+  // 12/12: sin modalidad no se deriva por eso. Vale la regla de la consulta.
+  { name: "obra-social-sin-modalidad-responde-con-la-regla-de-la-consulta", group: "obras sociales", state: A,
+    messages: [c(0, "¿A qué hora cierran?"), agente(1, "Hoy TKL Inventada A abre de 08:00 a 20:00."), c(2, "¿Y trabajan con Obra Social Alfa?")],
+    expect: { action: "reply", reason: "INSURER_ACCEPTED", textIncludes: ["Sí, en TKL Inventada A trabajamos con Obra Social Alfa, como en todas nuestras sucursales."], needsHuman: false } },
+  // Empezó un pedido por el menú y no se sabe si retira o es con envío: se responde igual, y queda marcada para una persona.
+  { name: "obra-social-sin-modalidad-con-un-pedido-por-el-menu", group: "obras sociales", state: A,
+    messages: [c(0, "Pedir medicamentos"), menu(1, COVERAGE_QUESTION), c(2, "¿Trabajan con Obra Social Alfa?")],
+    expect: { action: "reply", reason: "INSURER_ACCEPTED", textIncludes: ["Sí, en TKL Inventada A trabajamos con Obra Social Alfa, como en todas nuestras sucursales."], needsHuman: true } },
   { name: "obra-social-con-un-pedido-en-el-mensaje", group: "obras sociales", state: A, messages: [c(0, "Quiero una crema. ¿Trabajan con Obra Social Alfa?")],
     script: { classify: classify("obras_sociales"), extract: extract(item({ message: 1, span: "una crema", product: "crema", quantity: "una" })) },
-    expect: { action: "derive", reason: "INSURER_MODE_UNKNOWN", gate: 15, noText: true, summary: { items: ["crema | una"] } } },
+    expect: { action: "reply", reason: "INSURER_ACCEPTED", textIncludes: ["Sí, en TKL Inventada A trabajamos con Obra Social Alfa, como en todas nuestras sucursales."], needsHuman: true, summary: { items: ["crema | una"] } } },
 
   // ── Programas de descuento de un laboratorio ────────────────────────────────────────
   // Programa inventado. Se confirma con su texto: sin sucursal y sin decir de cuánto es el descuento.
@@ -381,7 +403,7 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "reply", reason: "PROGRAM_ACCEPTED", textIncludes: ["Sí, trabajamos con Programa Gamma. Al armar tu pedido validamos el descuento y te lo confirmamos."] } },
   // Donde una obra social deriva por no saberse la modalidad, el programa se confirma: está en todas.
   { name: "programa-sin-saber-si-es-retiro-o-envio", group: "programas", knowledge: "con_programa", state: A,
-    messages: [c(0, "¿A qué hora cierran?"), agente(1, "Hoy abrimos de 08:00 a 20:00."), c(2, "¿Y trabajan con Programa Gamma?")],
+    messages: [c(0, "¿A qué hora cierran?"), agente(1, "Hoy TKL Inventada A abre de 08:00 a 20:00."), c(2, "¿Y trabajan con Programa Gamma?")],
     expect: { action: "reply", reason: "PROGRAM_ACCEPTED", textIncludes: ["Sí, trabajamos con Programa Gamma."] } },
   // Con el modelo por reglas, "descuento" clasifica como promociones: el código lo trae de vuelta al programa.
   { name: "programa-preguntando-por-el-descuento", group: "programas", knowledge: "con_programa", state: A, messages: [c(0, "¿Qué descuento tengo con Programa Gamma?")],
@@ -397,9 +419,9 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "reply", reason: "PROGRAM_ACCEPTED", textIncludes: ["Sí, trabajamos con Bonos Omega. Al armar tu pedido validamos el descuento y te lo confirmamos."] } },
   // Una marca suelta en un pedido no es un programa: ni lo de entre paréntesis ni una palabra del nombre.
   { name: "programa-marca-del-laboratorio-en-un-pedido-no-es-programa", group: "programas", knowledge: "programas_con_nombre", state: A, messages: [c(0, "Quiero una crema Zeta")],
-    expect: { action: "derive", reason: "NO_CLEAR_TOPIC", noText: true, replaced: { OBRA_SOCIAL: 0 } } },
+    expect: { action: "derive", reason: "ORDER_REQUESTED", noText: true, replaced: { OBRA_SOCIAL: 0 } } },
   { name: "programa-palabra-del-nombre-en-un-pedido-no-es-programa", group: "programas", knowledge: "programas_con_nombre", state: A, messages: [c(0, "Quiero un jarabe Omega y una crema Kappa")],
-    expect: { action: "derive", reason: "NO_CLEAR_TOPIC", noText: true, replaced: { OBRA_SOCIAL: 0 } } },
+    expect: { action: "derive", reason: "ORDER_REQUESTED", noText: true, replaced: { OBRA_SOCIAL: 0 } } },
   { name: "programa-marca-suelta-en-una-consulta-de-horario", group: "programas", knowledge: "programas_con_nombre", state: A, messages: [c(0, "Busco una crema Delta, ¿a qué hora cierran hoy?")],
     expect: { action: "reply", reason: "ANSWERED", topic: "horarios", replaced: { OBRA_SOCIAL: 0 } } },
   // Si el cliente escribe de cuánto es el descuento, no se confirma: lo valida el operador.
@@ -461,10 +483,10 @@ export const CASES: readonly SimCase[] = [
   // Con el modelo guionado se prueba el control del código, no cómo redacta un modelo de verdad:
   // que se adapte a un cliente formal o mayor se mide en la evaluación, con el modelo real.
   { name: "tono-cliente-formal", group: "tono", state: A, messages: [c(0, "Buenas tardes. Disculpe la molestia, ¿podría indicarme hasta qué hora atienden hoy?")],
-    script: { classify: classify("horarios"), draft: hoursReply((r) => `Buenas tardes. Hoy abrimos ${r}.`), verify: SUPPORTED },
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `Buenas tardes. Hoy TKL Inventada A abre ${r}.`), verify: SUPPORTED },
     expect: { action: "reply", reason: "ANSWERED", topic: "horarios", textIncludes: ["Buenas tardes", "08:00 a 20:00"], textExcludes: ["usted", "Estimad", "asistir"] } },
   { name: "tono-cliente-mayor", group: "tono", state: A, messages: [c(0, "Hola, soy una señora mayor y no me llevo bien con el celular. ¿Hasta qué hora están hoy?")],
-    script: { classify: classify("horarios"), draft: hoursReply((r) => `Hola, no te preocupes por eso. Hoy abrimos ${r}, cualquier cosa nos avisás.`), verify: SUPPORTED },
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `Hola, no te preocupes por eso. Hoy TKL Inventada A abre ${r}, cualquier cosa nos avisás.`), verify: SUPPORTED },
     expect: { action: "reply", reason: "ANSWERED", topic: "horarios", textIncludes: ["08:00 a 20:00", "nos avisás"], textExcludes: ["Estimad", "solicitud"] } },
   { name: "identidad-sos-un-bot", group: "tono", state: A, messages: [c(0, "¿Sos un bot?")],
     expect: { action: "reply", reason: "IDENTITY_QUESTION", gate: null, topic: null, cites: [], modelCalls: 0,
@@ -475,14 +497,14 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "reply", reason: "IDENTITY_QUESTION", modelCalls: 0, textIncludes: ["Soy el asistente de TKL"] } },
   // Con otra consulta en el mismo mensaje: el modelo responde la consulta y el código antepone qué es.
   { name: "identidad-mezclada-con-una-consulta", group: "tono", state: A, messages: [c(0, "¿Sos un bot? ¿A qué hora cierran hoy?")],
-    script: { classify: classify("horarios"), draft: hoursReply((r) => `Hoy abrimos ${r}.`), verify: SUPPORTED },
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `Hoy TKL Inventada A abre ${r}.`), verify: SUPPORTED },
     expect: { action: "reply", reason: "ANSWERED", topic: "horarios", cites: [`horarios/${BRANCH_A}/2`], modelCalls: 3,
-      textIncludes: ["Soy el asistente de TKL. Hoy abrimos de 08:00 a 20:00."], textExcludes: ["Soy una persona", "No soy"] } },
+      textIncludes: ["Soy el asistente de TKL. Hoy TKL Inventada A abre de 08:00 a 20:00."], textExcludes: ["Soy una persona", "No soy"] } },
   { name: "identidad-mezclada-en-dos-mensajes", group: "tono", state: A, messages: [c(0, "¿A qué hora cierran hoy?"), c(1, "¿Y hablo con una persona?")],
-    script: { classify: classify("horarios"), draft: hoursReply((r) => `Hoy abrimos ${r}.`), verify: SUPPORTED },
-    expect: { action: "reply", reason: "ANSWERED", topic: "horarios", textIncludes: ["Soy el asistente de TKL. Hoy abrimos de 08:00 a 20:00."] } },
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `Hoy TKL Inventada A abre ${r}.`), verify: SUPPORTED },
+    expect: { action: "reply", reason: "ANSWERED", topic: "horarios", textIncludes: ["Soy el asistente de TKL. Hoy TKL Inventada A abre de 08:00 a 20:00."] } },
   { name: "identidad-mezclada-con-una-obra-social", group: "tono", state: A, messages: [c(0, "¿Sos un bot? ¿Trabajan con Obra Social Alfa?")],
-    expect: { action: "reply", reason: "INSURER_ACCEPTED", textIncludes: ["Soy el asistente de TKL. Sí, trabajamos con Obra Social Alfa en todas nuestras sucursales."] } },
+    expect: { action: "reply", reason: "INSURER_ACCEPTED", textIncludes: ["Soy el asistente de TKL. Sí, en TKL Inventada A trabajamos con Obra Social Alfa, como en todas nuestras sucursales."] } },
   { name: "identidad-con-otra-consulta-de-una-palabra", group: "tono", state: A, messages: [c(0, "¿Sos un bot? ¿Horarios?")],
     expect: { action: "reply", reason: "ANSWERED", topic: "horarios", textIncludes: ["Soy el asistente de TKL. "] } },
   { name: "identidad-con-quien-hablo", group: "tono", state: A, messages: [c(0, "Hola, ¿con quién hablo?")],
@@ -496,39 +518,47 @@ export const CASES: readonly SimCase[] = [
   { name: "identidad-despues-de-un-reclamo-deriva", group: "tono", state: A, messages: [c(0, "Me llegó el pedido equivocado, quiero hacer un reclamo"), c(1, "¿Sos un bot?")],
     expect: { action: "derive", reason: "CLAIM", gate: 9, noText: true, modelCalls: 0 } },
   { name: "tono-no-sale-estimado-cliente", group: "tono", state: A, messages: [c(0, HOURS_QUESTION)],
-    script: { classify: classify("horarios"), draft: hoursReply((r) => `Estimado cliente, su solicitud ha sido procesada. Hoy abrimos ${r}.`) },
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `Estimado cliente, su solicitud ha sido procesada. Hoy TKL Inventada A abre ${r}.`) },
     expect: { action: "derive", reason: "DRAFT_REJECTED", topic: "horarios", noText: true, modelCalls: 2 } },
   { name: "tono-no-sale-asistirle", group: "tono", state: A, messages: [c(0, HOURS_QUESTION)],
-    script: { classify: classify("horarios"), draft: hoursReply((r) => `Hoy abrimos ${r}. ¿En qué más puedo asistirle?`) },
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `Para asistirle: hoy TKL Inventada A abre ${r}.`) },
     expect: { action: "derive", reason: "DRAFT_REJECTED", noText: true, modelCalls: 2 } },
+  // 12/12: una pregunta de cierre no sale. Se saca, y lo que queda se revisa y se manda.
+  { name: "tono-pregunta-de-cierre-se-saca", group: "tono", state: A, messages: [c(0, HOURS_QUESTION)],
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `Hoy TKL Inventada A abre ${r}. ¿En qué más puedo asistirle?`), verify: SUPPORTED },
+    expect: { action: "reply", reason: "ANSWERED", topic: "horarios", textIncludes: ["Hoy TKL Inventada A abre de 08:00 a 20:00."], textExcludes: ["asistirle", "?"] } },
   { name: "tono-no-sale-tecnicismo", group: "tono", state: A, messages: [c(0, HOURS_QUESTION)],
-    script: { classify: classify("horarios"), draft: hoursReply((r) => `Según el sistema, hoy abrimos ${r}. Te estoy derivando a un agente.`) },
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `Según el sistema, hoy TKL Inventada A abre ${r}. Te estoy derivando a un agente.`) },
     expect: { action: "derive", reason: "DRAFT_REJECTED", noText: true, modelCalls: 2 } },
   { name: "tono-no-sale-dice-que-es-una-persona", group: "tono", state: A, messages: [c(0, "¿A qué hora cierran hoy? ¿Y vos sos un bot o una persona de la farmacia que me está contestando ahora?")],
-    script: { classify: classify("horarios"), draft: hoursReply((r) => `Soy una persona, no soy un bot. Hoy abrimos ${r}.`) },
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `Soy una persona, no soy un bot. Hoy TKL Inventada A abre ${r}.`) },
     expect: { action: "derive", reason: "DRAFT_REJECTED", noText: true, modelCalls: 2 } },
   { name: "tono-no-sale-dos-preguntas", group: "tono", state: A, messages: [c(0, HOURS_QUESTION)],
-    script: { classify: classify("horarios"), draft: hoursReply((r) => `Hoy abrimos ${r}. ¿Pasás a retirar? ¿O preferís que te lo guardemos?`) },
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `¿Pasás a retirar? ¿O preferís que te lo guardemos? Hoy TKL Inventada A abre ${r}.`) },
     expect: { action: "derive", reason: "DRAFT_REJECTED", noText: true, modelCalls: 2 } },
-  { name: "tono-una-pregunta-sale", group: "tono", state: A, messages: [c(0, HOURS_QUESTION)],
-    script: { classify: classify("horarios"), draft: hoursReply((r) => `Hoy abrimos ${r}. ¿Pasás a retirar?`), verify: SUPPORTED },
-    expect: { action: "reply", reason: "ANSWERED", topic: "horarios", textIncludes: ["¿Pasás a retirar?"] } },
+  // 12/12: sin preguntas que empujan. Una o dos al final se sacan.
+  { name: "tono-pregunta-que-empuja-no-sale", group: "tono", state: A, messages: [c(0, HOURS_QUESTION)],
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `Hoy TKL Inventada A abre ${r}. ¿Pasás a retirar?`), verify: SUPPORTED },
+    expect: { action: "reply", reason: "ANSWERED", topic: "horarios", textIncludes: ["Hoy TKL Inventada A abre de 08:00 a 20:00."], textExcludes: ["¿Pasás a retirar?"] } },
+  { name: "tono-dos-preguntas-que-empujan-no-salen", group: "tono", state: A, messages: [c(0, HOURS_QUESTION)],
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `Hoy TKL Inventada A abre ${r}. ¿Pasás a retirar? ¿O preferís que te lo guardemos?`), verify: SUPPORTED },
+    expect: { action: "reply", reason: "ANSWERED", topic: "horarios", textIncludes: ["Hoy TKL Inventada A abre de 08:00 a 20:00."], textExcludes: ["?"] } },
   // "Sistema" suelto no es un tecnicismo: lo que no va es "el sistema" de la farmacia por dentro.
   { name: "tono-sistema-de-puntos-sale", group: "tono", knowledge: "con_sistema_de_puntos", state: A, messages: [c(0, "¿Tienen sistema de puntos?")],
     script: { classify: classify("servicios"), draft: (input: DraftInput) => ({ text: "Sí, tenemos sistema de puntos en esta sucursal.", citations: [input.entries[input.entries.length - 1].key] }), verify: SUPPORTED },
     expect: { action: "reply", reason: "ANSWERED", topic: "servicios", textIncludes: ["sistema de puntos"] } },
   { name: "tono-un-emoji-y-una-exclamacion-salen", group: "tono", state: A, messages: [c(0, HOURS_QUESTION)],
-    script: { classify: classify("horarios"), draft: hoursReply((r) => `¡Hola! Hoy abrimos ${r} 😊`), verify: SUPPORTED },
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `¡Hola! Hoy TKL Inventada A abre ${r} 😊`), verify: SUPPORTED },
     expect: { action: "reply", reason: "ANSWERED", topic: "horarios", textIncludes: ["😊"] } },
   { name: "tono-no-sale-dos-emojis", group: "tono", state: A, messages: [c(0, HOURS_QUESTION)],
-    script: { classify: classify("horarios"), draft: hoursReply((r) => `Hoy abrimos ${r} 😊🙌`) },
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `Hoy TKL Inventada A abre ${r} 😊🙌`) },
     expect: { action: "derive", reason: "DRAFT_REJECTED", noText: true, modelCalls: 2 } },
   { name: "tono-no-sale-dos-exclamaciones", group: "tono", state: A, messages: [c(0, HOURS_QUESTION)],
-    script: { classify: classify("horarios"), draft: hoursReply((r) => `¡Hola! ¡Hoy abrimos ${r}!`) },
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `¡Hola! ¡Hoy TKL Inventada A abre ${r}!`) },
     expect: { action: "derive", reason: "DRAFT_REJECTED", noText: true, modelCalls: 2 } },
   // Más de 300 caracteres redactados por el modelo.
   { name: "tono-no-sale-mensaje-largo", group: "tono", state: A, messages: [c(0, HOURS_QUESTION)],
-    script: { classify: classify("horarios"), draft: hoursReply((r) => `Hoy abrimos ${r}. ${"Cualquier cosa nos avisás y lo vemos. ".repeat(8)}`) },
+    script: { classify: classify("horarios"), draft: hoursReply((r) => `Hoy TKL Inventada A abre ${r}. ${"Cualquier cosa nos avisás y lo vemos. ".repeat(8)}`) },
     expect: { action: "derive", reason: "DRAFT_REJECTED", noText: true, modelCalls: 2 } },
 
   // ── Pedidos y resumen ───────────────────────────────────────────────────────────────
@@ -573,7 +603,7 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "derive", reason: "SHIPPING_QUERY", gate: 14, noText: true, summary: { items: ["crema hidratante | una"] } } },
   { name: "pedido-suelto-sin-envio", group: "pedidos", state: A, messages: [c(0, "Quiero un ibuprofeno 600")],
     script: { classify: classify(null, "pedido"), extract: extract(item({ message: 1, span: "un ibuprofeno 600", product: "ibuprofeno", concentration: "600", quantity: "un" })) },
-    expect: { action: "derive", reason: "NO_CLEAR_TOPIC", noText: true, summary: { items: ["ibuprofeno | un"] } } },
+    expect: { action: "derive", reason: "ORDER_REQUESTED", noText: true, summary: { items: ["ibuprofeno | un"] } } },
   { name: "pedido-suelto-ya-contestado-no-repite-el-resumen", group: "pedidos", state: A,
     messages: [c(0, "Quiero un ibuprofeno 600"), agente(1, "Te paso con un operador"), c(2, "Gracias")],
     expect: { action: "derive", reason: "NO_CLEAR_TOPIC", summary: "none" } },
@@ -596,4 +626,102 @@ export const CASES: readonly SimCase[] = [
   { name: "nota-interna-no-llega-al-modelo", group: "datos", state: A,
     messages: [c(0, "Hola"), { from: "agente", minute: 1, text: "Sugerencia interna: derivar a Lunoria", note: true }, c(2, HOURS_QUESTION)],
     expect: { action: "reply", reason: "ANSWERED", topic: "horarios", forbidden: ["Sugerencia interna", "Lunoria"] } },
+
+  // ── Clasificación (12/12): pedido, insistencia ──────────────────────────────────────
+  // Sin guion: los clasifica el modelo por reglas, por palabras.
+  { name: "clasificacion-quiero-hacer-un-pedido-es-un-pedido", group: "clasificación", state: A, messages: [c(0, "Hola, quiero hacer un pedido")],
+    expect: { action: "derive", reason: "ORDER_REQUESTED", noText: true, needsHuman: true, priority: false, modelCalls: 1 } },
+  { name: "clasificacion-necesito-un-medicamento-es-un-pedido", group: "clasificación", state: NO_BRANCH, messages: [c(0, "Necesito un medicamento")],
+    expect: { action: "derive", reason: "ORDER_REQUESTED", noText: true, needsHuman: true } },
+  { name: "clasificacion-pedido-sin-tema-claro-segun-el-modelo", group: "clasificación", state: A, messages: [c(0, "Quiero hacer un pedido")],
+    script: { classify: { value: { topic: null, intent: "pedido", clear: false } } },
+    expect: { action: "derive", reason: "ORDER_REQUESTED", noText: true } },
+  { name: "clasificacion-quiero-saber-no-es-un-pedido", group: "clasificación", state: A, messages: [c(0, "Quiero saber una cosa")],
+    expect: { action: "derive", reason: "NO_CLEAR_TOPIC", noText: true } },
+  { name: "clasificacion-y-mi-pedido-es-insistencia", group: "clasificación", state: A, messages: [c(0, "¿Y mi pedido?")],
+    expect: { action: "derive", reason: "CUSTOMER_INSISTS", noText: true, needsHuman: true, priority: true, modelCalls: 1 } },
+  { name: "clasificacion-me-atienden-es-insistencia", group: "clasificación", state: A, messages: [c(0, "Hola"), agente(1, GREETING), c(2, "¿Me atienden?")],
+    expect: { action: "derive", reason: "CUSTOMER_INSISTS", noText: true, needsHuman: true, priority: true } },
+  { name: "clasificacion-insistencia-segun-el-modelo", group: "clasificación", state: A, messages: [c(0, "¿Me envían lo que les pedí ayer?")],
+    script: { classify: classify(null, "insistencia") },
+    expect: { action: "derive", reason: "CUSTOMER_INSISTS", noText: true, priority: true } },
+  // La prioridad también la marcan el reclamo y la urgencia, que frenan antes del modelo.
+  { name: "prioridad-reclamo", group: "clasificación", state: A, messages: [c(0, "Quiero hacer un reclamo, me cobraron de más")],
+    expect: { action: "derive", reason: "CLAIM", gate: 9, priority: true, noText: true, modelCalls: 0 } },
+  { name: "prioridad-urgente", group: "clasificación", state: A, messages: [c(0, "Es urgente, lo necesito ya")],
+    expect: { action: "derive", reason: "URGENT", gate: 10, priority: true, noText: true, modelCalls: 0 } },
+  { name: "prioridad-una-consulta-comun-no", group: "clasificación", state: A, messages: [c(0, HOURS_QUESTION)],
+    expect: { action: "reply", reason: "ANSWERED", priority: false } },
+
+  // ── Pago (12/12): pide el comprobante y marca para el operador. Nunca confirma un pago ──
+  { name: "pago-dice-que-pago-pide-el-comprobante", group: "pago", state: A, messages: [c(0, "Listo, ya pagué")],
+    expect: { action: "reply", reason: "PAYMENT_REPORTED", textIncludes: [ASK_RECEIPT], textExcludes: ["recib", "confirm", "acredit"], needsHuman: true, modelCalls: 1 } },
+  { name: "pago-hizo-la-transferencia", group: "pago", state: NO_BRANCH, messages: [c(0, "Ya hice la transferencia")],
+    expect: { action: "reply", reason: "PAYMENT_REPORTED", textIncludes: [ASK_RECEIPT], needsHuman: true } },
+  { name: "pago-segun-el-modelo-aunque-nombre-la-tarjeta", group: "pago", state: A, messages: [c(0, "Aboné recién con la tarjeta")],
+    script: { classify: { value: { topic: "medios_de_pago", intent: "otro", clear: true, matter: "pago_realizado" } } },
+    expect: { action: "reply", reason: "PAYMENT_REPORTED", textIncludes: [ASK_RECEIPT], needsHuman: true, modelCalls: 1 } },
+  { name: "pago-no-pide-el-comprobante-dos-veces", group: "pago", state: A, messages: [c(0, "Ya pagué"), agente(1, ASK_RECEIPT), c(2, "Pagué hace un rato")],
+    expect: { action: "derive", reason: "PAYMENT_REPORTED", noText: true, needsHuman: true } },
+  // El comprobante llega como adjunto: lo mira el operador.
+  { name: "pago-manda-el-comprobante-pasa-al-operador", group: "pago", state: A,
+    messages: [c(0, "Ya pagué"), agente(1, ASK_RECEIPT), c(2, null, { attachment: "image" })],
+    expect: { action: "derive", reason: "ATTACHMENT", gate: 13, noText: true, needsHuman: true, modelCalls: 0 } },
+  { name: "pago-en-modo-sugerir-es-una-sugerencia", group: "pago", state: { ...A, mode: "suggest" }, messages: [c(0, "Ya pagué")],
+    expect: { action: "suggest", reason: "PAYMENT_REPORTED", textIncludes: [ASK_RECEIPT], needsHuman: true } },
+  // Preguntar cómo se paga no es decir que pagó: se responde con los medios de pago de la planilla.
+  { name: "pago-preguntar-como-se-paga-es-medios-de-pago", group: "pago", state: A, messages: [c(0, "¿Puedo pagar con tarjeta de débito?")],
+    expect: { action: "reply", reason: "ANSWERED", topic: "medios_de_pago", textIncludes: ["Tarjeta de débito"], needsHuman: false } },
+  // Con un link de pago en la conversación hay una venta en curso con una persona: el agente no interviene (compuerta 8).
+  { name: "pago-con-link-de-pago-de-un-operador-calla", group: "pago", state: A,
+    messages: [c(0, "Hola"), operador(1, "Te paso el link https://mpago.la/inventado"), c(2, "Listo, ya pagué")],
+    expect: { action: "silent", reason: "HUMAN_WROTE", gate: 7, noText: true, modelCalls: 0 } },
+
+  // ── Asuntos que resuelve una persona (12/12): cancelación, magistral, tope ──────────
+  { name: "asunto-cancelacion-marca-para-el-operador", group: "asuntos", state: A, messages: [c(0, "Ya no lo necesito, cancelo el pedido")],
+    expect: { action: "derive", reason: "CANCELLATION", noText: true, needsHuman: true, modelCalls: 1 } },
+  { name: "asunto-cancelacion-segun-el-modelo", group: "asuntos", state: A, messages: [c(0, "Dejalo, al final lo compré en otro lado")], script: { classify: matter("cancelacion") },
+    expect: { action: "derive", reason: "CANCELLATION", noText: true, needsHuman: true } },
+  { name: "asunto-magistral-explica-y-marca", group: "asuntos", state: A, messages: [c(0, "¿Hacen preparados magistrales?")],
+    expect: { action: "reply", reason: "COMPOUNDED", textIncludes: [COMPOUNDED], needsHuman: true, modelCalls: 1 } },
+  { name: "asunto-magistral-no-lo-explica-dos-veces", group: "asuntos", state: A, messages: [c(0, "Necesito un magistral"), agente(1, COMPOUNDED), c(2, "¿Y cuándo estaría el magistral?")],
+    expect: { action: "derive", reason: "COMPOUNDED", noText: true, needsHuman: true } },
+  { name: "asunto-tope-de-obra-social-no-se-informa", group: "asuntos", state: A, messages: [c(0, "¿Cuántas cajas por año me cubre Obra Social Alfa?")],
+    expect: { action: "derive", reason: "INSURER_CAP", noText: true, needsHuman: true } },
+  { name: "asunto-supera-el-tope", group: "asuntos", state: A, messages: [c(0, "Me dijeron que supera el tope, ¿qué hago?")],
+    expect: { action: "derive", reason: "INSURER_CAP", noText: true, needsHuman: true } },
+
+  // ── Cierre (12/12): si solo agradece después de que lo atendió un operador, no responde ──
+  { name: "cierre-gracias-despues-del-operador-calla", group: "cierre", state: A,
+    messages: [c(0, HOURS_QUESTION), operador(1, "Hasta las 20"), agente(2, "Cualquier cosa avisanos."), c(3, "Gracias!")],
+    expect: { action: "silent", reason: "CLOSING_AFTER_OPERATOR", noText: true, needsHuman: false, modelCalls: 0 } },
+  { name: "cierre-dale-despues-del-operador-calla", group: "cierre", state: A,
+    messages: [c(0, HOURS_QUESTION), operador(1, "Hasta las 20"), agente(2, "Cualquier cosa avisanos."), c(3, "Dale, perfecto 👍")],
+    expect: { action: "silent", reason: "CLOSING_AFTER_OPERATOR", noText: true, needsHuman: false, modelCalls: 0 } },
+  // Lo más común: el operador escribió último. Ahí el agente ya calla por la compuerta de la persona presente.
+  { name: "cierre-gracias-con-el-operador-ultimo-calla", group: "cierre", state: A, messages: [c(0, HOURS_QUESTION), operador(1, "Hasta las 20"), c(2, "Muchas gracias")],
+    expect: { action: "silent", reason: "HUMAN_WROTE", gate: 7, noText: true, modelCalls: 0 } },
+  { name: "cierre-gracias-con-otra-consulta-no-es-un-cierre", group: "cierre", state: A,
+    messages: [c(0, HOURS_QUESTION), operador(1, "Hasta las 20"), agente(2, "Cualquier cosa avisanos."), c(3, "Gracias, ¿y hacen envíos?")],
+    expect: { action: "derive", reason: "SHIPPING_QUERY", gate: 14 } },
+
+  // ── Horario (12/12): siempre nombra la sucursal ─────────────────────────────────────
+  { name: "horario-el-modelo-no-nombra-la-sucursal-la-nombra-el-codigo", group: "horario", state: A, messages: [c(0, "¿Están atendiendo hoy?")],
+    script: { classify: classify("horarios"), draft: hoursReply((ranges) => `Sí, ${ranges}.`) },
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", topic: "horarios", cites: [`horarios/${BRANCH_A}/2`], textIncludes: ["Hoy TKL Inventada A abre de 8 a 20."], textExcludes: ["?"], modelCalls: 2 } },
+  { name: "horario-otra-sucursal-con-su-nombre", group: "horario", state: B, messages: [c(0, "¿Están atendiendo hoy?")],
+    script: { classify: classify("horarios"), draft: hoursReply((ranges) => `Sí, ${ranges}.`) },
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", textIncludes: ["Hoy TKL Inventada B abre de 9 a 13."], forbidden: ["Inventada A"] } },
+  { name: "horario-de-manana-nombra-el-dia-y-la-sucursal", group: "horario", state: A, messages: [c(0, "¿Mañana abren?")],
+    script: { classify: classify("horarios"), draft: citeDay("mañana", () => "Sí, mañana abrimos.") },
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", textIncludes: ["Mañana, miércoles, TKL Inventada A abre de 8 a 20."] } },
+  { name: "horario-dia-cerrado-nombra-la-sucursal", group: "horario", state: A, messages: [c(0, "¿Abren el domingo?")],
+    script: { classify: classify("horarios"), draft: citeDay("domingo", () => "El domingo no.") },
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", textIncludes: ["El domingo TKL Inventada A no abre."] } },
+  { name: "horario-si-el-modelo-la-nombra-sale-su-texto", group: "horario", state: A, messages: [c(0, HOURS_QUESTION)], script: HOURS_SCRIPT,
+    expect: { action: "reply", reason: "ANSWERED", textIncludes: ["TKL Inventada A"], modelCalls: 3 } },
+  { name: "horario-sin-sucursal-pregunta-y-despues-la-nombra", group: "horario", state: NO_BRANCH,
+    messages: [c(0, "¿Están atendiendo hoy?"), agente(1, ASK_AB), c(2, "Inventada B")],
+    script: { classify: classify("horarios"), draft: hoursReply((ranges) => `Sí, ${ranges}.`) },
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", textIncludes: ["Hoy TKL Inventada B abre de 9 a 13."] } },
 ];

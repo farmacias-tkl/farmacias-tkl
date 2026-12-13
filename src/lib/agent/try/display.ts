@@ -39,6 +39,13 @@ export const REASON_LABELS: Readonly<Record<DecisionReason, string>> = {
   INSURER_NO_DATA: "No hay dato cargado de esa obra social para esa sucursal",
   INSURER_NOT_ACCEPTED: "Esa obra social no se trabaja: lo contesta una persona",
   INSURER_MODE_UNKNOWN: "No se sabe si retira o es con envío",
+  CLOSING_AFTER_OPERATOR: "Solo agradece o cierra después de que lo atendió un operador: el cierre lo hace el operador",
+  ORDER_REQUESTED: "Quiere hacer un pedido: lo toma una persona",
+  CUSTOMER_INSISTS: "Pregunta por su pedido o pide que lo atiendan: pasa a una persona, con prioridad",
+  PAYMENT_REPORTED: "Dice que pagó: se le pide el comprobante y lo confirma el operador",
+  CANCELLATION: "Quiere cancelar: lo resuelve el operador",
+  COMPOUNDED: "Pide un preparado magistral: la receta pasa al laboratorio y lo sigue el operador",
+  INSURER_CAP: "Pregunta por un tope de su obra social: lo resuelve el operador",
   PROGRAM_AMOUNT_ASKED: "Pregunta cuánto descuenta un programa",
   FINAL_CHECK: "El control final encontró algo con forma de dato: no se le manda nada al modelo",
   KNOWLEDGE_NOT_LOADED: "No hay conocimiento cargado",
@@ -64,7 +71,7 @@ export const REASON_LABELS: Readonly<Record<DecisionReason, string>> = {
   INSURER_OTHER_BRANCHES: "La obra social se trabaja en otras sucursales",
   PROGRAM_ACCEPTED: "El programa se trabaja",
   ANSWERED: "Respondió con el conocimiento cargado",
-  ANSWERED_BY_CODE: "Respondió con un texto aprobado del conocimiento",
+  ANSWERED_BY_CODE: "Respondió con un texto que arma el código con el conocimiento cargado",
 };
 
 export const SUMMARY_REASON_LABELS: Readonly<Record<string, string>> = {

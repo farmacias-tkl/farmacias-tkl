@@ -6,7 +6,7 @@
  * entender: sirve para recorrer el camino completo sin un modelo de verdad.
  */
 import type {
-  AgentModel, ClassifyOutput, DraftOutput, ExtractOutput, Intent, ModelEntry, ModelResult, ModelTask, ModelUsage, Topic, VerifyOutput,
+  AgentModel, ClassifyOutput, DraftOutput, ExtractOutput, Intent, Matter, ModelEntry, ModelResult, ModelTask, ModelUsage, Topic, VerifyOutput,
 } from "../core/model";
 import { PLACEHOLDER_LABELS, readSafeText } from "../core/pii-filter";
 
@@ -28,8 +28,18 @@ const TOPIC_WORDS: [Topic, RegExp][] = [
   ["horarios", word("horario|abren|abierto|cierran|a qu[eé] hora|atienden")],
   ["sucursales", word("direcci[oó]n|d[oó]nde (?:est[aá]n|queda)|sucursal")],
 ];
-const ORDER = word("quiero|necesito|me mand[aá]s|pedir|encargar");
-const GREETING = /^\s*(?:hola|buen(?:as|os)?(?:\s+(?:d[ií]as|tardes|noches))?|gracias)[\s.!,]*$/iu;
+/** "Quiero saber…" o "quiero hablar con alguien" no son un pedido. */
+const ORDER = word("(?:quiero|necesito)(?!\\s+(?:saber|hablar|consultar|preguntar|que me)(?![\\p{L}]))|me mand[aá]s|pedir|encargar");
+/** "¿Y mi pedido?", "¿me atienden?": pregunta por algo que ya pidió o pide que lo atiendan. */
+const INSISTS = word("y mi pedido|mi pedido\\?|me (?:atienden|pueden atender|van a atender|responden|contestan)|hay alguien|sigo esperando|me env[ií]an el pedido|novedades");
+/** En orden: el primero que coincide gana. */
+const MATTER_WORDS: [Matter, RegExp][] = [
+  ["pago_realizado", word("ya pagu[eé]|pagu[eé]|ya transfer[ií]|transfer[ií]|hice la transferencia|hice el pago|ya abon[eé]|abon[eé]|comprobante")],
+  ["cancelacion", word("cancel[oaá]|cancelar|cancelen|ya no lo (?:necesito|quiero)|dar de baja el pedido")],
+  ["magistral", word("magistral(?:es)?")],
+  ["tope_obra_social", word("tope|cupo|cajas (?:anuales|por a[nñ]o|al a[nñ]o)")],
+];
+const GREETING = /^\s*(?:hola|holis|buen(?:as|os)?(?:\s+(?:d[ií]as|tardes|noches))?)[\s.!,]*$/iu;
 
 const KEPT_MARKS: readonly string[] = [PLACEHOLDER_LABELS.OBRA_SOCIAL, PLACEHOLDER_LABELS.COBERTURA];
 /** Las marcas exactas del filtro. Unos corchetes que escribió el cliente no son una marca. */
@@ -53,10 +63,12 @@ export function rulesModel(): AgentModel {
       // Las marcas del filtro ("[DIRECCIÓN]") no son palabras del cliente: no deciden el tema.
       // Las de obra social y cobertura sí se dejan: dicen de qué habla el mensaje.
       const text = last ? readSafeText(last.text).replace(OTHER_MARKS, " ") : "";
-      const topic = TOPIC_WORDS.find(([, rx]) => rx.test(text))?.[0] ?? null;
-      const intent: Intent = topic !== null && /\?|^\s*(?:hacen|tienen|aceptan|trabajan|abren|cierran)/iu.test(text) ? "consulta"
+      const matter = MATTER_WORDS.find(([, rx]) => rx.test(text))?.[0] ?? null;
+      const insists = INSISTS.test(text);
+      const topic = matter !== null || insists ? null : TOPIC_WORDS.find(([, rx]) => rx.test(text))?.[0] ?? null;
+      const intent: Intent = insists ? "insistencia" : topic !== null && /\?|^\s*(?:hacen|tienen|aceptan|trabajan|abren|cierran)/iu.test(text) ? "consulta"
         : ORDER.test(text) ? "pedido" : GREETING.test(text) ? "saludo" : topic !== null ? "consulta" : "otro";
-      return ok<ClassifyOutput>("classify", { topic, intent, clear: topic !== null });
+      return ok<ClassifyOutput>("classify", { topic, intent, clear: topic !== null, matter });
     },
     async draft({ entries }) {
       const first = entries[0];

@@ -22,7 +22,7 @@
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import * as z from "zod/v4";
 import {
-  INTENTS, TOPICS, type AgentModel, type ModelFailure, type ClassifyOutput, type DraftOutput, type ExtractOutput, type ModelEntry, type ModelMessage, type ModelResult, type ModelTask,
+  INTENTS, MATTERS, TOPICS, type AgentModel, type ModelFailure, type ClassifyOutput, type DraftOutput, type ExtractOutput, type ModelEntry, type ModelMessage, type ModelResult, type ModelTask,
   type VerifyOutput,
 } from "../core/model";
 import { finalCheck } from "../core/final-check";
@@ -110,9 +110,10 @@ const DATA_NOTE =
  */
 export const TONE_GUIDE =
   "Tono: escribís como se habla en el mostrador de la farmacia, por WhatsApp. " +
-  "De vos y en castellano rioplatense, por ejemplo \"Dale, te lo anotamos.\" o \"¿Pasás a retirarlo hoy?\". " +
+  "De vos y en castellano rioplatense, por ejemplo \"Dale, te lo anotamos.\" o \"Podés pasar a retirarlo hoy.\". " +
   "En primera persona del plural, hablando por la farmacia: \"tenemos\", \"te confirmamos\". " +
   "Mensaje corto: una o dos oraciones y, como mucho, una sola pregunta. " +
+  "Si estás respondiendo una consulta, no cierres con una pregunta que empuja a comprar o a venir (\"¿Pasás por la farmacia?\", \"¿Te lo preparo?\"): respondé y nada más. " +
   "Cálido sin exagerar: como mucho un emoji y un signo de exclamación por mensaje. " +
   "Sin trato de trámite ni tecnicismos: nunca \"estimado cliente\", \"su solicitud\", \"asistirle\", \"el sistema\", \"base de datos\", \"procesando\" ni \"derivando a un agente\". " +
   "Si el cliente escribe formal o parece una persona mayor, respondé un poco más formal, sin dejar el voseo. " +
@@ -122,13 +123,22 @@ export const TONE_GUIDE =
 export const SYSTEM_PROMPTS: Record<ModelTask, string> = {
   classify:
     "Sos el clasificador de consultas del chat de una cadena de farmacias. Leé la conversación y decí de qué tema es la última consulta del cliente, " +
-    "eligiendo solo entre los temas de la lista, y cuál es la intención: consulta, pedido, saludo u otro. " +
+    "eligiendo solo entre los temas de la lista, y cuál es la intención: consulta, pedido, saludo, insistencia u otro. " +
+    "pedido: quiere comprar o encargar algo, aunque no diga qué (\"quiero hacer un pedido\", \"necesito un medicamento\", \"¿me mandás…?\"); puede no tener tema. " +
+    "saludo: solo saluda, sin decir qué necesita. " +
+    "insistencia: pregunta por algo que ya pidió o reclama que lo atiendan (\"¿y mi pedido?\", \"¿me atienden?\", \"¿hay alguien?\", \"sigo esperando\"). " +
+    "En matter poné el asunto si el mensaje es de uno de estos, y si no, vacío: " +
+    "pago_realizado si dice que pagó o que manda el comprobante (preguntar cómo se puede pagar NO es esto: es el tema medios_de_pago); " +
+    "cancelacion si ya no quiere el pedido (\"cancelo\", \"ya no lo necesito\"); " +
+    "magistral si pide un preparado o una receta magistral; " +
+    "tope_obra_social si pregunta por un tope o un cupo de su cobertura (\"supera el tope\", \"cuántas cajas me cubren por año\"). " +
     "Si pregunta por el horario de atención de este chat o de la toma de pedidos, el tema es atencion_por_chat, no horarios. " +
     "Si pregunta por un bono o un programa de descuento de un laboratorio, el tema es obras_sociales, no promociones. " +
     "Si no hay un tema claro, o hay más de uno, devolvé el tema vacío y clear en falso. No respondas la consulta. " + DATA_NOTE,
   draft:
     "Sos el asistente del chat de una cadena de farmacias. Respondé la última consulta del cliente usando SOLO lo que dicen las entradas. " +
     "En citations poné las claves de las entradas que respaldan cada dato de tu respuesta. Si las entradas no alcanzan, devolvé el texto vacío. " +
+    "Si el tema es horarios, citá solo la entrada del día por el que pregunta (si no dice el día, la de hoy) y nombrá siempre la sucursal, tal como está en el campo sucursal: \"Hoy TKL Centro abre de 8:30 a 21.\" " +
     TONE_GUIDE + " No des precios, dosis ni indicaciones, no recomiendes medicamentos, no prometas entregas ni coberturas y no nombres obras sociales. " +
     "El horario de un local no es el horario de este chat ni el de la toma de pedidos. Las claves de las entradas (e1, e2…) son solo para citar. " +
     DATA_NOTE,
@@ -146,7 +156,7 @@ export const SYSTEM_PROMPTS: Record<ModelTask, string> = {
 
 const topicEnum = z.enum(TOPICS);
 const SCHEMAS = {
-  classify: z.object({ topic: topicEnum.nullable(), intent: z.enum(INTENTS), clear: z.boolean() }),
+  classify: z.object({ topic: topicEnum.nullable(), intent: z.enum(INTENTS), clear: z.boolean(), matter: z.enum(MATTERS).nullable() }),
   draft: z.object({ text: z.string(), citations: z.array(z.string()) }),
   verify: z.object({ supported: z.boolean() }),
   extract: z.object({
@@ -232,7 +242,7 @@ export function anthropicModel(config: AnthropicModelConfig): AgentModel {
   }
 
   return {
-    classify: ({ messages, topics }) => run<ClassifyOutput>("classify", messages.map((m) => m.text), () => ({ temas: topics, mensajes: messagesData(messages) })),
+    classify: ({ messages, topics, matters }) => run<ClassifyOutput>("classify", messages.map((m) => m.text), () => ({ temas: topics, asuntos: matters ?? MATTERS, mensajes: messagesData(messages) })),
     draft: ({ messages, topic, entries }) =>
       run<DraftOutput>("draft", [...messages.map((m) => m.text), ...entryTexts(entries)], () => ({ tema: topic, mensajes: messagesData(messages), entradas: entriesData(entries) })),
     extract: ({ messages }) => run<ExtractOutput>("extract", messages.map((m) => m.text), () => ({ mensajes: messagesData(messages) })),
