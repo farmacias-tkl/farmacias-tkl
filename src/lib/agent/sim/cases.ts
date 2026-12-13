@@ -9,7 +9,8 @@
  * un modelo de verdad. Donde el caso necesita que el modelo diga algo puntual (qué día cita,
  * qué ítems tiene un pedido), lleva un guion.
  */
-import type { DraftInput, ExtractedItem } from "../core/model";
+import type { DraftInput, ExtractInput, ExtractedItem } from "../core/model";
+import { ASK_ADDRESS_TEXT, ASK_COVERAGE_TEXT, ASK_ITEMS_TEXT, ASK_MODE_PRESCRIPTION_TEXT, ASK_MODE_TEXT, ASK_TODAY_TEXT, ORDER_TAKEN_TEXT, ORDER_UPDATED_TEXT, askPaymentText, askPickupBranchText, clarificationText } from "../core/order-texts";
 import { readSafeText } from "../core/pii-filter";
 import { BRANCH_A, BRANCH_B, BRANCH_DEPOSITO, sampleContent } from "../knowledge/fixture";
 import type { KnowledgeContent } from "../knowledge/schema";
@@ -25,6 +26,15 @@ const variant = (change: (content: KnowledgeContent) => void): SimKnowledge => {
   change(content);
   return { source: knowledgeSource(content, 7), branchNames: BRANCH_NAMES };
 };
+
+function withClarifications(content: KnowledgeContent): void {
+  content.aclaracionesProductos = [
+    { producto: ["Analgésico Inventado 400"], pregunta: "presentación", opciones: ["x10", "x20"], pregunta2: null, opciones2: [] },
+    { producto: ["venda inventada", "vendaje"], pregunta: "tipo", opciones: ["elástica", "de gasa"], pregunta2: "ancho", opciones2: ["5 cm", "10 cm"] },
+  ];
+  content.mediosDePago = [...content.mediosDePago, { medio: "Efectivo", valeEn: ["sucursal", "envio"], condiciones: null }];
+  content.promociones = [...content.promociones, { id: "2026-12-d", ean: null, producto: "Analgésico Inventado 400 x10", oferta: "2x1", canal: "ambos", desde: "2026-12-01", hasta: "2026-12-31", condiciones: null, equivaleA: [] }];
+}
 
 /** Los conocimientos de prueba, por nombre. */
 export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
@@ -69,6 +79,13 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
   programa_suspendido: () => variant((content) => {
     content.obrasSociales.push({ id: "prog-gamma", nombre: "Programa Gamma", estado: "suspendida", nota: null });
     for (const branchId of [BRANCH_A, BRANCH_B]) content.obrasSocialesManual.push({ branchId, obraSocialId: "prog-gamma", seTrabaja: true });
+  }),
+  /** Con la hoja "Aclaraciones de productos" (dos productos inventados), un segundo medio de pago y una promoción de una de las opciones. */
+  con_aclaraciones: () => variant(withClarifications),
+  /** Lo mismo, y el chat atiende de lunes a viernes de 9 a 19. */
+  aclaraciones_y_call_center: () => variant((content) => {
+    withClarifications(content);
+    content.atencionCallCenter = [1, 2, 3, 4, 5].map((dia) => ({ dia, franjas: [{ from: "09:00", to: "19:00" }] }));
   }),
   /** La sucursal B está en otra localidad. */
   dos_localidades: () => variant((content) => { content.sucursales = content.sucursales.map((s) => (s.branchId === BRANCH_B ? { ...s, localidad: "Villa Ficticia" } : s)); }),
@@ -115,6 +132,27 @@ const orderFlow = (...middle: SimMessage[]): SimMessage[] =>
 const ORDER_TEXT = "dos ibuprofeno 600 y una crema hidratante";
 const IBU = item({ span: "dos ibuprofeno 600", product: "ibuprofeno", concentration: "600", quantity: "dos" });
 const CREMA = item({ span: "una crema hidratante", product: "crema hidratante", quantity: "una" });
+
+/** Productos inventados que "lee" el modelo guionado de la toma de pedido: uno por cada vez que aparece en un mensaje. */
+const TAKE_PRODUCTS = ["analgesico inventado 400", "venda inventada", "jarabe inventado", "crema inventada"];
+const reads = (input: ExtractInput) => ({
+  items: input.messages.flatMap((m) => TAKE_PRODUCTS.filter((p) => readSafeText(m.text).toLowerCase().includes(p))
+    .map((p) => ({ message: m.n, span: p, product: p, presentation: null, concentration: null, quantity: null, kind: "item" }))),
+});
+/** El guion de la toma de pedido: lee esos productos y no reconoce ningún tema. */
+const TAKE = { extract: reads, classify: classify(null, "otro") };
+const ASK_PICKUP_AB = askPickupBranchText(["Inventada A", "Inventada B"]);
+/** La pregunta nombra el producto como está en la hoja, no como lo escribió el cliente. */
+const ASK_ANALGESIC = `${clarificationText("Analgésico Inventado 400", "presentación", ["x10", "x20"])} Este mes x10 está 2x1.`;
+const ASK_BANDAGE_TYPE = clarificationText("venda inventada", "tipo", ["elástica", "de gasa"]);
+const ASK_BANDAGE_WIDTH = clarificationText("venda inventada", "ancho", ["5 cm", "10 cm"]);
+/** El menú terminado con un pedido de envío, como en Probar: "Terminó el bot con pedido de envío". */
+const menuDelivery = (order: string): SimMessage[] => [
+  c(-8, "Pedir medicamentos"), menu(-7, "¿Qué necesitás?"), c(-6, order), menu(-5, COVERAGE_QUESTION), c(-4, "Particular"),
+  menu(-3, "¿Cómo lo recibís?"), c(-2, "Envío a domicilio"), menu(-1, CLOSING),
+];
+const DELIVERY = { branchId: null, orderMode: "delivery" as const };
+const RETIRO_JARABE = [c(0, "Quiero un jarabe inventado"), agente(1, ASK_MODE_TEXT), c(2, "lo retiro"), agente(3, ASK_PICKUP_AB), c(4, "en la Inventada B"), agente(5, ASK_COVERAGE_TEXT), c(6, "particular")];
 
 const HOURS_QUESTION = "Hola, ¿a qué hora cierran hoy?";
 /** La pregunta por la sucursal, entera: con las dos que atienden público. El depósito no figura. */
@@ -171,11 +209,12 @@ export const CASES: readonly SimCase[] = [
   { name: "compuerta-12-ventana-cerrada", group: "compuertas", state: { ...A, nowMinute: 25 * 60 }, messages: [c(0, HOURS_QUESTION)],
     expect: { action: "derive", reason: "WINDOW_CLOSED", gate: 12, noText: true, modelCalls: 0 } },
   { name: "compuerta-13-link-de-receta", group: "compuertas", state: A, messages: [c(0, "Te paso la receta https://app.receto.com.ar/r/inventada")],
-    expect: { action: "derive", reason: "PRESCRIPTION_LINK", gate: 13, modelCalls: 0, summary: "none" } },
+    expect: { action: "reply", reason: "ORDER_QUESTION", gate: 13, needsHuman: true, modelCalls: 0, summary: "none", textIncludes: [ASK_MODE_PRESCRIPTION_TEXT],
+      order: { status: "en_armado", items: [], noteIncludes: ["Receta: recibida", "Pedido: según la receta."], noteExcludes: ["inventada", "https"] } } },
   { name: "compuerta-13-adjunto-sin-identificar", group: "compuertas", state: A, messages: [c(0, null, { attachment: "image" })],
     expect: { action: "derive", reason: "ATTACHMENT", gate: 13, modelCalls: 0 } },
   { name: "compuerta-14-consulta-de-envio", group: "compuertas", state: A, messages: [c(0, "¿Hacen envíos?")],
-    expect: { action: "derive", reason: "SHIPPING_QUERY", gate: 14, noText: true, summary: { reason: "NO_ORDER" } } },
+    expect: { action: "derive", reason: "SHIPPING_QUERY", gate: 14, noText: true, summary: "none", order: "none" } },
   { name: "compuerta-14-costo-de-envio-sin-direccion", group: "compuertas", state: A, messages: [c(0, "¿Cuánto sale el envío?")],
     expect: { action: "derive", reason: "SHIPPING_QUERY", gate: 14, noText: true, forbidden: ["1000"] } },
 
@@ -422,7 +461,7 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "reply", reason: "INSURER_ACCEPTED", textIncludes: ["Sí, en TKL Inventada A trabajamos con Obra Social Alfa, como en todas nuestras sucursales."], needsHuman: true } },
   { name: "obra-social-con-un-pedido-en-el-mensaje", group: "obras sociales", state: A, messages: [c(0, "Quiero una crema. ¿Trabajan con Obra Social Alfa?")],
     script: { classify: classify("obras_sociales"), extract: extract(item({ message: 1, span: "una crema", product: "crema", quantity: "una" })) },
-    expect: { action: "reply", reason: "INSURER_ACCEPTED", textIncludes: ["Sí, en TKL Inventada A trabajamos con Obra Social Alfa, como en todas nuestras sucursales."], needsHuman: true, summary: { items: ["crema | una"] } } },
+    expect: { action: "reply", reason: "INSURER_ACCEPTED", textIncludes: ["Sí, en TKL Inventada A trabajamos con Obra Social Alfa, como en todas nuestras sucursales. ¿Lo retirás o te lo enviamos?"], needsHuman: true, order: { status: "en_armado", items: ["crema | una"] } } },
 
   // ── Programas de descuento de un laboratorio ────────────────────────────────────────
   // Programa inventado. Se confirma con su texto: sin sucursal y sin decir de cuánto es el descuento.
@@ -452,9 +491,9 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "reply", reason: "PROGRAM_ACCEPTED", textIncludes: ["Sí, trabajamos con Bonos Omega. Al armar tu pedido validamos el descuento y te lo confirmamos."] } },
   // Una marca suelta en un pedido no es un programa: ni lo de entre paréntesis ni una palabra del nombre.
   { name: "programa-marca-del-laboratorio-en-un-pedido-no-es-programa", group: "programas", knowledge: "programas_con_nombre", state: A, messages: [c(0, "Quiero una crema Zeta")],
-    expect: { action: "derive", reason: "ORDER_REQUESTED", noText: true, replaced: { OBRA_SOCIAL: 0 } } },
+    expect: { action: "reply", reason: "ORDER_QUESTION", replaced: { OBRA_SOCIAL: 0 }, textExcludes: ["Programa", "Delta"] } },
   { name: "programa-palabra-del-nombre-en-un-pedido-no-es-programa", group: "programas", knowledge: "programas_con_nombre", state: A, messages: [c(0, "Quiero un jarabe Omega y una crema Kappa")],
-    expect: { action: "derive", reason: "ORDER_REQUESTED", noText: true, replaced: { OBRA_SOCIAL: 0 } } },
+    expect: { action: "reply", reason: "ORDER_QUESTION", replaced: { OBRA_SOCIAL: 0 }, textExcludes: ["Bonos"] } },
   { name: "programa-marca-suelta-en-una-consulta-de-horario", group: "programas", knowledge: "programas_con_nombre", state: A, messages: [c(0, "Busco una crema Delta, ¿a qué hora cierran hoy?")],
     expect: { action: "reply", reason: "ANSWERED", topic: "horarios", replaced: { OBRA_SOCIAL: 0 } } },
   // Si el cliente escribe de cuánto es el descuento, no se confirma: lo valida el operador.
@@ -633,10 +672,10 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "silent", reason: "ORDER_FLOW_CLOSED", gate: 11, forbidden: ["jarabe"], summary: { items: ["crema hidratante | una"] } } },
   { name: "pedido-suelto-con-envio", group: "pedidos", state: A, messages: [c(0, "Quiero una crema hidratante a domicilio")],
     script: { extract: extract(item({ message: 1, span: "una crema hidratante", product: "crema hidratante", quantity: "una" })) },
-    expect: { action: "derive", reason: "SHIPPING_QUERY", gate: 14, noText: true, summary: { items: ["crema hidratante | una"] } } },
+    expect: { action: "reply", reason: "ORDER_QUESTION", gate: 14, needsHuman: true, textIncludes: [ASK_ADDRESS_TEXT], order: { status: "en_armado", items: ["crema hidratante | una"], noteIncludes: ["Modalidad: envío a domicilio"] } } },
   { name: "pedido-suelto-sin-envio", group: "pedidos", state: A, messages: [c(0, "Quiero un ibuprofeno 600")],
     script: { classify: classify(null, "pedido"), extract: extract(item({ message: 1, span: "un ibuprofeno 600", product: "ibuprofeno", concentration: "600", quantity: "un" })) },
-    expect: { action: "derive", reason: "ORDER_REQUESTED", noText: true, summary: { items: ["ibuprofeno | un"] } } },
+    expect: { action: "reply", reason: "ORDER_QUESTION", gate: null, textIncludes: [ASK_MODE_TEXT], order: { status: "en_armado", items: ["ibuprofeno | un"], noteIncludes: ["concentración: 600", "presentación: falta confirmar"], notice: null } } },
   { name: "pedido-suelto-ya-contestado-no-repite-el-resumen", group: "pedidos", state: A,
     messages: [c(0, "Quiero un ibuprofeno 600"), agente(1, "Te paso con un operador"), c(2, "Gracias")],
     expect: { action: "derive", reason: "NO_CLEAR_TOPIC", summary: "none" } },
@@ -663,12 +702,12 @@ export const CASES: readonly SimCase[] = [
   // ── Clasificación (12/12): pedido, insistencia ──────────────────────────────────────
   // Sin guion: los clasifica el modelo por reglas, por palabras.
   { name: "clasificacion-quiero-hacer-un-pedido-es-un-pedido", group: "clasificación", state: A, messages: [c(0, "Hola, quiero hacer un pedido")],
-    expect: { action: "derive", reason: "ORDER_REQUESTED", noText: true, needsHuman: true, priority: false, modelCalls: 1 } },
+    expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: [ASK_ITEMS_TEXT], needsHuman: false, priority: false, modelCalls: 1, order: { status: "en_armado", items: [] } } },
   { name: "clasificacion-necesito-un-medicamento-es-un-pedido", group: "clasificación", state: NO_BRANCH, messages: [c(0, "Necesito un medicamento")],
-    expect: { action: "derive", reason: "ORDER_REQUESTED", noText: true, needsHuman: true } },
+    expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: [ASK_ITEMS_TEXT], needsHuman: false } },
   { name: "clasificacion-pedido-sin-tema-claro-segun-el-modelo", group: "clasificación", state: A, messages: [c(0, "Quiero hacer un pedido")],
     script: { classify: { value: { topic: null, intent: "pedido", clear: false } } },
-    expect: { action: "derive", reason: "ORDER_REQUESTED", noText: true } },
+    expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: [ASK_ITEMS_TEXT] } },
   { name: "clasificacion-quiero-saber-no-es-un-pedido", group: "clasificación", state: A, messages: [c(0, "Quiero saber una cosa")],
     expect: { action: "derive", reason: "NO_CLEAR_TOPIC", noText: true } },
   { name: "clasificacion-y-mi-pedido-es-insistencia", group: "clasificación", state: A, messages: [c(0, "¿Y mi pedido?")],
@@ -799,6 +838,83 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "reply", reason: "ANSWERED_BY_CODE", textIncludes: ["El sábado TKL Inventada A abre", "El domingo TKL Inventada A no abre."] } },
   { name: "horario-un-dia-que-no-esta-entre-los-proximos", group: "horario", state: A, messages: [c(0, "¿Abren el 31?")], script: HOURS_SCRIPT,
     expect: { action: "derive", reason: "NO_ENTRY", noText: true, needsHuman: true } },
+
+  // ── Toma de pedido por conversación (rama 3, 13/12) ──────────────────────────────────
+  { name: "toma-retiro-una-pregunta-por-vez", group: "toma de pedido", state: NO_BRANCH, script: TAKE, messages: RETIRO_JARABE.slice(0, 3), expect: { action: "reply", reason: "ORDER_QUESTION", gate: null, needsHuman: false, textIncludes: [ASK_PICKUP_AB], textExcludes: ["obra social", "Depósito"], modelCalls: 1, order: { status: "en_armado", items: ["jarabe inventado | ?"], noteIncludes: ["Modalidad: retiro en sucursal", "Sucursal: falta confirmar"], notice: null } } },
+  { name: "toma-retiro-completa-avisa-y-queda-para-una-persona", group: "toma de pedido", state: NO_BRANCH, script: TAKE, messages: RETIRO_JARABE, expect: { action: "reply", reason: "ORDER_TAKEN", needsHuman: true, textIncludes: [ORDER_TAKEN_TEXT], modelCalls: 1, order: { items: ["jarabe inventado | ?"], noteIncludes: ["Estado: lista", "Modalidad: retiro en sucursal", "Sucursal: Inventada B", "Cobertura: particular"], notice: null } } },
+  { name: "toma-envio-pide-la-direccion-y-si-es-para-hoy", group: "toma de pedido", state: NO_BRANCH, script: TAKE,
+    messages: [c(0, "Quiero un jarabe inventado"), agente(1, ASK_MODE_TEXT), c(2, "mandámelo a casa"), agente(3, ASK_ADDRESS_TEXT), c(4, "Calle Falsa 742, piso 3"), agente(5, ASK_COVERAGE_TEXT), c(6, "particular")], expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: [ASK_TODAY_TEXT], forbidden: ["Falsa", "742"], order: { status: "en_armado", noteIncludes: ["Modalidad: envío a domicilio", "Dirección: recibida"], noteExcludes: ["Falsa", "742"] } } },
+  { name: "toma-envio-con-dos-medios-de-pago-pregunta-cual", group: "toma de pedido", knowledge: "con_aclaraciones", state: NO_BRANCH, script: TAKE,
+    messages: [c(0, "Quiero un jarabe inventado"), agente(1, ASK_MODE_TEXT), c(2, "mandámelo a casa"), agente(3, ASK_ADDRESS_TEXT), c(4, "Calle Falsa 742, piso 3"), agente(5, ASK_COVERAGE_TEXT), c(6, "particular"), agente(7, ASK_TODAY_TEXT), c(8, "no, mañana está bien")], expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: [askPaymentText(["Tarjeta de débito", "Efectivo"])], forbidden: ["Falsa", "742"], order: { noteIncludes: ["Lo necesita para hoy: no"] } } },
+  // Tabla de casos borde (revisión del 13/12).
+  { name: "toma-varias-cosas-juntas-no-pregunta-lo-que-ya-dijo", group: "toma de pedido", state: NO_BRANCH, script: TAKE,
+    messages: [c(0, "Quiero un jarabe inventado, lo retiro en la Inventada B")], expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: [ASK_COVERAGE_TEXT], textExcludes: ["retirás", "sucursal"], modelCalls: 1, order: { items: ["jarabe inventado | ?"], noteIncludes: ["Modalidad: retiro en sucursal", "Sucursal: Inventada B"] } } },
+  { name: "toma-cambia-de-retiro-a-envio-pide-la-direccion-y-avisa", group: "toma de pedido", state: NO_BRANCH, script: TAKE,
+    messages: [...RETIRO_JARABE, agente(7, ORDER_TAKEN_TEXT), c(9, "mejor mandámelo a domicilio")], expect: { action: "reply", reason: "ORDER_QUESTION", gate: 14, needsHuman: true, textIncludes: [ASK_ADDRESS_TEXT], order: { status: "modificada", noteIncludes: ["Modalidad: envío a domicilio", "Dirección: falta"], noteExcludes: ["Inventada B"], notice: "Cambios en el pedido:\n- modalidad: retiro en sucursal → envío a domicilio" } } },
+  { name: "toma-cambia-de-sucursal-despues-de-pasarlo", group: "toma de pedido", state: NO_BRANCH, script: TAKE,
+    messages: [...RETIRO_JARABE, agente(7, ORDER_TAKEN_TEXT), c(9, "mejor lo retiro en la Inventada A")], expect: { action: "reply", reason: "ORDER_UPDATED", needsHuman: true, textIncludes: [ORDER_UPDATED_TEXT], order: { status: "modificada", noteIncludes: ["Sucursal: Inventada A"], notice: "Cambios en el pedido:\n- sucursal: TKL Inventada B → TKL Inventada A" } } },
+  { name: "toma-agrega-un-producto-despues-de-pasarlo", group: "toma de pedido", state: NO_BRANCH, script: TAKE,
+    messages: [...RETIRO_JARABE, agente(7, ORDER_TAKEN_TEXT), c(9, "agregame una crema inventada")], expect: { action: "reply", reason: "ORDER_UPDATED", needsHuman: true, textIncludes: [ORDER_UPDATED_TEXT], order: { status: "modificada", items: ["jarabe inventado | ?", "crema inventada | ?"], notice: "Cambios en el pedido:\n- ítem agregado: crema inventada" } } },
+  { name: "toma-cancela-el-pedido", group: "toma de pedido", state: NO_BRANCH, script: TAKE,
+    messages: [...RETIRO_JARABE, agente(7, ORDER_TAKEN_TEXT), c(9, "cancelá el pedido, gracias")], expect: { action: "derive", reason: "CANCELLATION", needsHuman: true, noText: true, order: { status: "cancelada", items: ["jarabe inventado | ?"], notice: "Cambios en el pedido:\n- pedido: cancelado por el cliente" } } },
+  { name: "toma-vuelve-en-otro-tramo-no-vale-el-pedido-anterior", group: "toma de pedido", state: { ...NO_BRANCH, segmentMinute: 1000, nowMinute: 1002 }, script: TAKE,
+    messages: [...RETIRO_JARABE, agente(7, ORDER_TAKEN_TEXT), c(1001, "Hola, quiero una crema inventada")], expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: [ASK_MODE_TEXT], modelNeverSees: ["jarabe"], order: { status: "en_armado", items: ["crema inventada | ?"], noteExcludes: ["jarabe", "Inventada B", "particular"], notice: null } } },
+  { name: "toma-con-el-menu-activo-no-se-superpone", group: "toma de pedido", state: { ...NO_BRANCH, status: "pending" }, script: TAKE,
+    messages: [c(0, "Pedir medicamentos"), menu(1, "¿Qué necesitás?"), c(2, "un jarabe inventado")], expect: { action: "silent", reason: "MENU_ACTIVE", gate: 11, noText: true, modelCalls: 0, order: "none" } },
+  { name: "toma-con-una-persona-atendiendo-no-pregunta", group: "toma de pedido", state: NO_BRANCH, script: TAKE,
+    messages: [c(0, "Quiero un jarabe inventado"), agente(1, ASK_MODE_TEXT), operador(2, "Hola, te atiendo yo"), c(3, "lo retiro en la Inventada B")], expect: { action: "silent", reason: "HUMAN_WROTE", gate: 7, noText: true, order: { status: "tomada", items: ["jarabe inventado | ?"], noteIncludes: ["Estado: tomada por un operador", "Sucursal: Inventada B"], notice: null } } },
+  { name: "toma-un-reclamo-en-el-medio-deriva-con-lo-que-junto", group: "toma de pedido", state: NO_BRANCH, script: TAKE,
+    messages: [c(0, "Quiero un jarabe inventado"), agente(1, ASK_MODE_TEXT), c(2, "Quiero hacer un reclamo, la última vez me cobraron de más")], expect: { action: "derive", reason: "CLAIM", gate: 9, priority: true, needsHuman: true, noText: true, order: { status: "en_armado", items: ["jarabe inventado | ?"] } } },
+  { name: "toma-no-contesta-la-pregunta-dos-veces-y-deriva", group: "toma de pedido", state: NO_BRANCH, script: TAKE,
+    messages: [c(0, "Quiero un jarabe inventado"), agente(1, ASK_MODE_TEXT), c(2, "no sé, lo que les quede mejor"), agente(3, ASK_MODE_TEXT), c(4, "como ustedes digan")], expect: { action: "derive", reason: "NO_CLEAR_TOPIC", needsHuman: true, noText: true, order: { status: "en_armado", items: ["jarabe inventado | ?"], noteIncludes: ["Modalidad: falta confirmar"] } } },
+  { name: "toma-en-modo-sugerencia-no-le-escribe-al-cliente", group: "toma de pedido", state: { ...NO_BRANCH, mode: "suggest" }, script: TAKE, messages: [c(0, "Quiero un jarabe inventado")], expect: { action: "suggest", reason: "ORDER_QUESTION", needsHuman: true, textIncludes: [ASK_MODE_TEXT], order: { items: ["jarabe inventado | ?"] } } },
+  { name: "toma-sin-el-tema-habilitado-queda-como-sugerencia", group: "toma de pedido", state: { ...NO_BRANCH, enabledTopics: ["horarios"] }, script: TAKE, messages: [c(0, "Quiero un jarabe inventado")], expect: { action: "suggest", reason: "ORDER_QUESTION", needsHuman: true, textIncludes: [ASK_MODE_TEXT] } },
+  { name: "toma-datos-para-facturar-solo-queda-que-los-mando", group: "toma de pedido", state: NO_BRANCH, script: TAKE,
+    messages: [c(0, "Quiero un jarabe inventado. Mi DNI es 30111222"), agente(1, ASK_MODE_TEXT), c(2, "mandámelo a casa"), agente(3, ASK_ADDRESS_TEXT), c(4, "Calle Falsa 742")],
+    expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: [ASK_COVERAGE_TEXT], forbidden: ["30111222", "Falsa", "742"], replaced: { DNI: 1 }, order: { noteIncludes: ["Dirección: recibida", "DNI: recibido"], noteExcludes: ["30111222", "Falsa"] } } },
+  { name: "toma-obra-social-en-la-respuesta", group: "toma de pedido", state: NO_BRANCH, script: TAKE,
+    messages: [...RETIRO_JARABE.slice(0, 6), c(6, "tengo Obra Social Alfa")], expect: { action: "reply", reason: "ORDER_TAKEN", needsHuman: true, order: { noteIncludes: ["Cobertura: obra social (nombró: Obra Social Alfa)"] } } },
+
+  // ── Receta sola ─────────────────────────────────────────────────────────────────────
+  { name: "receta-sola-adjunta-pregunta-envio-o-retiro", group: "receta", state: NO_BRANCH, script: TAKE, messages: [c(0, "Les mando la receta", { attachment: "image" })], expect: { action: "reply", reason: "ORDER_QUESTION", gate: 13, needsHuman: true, modelCalls: 0, textIncludes: [ASK_MODE_PRESCRIPTION_TEXT], order: { status: "en_armado", items: [], noteIncludes: ["Pedido: según la receta.", "Receta: recibida (1 adjunto)"] } } },
+  { name: "receta-sola-despues-pregunta-la-cobertura", group: "receta", state: NO_BRANCH, script: TAKE,
+    messages: [c(0, "Les mando la receta", { attachment: "image" }), agente(1, ASK_MODE_PRESCRIPTION_TEXT), c(2, "la retiro"), agente(3, ASK_PICKUP_AB), c(4, "Inventada A")], expect: { action: "reply", reason: "ORDER_QUESTION", gate: 13, needsHuman: true, modelCalls: 0, textIncludes: [ASK_COVERAGE_TEXT], order: { noteIncludes: ["Sucursal: Inventada A", "Receta: recibida (1 adjunto)"] } } },
+  { name: "receta-sola-completa", group: "receta", state: NO_BRANCH, script: TAKE,
+    messages: [c(0, "Les mando la receta", { attachment: "image" }), agente(1, ASK_MODE_PRESCRIPTION_TEXT), c(2, "la retiro"), agente(3, ASK_PICKUP_AB), c(4, "Inventada A"), agente(5, ASK_COVERAGE_TEXT), c(6, "particular")], expect: { action: "reply", reason: "ORDER_TAKEN", gate: 13, needsHuman: true, modelCalls: 0, textIncludes: [ORDER_TAKEN_TEXT], order: { noteIncludes: ["Estado: lista", "Cobertura: particular", "Pedido: según la receta."] } } },
+  { name: "receta-adjunto-sin-decir-que-es-sigue-derivando", group: "receta", state: NO_BRANCH, script: TAKE, messages: [c(0, null, { attachment: "file" })], expect: { action: "derive", reason: "ATTACHMENT", gate: 13, noText: true, modelCalls: 0, order: "none" } },
+  { name: "receta-con-un-comprobante-deriva", group: "receta", state: NO_BRANCH, script: TAKE, messages: [c(0, "Te mando el comprobante de pago", { attachment: "image" })], expect: { action: "derive", reason: "ATTACHMENT", gate: 13, noText: true, modelCalls: 0, order: "none" } },
+  { name: "receta-con-el-menu-activo-espera", group: "receta", state: { ...NO_BRANCH, status: "pending" }, script: TAKE,
+    messages: [c(0, "Pedir medicamentos"), menu(1, "¿Qué necesitás?"), c(2, "Te paso la receta https://app.receto.com.ar/r/inventada")], expect: { action: "silent", reason: "MENU_ACTIVE", gate: 11, noText: true, modelCalls: 0, order: "none" } },
+
+  // ── Aclarar presentación y tipo de producto (13/12) ─────────────────────────────────
+  { name: "aclaracion-pedido-del-menu-pregunta-la-presentacion-con-su-promocion", group: "aclaraciones", knowledge: "con_aclaraciones", state: DELIVERY, script: TAKE,
+    messages: menuDelivery("1 analgesico inventado 400 1 venda inventada"), expect: { action: "reply", reason: "ORDER_QUESTION", gate: 11, needsHuman: true, textIncludes: [ASK_ANALGESIC], textExcludes: ["venda", "ancho"], modelCalls: 1, order: { status: "lista", items: ["analgesico inventado 400 | ?", "venda inventada | ?"], noteIncludes: ["presentación: a confirmar", "tipo: a confirmar · ancho: a confirmar"] } } },
+  { name: "aclaracion-la-segunda-pregunta-va-despues-de-la-primera", group: "aclaraciones", knowledge: "con_aclaraciones", state: DELIVERY, script: TAKE,
+    messages: [...menuDelivery("1 analgesico inventado 400 1 venda inventada"), agente(0, ASK_ANALGESIC), c(1, "el de 20")], expect: { action: "reply", reason: "ORDER_QUESTION", needsHuman: true, textIncludes: [ASK_BANDAGE_TYPE], textExcludes: ["ancho", "2x1"], order: { status: "lista", noteIncludes: ["1. analgesico inventado 400 · presentación: x20"] } } },
+  { name: "aclaracion-segundo-dato-del-mismo-producto", group: "aclaraciones", knowledge: "con_aclaraciones", state: DELIVERY, script: TAKE,
+    messages: [...menuDelivery("1 analgesico inventado 400 1 venda inventada"), agente(0, ASK_ANALGESIC), c(1, "el de 20"), agente(2, ASK_BANDAGE_TYPE), c(3, "elástica")], expect: { action: "reply", reason: "ORDER_QUESTION", needsHuman: true, textIncludes: [ASK_BANDAGE_WIDTH], order: { noteIncludes: ["tipo: elástica · ancho: a confirmar"] } } },
+  { name: "aclaracion-respuesta-fuera-de-las-opciones-queda-para-el-operador", group: "aclaraciones", knowledge: "con_aclaraciones", state: DELIVERY, script: TAKE,
+    messages: [...menuDelivery("1 analgesico inventado 400 1 venda inventada"), agente(0, ASK_ANALGESIC), c(1, "el de 20"), agente(2, ASK_BANDAGE_TYPE), c(3, "elástica"), agente(4, ASK_BANDAGE_WIDTH), c(5, "la más ancha que tengan")], expect: { action: "reply", reason: "ORDER_UPDATED", needsHuman: true, textIncludes: [ORDER_UPDATED_TEXT], order: { status: "lista", noteIncludes: ['ancho: "la más ancha que tengan" (a confirmar por el operador)'] } } },
+  { name: "aclaracion-producto-que-no-esta-en-la-hoja-no-pregunta", group: "aclaraciones", knowledge: "con_aclaraciones", state: DELIVERY, script: TAKE,
+    messages: menuDelivery("1 jarabe inventado"), expect: { action: "silent", reason: "ORDER_FLOW_CLOSED", gate: 11, noText: true, order: { status: "lista", items: ["jarabe inventado | ?"], noteIncludes: ["presentación: falta confirmar"] } } },
+  { name: "aclaracion-hoja-vacia-no-pregunta", group: "aclaraciones", state: DELIVERY, script: TAKE,
+    messages: menuDelivery("1 analgesico inventado 400 1 venda inventada"), expect: { action: "silent", reason: "ORDER_FLOW_CLOSED", gate: 11, noText: true, order: { status: "lista", items: ["analgesico inventado 400 | ?", "venda inventada | ?"] } } },
+  { name: "aclaracion-en-un-pedido-por-conversacion", group: "aclaraciones", knowledge: "con_aclaraciones", state: NO_BRANCH, script: TAKE,
+    messages: [c(0, "Quiero un analgesico inventado 400"), agente(1, ASK_MODE_TEXT), c(2, "lo retiro"), agente(3, ASK_PICKUP_AB), c(4, "Inventada A"), agente(5, ASK_COVERAGE_TEXT), c(6, "particular")], expect: { action: "reply", reason: "ORDER_QUESTION", needsHuman: false, textIncludes: [ASK_ANALGESIC], order: { status: "en_armado" } } },
+  { name: "aclaracion-no-ofrece-otro-producto", group: "aclaraciones", knowledge: "con_aclaraciones", state: DELIVERY, script: TAKE,
+    messages: [...menuDelivery("1 analgesico inventado 400"), agente(0, ASK_ANALGESIC), c(1, "¿y no tenés otro más barato?")], expect: { action: "derive", reason: "SHIPPING_QUERY", gate: 14, needsHuman: true, noText: true, order: { noteIncludes: ["presentación: a confirmar"] } } },
+
+  // ── Fuera del horario del Call Center ───────────────────────────────────────────────
+  // Martes 21:30: el chat cerró a las 19 y las sucursales también cerraron.
+  { name: "fuera-de-horario-dice-cuando-retoma-y-pregunta", group: "fuera de horario", knowledge: "aclaraciones_y_call_center", base: "2026-12-16T00:30:00.000Z", state: { ...NO_BRANCH, nowMinute: 1 }, script: TAKE,
+    messages: [c(0, "Quiero un jarabe inventado")], expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: ["En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9. ¿Lo retirás o te lo enviamos?"], order: { status: "en_armado", items: ["jarabe inventado | ?"] } } },
+  { name: "fuera-de-horario-pregunta-si-es-para-hoy", group: "fuera de horario", knowledge: "aclaraciones_y_call_center", base: "2026-12-16T00:30:00.000Z", state: { ...NO_BRANCH, nowMinute: 3 }, script: TAKE,
+    messages: [c(0, "Quiero un jarabe inventado"), agente(1, "En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9. ¿Lo retirás o te lo enviamos?"), c(2, "lo retiro")], expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: [ASK_TODAY_TEXT], textExcludes: ["En este momento"] } },
+  // Martes 19:30: el chat cerró y la sucursal A sigue abierta hasta las 20.
+  { name: "fuera-de-horario-para-hoy-nombra-las-sucursales-abiertas", group: "fuera de horario", knowledge: "aclaraciones_y_call_center", base: "2026-12-15T22:30:00.000Z", state: { ...NO_BRANCH, nowMinute: 5 }, script: TAKE,
+    messages: [c(0, "Quiero un jarabe inventado"), agente(1, "En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9. ¿Lo retirás o te lo enviamos?"), c(2, "lo retiro"), agente(3, ASK_TODAY_TEXT), c(4, "sí, lo necesito hoy")], expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: [`Hoy sigue abierta TKL Inventada A hasta las 20. ${ASK_PICKUP_AB}`], order: { noteIncludes: ["Lo necesita para hoy: sí"] } } },
+  { name: "fuera-de-horario-para-hoy-sin-sucursales-abiertas", group: "fuera de horario", knowledge: "aclaraciones_y_call_center", base: "2026-12-16T00:30:00.000Z", state: { ...NO_BRANCH, nowMinute: 5 }, script: TAKE,
+    messages: [c(0, "Quiero un jarabe inventado"), agente(1, "En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9. ¿Lo retirás o te lo enviamos?"), c(2, "lo retiro"), agente(3, ASK_TODAY_TEXT), c(4, "sí, lo necesito hoy")], expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: [`Hoy ya no queda ninguna sucursal abierta. ${ASK_PICKUP_AB}`] } },
 
   // ── Horario (12/12): siempre nombra la sucursal ─────────────────────────────────────
   { name: "horario-el-modelo-no-nombra-la-sucursal-la-nombra-el-codigo", group: "horario", state: A, messages: [c(0, "¿Están atendiendo hoy?")],
