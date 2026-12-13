@@ -4,7 +4,7 @@
  *   npx tsx src/lib/agent/core/final-check.test.ts
  */
 import assert from "node:assert/strict";
-import { finalCheck, LEAK_CODES, leakCodes } from "./final-check";
+import { finalCheck, finalCheckMessages, LEAK_CODES, leakCodes } from "./final-check";
 import { DEFAULT_PII_FILTER_CONFIG, filterConversation, filterKnowledgeText, type PiiFilterConfig } from "./pii-filter";
 import type { MessageAuthor, SnapshotMessage } from "./types";
 
@@ -170,6 +170,49 @@ test("las fugas sin forma de dato no las ve el control: quedan para la revisión
   for (const t of ["ZX-42", "Mutual de la Nube", "me llamo [NOMBRE] Brumazul", "Lunoria.O'[CORREO]", "Retirar en Av. Dra. Nubalia 742", "Lunoria Brumazul"]) {
     assert.deepEqual(leakCodes(t), [], t);
   }
+});
+
+// ── Revisión del 13/12 (A1) ──────────────────────────────────────────────────────
+
+test("token, documento, CUIL y alias también son rótulos, con un número de cualquier largo", () => {
+  for (const t of ["token 4821", "el token es 48", "documento 123", "cuil 20", "CUIT: 30-1", "tu alias es farma.prueba", "alias farma1"]) assert.deepEqual(leakCodes(t), ["LABELED_NUMBER"], t);
+  for (const t of ["tené a mano el token de la credencial", "¿me pasás el alias?", "traé el documento", "el alias te lo pasa un operador"]) assert.deepEqual(leakCodes(t), [], t);
+});
+
+test("los mensajes seguidos del cliente se revisan juntos", () => {
+  // Cada texto sale del filtro por separado: así llega acá lo que el filtro, mirando de a uno, no tapa.
+  const alone = (text: string) => filtered(msg("customer", text))[0];
+  const customer = (text: string) => ({ author: "customer" as const, text: alone(text) });
+  const agent = (text: string) => ({ author: "agent" as const, text: alone(text) });
+  assert.deepEqual(finalCheckMessages([customer("mi dni es"), customer("1234")]), { ok: false, codes: ["LABELED_NUMBER"] });
+  assert.deepEqual(finalCheckMessages([customer("1234"), customer("5678")]), { ok: false, codes: ["DIGITS"] });
+  assert.deepEqual(finalCheckMessages([customer("12"), customer("34"), customer("56")]), { ok: false, codes: ["DIGITS"] });
+  // Lo que no hace un dato pasa, y un mensaje de la farmacia en el medio los separa.
+  assert.deepEqual(finalCheckMessages([customer("2"), customer("600")]), { ok: true });
+  assert.deepEqual(finalCheckMessages([customer("1234"), agent("¿Algo más?"), customer("5678")]), { ok: true });
+  assert.deepEqual(finalCheckMessages([customer("quiero 2 cajas"), customer("de 600")]), { ok: true });
+  // Y cada mensaje se sigue revisando solo.
+  assert.deepEqual(finalCheckMessages([agent("hola"), customer("pedido 12345")]), { ok: false, codes: ["DIGITS"] });
+});
+
+test("segunda vuelta: el control conjunto no frena una consulta común y ve el alias y el token que faltaban", () => {
+  const alone = (text: string) => filtered(msg("customer", text))[0];
+  const customer = (text: string) => ({ author: "customer" as const, text: alone(text) });
+  assert.deepEqual(finalCheckMessages([customer("Necesito llevar el DNI"), customer("el 24 para retirar?")]), { ok: true });
+  assert.deepEqual(finalCheckMessages([customer("¿Necesito el DNI para retirar?"), customer("2")]), { ok: true });
+  assert.deepEqual(finalCheckMessages([customer("Mi alias es"), customer("lunacobre")]), { ok: false, codes: ["LABELED_NUMBER"] });
+  for (const t of ["mi token de seguridad es 4821", "tu alias es el siguiente: luna.cobre"]) assert.deepEqual(leakCodes(t), ["LABELED_NUMBER"], t);
+});
+
+test("tercera vuelta: el control de salida ve un alias de solo letras dicho con su nombre, y el conjunto ve la credencial con letras", () => {
+  for (const t of ["Calle Luna 12, alias: lunacobre", "mi alias es lunacobre", "el alias es el siguiente: lunacobre"]) assert.deepEqual(leakCodes(t), ["LABELED_NUMBER"], t);
+  for (const t of ["¿me pasás el alias?", "el alias te lo pasa un operador", "mi alias es [DATO PERSONAL]"]) assert.deepEqual(leakCodes(t), [], t);
+  const alone = (text: string) => filtered(msg("customer", text))[0];
+  const customer = (text: string) => ({ author: "customer" as const, text: alone(text) });
+  assert.deepEqual(finalCheckMessages([customer("Mi credencial es"), customer("AB42")]), { ok: false, codes: ["LABELED_NUMBER"] });
+  assert.deepEqual(finalCheckMessages([customer("Este es mi token"), customer("4821")]), { ok: false, codes: ["LABELED_NUMBER"] });
+  assert.deepEqual(finalCheckMessages([customer("DNI 1234, gracias"), customer("5678")]), { ok: false, codes: ["LABELED_NUMBER"] });
+  assert.deepEqual(finalCheckMessages([customer("Mi credencial es"), customer("de la prepaga, quiero ibuprofeno")]), { ok: true });
 });
 
 console.log(`\nfinal-check: ${passed} ok, ${failures.length} fail`);

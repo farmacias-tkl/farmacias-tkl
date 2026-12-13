@@ -225,5 +225,9 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
 
   const branchLocality = (branchId: string) => content.sucursales.find((s) => s.branchId === branchId)?.localidad ?? null;
 
-  return { version, insurers, insurerAtBranch, insurerDisplayName, branchesAccepting, allBranchIds, publicBranchIds, branchLocality, dispatchBranchIds: dispatch, select, approvedText, joinApproved: joinOfferTexts, stillHolds };
+  const branchAddress = (branchId: string) => {
+    const row = content.sucursales.find((s) => s.branchId === branchId && s.atiendePublico);
+    return row && row.direccion !== null && row.direccion.trim() !== "" ? { address: row.direccion, locality: row.localidad } : null;
+  };
+  return { version, insurers, insurerAtBranch, insurerDisplayName, branchesAccepting, allBranchIds, publicBranchIds, branchLocality, branchAddress, dispatchBranchIds: dispatch, select, approvedText, joinApproved: joinOfferTexts, stillHolds };
 }

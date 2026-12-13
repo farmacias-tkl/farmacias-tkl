@@ -75,7 +75,18 @@ export interface TryTurn {
   modelInput: Array<{ task: string; texts: string[] }> | null;
   /** Tareas cuyo pedido no salió por ser más grande que el máximo: no gastaron nada. */
   notSent: string[];
+  /** Tareas que no arrancaron porque ya no entraban en el plazo del mensaje: no gastaron nada. */
+  outOfTime: string[];
 }
+
+/** Lo que puede tardar una llamada, como mucho (model/client.ts, MODEL_CALL_TIMEOUT_MS; una prueba comprueba que es el mismo). */
+export const TRY_CALL_MAX_MS = 12_000;
+/**
+ * El plazo de un mensaje entero, desde que entra (revisión del 13/12, M8). Una llamada arranca
+ * solo si, tardando lo máximo, termina dentro del plazo. Lo que queda hasta los 60 segundos de
+ * la función es para registrar, revalidar y derivar.
+ */
+export const TRY_TURN_BUDGET_MS = 45_000;
 
 export interface TryDeps {
   knowledge: SimKnowledge;
@@ -90,6 +101,8 @@ export interface TryDeps {
   now: Date;
   /** La hora al terminar, para revalidar la decisión. Si falta, es `now`. */
   clock?: () => Date;
+  /** Cuándo entró el pedido a la función: el plazo del mensaje cuenta desde ahí. Si falta, desde `now`. */
+  enteredAt?: Date;
 }
 
 /** Lo que se puede elegir en la situación de partida, del conocimiento vigente: las sucursales que atienden público y las obras sociales y programas cargados. */
@@ -131,15 +144,22 @@ export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResul
   // Si una llamada no se pudo registrar, no se hace ninguna más: no se gasta sin dejar registro.
   const notSent: string[] = [];
   const inner = deps.model(record, (task) => { notSent.push(task); });
-  const guarded = <I, O>(call: (input: I) => Promise<O>) => async (input: I): Promise<O> => {
+  const outOfTime: string[] = [];
+  const deadline = (deps.enteredAt ?? deps.now).getTime() + TRY_TURN_BUDGET_MS;
+  const guarded = <I, O>(task: string, call: (input: I) => Promise<O>) => async (input: I): Promise<O> => {
     if (recordFailed) throw new RecordFailed();
+    // Sin tiempo para terminar dentro del plazo, la llamada no arranca: para el agente es una falla del modelo, y deriva.
+    if (deps.clock && deps.clock().getTime() + TRY_CALL_MAX_MS > deadline) {
+      outOfTime.push(task);
+      return { ok: false, failure: "error", usage: null } as O;
+    }
     return call(input);
   };
   const model: AgentModel = {
-    classify: guarded((i: Parameters<AgentModel["classify"]>[0]) => inner.classify(i)),
-    draft: guarded((i: Parameters<AgentModel["draft"]>[0]) => inner.draft(i)),
-    verify: guarded((i: Parameters<AgentModel["verify"]>[0]) => inner.verify(i)),
-    extract: guarded((i: Parameters<AgentModel["extract"]>[0]) => inner.extract(i)),
+    classify: guarded("classify", (i: Parameters<AgentModel["classify"]>[0]) => inner.classify(i)),
+    draft: guarded("draft", (i: Parameters<AgentModel["draft"]>[0]) => inner.draft(i)),
+    verify: guarded("verify", (i: Parameters<AgentModel["verify"]>[0]) => inner.verify(i)),
+    extract: guarded("extract", (i: Parameters<AgentModel["extract"]>[0]) => inner.extract(i)),
   };
   let result;
   try { result = await runSnapshot(snapshot, deps.knowledge, model); }
@@ -163,7 +183,7 @@ export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResul
   const text = decision.text;
   const byCode = decision.template !== null || decision.reason === "ANSWERED_BY_CODE";
   // Lo que recibió el modelo: sin los pedidos que no llegaron a salir.
-  const received = result.modelCalls.filter((c) => !notSent.includes(c.task)).map((c) => ({ task: c.task, texts: [...c.received] }));
+  const received = result.modelCalls.filter((c) => !notSent.includes(c.task) && !outOfTime.includes(c.task)).map((c) => ({ task: c.task, texts: [...c.received] }));
   // El control final de la decisión y el del resumen del pedido, haya salido el resumen o no.
   const summaryCodes = summary === null ? [] : summary.ok ? summary.summary.leakCodes : summary.reason === "FINAL_CHECK" ? summary.leakCodes : [];
   const stopped = [...new Set([...decision.leakCodes, ...summaryCodes])];
@@ -194,6 +214,7 @@ export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResul
     }),
     modelInput: inputHasData ? null : received,
     notSent,
+    outOfTime,
   };
   // El gasto de después se lee de nuevo: es lo que quedó registrado. Si la lectura falla, se informa el de antes.
   let budget = before;

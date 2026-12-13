@@ -46,9 +46,10 @@ const runs = (): Run[] => [
  */
 function db(rows: Run[], options: { fail?: unknown; stuck?: string } = {}) {
   const state = { asked: 0, emptied: [] as string[] };
-  const matches = (r: Run, where: { id?: string; status?: string; textPurgedAt?: null; closedAt?: { lte: Date }; startedAt?: { lt: Date } }) =>
+  const matches = (r: Run, where: { id?: string; status?: string; textPurgedAt?: null; closedAt?: { lte: Date }; startedAt?: { lt?: Date; lte?: Date } }) =>
     (where.id === undefined || r.id === where.id)
-    && (where.startedAt === undefined || (r.startedAt !== undefined && r.startedAt.getTime() < where.startedAt.lt.getTime()))
+    && (where.startedAt?.lt === undefined || (r.startedAt !== undefined && r.startedAt.getTime() < where.startedAt.lt.getTime()))
+    && (where.startedAt?.lte === undefined || (r.startedAt !== undefined && r.startedAt.getTime() <= where.startedAt.lte.getTime()))
     && (where.status === undefined || r.status === where.status)
     && (!("textPurgedAt" in where) || r.textPurgedAt === null)
     && (where.closedAt === undefined || (r.closedAt !== null && r.closedAt.getTime() <= where.closedAt.lte.getTime()));

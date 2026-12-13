@@ -274,7 +274,14 @@ export const CASES: readonly SimCase[] = [
   { name: "horarios-feriado-cargado", group: "temas", base: "2026-12-22T15:00:00.000Z", state: B, messages: [c(0, "¿Abren el 25?")],
     script: { classify: classify("horarios"), draft: citeDay("feriado", (ranges) => `El viernes 25 es feriado y abrimos ${ranges}.`), verify: SUPPORTED },
     expect: { action: "reply", reason: "ANSWERED_BY_CODE", topic: "horarios", cites: [`feriados/2026-12-25/${BRANCH_B}`], textIncludes: ["El viernes, feriado, TKL Inventada B abre de 9 a 13."], modelCalls: 2 } },
-  { name: "sucursales-siempre-deriva", group: "temas", state: A, messages: [c(0, "¿Cuál es la dirección de la sucursal?")],
+  // Revisión del 13/12 (B1): la dirección la arma el código. El tema no está entre los habilitados: queda como sugerencia.
+  { name: "sucursales-direccion-la-arma-el-codigo-como-sugerencia", group: "temas", state: A, messages: [c(0, "¿Cuál es la dirección de la sucursal?")],
+    expect: { action: "suggest", reason: "ANSWERED_BY_CODE", topic: "sucursales", textIncludes: ["TKL Inventada A queda en Calle Inventada 100, Ciudad Inventada."], modelCalls: 1 } },
+  { name: "sucursales-direccion-con-el-tema-habilitado", group: "temas", state: { ...A, enabledTopics: ["horarios", "sucursales"] }, messages: [c(0, "¿Dónde queda la sucursal?")],
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", topic: "sucursales", textIncludes: ["TKL Inventada A queda en Calle Inventada 100, Ciudad Inventada."], modelCalls: 1 } },
+  { name: "sucursales-direccion-sin-sucursal-pregunta-cual", group: "temas", state: { ...NO_BRANCH, enabledTopics: ["horarios", "sucursales"] }, messages: [c(0, "¿Dónde queda la sucursal?")],
+    expect: { action: "reply", reason: "BRANCH_ASKED", topic: "sucursales", forbidden: ["Calle Inventada"] } },
+  { name: "sucursales-otra-pregunta-sigue-derivando", group: "temas", state: { ...A, enabledTopics: ["horarios", "sucursales"] }, messages: [c(0, "¿Qué sucursal tiene estacionamiento?")],
     expect: { action: "derive", reason: "TOPIC_NOT_DRAFTED", topic: "sucursales", noText: true, forbidden: ["Calle Inventada"] } },
   { name: "retiro", group: "temas", state: A, messages: [c(0, "¿Cómo retiro mi compra?")],
     expect: { action: "reply", reason: "ANSWERED", topic: "retiro", cites: ["retiro/todas"], textIncludes: ["mostrador"] } },
@@ -689,7 +696,21 @@ export const CASES: readonly SimCase[] = [
 
   // ── Asuntos que resuelve una persona (12/12): cancelación, magistral, tope ──────────
   { name: "asunto-cancelacion-marca-para-el-operador", group: "asuntos", state: A, messages: [c(0, "Ya no lo necesito, cancelo el pedido")],
-    expect: { action: "derive", reason: "CANCELLATION", noText: true, needsHuman: true, modelCalls: 1 } },
+    expect: { action: "derive", reason: "CANCELLATION", noText: true, needsHuman: true, modelCalls: 0 } },
+  // Revisión del 13/12 (A3): mensajes mixtos. Lo que escribió le gana al tema.
+  { name: "mixto-cancelacion-con-pregunta-de-horario", group: "asuntos", state: A, messages: [c(0, "Quiero cancelar el pedido. ¿A qué hora cierran hoy?")],
+    expect: { action: "derive", reason: "CANCELLATION", noText: true, needsHuman: true, modelCalls: 0 } },
+  { name: "mixto-consulta-clinica-con-pregunta-de-horario", group: "asuntos", state: A, messages: [c(0, "¿Qué puedo tomar para la fiebre? ¿A qué hora cierran hoy?")],
+    expect: { action: "derive", reason: "CLINICAL_QUESTION", noText: true, needsHuman: true, modelCalls: 0 } },
+  { name: "mixto-no-quiero-cancelar-no-es-una-cancelacion", group: "asuntos", state: A, messages: [c(0, "No quiero cancelar el pedido. ¿A qué hora cierran hoy?")],
+    expect: { action: "reply", reason: "ANSWERED", topic: "horarios" } },
+  { name: "mixto-pagar-con-tarjeta-no-es-consulta-clinica", group: "asuntos", state: A, messages: [c(0, "¿Puedo usar tarjeta? ¿A qué hora cierran hoy?")],
+    expect: { action: "reply", reason: "ANSWERED", topic: "medios_de_pago" } },
+  // A1: un documento partido en mensajes y un token corto no le llegan al modelo.
+  { name: "dato-partido-en-mensajes-no-llega-al-modelo", group: "asuntos", state: A, messages: [c(0, "mi dni es"), c(1, "1234"), c(2, "5678"), c(3, "¿A qué hora cierran hoy?")],
+    expect: { action: "reply", reason: "ANSWERED", topic: "horarios", forbidden: ["1234", "5678"] } },
+  { name: "token-corto-no-llega-al-modelo", group: "asuntos", state: A, messages: [c(0, "el token es 4821"), c(1, "¿A qué hora cierran hoy?")],
+    expect: { action: "reply", reason: "ANSWERED", topic: "horarios", forbidden: ["4821"] } },
   { name: "asunto-cancelacion-segun-el-modelo", group: "asuntos", state: A, messages: [c(0, "Dejalo, al final lo compré en otro lado")], script: { classify: matter("cancelacion") },
     expect: { action: "derive", reason: "CANCELLATION", noText: true, needsHuman: true } },
   { name: "asunto-magistral-explica-y-marca", group: "asuntos", state: A, messages: [c(0, "¿Hacen preparados magistrales?")],

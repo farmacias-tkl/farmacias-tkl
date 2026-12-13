@@ -9,6 +9,7 @@
  * error: un error puede traer el texto escrito o datos de la base. De un error se informa solo
  * su nombre, por `log`.
  */
+import { errorCode } from "../error-code";
 import { anthropicModel } from "../model/anthropic";
 import type { AgentClientFailure, AgentClientResult } from "../model/client";
 import { modelCallRecorder, type ModelCallStore } from "../usage/record";
@@ -29,6 +30,8 @@ export interface TryPostDeps {
   /** ¿Se puede escribir en el registro de consumo? Sin eso no se llama al modelo. */
   canRecord: () => Promise<boolean>;
   clock: () => Date;
+  /** Cuándo entró el pedido a la función, antes de la sesión y los permisos. El plazo del mensaje cuenta desde ahí. Si falta, desde que empieza este manejo. */
+  enteredAt?: Date;
   /** Dónde se anota el nombre de un error inesperado. */
   log: (errorName: string) => void;
 }
@@ -70,6 +73,7 @@ export async function tryPost(deps: TryPostDeps): Promise<TryHttp> {
       loadSpend: () => loadTrySpend(deps.store, now),
       now,
       clock: deps.clock,
+      enteredAt: deps.enteredAt ?? now,
     });
     if (result.ok) return { status: 200, body: { data: { turn: result.turn, budget: result.budget } } };
     switch (result.code) {
@@ -80,7 +84,7 @@ export async function tryPost(deps: TryPostDeps): Promise<TryHttp> {
       default: return { status: 400, body: { error: "Pedido inválido" } };
     }
   } catch (e) {
-    deps.log(e instanceof Error ? e.name : "error");
+    deps.log(errorCode(e));
     return { status: 500, body: { error: "Error interno" } };
   }
 }

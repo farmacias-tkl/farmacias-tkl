@@ -27,7 +27,7 @@
 import type { PrismaClient } from "@prisma/client";
 import { isUsableSecret, verifyBearer } from "../../sync/bearer-auth";
 import { leakTestWritesAllowed } from "./access";
-import { errorKind, expiredWithText, purgeExpiredLeakTestText } from "./purge";
+import { errorKind, expiredOpenWithText, expiredWithText, purgeExpiredLeakTestText } from "./purge";
 
 /** La variable con el secreto de esta tarea. No se comparte con ninguna otra. */
 export const PURGE_SECRET_ENV = "AGENT_LEAK_TEST_PURGE_SECRET";
@@ -65,13 +65,13 @@ export async function handleScheduledPurge(req: { authorization: string | null }
     const now = deps.now ? deps.now() : new Date();
     const purgedRuns = await purgeExpiredLeakTestText(prisma, now);
     // Lo que importa no es cuántas vació este pedido sino que no quede ninguna vencida con texto.
-    const stillExpired = await prisma.agentLeakTestRun.count({ where: expiredWithText(now) });
+    const stillExpired = await prisma.agentLeakTestRun.count({ where: expiredWithText(now) }) + await prisma.agentLeakTestRun.count({ where: expiredOpenWithText(now) });
     if (stillExpired > 0) {
       console.error("[sync/leak-test-purge]", "incomplete");
       return { status: 500, body: { status: "error" } };
     }
     // Lo que sigue guardado: corridas cerradas que todavía no cumplieron los 30 días, y corridas
-    // en revisión (su texto se guarda hasta que se cierren o se descarten).
+    // en revisión (su texto se guarda hasta que se cierren o se descarten, y como mucho 30 días desde la captura).
     const staleBefore = new Date(now.getTime() - STALE_OPEN_RUN_DAYS * 24 * 60 * 60 * 1000);
     const [closedRunsWithText, openRuns, staleOpenRuns] = await Promise.all([
       prisma.agentLeakTestRun.count({ where: { status: "CLOSED", textPurgedAt: null } }),

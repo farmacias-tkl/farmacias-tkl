@@ -189,6 +189,8 @@ export interface KnowledgeSource {
   publicBranchIds: readonly string[];
   /** La localidad de una sucursal, como está cargada ("Munro"). Sirve para reconocer "la de Munro". */
   branchLocality?(branchId: string): string | null;
+  /** La dirección cargada de una sucursal que atiende público; `null` si no atiende público o no tiene dirección. */
+  branchAddress?(branchId: string): { address: string; locality: string | null } | null;
   /** Las sucursales de las que salen los envíos (dato de la planilla). Vacío si no está cargado. */
   dispatchBranchIds: readonly string[];
   select(topic: Topic, branchId: string | null, at: Date): SelectResult;

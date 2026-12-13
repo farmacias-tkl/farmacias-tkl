@@ -102,6 +102,22 @@ export interface BranchDialog {
   pendingFrom: number | null;
 }
 
+/** Lo que acompaña al nombre de una sucursal sin decir otra cosa: "en la de…, por favor, gracias". */
+const ANSWER_FILLER = new Set([
+  "tkl", "la", "el", "en", "de", "del", "a", "al", "sucursal", "farmacia", "local", "es", "esa", "ese", "seria", "por", "favor", "porfa", "gracias", "muchas", "hola", "buenas",
+  "buen", "dia", "dias", "tardes", "noches", "si", "dale", "ok", "listo", "ahi",
+]);
+
+/**
+ * ¿La respuesta se limita a elegir una sucursal? (revisión del 13/12, A4). Si trae algo más
+ * ("…, mejor para mañana"), la consulta original ya no alcanza: se lee el turno completo.
+ */
+export function answersOnlyBranch(text: string, branches: readonly KnownBranch[]): boolean {
+  const known = new Set(branches.flatMap((b) => [...nameWords(b.name), ...(b.locality === null ? [] : words(b.locality))]));
+  // Con la misma tolerancia que al reconocer la sucursal: una letra de más no es "algo más".
+  return words(text).every((w) => ANSWER_FILLER.has(w) || [...known].some((k) => near(w, k)));
+}
+
 /**
  * Qué pasó con la pregunta por la sucursal en esos mensajes públicos, en orden. Lo que el
  * cliente contesta son sus mensajes que siguen a la pregunta, hasta el próximo que no es suyo.

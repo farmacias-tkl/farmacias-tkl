@@ -22,7 +22,7 @@
  *
  * PURO. No escribe en ningún registro y ningún resultado de error lleva texto.
  */
-import { finalCheck, type LeakCode } from "../core/final-check";
+import { crossMessageCodes, finalCheck, LEAK_CODES, type LeakCode } from "../core/final-check";
 import { DEFAULT_PRESCRIPTION_DOMAINS } from "../core/gate-patterns";
 import {
   DEFAULT_PII_FILTER_CONFIG, filterConversation, readSafeText, type FilteredMessage, type PiiCounts, type PiiFilterConfig, type PiiFilterInsurer,
@@ -63,9 +63,12 @@ export function leakTestFilterConfig(insurers: readonly PiiFilterInsurer[], cont
 export function evaluateConversation(messages: readonly SnapshotMessage[], config: PiiFilterConfig): Evaluation {
   let filtered;
   try { filtered = filterConversation(messages, config); } catch { return { ok: false }; }
-  const out = filtered.messages.map((m): LeakTestMessage => {
+  // Cada mensaje solo, y los mensajes seguidos del cliente juntos, como en el agente.
+  const cross = crossMessageCodes(filtered.messages);
+  const out = filtered.messages.map((m, i): LeakTestMessage => {
     const check = finalCheck([m.text]);
-    return { author: AUTHOR[m.author], text: readSafeText(m.text), stopped: check.ok ? [] : [...check.codes] };
+    const codes = new Set<LeakCode>([...(check.ok ? [] : check.codes), ...cross[i]]);
+    return { author: AUTHOR[m.author], text: readSafeText(m.text), stopped: LEAK_CODES.filter((code) => codes.has(code)) };
   });
   return {
     ok: true, messages: out, replaced: filtered.counts, omitted: filtered.omitted,

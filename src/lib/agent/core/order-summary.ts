@@ -33,7 +33,7 @@
  * PURO.
  */
 import { FAILURE_REASON, cleanUsage, conversationKey, lastCustomerMessageId, segmentMs } from "./decide";
-import { finalCheck, type LeakCode } from "./final-check";
+import { crossMessageCodes, finalCheck, LEAK_CODES, type LeakCode } from "./final-check";
 import { HOME_DELIVERY_OPTION, PICKUP_OPTION, prescriptionLinkRegex } from "./gate-patterns";
 import { closedOrderRound, runGates } from "./gates";
 import { isPlainName, isProgramName } from "./insurer-reply";
@@ -288,7 +288,12 @@ export async function summarizeOrder(s: ConversationSnapshot, deps: OrderSummary
   // Sin el conocimiento el filtro no reconoce las obras sociales: no se manda nada.
   if (!knowledge) return round ? failed("KNOWLEDGE_NOT_LOADED") : { ok: false, reason: "KNOWLEDGE_NOT_LOADED" };
   const texts = safe.slice(-MAX_MESSAGES);
-  const check = finalCheck(texts.map((t) => t.text));
+  const alone = finalCheck(texts.map((t) => t.text));
+  // Y los mensajes seguidos del cliente, juntos, como estaban en la conversación (revisión del 13/12, A1).
+  const sentIds = new Set(texts.map((t) => t.id));
+  const cross = crossMessageCodes(whole.messages);
+  const found = new Set<LeakCode>([...(alone.ok ? [] : alone.codes), ...whole.messages.flatMap((m, i) => (sentIds.has(m.id) ? cross[i] : []))]);
+  const check = found.size === 0 ? { ok: true as const } : { ok: false as const, codes: LEAK_CODES.filter((code) => found.has(code)) };
   if (!check.ok) return round ? failed("FINAL_CHECK", { leakCodes: check.codes }) : { ok: false, reason: "FINAL_CHECK", leakCodes: check.codes };
   if (texts.length === 0) return failed("ok", { needsHuman: false });
 
