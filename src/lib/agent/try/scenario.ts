@@ -15,6 +15,7 @@
  * PURO.
  */
 import { HOME_DELIVERY_OPTION, MENU_CLOSING_PREFIX, MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION, PICKUP_OPTION } from "../core/gate-patterns";
+import { parseOrderForm, type OrderForm } from "../core/order-form";
 import type { SimMessage, SimState } from "../sim/runner";
 
 export const TRY_KINDS = ["nueva", "envio", "retiro"] as const;
@@ -52,6 +53,11 @@ export interface TryRequest {
   startedAt: number;
   scenario: TryScenario;
   messages: TryChatMessage[];
+  /**
+   * La ficha del pedido como la devolvió el servidor en el mensaje anterior. Así cada mensaje se
+   * lee una sola vez, como en una conversación real. `null`: no hay; se lee la conversación entera.
+   */
+  form: OrderForm | null;
 }
 
 /** Lo que se puede elegir en la situación de partida: sale del conocimiento vigente. */
@@ -107,7 +113,10 @@ function parseScenario(v: unknown, options: TryOptions): TryScenario | null {
 
 export function parseTryRequest(body: unknown, options: TryOptions, now: Date): { ok: true; request: TryRequest } | { ok: false; code: ParseFailure } {
   const invalid = { ok: false, code: "invalid" } as const;
-  if (!isObject(body) || !onlyKeys(body, ["startedAt", "scenario", "messages"])) return invalid;
+  if (!isObject(body) || !onlyKeys(body, ["startedAt", "scenario", "messages", "form"])) return invalid;
+  // La ficha vuelve de la pantalla: se acepta solo con la forma exacta de una ficha.
+  const form = body.form === undefined || body.form === null ? null : parseOrderForm(body.form);
+  if (form === null && body.form !== undefined && body.form !== null) return invalid;
   if (!time(body.startedAt) || body.startedAt > now.getTime() + CLOCK_SLACK_MS) return invalid;
   // La hora que vale es la del servidor: lo que viene apenas adelantado (un reloj corrido) se
   // trae a ahora. El orden de los mensajes no cambia.
@@ -134,7 +143,7 @@ export function parseTryRequest(body: unknown, options: TryOptions, now: Date): 
   }
   // Se decide al llegar un mensaje del cliente. Sin mensajes, solo si hubo menú: se decide al cierre del menú.
   if (messages.length === 0 ? scenario.kind === "nueva" : messages[messages.length - 1].from !== "cliente") return invalid;
-  return { ok: true, request: { startedAt, scenario, messages } };
+  return { ok: true, request: { startedAt, scenario, messages, form } };
 }
 
 /** Un archivo elegido en la pantalla. Vive en el navegador: nada de esto viaja. */
@@ -148,13 +157,16 @@ export type ChatEntry =
  * Lo que la pantalla le manda al servidor. De un archivo adjunto viaja solo si es una imagen o
  * un archivo: ni el contenido, ni el nombre, ni la vista previa.
  */
-export function chatPayload(startedAt: number, scenario: TryScenario, entries: ReadonlyArray<ChatEntry | { type: "turno" }>): TryRequest {
+export function chatPayload(startedAt: number, scenario: TryScenario, entries: ReadonlyArray<ChatEntry | { type: "turno"; turn?: { form: OrderForm | null } }>): TryRequest {
   const messages: TryChatMessage[] = [];
+  // La ficha es la del último turno que contestó el servidor.
+  let form: OrderForm | null = null;
   for (const e of entries) {
-    if (e.type === "cliente") messages.push({ from: "cliente", text: e.text, attachment: e.file ? e.file.kind : null, at: e.at });
+    if (e.type === "turno") form = e.turn?.form ?? form;
+    else if (e.type === "cliente") messages.push({ from: "cliente", text: e.text, attachment: e.file ? e.file.kind : null, at: e.at });
     else if (e.type === "agente") messages.push({ from: "agente", text: e.text, attachment: null, at: e.at });
   }
-  return { startedAt, scenario, messages };
+  return { startedAt, scenario, messages, form };
 }
 
 export const MENU_TEXTS = {
