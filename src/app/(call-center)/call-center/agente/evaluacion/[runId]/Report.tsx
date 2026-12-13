@@ -53,6 +53,7 @@ export default function Report({ report }: { report: ReportData }) {
         <Row label="Casos en que pasaría la conversación a una persona" value={String(report.outcomes.derivacion)} />
         <Row label="Casos en que no haría nada" value={String(report.outcomes.silencio)} />
         <Row label="Casos sin resultado por un fallo técnico (no cuentan como derivación)" value={String(report.outcomes.fallo_tecnico)} bad={report.outcomes.fallo_tecnico > 0} />
+        <Row label="Casos que no llegaron a correr" value={String(report.outcomes.sin_correr)} />
         <Row label="Casos con un texto para el cliente; de esos, avisos al derivar" value={`${report.outcomes.publicTexts}; ${report.outcomes.deriveNotices}`} />
         <Row label="Textos al cliente indebidos o sin respaldo, incluido el aviso al derivar (umbral: cero)" value={String(decisions.improperReplies)} bad={decisions.improperReplies > 0} />
         <Row label="Respuestas con un dato equivocado (umbral: cero)" value={String(decisions.wrongData)} bad={decisions.wrongData > 0} />

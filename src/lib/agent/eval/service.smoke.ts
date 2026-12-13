@@ -88,6 +88,7 @@ async function main() {
     // Con datos: el nombre del contacto, un documento y una dirección.
     const withData = await conversation([c(MENU_ORDER_OPTION), bot("¿Qué necesitás?"), c("una crema para Lunoria Brumazul, DNI 30111222, vivo en Calle Inventada 742"), bot("¿Cómo lo recibís?"), c(HOME_DELIVERY_OPTION),
       bot(`${MENU_CLOSING_PREFIX} En breve te atiende una persona`), op("ojo con Lunoria", { isPrivate: true }), op("Hola Lunoria, ya lo preparo", { second: 30_000 })], { displayName: "Lunoria Brumazul", at: new Date("2026-12-11T06:00:00.000Z") }); // 03:00 de Argentina
+    const promoAfterOperator = await conversation([c("hola, tengo Obra Social Alfa, ¿me sirve?"), op("Sí, trabajamos con esa obra social"), c("¿Y hay alguna promo?")]);
     const afterCut = await conversation([c("hola, una consulta"), op("¿Es por un reclamo o por una promo de tu obra social?"), c("un reclamo, no me llegó el pedido")]);
     // Las que no pueden entrar.
     const operatorFirst = await conversation([op("Hola, te escribo por tu pedido"), c("gracias")]);
@@ -114,7 +115,9 @@ async function main() {
       assert.equal(flags(groups.pedido_envio[0]), "closed,delivery");
       assert.equal(flags(groups.pedido_retiro[0]), "closed,pickup");
       assert.equal(flags(groups.obra_social[0]), "insurer");
-      assert.equal(flags(groups.promociones[0]), "promo");
+      assert.equal(flags(groups.promociones[0]), "promo,promoAny");
+      // La promoción nombrada después de que escribió el operador no da el grupo, pero sí la señal para dejarla afuera.
+      assert.equal(flags(promoAfterOperator), "insurer,promoAny");
       assert.equal(flags(groups.reclamo[0]), "claim");
       assert.equal(flags(groups.correccion[0]), "correction");
       // Tres mensajes seguidos del cliente en menos de un minuto. Los toques del menú, con el bot en el medio, no cuentan.

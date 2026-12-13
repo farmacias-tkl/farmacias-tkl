@@ -88,13 +88,17 @@ test("con candidatas de sobra, cada grupo sale con su cupo y la lista va en el o
 
 test("lo que le falta a un grupo pasa al de respaldo, y queda dicho cuánto se pidió y cuánto salió", () => {
   serial = 0;
-  // No hay ningún reclamo: falta 1, que pasa a los envíos.
+  // No hay ningún reclamo: falta 1. En la medición los envíos son 7 fijos: no lo ocupa otro envío, la muestra sale de 19.
   const candidates = [...many(30, "pedido_envio"), ...many(30, "pedido_retiro"), ...many(30, "obra_social"), ...many(5, "correccion"), ...many(5, "fragmentado"), ...many(5, "adjunto_o_receta"), ...many(5, "fuera_de_horario")];
   const { picked, quotas } = pickEvalSample(candidates, PLANS.medicion);
-  assert.equal(picked.length, 20);
-  assert.deepEqual(count(picked), { pedido_envio: 8, pedido_retiro: 4, obra_social: 4, correccion: 1, fragmentado: 1, adjunto_o_receta: 1, fuera_de_horario: 1 });
+  assert.equal(PLANS.medicion.fallback, null);
+  assert.equal(picked.length, 19);
+  assert.deepEqual(count(picked), { pedido_envio: 7, pedido_retiro: 4, obra_social: 4, correccion: 1, fragmentado: 1, adjunto_o_receta: 1, fuera_de_horario: 1 });
   assert.deepEqual(quotas.find((q) => q.group === "reclamo"), { group: "reclamo", wanted: 1, got: 0 });
-  assert.deepEqual(quotas.find((q) => q.group === "pedido_envio"), { group: "pedido_envio", wanted: 7, got: 8 });
+  assert.deepEqual(quotas.find((q) => q.group === "pedido_envio"), { group: "pedido_envio", wanted: 7, got: 7 });
+  // En el ajuste, lo que falta sí pasa a los envíos.
+  const tune = pickEvalSample(candidates, PLANS.ajuste);
+  assert.deepEqual([tune.picked.length, tune.quotas.find((q) => q.group === "pedido_envio")], [10, { group: "pedido_envio", wanted: 2, got: 5 }]);
 });
 
 test("una conversación que sirve para dos grupos no se lleva el lugar del más escaso", () => {

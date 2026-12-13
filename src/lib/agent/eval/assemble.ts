@@ -99,6 +99,8 @@ export async function loadCurrentConditions(prisma: PrismaClient): Promise<Curre
 export interface CandidateRow {
   id: string; order: string; lastAt: Date;
   closed: boolean; delivery: boolean; pickup: boolean; insurer: boolean; promo: boolean;
+  /** El cliente nombró una promoción en cualquier momento de la conversación, también después de que escribió un operador. */
+  promoAny: boolean;
   claim: boolean; claimFirst: boolean; correction: boolean; fragmented: boolean; attachment: boolean;
 }
 
@@ -151,6 +153,8 @@ export function candidatesQuery(input: { from: Date; to: Date; seed: string; ins
       coalesce(bool_or(p.author = 'CUSTOMER' AND (p.body ~* ${EVAL_PATTERNS.insurerWords}
         OR EXISTS (SELECT 1 FROM unnest(${input.insurerNames}::text[]) AS n(name) WHERE position(n.name IN lower(p.body)) > 0))), false) AS insurer,
       coalesce(bool_or(p.author = 'CUSTOMER' AND p.body ~* ${EVAL_PATTERNS.promo}), false) AS promo,
+      -- Para dejar afuera las promociones se mira la conversación entera: lo de después del operador lo ve quien revisa.
+      coalesce((SELECT bool_or(x.body ~* ${EVAL_PATTERNS.promo}) FROM "ConversationMessage" x WHERE x."conversationId" = p.id AND x.author = 'CUSTOMER' AND NOT x."isPrivate"), false) AS "promoAny",
       coalesce(bool_or(p.author = 'CUSTOMER' AND p.nth > 1 AND p.body ~* ${EVAL_PATTERNS.claim}), false) AS claim,
       coalesce(bool_or(p.author = 'CUSTOMER' AND p.nth = 1 AND p.body ~* ${EVAL_PATTERNS.claim}), false) AS "claimFirst",
       coalesce(bool_or(p.author = 'CUSTOMER' AND p.nth > 1 AND p.body ~* ${EVAL_PATTERNS.correction}), false) AS correction,
@@ -161,6 +165,9 @@ export function candidatesQuery(input: { from: Date; to: Date; seed: string; ins
     HAVING bool_or(p.author = 'CUSTOMER' AND (btrim(coalesce(p.body, '')) <> '' OR p.has_file))
   `;
 }
+
+/** Se marcó una fuga mientras se armaba la corrida: deshace la creación. */
+class LeakMarkedMeanwhile extends Error {}
 
 /** Las marcas de cada grupo, a partir de lo que encontró la búsqueda. PURO. */
 export function candidateOf(row: CandidateRow, context: { content: KnowledgeContent; callCenterHours: DayRanges }): EvalCandidate {
@@ -176,7 +183,7 @@ export function candidateOf(row: CandidateRow, context: { content: KnowledgeCont
     adjunto_o_receta: row.attachment,
     fuera_de_horario: !isWithinHours(row.lastAt, context.callCenterHours),
   };
-  return { id: row.id, order: row.order, flags, promoSignal: row.promo };
+  return { id: row.id, order: row.order, flags, promoSignal: row.promo || row.promoAny };
 }
 
 // ── Armar ────────────────────────────────────────────────────────────────────────────
@@ -334,9 +341,17 @@ export async function startEvalRun(
           detail: { number: run.number, kind: plan.kind, ...conditions, leakTestRun: current.leakRun, sampleRequested: plan.size, sampleSize: cases.length, quotas: json(quotas), excludedPromo: picked.excluded },
         },
       });
+      // Con el lugar ya tomado se mira otra vez si hay una fuga marcada: si alguien la marcó en la corrida
+      // anterior mientras esta se armaba (eso fue lo que liberó el lugar), esta no nace.
+      const marked = await tx.agentEvalRun.findMany({ where: { stopReason: "LEAK_MARKED" }, select: { closedAt: true } });
+      if (marked.length > 0) {
+        const leakTest = await tx.agentLeakTestRun.findUnique({ where: { number: current.leakRun }, select: { startedAt: true } });
+        if (leakMarkBlocks(marked.map((r) => r.closedAt), leakTest?.startedAt ?? null)) throw new LeakMarkedMeanwhile();
+      }
       return { ok: true as const, runId: run.id, number: run.number, sampleSize: cases.length };
     }, { timeout: 30_000 });
   } catch (e) {
+    if (e instanceof LeakMarkedMeanwhile) return { ok: false, code: "leak_gate" };
     if (!isUniqueViolation(e)) throw e;
     return { ok: false, code: (await openRun()) ? "run_open" : "busy" };
   }

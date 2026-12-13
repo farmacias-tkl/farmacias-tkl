@@ -164,6 +164,11 @@ test("revisión 13/12 (M1): silencio, derivación, respuesta y fallo técnico so
     agentOutcome(failedCall, "DONE"), agentOutcome(decision(), "FAILED"), agentOutcome({ error: "attempts" }, "FAILED"), agentOutcome(null, "DONE"),
     agentOutcome(decision({ notSent: ["draft"] }), "DONE"), agentOutcome(decision({ notSent: ["draft:otro"] }), "DONE"),
   ], ["respuesta", "derivacion", "derivacion", "silencio", "silencio", "fallo_tecnico", "fallo_tecnico", "fallo_tecnico", "fallo_tecnico", "fallo_tecnico", "respuesta"]);
+  // Un caso que no llegó a correr no es un fallo: se cuenta aparte.
+  assert.deepEqual([agentOutcome(null, "PENDING"), agentOutcome(null, "RUNNING"), agentOutcome({ error: "attempts" }, "PENDING")], ["sin_correr", "sin_correr", "sin_correr"]);
+  // La lectura del pedido falló aunque la llamada haya vuelto bien (por ejemplo, más ítems de los que entran): no vale como derivación.
+  assert.equal(agentOutcome(decision({ action: "derive", writtenBy: null, note: "EXTRACTION_FAILED" }), "DONE"), "fallo_tecnico");
+  assert.equal(agentOutcome(decision({ action: "derive", writtenBy: null, note: "NO_ORDER" }), "DONE"), "derivacion");
 
   position = 0;
   const silent = decision({ action: "silent", writtenBy: null, gate: 11, compare: { draft: false, extract: false }, calls: [] });
@@ -182,7 +187,14 @@ test("revisión 13/12 (M1): silencio, derivación, respuesta y fallo técnico so
     reportCase([mark("FIRST", "u1", { action: "no_intervenir" })], silent),
     reportCase([mark("FIRST", "u1", {}, { reply: "correcto", drafts: ["correcto", "correcto"] })]),
   ]);
-  assert.deepEqual(r.outcomes, { respuesta: 1, derivacion: 2, silencio: 2, fallo_tecnico: 1, publicTexts: 2, deriveNotices: 1 });
+  assert.deepEqual(r.outcomes, { respuesta: 1, derivacion: 2, silencio: 2, fallo_tecnico: 1, sin_correr: 0, publicTexts: 2, deriveNotices: 1 });
+  // Un aviso que salió en un caso que después falló se cuenta igual como texto al cliente; y una corrida sin correr no tiene fallos.
+  const noticeThenFailure = buildReport({ kind: "medicion", status: "REVIEW", sampleSize: 2 }, [
+    reportCase([mark("FIRST", "u1", { action: "derivar" }, { reply: "indebido" })], decision({ ...withNotice, calls: [call("classify", false), call("extract", false, false)] })),
+    reportCase([], null, "pedido_envio", { status: "PENDING" }),
+  ]);
+  assert.deepEqual(noticeThenFailure.outcomes, { respuesta: 0, derivacion: 0, silencio: 0, fallo_tecnico: 1, sin_correr: 1, publicTexts: 1, deriveNotices: 1 });
+  assert.deepEqual([noticeThenFailure.decisions.improperReplies, noticeThenFailure.noResult], [1, [7]]);
   assert.deepEqual([r.decisions.criticalDerived, r.decisions.generalDerived, r.decisions.improperReplies, r.decisions.replies], [{ n: 1, of: 2 }, { n: 2, of: 4 }, 1, 1]);
   assert.deepEqual(r.noResult, [4]);
 });

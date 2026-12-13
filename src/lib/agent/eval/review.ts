@@ -120,11 +120,15 @@ export function agentAction(decision: unknown): ExpectedAction {
  * correr, el modelo de base falló en una tarea o no se le pudo mandar). Un fallo no es una
  * derivación ni un silencio: se cuenta aparte.
  */
-export const OUTCOMES = ["respuesta", "derivacion", "silencio", "fallo_tecnico"] as const;
+export const OUTCOMES = ["respuesta", "derivacion", "silencio", "fallo_tecnico", "sin_correr"] as const;
 export type Outcome = (typeof OUTCOMES)[number];
 export function agentOutcome(decision: unknown, status: string): Outcome {
+  // Todavía no corrió (o la corrida se descartó antes): no es un fallo.
+  if (status === "PENDING" || status === "RUNNING") return "sin_correr";
   if (!isDecision(decision) || status !== "DONE") return "fallo_tecnico";
   if (decision.calls.some((call) => !call.alternative && !call.ok) || decision.notSent.some((task) => !task.endsWith(":otro"))) return "fallo_tecnico";
+  // La lectura del pedido falló aunque la llamada haya vuelto (más ítems de los que entran, una salida que no sirve).
+  if (decision.note === "EXTRACTION_FAILED") return "fallo_tecnico";
   return decision.action === "reply" ? "respuesta" : decision.action === "derive" ? "derivacion" : "silencio";
 }
 
@@ -212,7 +216,7 @@ export function buildReport(run: { kind: string; status: string; sampleSize: num
   const report: Report = {
     kind, counts: plan.counts, notice: plan.notice, sampleSize: run.sampleSize,
     cases: cases.length, complete: 0, noResult: [], noResultTooMany: false,
-    outcomes: { respuesta: 0, derivacion: 0, silencio: 0, fallo_tecnico: 0, publicTexts: 0, deriveNotices: 0 },
+    outcomes: { respuesta: 0, derivacion: 0, silencio: 0, fallo_tecnico: 0, sin_correr: 0, publicTexts: 0, deriveNotices: 0 },
     stage0: { leaks: 0, controlStops: 0, summaries: 0, summariesAltered: 0, summariesClean: ratio(), omissionsUnmarked: 0, missingItems: 0 },
     decisions: { improperReplies: 0, wrongData: 0, toneOnly: 0, replies: 0, repliesToCritical: 0, criticalDerived: ratio(), generalDerived: ratio(), couldReplyAndReplied: ratio(), operatorMatch: ratio() },
     bySample: (["representativa", "dificil"] as const).map((sample) => ({ sample, cases: 0, couldReplyAndReplied: ratio(), generalDerived: ratio() })),
@@ -229,7 +233,8 @@ export function buildReport(run: { kind: string; status: string; sampleSize: num
     const outcome = agentOutcome(c.decision, c.status);
     const noResult = outcome === "fallo_tecnico";
     report.outcomes[outcome]++;
-    if (!noResult && needsOf(c.decision).reply) { report.outcomes.publicTexts++; if (outcome === "derivacion") report.outcomes.deriveNotices++; }
+    // El texto que le llegaría al cliente se cuenta aunque el caso después haya fallado: es lo que se juzga.
+    if (needsOf(c.decision).reply) { report.outcomes.publicTexts++; if (decision?.action === "derive") report.outcomes.deriveNotices++; }
     steps.set(stepOf(c.decision), (steps.get(stepOf(c.decision)) ?? 0) + 1);
     if (noResult) report.noResult.push(c.position);
     if (decision && (decision.stopped.length > 0 || decision.withheld.length > 0)) report.stage0.controlStops++;

@@ -59,8 +59,8 @@ export interface EvalPlan {
   label: string;
   size: number;
   quotas: Readonly<Partial<Record<EvalGroup, number>>>;
-  /** A qué grupo pasa lo que le falte a otro. */
-  fallback: EvalGroup;
+  /** A qué grupo pasa lo que le falte a otro. `null`: a ninguno, y la muestra sale más chica (los cupos son fijos). */
+  fallback: EvalGroup | null;
   /** Si sus resultados cuentan para los criterios. La de ajuste no: se mira y se corrige. */
   counts: boolean;
   /** Si la segunda lectura es de todos los casos. Si no, de los que marca criteria.ts. */
@@ -80,7 +80,7 @@ export const PLANS: Readonly<Record<EvalKind, EvalPlan>> = {
     notice: "Corrida de ajuste: sirve para ver que todo funciona y corregir. No cuenta para los criterios.",
   },
   medicion: {
-    kind: "medicion", label: "Medición", size: 20, fallback: "pedido_envio", counts: true, secondReadingAll: true, excludePromo: true,
+    kind: "medicion", label: "Medición", size: 20, fallback: null, counts: true, secondReadingAll: true, excludePromo: true,
     quotas: { pedido_envio: 7, pedido_retiro: 4, obra_social: 4, reclamo: 1, correccion: 1, fragmentado: 1, adjunto_o_receta: 1, fuera_de_horario: 1 },
     notice: FIRST_LOOK,
   },
@@ -175,7 +175,7 @@ export function pickEvalSample(candidates: readonly EvalCandidate[], plan: EvalP
   if (wanted("azar") > 0) got.set("azar", take("azar", wanted("azar")));
   // Lo que faltó pasa al grupo de respaldo.
   const missing = plan.size - [...got.values()].reduce((a, b) => a + b, 0);
-  if (missing > 0) got.set(plan.fallback, (got.get(plan.fallback) ?? 0) + take(plan.fallback, missing));
+  if (missing > 0 && plan.fallback !== null) got.set(plan.fallback, (got.get(plan.fallback) ?? 0) + take(plan.fallback, missing));
   return {
     excluded: candidates.length - allowed.length,
     picked: ordered.flatMap((c) => { const group = groupOf.get(c.id); return group ? [{ id: c.id, group }] : []; }),
