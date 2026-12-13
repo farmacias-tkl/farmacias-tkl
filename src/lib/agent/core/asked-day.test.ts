@@ -54,6 +54,20 @@ test("un día que no está entre los próximos no se cambia por otro", () => {
   assert.equal(resolveDays([{ kind: "holiday" }], WEEK.map((d) => ({ ...d, holiday: false }))), null);
 });
 
+test("lo que se parece a un día y no lo es", () => {
+  // La parte del día, un colectivo.
+  assert.deepEqual(offsets("¿Abren a media mañana?"), [0]);
+  assert.deepEqual(offsets("Si tomo el 24, ¿a qué hora cierran hoy?"), [0]);
+  // Una fecha sin "el", y con año: el año también cuenta.
+  assert.deepEqual(offsets("¿Abren 25/12?"), [3]);
+  assert.deepEqual(offsets("¿Abren el 25/12/2026?"), [3]);
+  assert.equal(offsets("¿Abren el 25/12/2027?"), "no está");
+  assert.equal(offsets("¿Abren el 25 de diciembre de 2027?"), "no está");
+  // "Mañana y el feriado" son dos días; "mañana, que es feriado" es uno.
+  assert.deepEqual(offsets("¿Abren mañana y el feriado?"), [1, 3]);
+  assert.deepEqual(offsets("¿Abren mañana, que es feriado?"), [1]);
+});
+
 test("un rango o 'todos los días' no son días sueltos: el código no elige", () => {
   for (const t of ["¿Qué horario tienen de lunes a viernes?", "¿Abren todos los días?", "horario de lunes a sábado", "¿Y la semana que viene?"]) assert.equal(offsets(t), "no son días sueltos", t);
 });

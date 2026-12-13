@@ -16,6 +16,7 @@
 import { conversationKey, effectiveAction, effectiveBranchId, identityAction, lastCustomerMessageId, lastPublicMessage, looseOrderSummaryAllowed, segmentMs, type Decision } from "./decide";
 import { runGates, type SilentReason } from "./gates";
 import type { KnowledgeSource } from "./model";
+import { farewellText } from "./closing";
 import { matterAction, MATTER_TEXT_REASONS } from "./operator-matters";
 import type { ConversationSnapshot } from "./types";
 
@@ -113,6 +114,8 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
 
   // Un texto fijo que no cita nada del conocimiento no se vence con él.
   if (decision.reason === "IDENTITY_QUESTION" || decision.reason === "GREETING" || MATTER_TEXT_REASONS.includes(decision.reason)) return { action: "keep", reason: "UNCHANGED" };
+  // La despedida lleva el saludo de la parte del día: si cambió ("buen día" y ya es la tarde), se arma de nuevo.
+  if (decision.reason === "FAREWELL") return decision.text === farewellText(new Date(s.now)) ? { action: "keep", reason: "UNCHANGED" } : { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
   // La pregunta por la sucursal no cita el conocimiento, pero nombra las sucursales: con otra versión se arma de nuevo (más arriba).
   if (decision.reason === "BRANCH_ASKED") {
     // "¿A qué hora cierran hoy?" y ya es otro día: la respuesta a la pregunta no serviría para contestar.

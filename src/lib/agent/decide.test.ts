@@ -1354,9 +1354,9 @@ test("cierre · un 'dale' que contesta una pregunta del agente no es un cierre; 
   const other = { classify: { value: { topic: null, intent: "otro", clear: false } } };
   const asked = await run([c(0, "¿A qué hora cierran?"), msg("operator", 1, "Hasta las 20"), msg("agent", 2, "¿Confirmás el pedido?"), c(3, "Dale")], other);
   assert.equal(short(asked.decision), "derive:NO_CLEAR_TOPIC");
-  // El operador atendió antes de la reapertura: en este tramo no atendió nadie.
+  // El operador atendió antes de la reapertura: en este tramo no atendió nadie, y no es el cierre del operador.
   const reopened = await run([c(-900, "Hola"), msg("operator", -899, "Listo, ya está"), c(0, "¿A qué hora cierran?"), msg("agent", 1, "Hoy TKL Inventada A abre de 08:00 a 20:00."), c(2, "Gracias")], other, { segmentStartAt: at(-600) });
-  assert.equal(short(reopened.decision), "derive:NO_CLEAR_TOPIC");
+  assert.notEqual(short(reopened.decision), "silent:CLOSING_AFTER_OPERATOR");
 });
 
 test("cierre · si el cliente solo agradece después de que lo atendió un operador, el agente no responde ni marca nada", async () => {
@@ -1388,6 +1388,12 @@ test("despedida · un 'gracias' después de una respuesta del agente, sin operad
   assert.equal(short((await run([c(0, "Ya pagué"), msg("agent", 1, PAYMENT_RECEIPT_TEXT), c(2, "Dale")], other)).decision), "derive:NO_CLEAR_TOPIC");
   // Con un pedido en marcha no hay despedida: está esperando a una persona.
   assert.equal(short((await run([c(0, "Quiero un ibuprofeno"), msg("agent", 1, "Hoy TKL Inventada A abre de 08:00 a 20:00."), c(2, "Gracias")], other)).decision), "derive:NO_CLEAR_TOPIC");
+  // Después del aviso del magistral queda algo pendiente (el presupuesto): no hay despedida.
+  const waiting = await run([c(0, "¿Hacen magistrales?"), msg("agent", 1, COMPOUNDED_TEXT), c(2, "Gracias")], other);
+  assert.deepEqual([short(waiting.decision), waiting.decision.needsHuman], ["derive:NO_CLEAR_TOPIC", true]);
+  // Un operador de un tramo anterior no cuenta: en este tramo atendió el agente.
+  const reopened = await run([c(-900, "Hola"), msg("operator", -899, "Listo"), c(0, "¿A qué hora cierran?"), msg("agent", 1, "Hoy TKL Inventada A abre de 08:00 a 20:00."), c(2, "Gracias")], {}, { segmentStartAt: at(-600) });
+  assert.equal(short(reopened.decision), "reply:FAREWELL");
   // Sin una respuesta del agente antes, un "gracias" suelto sigue como siempre.
   assert.equal(short((await run([c(0, "Gracias")], other)).decision), "derive:NO_CLEAR_TOPIC");
   // Con un operador en la conversación, sigue callando.
@@ -1407,9 +1413,16 @@ test("horario · el día lo resuelve el código con lo que escribió el cliente,
   assert.deepEqual([short(same.decision), same.tasks], ["reply:ANSWERED", ["classify", "draft", "verify"]]);
   // Un día que no está entre los próximos, o un feriado que no hay: no se contesta con otro día.
   for (const text of ["¿Abren el 31?", "¿Abren el feriado?"]) assert.equal(short((await run([c(0, text)], HAPPY)).decision), "derive:NO_ENTRY", text);
-  // Un rango no son días sueltos: vale lo que redacta el modelo, con sus controles.
-  const range = await run([c(0, "¿Qué horario tienen de lunes a viernes?")], HAPPY);
-  assert.equal(short(range.decision), "reply:ANSWERED");
+  // Un rango no son días sueltos: vale lo que redacta el modelo, con sus citas y sus controles.
+  const rangeText = "TKL Inventada A abre de 08:00 a 20:00 de lunes a viernes.";
+  const range = await run([c(0, "¿Qué horario tienen de lunes a viernes?")], { ...HAPPY, draft: { value: { text: rangeText, citations: ["e1", "e2"] } } });
+  assert.deepEqual([short(range.decision), range.decision.text, range.decision.usedKeys.length], ["reply:ANSWERED", rangeText, 2]);
+  // La cita es la de mañana pero el texto dice "hoy": no sale el texto del modelo.
+  const wrongWord = await run([c(0, "¿Abren mañana?")], { ...HAPPY, draft: { value: { text: "Hoy TKL Inventada A abre de 08:00 a 20:00.", citations: ["e2"] } } });
+  assert.deepEqual([short(wrongWord.decision), wrongWord.decision.text], ["reply:ANSWERED_BY_CODE", "Mañana, miércoles, TKL Inventada A abre de 8 a 20."]);
+  // Más días de los que entran en una respuesta: pasa a una persona, no se contesta con uno solo.
+  const many = await run([c(0, "¿Abren miércoles, jueves, viernes y sábado?")], HAPPY);
+  assert.deepEqual([short(many.decision), many.decision.text], ["derive:TOPIC_NOT_DRAFTED", null]);
 });
 
 test("horario · siempre nombra la sucursal: si el texto del modelo no la nombra, sale la oración del código", async () => {

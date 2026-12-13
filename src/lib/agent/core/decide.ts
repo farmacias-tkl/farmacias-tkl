@@ -47,7 +47,7 @@ import { FAREWELL_START, farewellText, isClosingOnly } from "./closing";
 import { finalCheck, leakCodes, type LeakCode } from "./final-check";
 import { GREETING_TEXT, isGreetingOnly } from "./greeting";
 import { branchLabel, hoursText, joinHoursTexts, namesOnlyBranch, type HoursDay } from "./hours-text";
-import { insistsInText, MATTER_RULES, matterAction, matterInText, type MatterReason, type MatterTemplate } from "./operator-matters";
+import { COMPOUNDED_TEXT, insistsInText, MATTER_RULES, matterAction, matterInText, PAYMENT_RECEIPT_TEXT, type MatterReason, type MatterTemplate } from "./operator-matters";
 import { runGates, type DeriveReason, type SilentReason } from "./gates";
 import {
   INTENTS, MATTERS, TOPICS, type AgentModel, type Intent, type KnowledgeSource, type Matter, type ModelEntry, type ModelFailure, type ModelMessage, type ModelResult,
@@ -391,7 +391,10 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   // que dijo el agente es una pregunta, el "dale" la contesta y sigue su camino. Con un pedido
   // en marcha no hay despedida: el cliente está esperando a una persona.
   const afterAgent = lastReply !== -1 && publicMessages[lastReply].author === "agent" && (segmentStart === null || publicMessages[lastReply].at.getTime() >= segmentStart);
-  if (afterAgent && !answersQuestion && !orderInProgress && !publicMessages.some((m) => m.author === "operator")
+  // Tampoco si el agente dejó algo pendiente en este tramo (el presupuesto del magistral, el comprobante, una obra social en revisión).
+  const leftPending = publicMessages.some((m) => m.author === "agent" && m.text !== null && (segmentStart === null || m.at.getTime() >= segmentStart)
+    && [COMPOUNDED_TEXT, PAYMENT_RECEIPT_TEXT, ...notices].some((t) => (m.text as string).includes(t)));
+  if (afterAgent && !answersQuestion && !orderInProgress && !leftPending && !operatorAttended
     && sinceLastReply.length > 0 && sinceLastReply.every((m) => m.text !== null && m.attachment === null && isClosingOnly(m.text))) {
     if (publicMessages.some((m) => m.author === "agent" && m.text !== null && m.text.includes(FAREWELL_START))) return { ...base, action: "silent", reason: "FAREWELL_ALREADY_SAID" };
     const allowed = identityAction(mode, enabledTopics);
@@ -666,7 +669,9 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
     if (askedFor !== null) {
       const days = resolveDays(askedFor, knownDays);
       if (days === null || days.some((d) => noData.has(d.alias))) return derive("NO_ENTRY", known);
-      if (days.length <= MAX_CODE_ENTRIES) codeDays = days.map((d) => d.alias);
+      // Más días de los que entran en una respuesta: no se contesta con algunos. Pasa a una persona.
+      if (days.length > MAX_CODE_ENTRIES) return derive("TOPIC_NOT_DRAFTED", known);
+      codeDays = days.map((d) => d.alias);
     }
   }
 
@@ -711,7 +716,11 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   // lectura: no lo redactó el modelo, sale del horario cargado.
   const hoursNames = hoursOf.size > 0 && branchId !== null ? { usedBranchNames: { [branchId]: hoursBranchName as string } } : {};
   // Y el texto del modelo vale solo si cita justo los días que resolvió el código.
-  const sameDays = codeDays === null || (codeDays.length === draft.citations.length && codeDays.every((key) => draft.citations.includes(key)));
+  // Y los días que nombra con palabras ("hoy", "mañana") tienen que ser esos mismos.
+  const sameSet = (keys: readonly string[]) => codeDays !== null && codeDays.length === keys.length && codeDays.every((key) => keys.includes(key));
+  const saidDays = codeDays === null ? null : askedDays(draft.text);
+  const saidKeys = saidDays === null ? null : resolveDays(saidDays, knownDays)?.map((d) => d.alias) ?? null;
+  const sameDays = codeDays === null || (sameSet(draft.citations) && saidKeys !== null && sameSet(saidKeys));
   if (hoursOf.size > 0 && (!sameDays || !namesOnlyBranch(draft.text, hoursBranchName as string, Object.values(branchNames)))) {
     if (codeDays === null && draft.citations.some((key) => !hoursOf.has(key))) return rejected("UNKNOWN_CITATION");
     if (codeDays === null && draft.citations.length > MAX_CODE_ENTRIES) return rejected("TOO_LONG");

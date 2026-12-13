@@ -17,8 +17,8 @@ export type AskedDay =
   /** "lunes" … "domingo", sin acentos. */
   | { kind: "weekday"; name: string }
   | { kind: "holiday" }
-  /** "el 25", "el 25/12", "el 25 de diciembre". */
-  | { kind: "date"; day: number; month: number | null };
+  /** "el 25", "25/12", "el 25/12/2026", "el 25 de diciembre". */
+  | { kind: "date"; day: number; month: number | null; year: number | null };
 
 /** Un día de los que trae el conocimiento, en orden desde hoy. */
 export interface KnownDay {
@@ -39,7 +39,7 @@ const E = "(?![a-z0-9])";
 /** Un rango o "todos los días": no son días sueltos. */
 const RANGE = new RegExp(`${B}(?:${DAY} (?:a|al|hasta|hasta el) (?:el )?${DAY}|todos los dias|toda la semana|entre semana|dias habiles|dias de semana|cada dia|semana que viene|proxima semana)${E}`);
 /** "A la mañana", "esta mañana", "de mañana": la parte del día, no el día siguiente. */
-const TOMORROW = new RegExp(`(?<!${B}(?:la|esta|a|de|por) )${B}manana${E}`);
+const TOMORROW = new RegExp(`(?<!${B}(?:la|esta|a|de|por|media) )${B}manana${E}`);
 const TODAY = new RegExp(`${B}(?:hoy|ahora|esta (?:manana|tarde|noche)|en este momento)${E}`);
 
 /** Los días por los que pregunta ese texto. Vacío: ninguno nombrado (es por hoy). `null`: no son días sueltos. */
@@ -52,13 +52,18 @@ export function askedDays(text: string): AskedDay[] | null {
   if (TODAY.test(t)) found.push({ kind: "offset", days: 0 });
   for (const name of WEEKDAYS) if (new RegExp(`${B}${name}s?${E}`).test(t)) found.push({ kind: "weekday", name });
   if (new RegExp(`${B}(?:fin de semana|finde)${E}`).test(t)) for (const name of ["sabado", "domingo"]) if (!found.some((d) => d.kind === "weekday" && d.name === name)) found.push({ kind: "weekday", name });
-  for (const m of t.matchAll(new RegExp(`${B}(?:el|dia) (\\d{1,2})(?:/(\\d{1,2})| de (${MONTHS.join("|")}))?${E}`, "g"))) {
-    const day = Number(m[1]);
-    const month = m[2] ? Number(m[2]) : m[3] ? MONTHS.indexOf(m[3]) + 1 : null;
-    if (day >= 1 && day <= 31 && (month === null || (month >= 1 && month <= 12))) found.push({ kind: "date", day, month });
+  const date = (day: number, month: number | null, year: number | null) => {
+    if (day >= 1 && day <= 31 && (month === null || (month >= 1 && month <= 12))) found.push({ kind: "date", day, month, year: year !== null && year < 100 ? 2000 + year : year });
+  };
+  // "25/12", "25/12/2026": con o sin "el" adelante.
+  for (const m of t.matchAll(new RegExp(`${B}(\\d{1,2})/(\\d{1,2})(?:/(\\d{2}|\\d{4}))?${E}`, "g"))) date(Number(m[1]), Number(m[2]), m[3] ? Number(m[3]) : null);
+  t = t.replace(/\d{1,2}\/\d{1,2}(?:\/\d{2,4})?/g, " ");
+  // "el 25", "el día 25 de diciembre". "Tomo el 24" es un colectivo.
+  for (const m of t.matchAll(new RegExp(`(?<!${B}(?:tomo|tomar|tomando|tome|colectivo|linea|bondi|micro|interno) )${B}(?:el|dia) (\\d{1,2})(?: de (${MONTHS.join("|")})(?: (?:de|del) (\\d{4}))?)?${E}`, "g"))) {
+    date(Number(m[1]), m[2] ? MONTHS.indexOf(m[2]) + 1 : null, m[3] ? Number(m[3]) : null);
   }
-  // "¿Abren mañana, que es feriado?": el día ya está dicho. "El feriado" solo: el próximo que haya.
-  if (found.length === 0 && new RegExp(`${B}feriados?${E}`).test(t)) found.push({ kind: "holiday" });
+  // "¿Abren mañana, que es feriado?": el día ya está dicho. "El feriado" solo, o "mañana y el feriado": el próximo que haya.
+  if (new RegExp(`${B}feriados?${E}`).test(t) && (found.length === 0 || new RegExp(`${B}(?:y|o|ni) (?:el |los |en |para el )?feriados?${E}`).test(t))) found.push({ kind: "holiday" });
   return found;
 }
 
@@ -73,7 +78,7 @@ export function resolveDays<T extends KnownDay>(asked: readonly AskedDay[], know
     const day = a.kind === "offset" ? known.find((k) => k.offset === a.days)
       : a.kind === "weekday" ? known.find((k) => fold(k.dayName) === a.name)
       : a.kind === "holiday" ? known.find((k) => k.holiday)
-      : known.find((k) => Number(k.date.slice(8, 10)) === a.day && (a.month === null || Number(k.date.slice(5, 7)) === a.month));
+      : known.find((k) => Number(k.date.slice(8, 10)) === a.day && (a.month === null || Number(k.date.slice(5, 7)) === a.month) && (a.year === null || Number(k.date.slice(0, 4)) === a.year));
     if (!day) return null;
     out.add(day);
   }

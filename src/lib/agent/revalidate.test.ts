@@ -384,6 +384,16 @@ test("12/12 · un horario escrito por el código cita su día: vence como cualqu
   assert.equal(r({}, { ...BN, [BRANCH_A]: "Otro Nombre" }), "recalculate:BRANCH_NAME_CHANGED");
 });
 
+test("13/12 · la despedida no depende del conocimiento; si cambió la parte del día, se arma de nuevo", async () => {
+  const messages = [msg("customer", 0, "¿A qué hora cierran hoy?"), msg("agent", 1, "Hoy TKL Inventada A abre de 08:00 a 20:00."), msg("customer", 2, "Gracias")];
+  const decision = await decide(snap(messages), { model: scriptedModel({}), knowledge: KNOWLEDGE, branchNames: BN });
+  assert.equal(decision.reason, "FAREWELL");
+  const r = (o: Partial<ConversationSnapshot> = {}, knowledge: KnowledgeSource | null = KNOWLEDGE) => { const v = revalidate(decision, snap(messages, o), { knowledge, branchNames: BN }); return `${v.action}:${v.reason}`; };
+  assert.equal(r(), "keep:UNCHANGED");
+  // Las 20:30 de Argentina: ya no es "buena tarde".
+  assert.equal(r({ now: new Date("2026-12-15T23:30:00.000Z") }), "recalculate:CITED_DATA_EXPIRED");
+});
+
 Promise.all(pending).then(() => {
   console.log(`\nrevalidate: ${passed} ok, ${failures.length} fail`);
   if (failures.length) process.exit(1);
