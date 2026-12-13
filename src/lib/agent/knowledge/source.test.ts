@@ -228,5 +228,71 @@ test("rama 2 · el horario del Call Center, el de pedidos por sucursal y si una 
   assert.deepEqual([source.insurerAsksToken!("os-alfa"), source.insurerAsksToken!("os-beta"), source.insurerAsksToken!("no-existe")], [true, false, false]);
 });
 
+
+// ── Rama 3 (13/12): aclaraciones de productos y medios de pago para la toma de pedido ──
+
+test("rama 3 · la aclaración de un producto sale de la hoja: se compara normalizado, y si coinciden varias filas gana la más específica", () => {
+  const content = sampleContent();
+  assert.equal(knowledgeSource(content, 3).productClarification?.("Analgésico Inventado 400"), null);
+  content.aclaracionesProductos = [
+    { producto: ["Analgésico Inventado"], pregunta: "concentración", opciones: ["400", "600"], pregunta2: null, opciones2: [] },
+    { producto: ["Analgésico Inventado 400"], pregunta: "presentación", opciones: ["x10", "x20"], pregunta2: null, opciones2: [] },
+    { producto: ["venda inventada", "vendaje"], pregunta: "tipo", opciones: ["elástica", "de gasa"], pregunta2: "ancho", opciones2: ["5 cm", "10 cm"] },
+  ];
+  const s = knowledgeSource(content, 4);
+  const of = (product: string) => { const c = s.productClarification!(product); return c === null ? null : [c.product, ...c.questions.map((q) => `${q.ask}: ${q.options.join("|")}`)]; };
+  assert.deepEqual(of("analgesico inventado 400"), ["Analgésico Inventado 400", "presentación: x10|x20"]);
+  assert.deepEqual(of("ANALGÉSICO   INVENTADO"), ["Analgésico Inventado", "concentración: 400|600"]);
+  assert.deepEqual(of("un vendaje"), ["venda inventada", "tipo: elástica|de gasa", "ancho: 5 cm|10 cm"]);
+  // Palabras enteras: "venda" sola no es "venda inventada", y un producto que no está no tiene aclaración.
+  assert.deepEqual([of("venda"), of("Crema Inventada 50 g"), of("")], [null, null, null]);
+});
+
+test("rama 3 · la promoción de una opción: mismo producto con esa opción, vigente y para sucursales", () => {
+  const content = sampleContent();
+  content.promociones = [
+    { id: "p-10", ean: null, producto: "Analgésico Inventado 400 x10", oferta: "2x1", canal: "tiendas", desde: "2026-12-01", hasta: "2026-12-31", condiciones: null, equivaleA: [] },
+    { id: "p-web", ean: null, producto: "Analgésico Inventado 400 x20", oferta: "30%", canal: "online", desde: "2026-12-01", hasta: "2026-12-31", condiciones: null, equivaleA: [] },
+    { id: "p-vieja", ean: null, producto: "Analgésico Inventado 400 x20", oferta: "3x2", canal: "ambos", desde: "2026-11-01", hasta: "2026-11-30", condiciones: null, equivaleA: [] },
+  ];
+  const s = knowledgeSource(content, 4);
+  assert.deepEqual(s.optionPromotion?.("Analgésico Inventado 400", "x10", TUESDAY), { key: "promociones/p-10", period: "Este mes", offer: "está 2x1" });
+  // La de la tienda online y la vencida no se nombran en un pedido por chat.
+  assert.equal(s.optionPromotion?.("Analgésico Inventado 400", "x20", TUESDAY), null);
+});
+
+test("rama 3 · la promoción de una opción no se nombra si es de otra variante, si tiene condiciones, o si esa sucursal no tiene las promociones", () => {
+  const content = sampleContent();
+  const promo = (id: string, producto: string, condiciones: string | null = null) => ({ id, ean: null, producto, oferta: "2x1", canal: "ambos" as const, desde: "2026-12-01", hasta: "2026-12-31", condiciones, equivaleA: [] });
+  content.promociones = [promo("p-forte", "Analgésico Inventado 400 Forte x10"), promo("p-cond", "Jarabe Inventado x1", "Solo con tarjeta inventada"), promo("p-crema", "Crema Inventada x1")];
+  content.promocionesPorSucursal = [{ branchId: BRANCH_A, tienePromociones: true, texto: null }, { branchId: BRANCH_B, tienePromociones: false, texto: null }];
+  const s = knowledgeSource(content, 4);
+  assert.equal(s.optionPromotion?.("Analgésico Inventado 400", "x10", TUESDAY), null);
+  assert.equal(s.optionPromotion?.("Jarabe Inventado", "x1", TUESDAY), null);
+  assert.equal(s.optionPromotion?.("Crema Inventada", "x1", TUESDAY, BRANCH_A)?.key, "promociones/p-crema");
+  assert.equal(s.optionPromotion?.("Crema Inventada", "x1", TUESDAY, BRANCH_B), null);
+});
+
+test("rama 3 · los medios de pago para ofrecer salen de la hoja, según la modalidad", () => {
+  const content = sampleContent();
+  content.mediosDePago = [
+    { medio: "Tarjeta de débito", valeEn: ["sucursal", "envio"], condiciones: null },
+    { medio: "Efectivo", valeEn: ["sucursal"], condiciones: null },
+    { medio: "Pago en el sitio", valeEn: ["tienda_online"], condiciones: null },
+  ];
+  const s = knowledgeSource(content, 4);
+  assert.deepEqual([s.paymentMethods?.("delivery"), s.paymentMethods?.("pickup")], [["Tarjeta de débito"], ["Tarjeta de débito", "Efectivo"]]);
+});
+
+test("rama 3 · las sucursales abiertas en este momento, con la hora hasta la que atienden; un feriado usa su fila y una sin dato no figura", () => {
+  const at = (iso: string) => source.openBranchesNow?.(new Date(iso));
+  // Martes 12:00: A (8 a 20) y B (9 a 13). A las 14:00 solo A. A las 21:00, ninguna.
+  assert.deepEqual(at("2026-12-15T15:00:00.000Z"), [{ id: BRANCH_A, until: "20:00" }, { id: BRANCH_B, until: "13:00" }]);
+  assert.deepEqual(at("2026-12-15T17:00:00.000Z"), [{ id: BRANCH_A, until: "20:00" }]);
+  assert.deepEqual(at("2026-12-16T00:00:00.000Z"), []);
+  // Feriado del 25/12: A cerrada, B de 9 a 13. El depósito no atiende público.
+  assert.deepEqual(at("2026-12-25T15:00:00.000Z"), [{ id: BRANCH_B, until: "13:00" }]);
+});
+
 console.log(`\nsource: ${passed} ok, ${failures.length} fail`);
 if (failures.length) process.exit(1);

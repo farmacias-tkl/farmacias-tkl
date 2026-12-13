@@ -20,6 +20,8 @@ import { tryPost, type TryPostDeps } from "./handler";
 import { tryAccess } from "./access";
 import { TRY_DAILY_CAP_MICRO_USD, arDayStart, loadTrySpend, tryBudget, worstCallMicroUsd, worstSingleCallMicroUsd, worstTurnMicroUsd, type TrySpend } from "./budget";
 import { REASON_LABELS } from "./display";
+import { ASK_COVERAGE_TEXT, ASK_ITEMS_TEXT, ASK_MODE_PRESCRIPTION_TEXT, ASK_MODE_TEXT, ORDER_TAKEN_TEXT, ORDER_UPDATED_TEXT } from "../core/order-texts";
+import { emptyForm } from "../core/order-form";
 import { MAX_CHAT_MESSAGES, MAX_MESSAGE_CHARS, MAX_SESSION_MS, MENU_TEXTS, chatPayload, parseTryRequest, presetMessages, type TryOptions, type TryScenario } from "./scenario";
 import { TRY_CALL_MAX_MS, TRY_TURN_BUDGET_MS, runTryTurn, tryOptionsOf, type TryDeps, type TryResult } from "./service";
 import { MODEL_CALL_TIMEOUT_MS } from "../model/client";
@@ -181,9 +183,11 @@ test("un adjunto o un link de receta derivan sin llamar al modelo, y el archivo 
   const a = setup();
   const attachment = turnOf(await runTryTurn(request(NEW, [msg(null, { attachment: "image" })]), a.deps));
   assert.deepEqual([attachment.action, attachment.reason, a.transport.requests.length], ["derive", "ATTACHMENT", 0]);
+  // Un adjunto que el cliente llama receta: el agente pregunta la logística con un texto del código, y queda marcada para una persona.
   const b = setup();
   const pdf = turnOf(await runTryTurn(request(NEW, [msg("Te mando la receta", { attachment: "file" })]), b.deps));
-  assert.deepEqual([pdf.action, pdf.reason, b.transport.requests.length], ["derive", "ATTACHMENT", 0]);
+  assert.deepEqual([pdf.action, pdf.reason, pdf.reply, pdf.needsHuman, pdf.writtenBy, b.transport.requests.length], ["reply", "ORDER_QUESTION", ASK_MODE_PRESCRIPTION_TEXT, true, "codigo", 0]);
+  assert.ok(pdf.note !== null && pdf.note.includes("Receta: recibida (1 adjunto)"));
   // El pedido solo admite el tipo de adjunto: no hay dónde mandar el contenido ni el nombre del archivo.
   assert.deepEqual(parseTryRequest(request(NEW, [msg("x", { attachment: "image", file: "AAAA", name: "receta.pdf" })]), OPTIONS, NOW), { ok: false, code: "invalid" });
 });
@@ -303,7 +307,7 @@ test("12/12 · magistral, cancelación y tope de obra social: no los resuelve, q
 
 test("12/12 · 'quiero hacer un pedido' es un pedido y '¿y mi pedido?' es insistencia, con prioridad", async () => {
   const order = turnOf(await runTryTurn(request(NEW, [msg("Quiero hacer un pedido")]), setup(classifying({ intent: "pedido" })).deps));
-  assert.deepEqual([order.action, order.reason, order.reply, order.needsHuman, order.priority], ["derive", "ORDER_REQUESTED", null, true, false]);
+  assert.deepEqual([order.action, order.reason, order.reply, order.needsHuman, order.priority], ["reply", "ORDER_QUESTION", ASK_ITEMS_TEXT, false, false]);
   const insists = turnOf(await runTryTurn(request(NEW, [msg("¿Y mi pedido?")]), setup(classifying({ intent: "insistencia" })).deps));
   assert.deepEqual([insists.action, insists.reason, insists.reply, insists.needsHuman, insists.priority], ["derive", "CUSTOMER_INSISTS", null, true, true]);
   assert.ok(insists.reasonLabel.includes("prioridad"));
@@ -311,6 +315,120 @@ test("12/12 · 'quiero hacer un pedido' es un pedido y '¿y mi pedido?' es insis
 
 test("todos los motivos de una decisión tienen su explicación", () => {
   for (const [code, label] of Object.entries(REASON_LABELS)) assert.ok(label.length > 5 && !/[A-Z]{4,}_/.test(label), code);
+});
+
+// ── La ficha del pedido (rama 3) ──────────────────────────────────────────────────────
+
+/** El modelo falso de la toma de pedido: no reconoce ningún tema y lee los productos inventados que estén escritos. */
+const TAKE_PRODUCTS = ["analgesico inventado 400", "venda inventada", "crema hidratante"];
+const takeReply = (q: FakeRequest): FakeReply => {
+  if (q.task === "classify") return { output: { topic: null, intent: "otro", clear: false, matter: null } };
+  if (q.task !== "extract") return { output: {} };
+  const data = JSON.parse(String((q.body.messages as Array<{ content: string }>)[0].content));
+  return { output: { items: (data.mensajes as Array<{ n: number; texto: string }>).flatMap((m) => TAKE_PRODUCTS.filter((p) => m.texto.includes(p))
+    .map((p) => ({ message: m.n, span: p, product: p, presentation: null, concentration: null, quantity: null, kind: "item" }))) } };
+};
+/** Una prueba que avanza como en la pantalla: manda la conversación y la ficha que devolvió el servidor, y agrega lo que contesta el agente. */
+function session(scenario: unknown, deps: TryDeps, keepForm = true) {
+  const messages: unknown[] = [];
+  let form: unknown = null;
+  let at = STARTED + 1000;
+  const run = async () => {
+    const turn = turnOf(await runTryTurn({ ...request(scenario, messages), ...(keepForm ? { form } : {}) }, deps));
+    form = turn.form;
+    if (turn.reply !== null) messages.push({ from: "agente", text: turn.reply, attachment: null, at: (at += 1000) });
+    return turn;
+  };
+  return { start: run, say: (text: string) => { messages.push({ from: "cliente", text, attachment: null, at: (at += 1000) }); return run(); } };
+}
+
+test("toma de pedido en Probar: la ficha va y vuelve, cada mensaje se lee una sola vez, y al final pasa al equipo", async () => {
+  const { deps, transport } = setup(takeReply);
+  const s = session(NEW, deps);
+  let turn = await s.say("Quiero una crema hidratante");
+  assert.deepEqual([turn.action, turn.reason, turn.reply, turn.writtenBy], ["reply", "ORDER_QUESTION", ASK_MODE_TEXT, "codigo"]);
+  assert.ok(turn.form !== null && turn.note !== null && turn.note.includes("1. crema hidratante"));
+  turn = await s.say("lo retiro");
+  // La sucursal ya está elegida en la situación de partida: sigue con la cobertura.
+  assert.equal(turn.reply, ASK_COVERAGE_TEXT);
+  turn = await s.say("particular");
+  assert.deepEqual([turn.reason, turn.reply, turn.needsHuman], ["ORDER_TAKEN", ORDER_TAKEN_TEXT, true]);
+  assert.ok(turn.note !== null && turn.note.includes("Estado: lista") && turn.note.includes("Sucursal: Inventada A") && turn.note.includes("Cobertura: particular"));
+  // El modelo leyó los productos una sola vez, en el primer mensaje. Las respuestas las leyó el código.
+  assert.deepEqual(transport.requests.map((q) => q.task), ["extract"]);
+  // Después cambia a envío: sale el aviso para el operador y el agente pide la dirección.
+  turn = await s.say("mejor mandámelo a domicilio");
+  assert.deepEqual([turn.reason, turn.orderNotice, turn.needsHuman], ["ORDER_QUESTION", "Cambios en el pedido:\n- modalidad: retiro en sucursal → envío a domicilio", true]);
+  turn = await s.say("Avenida Falsa 1234");
+  assert.equal(turn.reply, ORDER_UPDATED_TEXT);
+  // La dirección no vuelve en la respuesta: ni en la ficha, ni en la nota.
+  assert.ok(turn.note !== null && turn.note.includes("Dirección: recibida"), turn.note ?? turn.noteState);
+  assert.ok(!/Falsa|Avenida/.test(JSON.stringify(turn)));
+});
+
+test("sin la ficha anterior se lee la conversación entera de nuevo; con una ficha que no tiene la forma exacta, el pedido se rechaza", async () => {
+  const { deps, transport } = setup(takeReply);
+  const s = session(NEW, deps, false);
+  await s.say("Quiero una crema hidratante");
+  const turn = await s.say("lo retiro");
+  assert.equal(turn.reply, ASK_COVERAGE_TEXT);
+  assert.deepEqual(transport.requests.map((q) => q.task), ["extract", "extract"]);
+  const base = request(NEW, [msg("Hola")]);
+  assert.ok(parseTryRequest({ ...base, form: null }, OPTIONS, NOW).ok);
+  assert.ok(parseTryRequest({ ...base, form: emptyForm("otra", 0) }, OPTIONS, NOW).ok);
+  for (const form of [{}, "ficha", 7, { ...emptyForm("otra", 0), extra: 1 }, { ...emptyForm("otra", 0), status: "inventado" }]) {
+    assert.deepEqual(parseTryRequest({ ...base, form }, OPTIONS, NOW), { ok: false, code: "invalid" });
+  }
+  // Una ficha de otra conversación no se usa: se arranca de cero.
+  const other = turnOf(await runTryTurn({ ...request(NEW, [msg("Quiero una crema hidratante")]), form: { ...emptyForm("otra", 0), started: true, itemsUnread: true } }, setup(takeReply).deps));
+  assert.deepEqual([other.reply, other.note?.includes("1. crema hidratante")], [ASK_MODE_TEXT, true]);
+});
+
+test("terminó el bot con pedido de envío y dos productos sin definir: pregunta de a uno con las opciones de la hoja y la promoción, y la respuesta actualiza la ficha", async () => {
+  const { deps, transport } = setup(takeReply);
+  deps.knowledge = KNOWLEDGE.con_aclaraciones();
+  deps.options = tryOptionsOf(deps.knowledge);
+  const s = session({ kind: "envio", branchId: null, coverage: { type: "particular" }, order: "1 analgesico inventado 400 1 venda inventada" }, deps);
+  let turn = await s.start();
+  assert.deepEqual([turn.action, turn.reason, turn.reply, turn.needsHuman, turn.writtenBy],
+    ["reply", "ORDER_QUESTION", "¿Qué presentación querés de Analgésico Inventado 400? Tenemos x10 o x20. Este mes x10 está 2x1.", true, "codigo"]);
+  assert.ok(turn.usedKeys.some((k) => k.startsWith("promociones/")), turn.usedKeys.join(","));
+  turn = await s.say("el de 10");
+  assert.equal(turn.reply, "¿Qué tipo querés de venda inventada? Tenemos elástica o de gasa.");
+  turn = await s.say("de gasa");
+  assert.equal(turn.reply, "¿Qué ancho querés de venda inventada? Tenemos 5 cm o 10 cm.");
+  turn = await s.say("no sé, la más ancha");
+  assert.deepEqual([turn.reason, turn.reply], ["ORDER_UPDATED", ORDER_UPDATED_TEXT]);
+  const note = turn.note ?? "";
+  for (const line of ["Estado: lista", "Modalidad: envío a domicilio", "1. analgesico inventado 400 · presentación: x10", 'tipo: de gasa · ancho: "no sé, la más ancha" (a confirmar por el operador)']) assert.ok(note.includes(line), `${line}\n${note}`);
+  // El pedido del menú se leyó una vez. Las respuestas a las aclaraciones las leyó el código.
+  assert.deepEqual(transport.requests.map((q) => q.task), ["extract"]);
+});
+
+test("el tope cuenta una llamada por tarea y por mensaje: sin la ficha, una segunda lectura de productos en el mismo mensaje no sale", async () => {
+  const { deps, transport } = setup(takeReply);
+  const s = session(NEW, deps, false);
+  await s.say("Quiero una crema hidratante");
+  const turn = await s.say("y también quiero una venda inventada");
+  // Sin la ficha se lee todo de nuevo: son dos tandas del cliente, y solo la primera lectura sale.
+  assert.deepEqual([transport.requests.filter((q) => q.task === "extract").length, turn.repeated], [2, ["extract"]]);
+  assert.ok(turn.note !== null && turn.note.includes("1. crema hidratante") && turn.note.includes("no pudo leer"), turn.note ?? "");
+  // Con la ficha, cada mensaje lleva una sola lectura y no se frena nada.
+  const kept = setup(takeReply);
+  const k = session(NEW, kept.deps);
+  await k.say("Quiero una crema hidratante");
+  const next = await k.say("y también quiero una venda inventada");
+  assert.deepEqual([kept.transport.requests.filter((q) => q.task === "extract").length, next.repeated, next.note?.includes("2. venda inventada")], [2, [], true]);
+});
+
+test("lo que manda la pantalla lleva la ficha del último turno", () => {
+  const form = emptyForm("clave", 5);
+  const payload = chatPayload(STARTED, NEW as TryScenario, [
+    { type: "cliente", text: "Hola", file: null, at: STARTED + 1000 }, { type: "turno", turn: { form: emptyForm("vieja", 1) } }, { type: "agente", text: "Hola", at: STARTED + 2000 },
+    { type: "cliente", text: "Quiero algo", file: null, at: STARTED + 3000 }, { type: "turno", turn: { form } }, { type: "cliente", text: "otra cosa", file: null, at: STARTED + 4000 },
+  ]);
+  assert.deepEqual(payload.form, form);
+  assert.equal(chatPayload(STARTED, NEW as TryScenario, [{ type: "cliente", text: "Hola", file: null, at: STARTED + 1000 }]).form, null);
 });
 
 // ── El tope de gasto ─────────────────────────────────────────────────────────────────
@@ -422,7 +540,9 @@ test("si el conocimiento cambió mientras se armaba la respuesta, la decisión n
 test("un link de una plataforma de recetas conocida deriva sin llamar al modelo; uno de otro sitio no se reconoce como receta", async () => {
   const { deps, transport } = setup();
   const turn = turnOf(await runTryTurn(request(NEW, [msg("Te paso la receta https://app.receto.com.ar/r/inventada")]), deps));
-  assert.deepEqual([turn.action, turn.reason, transport.requests.length], ["derive", "PRESCRIPTION_LINK", 0]);
+  // El link no va al modelo: el agente pregunta si la envía o la retira, con el texto del código.
+  assert.deepEqual([turn.action, turn.reason, turn.reply, turn.needsHuman, transport.requests.length], ["reply", "ORDER_QUESTION", ASK_MODE_PRESCRIPTION_TEXT, true, 0]);
+  assert.ok(!JSON.stringify(turn).includes("inventada"));
   const other = setup();
   const unknown = turnOf(await runTryTurn(request(NEW, [msg("Te paso la receta https://recetas.example.com/r/abc123")]), other.deps));
   assert.notEqual(unknown.reason, "PRESCRIPTION_LINK");

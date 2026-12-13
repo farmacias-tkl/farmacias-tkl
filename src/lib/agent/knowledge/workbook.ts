@@ -84,6 +84,10 @@ export const SHEETS: readonly SheetDef[] = [
   // Solo las sucursales donde los pedidos se toman en un horario distinto al del local.
   { section: "horarioPedidos", name: "Horario de pedidos por sucursal", columns: [...BRANCH, "abre", "cierra"], prefilled: [], optionalSheet: true,
     fields: { branchId: "sucursal id", franjas: "abre" } },
+  // Qué preguntar cuando el cliente pide un producto sin decir la presentación o el tipo. Vacía: no se pregunta.
+  { section: "aclaracionesProductos", name: "Aclaraciones de productos", columns: ["producto o familia", "qué preguntar", "opciones", "segunda pregunta", "opciones 2"], prefilled: [], optionalSheet: true,
+    optional: ["segunda pregunta", "opciones 2"],
+    fields: { producto: "producto o familia", pregunta: "qué preguntar", opciones: "opciones", pregunta2: "segunda pregunta", opciones2: "opciones 2" } },
 ];
 
 const README_SHEET = "Leeme";
@@ -159,6 +163,7 @@ const README = [
   ["Obras sociales, \"pide token\": sí si la obra social pide el token de la credencial para validar la orden. Vacía o \"no\": no lo pide."],
   ["Atención del Call Center: el horario del Call Center principal (el WhatsApp de la cadena), una fila por día y una para los feriados. Un día en que no atiende va con \"cerrado\" en sí. Un día sin completar queda sin dato."],
   ["Horario de pedidos por sucursal: solo las sucursales donde los pedidos se toman en un horario distinto al del local. Las demás no van."],
+  ["Aclaraciones de productos: qué preguntarle al cliente cuando pide un producto sin decir la presentación o el tipo. \"producto o familia\": el nombre o las palabras que lo identifican (varias formas, separadas por coma). \"opciones\": separadas por punto y coma, dos o más. La segunda pregunta es opcional y va con sus opciones. Un producto que no está en la hoja no se pregunta. Las dos filas que trae son un ejemplo inventado: reemplazarlas o borrarlas."],
   ["Obras sociales en SIAF: sale de las ventas de los últimos 90 días, una fila por sucursal, código y nombre. Escribir en \"obra social\" el identificador que le corresponde."],
   ["Dos filas son la misma obra social solo si les escribís el mismo identificador. La plataforma no une nombres por su cuenta."],
   ["\"se trabaja\" viene en \"sí\" si hubo al menos un día con venta. Si viene vacío, decidirlo. Una fila sin obra social o sin \"se trabaja\" no se importa."],
@@ -189,6 +194,11 @@ export function buildTemplateWorkbook(input: { branches: TemplateBranch[]; today
     tiendaOnline: TIENDA_TEMAS.map(([label]) => [label, "", "", "", "", "", "", "", ""]),
     promocionesPorSucursal: branches.map((x) => [...b(x), "", ""]),
     atencionCallCenter: [...DAYS, HOLIDAYS_ROW].map((d) => [d, "", "", "", "", ""]),
+    // Dos filas de ejemplo, inventadas: muestran cómo se carga.
+    aclaracionesProductos: [
+      ["Analgésico Inventado 400", "presentación", "x10; x20", "", ""],
+      ["venda inventada, vendaje inventado", "tipo", "elástica; de gasa; autoadhesiva", "ancho", "5 cm; 7,5 cm; 10 cm"],
+    ],
   };
   const wb = XLSX.utils.book_new();
   const unreadable = input.siaf?.filasIlegibles ?? 0;
@@ -501,6 +511,20 @@ export function importWorkbook(file: Uint8Array, input: { branches: TemplateBran
     const abre = r.required("abre"), cierra = r.required("cierra");
     const franjas = abre === null || cierra === null ? null : r.ranges([["abre", "cierra"]], null, null);
     push("horarioPedidos", r, { branchId: branchId!, franjas: franjas! });
+  });
+
+  eachRow("aclaracionesProductos", (r) => {
+    const list = (column: string, separator: RegExp) => (r.text(column) ?? "").split(separator).map((x) => x.trim()).filter(Boolean);
+    const producto = list("producto o familia", /[,\n]/);
+    if (producto.length === 0) r.fail("producto o familia", "falta el dato");
+    const pregunta = r.text("qué preguntar", true);
+    const opciones = list("opciones", /[;\n]/);
+    if (opciones.length < 2) r.fail("opciones", "van dos opciones o más, separadas por punto y coma");
+    const pregunta2 = r.text("segunda pregunta");
+    const opciones2 = list("opciones 2", /[;\n]/);
+    if (pregunta2 !== null && opciones2.length < 2) r.fail("opciones 2", "van dos opciones o más, separadas por punto y coma");
+    if (pregunta2 === null && opciones2.length > 0) r.fail("segunda pregunta", "falta la pregunta de esas opciones");
+    push("aclaracionesProductos", r, { producto, pregunta: pregunta!, opciones, pregunta2, opciones2 });
   });
 
   eachRow("obrasSociales", (r) => {

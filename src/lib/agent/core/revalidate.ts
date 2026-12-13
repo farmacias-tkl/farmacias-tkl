@@ -14,9 +14,11 @@
  * PURO.
  */
 import { conversationKey, effectiveAction, effectiveBranchId, hoursNoticeFor, identityAction, lastCustomerMessageId, lastPublicMessage, looseOrderSummaryAllowed, segmentMs, type Decision } from "./decide";
-import { runGates, type SilentReason } from "./gates";
+import { runGates, windowClosed, type SilentReason } from "./gates";
 import type { KnowledgeSource } from "./model";
-import { CHAT_WEEK_PREFIX } from "./call-center-hours";
+import { CHAT_WEEK_PREFIX, OUT_OF_HOURS_PREFIX, isOpenAt } from "./call-center-hours";
+import { ORDER_TEXT_REASONS } from "./order-flow";
+import { NONE_OPEN_TODAY_TEXT, OPEN_TODAY_START } from "./order-texts";
 import { farewellText } from "./closing";
 import { matterAction, MATTER_TEXT_REASONS } from "./operator-matters";
 import type { ConversationSnapshot } from "./types";
@@ -68,7 +70,9 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
   // El modo y los temas también son frenos: van antes que el mensaje nuevo.
   // El pedido del comprobante y el aviso del magistral llevan la marca para el operador: si el
   // modo ya no deja mandar el texto, no se descartan. Se decide de nuevo y la marca queda.
-  if ((decision.action === "reply" || decision.action === "suggest") && MATTER_TEXT_REASONS.includes(decision.reason)) {
+  // Lo mismo las preguntas de la toma de pedido, que tienen ese mismo permiso.
+  const fixedText = MATTER_TEXT_REASONS.includes(decision.reason) || ORDER_TEXT_REASONS.includes(decision.reason);
+  if ((decision.action === "reply" || decision.action === "suggest") && fixedText) {
     const allowed = matterAction(s.config.mode, s.config.enabledTopics);
     if (allowed === null || (decision.action === "reply" && allowed !== "reply")) return { action: "recalculate", reason: "MODE_NO_LONGER_ALLOWS" };
   }
@@ -76,7 +80,7 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
     // La respuesta a "¿sos un bot?" no es de ningún tema: tiene su propio permiso.
     // Tampoco la pregunta entre las sucursales de una localidad, que se hace sin saber todavía el tema.
     // Ni el pedido del comprobante o el aviso del magistral, que son de un asunto y no de un tema.
-    const noTopic = decision.reason === "IDENTITY_QUESTION" || decision.reason === "GREETING" || decision.reason === "FAREWELL" || MATTER_TEXT_REASONS.includes(decision.reason) || (decision.reason === "BRANCH_ASKED" && decision.topic === null);
+    const noTopic = decision.reason === "IDENTITY_QUESTION" || decision.reason === "GREETING" || decision.reason === "FAREWELL" || fixedText || (decision.reason === "BRANCH_ASKED" && decision.topic === null);
     const allowed = noTopic ? identityAction(s.config.mode, s.config.enabledTopics)
       : decision.topic === null ? null : effectiveAction(s.config.mode, decision.topic, s.config.enabledTopics);
     const disabled = decision.topicEnabled === true && decision.topic !== null && !s.config.enabledTopics.includes(decision.topic);
@@ -102,10 +106,14 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
   }
 
   // 3. Con los mismos mensajes, una compuerta que ahora da otra cosa (pasó el tiempo: "insistiendo").
+  // Una pregunta de la toma de pedido puede salir con la compuerta 11 (el menú cerró), la 13 (receta) o la 14 (envío) por detrás.
+  const orderText = ORDER_TEXT_REASONS.includes(decision.reason);
   const sameGate = gate.action === "pass" ? decision.gate === null || decision.gate === 15
-    : gate.action === "order_summary" ? decision.reason === "ORDER_FLOW_CLOSED" && decision.orderSummary?.closingMessageId === gate.closingMessageId
-    : decision.gate === gate.gate && decision.reason === gate.reason;
+    : gate.action === "order_summary" ? (decision.reason === "ORDER_FLOW_CLOSED" || orderText) && decision.orderSummary?.closingMessageId === gate.closingMessageId
+    : decision.gate === gate.gate && (decision.reason === gate.reason || orderText);
   if (!sameGate) return { action: "recalculate", reason: "GATE_CHANGED" };
+  // La pregunta que sigue al cierre del menú: si el menú volvió a tener la palabra, o cerró la ventana de 24 horas, ya no se manda.
+  if (orderText && gate.action === "order_summary" && (s.status === "pending" || windowClosed(s))) return { action: "recalculate", reason: "GATE_CHANGED" };
 
   // El permiso para armar el resumen de un pedido suelto se vence si alguien ya lo contestó.
   if (gate.action === "pass" && decision.orderSummaryAllowed !== looseOrderSummaryAllowed(s)) return { action: "recalculate", reason: "ORDER_SUMMARY_CHANGED" };
@@ -127,8 +135,20 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
 
   if (decision.action !== "reply" && decision.action !== "suggest") return { action: "keep", reason: "UNCHANGED" };
 
+  // Una pregunta del pedido que dice algo de este momento (el chat está cerrado, qué sucursales siguen abiertas): con otra hora se arma de nuevo.
+  if (orderText && decision.text !== null && [OUT_OF_HOURS_PREFIX, OPEN_TODAY_START, NONE_OPEN_TODAY_TEXT].some((t) => (decision.text as string).includes(t))) {
+    const callCenter = deps.knowledge?.callCenter?.(new Date(s.now)) ?? null;
+    const today = callCenter?.days.find((day) => day.offset === 0) ?? null;
+    const open = (at: Date) => JSON.stringify(deps.knowledge?.openBranchesNow?.(new Date(at)) ?? []);
+    // Ya abrió el chat, es otro día, o cambió qué sucursales están abiertas.
+    if (callCenter === null || today === null || today.ranges === null || isOpenAt(today.ranges, callCenter.time) || arDay(decision.decidedAt) !== arDay(s.now) || open(decision.decidedAt) !== open(s.now)) {
+      return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
+    }
+  }
+  // La promoción dicha con una aclaración tiene que seguir vigente.
+  if (orderText && decision.usedKeys.length > 0 && (!deps.knowledge || !deps.knowledge.stillHolds(decision.usedKeys, decision.decidedAt, s.now))) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
   // Un texto fijo que no cita nada del conocimiento no se vence con él.
-  if (decision.reason === "IDENTITY_QUESTION" || decision.reason === "GREETING" || MATTER_TEXT_REASONS.includes(decision.reason)) return { action: "keep", reason: "UNCHANGED" };
+  if (decision.reason === "IDENTITY_QUESTION" || decision.reason === "GREETING" || fixedText) return { action: "keep", reason: "UNCHANGED" };
   // La despedida lleva el saludo de la parte del día: si cambió ("buen día" y ya es la tarde), se arma de nuevo.
   if (decision.reason === "FAREWELL") return decision.text === farewellText(new Date(s.now)) ? { action: "keep", reason: "UNCHANGED" } : { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
   // La pregunta por la sucursal no cita el conocimiento, pero nombra las sucursales: con otra versión se arma de nuevo (más arriba).

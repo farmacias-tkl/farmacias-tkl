@@ -51,7 +51,9 @@ import { ORDER_HOURS_PREFIX, OUT_OF_HOURS_PREFIX, chatDayText, chatWeekText, isO
 import { asksAddress, asksSeveralBranches, branchAddressText, mentionsBranch, withoutStreetWord } from "./branch-address";
 import { relevantPromotions } from "./promo-relevance";
 import { asksCap, asksCapClearly, asksClinical, COMPOUNDED_TEXT, insistsInText, MATTER_RULES, matterAction, matterInText, PAYMENT_RECEIPT_TEXT, saysCancellation, type MatterReason, type MatterTemplate } from "./operator-matters";
-import { runGates, type DeriveReason, type SilentReason } from "./gates";
+import { runGates, windowClosed, type DeriveReason, type SilentReason } from "./gates";
+import { nextOrderStep, type OrderReason, type OrderTemplate } from "./order-flow";
+import { hasOrder, isActive, type OrderForm } from "./order-form";
 import {
   INTENTS, MATTERS, TOPICS, type AgentModel, type Intent, type KnowledgeSource, type Matter, type ModelEntry, type ModelFailure, type ModelMessage, type ModelResult,
   type ModelUsage, type SelectFailure, type Topic,
@@ -89,6 +91,9 @@ export type DecisionReason =
   | "MODEL_REFUSAL" | "MODEL_INVALID_OUTPUT" | "MODEL_ERROR" | "NO_CLEAR_TOPIC" | "INTENT_NOT_HANDLED"
   // Lo que clasificó el modelo y resuelve una persona: quiere hacer un pedido, insiste, o es uno de los asuntos de MATTERS
   | "ORDER_REQUESTED" | "CUSTOMER_INSISTS" | MatterReason
+  // La toma de pedido por conversación (rama 3): una pregunta del pedido, el pedido pasó al equipo,
+  // se anotó algo en un pedido ya pasado, o el cliente solo agradece con el pedido en manos del equipo
+  | OrderReason
   // Una consulta clínica en lo que escribió: no la responde el agente, ni contesta otra cosa del mismo mensaje
   | "CLINICAL_QUESTION"
   // El conocimiento
@@ -97,7 +102,7 @@ export type DecisionReason =
   | "DRAFT_REJECTED" | "NOT_SUPPORTED" | "INSURER_ACCEPTED" | "INSURER_OTHER_BRANCHES" | "PROGRAM_ACCEPTED" | "ANSWERED" | "ANSWERED_BY_CODE";
 
 /** Respuestas que arma el código con un texto fijo. El texto lo pone quien ejecuta la decisión, con la redacción aprobada. */
-export type DecisionTemplate = InsurerTemplate | "ASSISTANT_IDENTITY" | "GREETING" | "ASK_BRANCH" | "ASK_BRANCH_AMONG" | "HOURS" | "BRANCH_ADDRESS" | "CHAT_HOURS" | "OUT_OF_HOURS" | "ORDER_HOURS" | "FAREWELL" | MatterTemplate;
+export type DecisionTemplate = InsurerTemplate | "ASSISTANT_IDENTITY" | "GREETING" | "ASK_BRANCH" | "ASK_BRANCH_AMONG" | "HOURS" | "BRANCH_ADDRESS" | "CHAT_HOURS" | "OUT_OF_HOURS" | "ORDER_HOURS" | "FAREWELL" | MatterTemplate | OrderTemplate;
 
 export interface Decision {
   action: DecisionAction;
@@ -280,9 +285,55 @@ const NOTICE_WINDOW_MS = 24 * 3_600_000;
  * agente habilitado para responder, y una vez por cierre.
  */
 export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise<Decision> {
-  const d = await decideTurn(s, deps);
+  return decideWithForm(s, deps, null);
+}
+
+/** La ficha del pedido con que se decide (order-agent.ts la trae ya actualizada con lo que el cliente acaba de escribir). */
+export interface OrderTurn {
+  form: OrderForm;
+  /** Lo que el cliente escribió desde la última respuesta se leyó como parte del pedido. */
+  consumed: boolean;
+}
+
+/** Los motivos de una respuesta informativa a la que se le puede sumar la próxima pregunta del pedido. */
+const ANSWERS: readonly DecisionReason[] = ["ANSWERED", "ANSWERED_BY_CODE", "INSURER_ACCEPTED", "INSURER_OTHER_BRANCHES", "PROGRAM_ACCEPTED"];
+
+/**
+ * La decisión con la ficha del pedido. Sin ficha (`null`) es la de siempre. Con ficha, el agente
+ * toma el pedido por conversación: pregunta lo que falta, de a una cosa, y cuando no falta nada
+ * lo pasa al equipo. Si en el medio el cliente consulta otra cosa, se le contesta y la pregunta
+ * que seguía va al final de esa respuesta.
+ */
+export async function decideWithForm(s: ConversationSnapshot, deps: DecideDeps, order: OrderTurn | null): Promise<Decision> {
+  let d = await decideTurn(s, deps, order);
+  if (order !== null && deps.knowledge !== null && d.action === "reply" && d.text !== null && ANSWERS.includes(d.reason)
+    && order.form.status === "en_armado" && hasOrder(order.form) && matterAction(s.config.mode, s.config.enabledTopics) === "reply") {
+    const now = new Date(s.now);
+    const step = nextOrderStep(order.form, {
+      knowledge: deps.knowledge, branches: knownBranches(deps.knowledge, deps.branchNames ?? {}), now, consumed: false,
+      outOfHoursSaid: noticeAlreadySaid(s, deps.knowledge, OUT_OF_HOURS_PREFIX, now),
+    });
+    const text = step.kind === "ask" ? `${d.text} ${step.text}` : null;
+    if (step.kind === "ask" && text !== null && text.length <= MAX_REPLY_CHARS && leakCodes(text).length === 0) {
+      d = { ...d, text, usedKeys: [...d.usedKeys, ...step.usedKeys], usedBranchNames: { ...d.usedBranchNames, ...step.usedBranchNames } };
+    }
+  }
   const notice = hoursNoticeFor(d, s, deps);
   return notice === null ? d : { ...d, ...notice };
+}
+
+/** ¿Ya se le dijo ese aviso de horario en este mismo cierre? Lo es si desde ese aviso el Call Center todavía no volvió a abrir. */
+export function noticeAlreadySaid(s: ConversationSnapshot, knowledge: KnowledgeSource, prefix: string, now: Date): boolean {
+  const moment = (c: { days: readonly CallCenterDay[]; time: string }) => `${c.days.find((day) => day.offset === 0)?.date ?? ""}T${c.time}`;
+  return s.messages.some((m) => {
+    if (m.author !== "agent" || m.isInternalNote || m.text === null || !m.text.includes(prefix)) return false;
+    const then = knowledge.callCenter?.(new Date(m.at)) ?? null;
+    const reopens = then === null ? null : nextOpening(then.days, then.time);
+    const today = knowledge.callCenter?.(now) ?? null;
+    // Sin poder saber cuándo reabría, vale si es del mismo día.
+    if (then === null || today === null || reopens === null) return then !== null && today !== null && moment(then).slice(0, 10) === moment(today).slice(0, 10);
+    return prefix === ORDER_HOURS_PREFIX ? moment(then).slice(0, 10) === moment(today).slice(0, 10) : `${reopens.date}T${reopens.from}` > moment(today);
+  });
 }
 
 /** El aviso de horario que le corresponde a esa decisión en ese momento, o `null`. También lo usa la revalidación antes de enviar. */
@@ -296,17 +347,7 @@ export function hoursNoticeFor(d: Decision, s: ConversationSnapshot, deps: Pick<
   // No se le escribe al cliente con el menú todavía a cargo, ni con la ventana de 24 horas vencida.
   const lastCustomer = [...s.messages].reverse().find((m) => m.author === "customer" && !m.isInternalNote);
   if (s.status === "pending" || d.reason === "WINDOW_CLOSED" || lastCustomer === undefined || now.getTime() - new Date(lastCustomer.at).getTime() >= NOTICE_WINDOW_MS) return null;
-  const moment = (c: { days: readonly CallCenterDay[]; time: string }) => `${c.days.find((day) => day.offset === 0)?.date ?? ""}T${c.time}`;
-  /** ¿Ya se lo dijo en este mismo cierre? Lo es si desde ese aviso el Call Center todavía no volvió a abrir. */
-  const said = (prefix: string) => s.messages.some((m) => {
-    if (m.author !== "agent" || m.isInternalNote || m.text === null || !m.text.includes(prefix)) return false;
-    const then = knowledge.callCenter?.(new Date(m.at)) ?? null;
-    const reopens = then === null ? null : nextOpening(then.days, then.time);
-    const today = knowledge.callCenter?.(now) ?? null;
-    // Sin poder saber cuándo reabría, vale si es del mismo día.
-    if (then === null || today === null || reopens === null) return then !== null && today !== null && moment(then).slice(0, 10) === moment(today).slice(0, 10);
-    return prefix === ORDER_HOURS_PREFIX ? moment(then).slice(0, 10) === moment(today).slice(0, 10) : `${reopens.date}T${reopens.from}` > moment(today);
-  });
+  const said = (prefix: string) => noticeAlreadySaid(s, knowledge, prefix, now);
   const withNotice = (template: DecisionTemplate, text: string) => (text.length > MAX_REPLY_CHARS || leakCodes(text).length > 0 ? null : { template, text });
   const callCenter = knowledge.callCenter?.(now) ?? null;
   const today = callCenter?.days.find((day) => day.offset === 0) ?? null;
@@ -327,7 +368,7 @@ export function hoursNoticeFor(d: Decision, s: ConversationSnapshot, deps: Pick<
   return withNotice("ORDER_HOURS", orderHoursText(name, orderHours, callCenter.time));
 }
 
-async function decideTurn(s: ConversationSnapshot, deps: DecideDeps): Promise<Decision> {
+async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: OrderTurn | null): Promise<Decision> {
   // Lo que se lee de la foto se lee una sola vez, acá: si quien llama la cambia mientras el
   // modelo trabaja, la decisión sigue siendo de una sola sucursal y una sola hora.
   const now = new Date(s.now);
@@ -348,11 +389,52 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps): Promise<De
   };
   const derive = (reason: DecisionReason, extra: Partial<Decision> = {}): Decision => ({ ...base, action: "derive", reason, needsHuman: true, ...extra });
 
+  // La toma de pedido (rama 3). Con la ficha como está, el próximo paso lo decide el código y el
+  // texto también es suyo. El permiso es el del tema "pedidos y pagos": sin él queda como sugerencia.
+  // Una pregunta no marca la conversación (el agente la está atendiendo), salvo que haya una
+  // receta, que siempre mira una persona, o que el pedido ya esté en manos del equipo; el pedido
+  // terminado, o una sugerencia, sí.
+  const form = order?.form ?? null;
+  const orderStep = (extra: Partial<Decision> = {}): Decision | null => {
+    if (form === null || knowledgeOrNull === null || !hasOrder(form) || !isActive(form)) return null;
+    const allowed = matterAction(s.config.mode, s.config.enabledTopics);
+    if (allowed === null) return null;
+    const step = nextOrderStep(form, { knowledge: knowledgeOrNull, branches, now, consumed: order?.consumed === true, outOfHoursSaid: noticeAlreadySaid(s, knowledgeOrNull, OUT_OF_HOURS_PREFIX, now) });
+    if (step.kind === "none") return null;
+    // Falta algo que ya se preguntó, o el texto no se puede mandar: pasa a una persona con lo que se juntó.
+    if (step.kind === "stuck" || step.text.length > MAX_REPLY_CHARS || leakCodes(step.text).length > 0 || mentionsContact(step.text, contactNames)) return derive("ORDER_REQUESTED", { intent: "pedido", ...extra });
+    return {
+      ...base, ...extra, action: allowed, reason: step.kind === "ask" ? "ORDER_QUESTION" : step.kind === "taken" ? "ORDER_TAKEN" : "ORDER_UPDATED", template: step.template, text: step.text,
+      usedKeys: step.usedKeys, usedBranchNames: step.usedBranchNames, needsHuman: extra.needsHuman === true || step.kind !== "ask" || allowed === "suggest" || form.prescription.received || form.status !== "en_armado",
+    };
+  };
+  /** Lo último que escribió el cliente trae una pregunta: no es solo una respuesta a lo que se le preguntó. */
+  const turnAsks = (() => {
+    const visible = publicOf(s);
+    for (let i = visible.length - 1; i >= 0 && visible[i].author === "customer"; i--) if (/[?¿]/.test(visible[i].text ?? "")) return true;
+    return false;
+  })();
+
   // 1. Compuertas en código.
   const gate = runGates(s);
   if (gate.action === "silent") return { ...base, action: "silent", reason: gate.reason, gate: gate.gate, needsHuman: gate.needsHuman };
   if (gate.action === "order_summary") {
-    return { ...base, action: "silent", reason: gate.reason, gate: gate.gate, orderSummary: { closingMessageId: gate.closingMessageId }, orderSummaryAllowed: true };
+    const closed: Decision = { ...base, action: "silent", reason: gate.reason, gate: gate.gate, orderSummary: { closingMessageId: gate.closingMessageId }, orderSummaryAllowed: true };
+    // El menú cerró el pedido y cedió la palabra: si un producto quedó sin definir y está en la
+    // hoja de aclaraciones, el agente lo pregunta mientras el cliente espera (13/12).
+    // Con el menú otra vez con la palabra, o con la ventana de 24 horas cerrada, no se le escribe.
+    // Tampoco si lo último que se dijo es del agente: sin un mensaje nuevo del cliente no se avanza ni se repregunta.
+    const lastPublic = [...s.messages].reverse().find((m) => !m.isInternalNote);
+    const ask = s.status === "pending" || windowClosed(s) || lastPublic?.author === "agent" ? null : orderStep({ gate: gate.gate, orderSummary: closed.orderSummary, orderSummaryAllowed: true });
+    return ask !== null && ask.reason === "ORDER_QUESTION" ? ask : closed;
+  }
+  if (gate.action === "derive" && (gate.gate === 13 || gate.gate === 14) && order?.consumed === true && !turnAsks && (gate.gate === 14 || form?.prescription.received === true)) {
+    // M5 (revisión del 13/12): una receta inequívoca, o un pedido con envío, no frenan las
+    // preguntas de logística del código cuando lo que el cliente escribió es parte del pedido.
+    // La marca para una persona va siempre. Un adjunto sin identificar, un comprobante o una
+    // consulta siguen derivando: no llegan hasta acá.
+    const next = orderStep({ gate: gate.gate, needsHuman: true, orderSummaryAllowed: "orderSummaryAllowed" in gate && s.segmentStartAt !== null });
+    if (next !== null && next.action !== "derive") return next;
   }
   if (gate.action === "derive") {
     return derive(gate.reason, {
@@ -563,6 +645,21 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps): Promise<De
   if (!knowledgeOrNull) return derive("KNOWLEDGE_NOT_LOADED");
   const knowledge = knowledgeOrNull;
 
+  // La toma de pedido. Lo que el cliente escribió ya lo leyó el código como parte del pedido
+  // (contestó una pregunta, nombró un producto, mandó la receta): sigue la próxima pregunta, sin
+  // preguntarle al modelo de qué tema es un "lo retiro". Si además trae una consulta, un asunto
+  // para una persona o una insistencia, sigue el camino de siempre.
+  if (form !== null && hasOrder(form) && isActive(form)) {
+    const closingOnly = sinceLastReply.length > 0 && sinceLastReply.every((m) => m.text !== null && m.attachment === null && isClosingOnly(m.text));
+    // El pedido ya está en manos del equipo y el cliente solo agradece: ni respuesta ni otra marca.
+    if (form.status !== "en_armado" && closingOnly) return { ...base, action: "silent", reason: "ORDER_HANDED" };
+    const plain = !unanswered.some((m) => m.text !== null && (/[?¿]/.test(m.text) || matterInText(m.text) !== null || insistsInText(m.text)));
+    if (order?.consumed === true && plain) {
+      const next = orderStep();
+      if (next !== null) return next;
+    }
+  }
+
   // 4. Lo que se manda: los últimos mensajes públicos del tramo. Control final antes de la primera llamada.
   const start = s.segmentStartAt;
   // Al retomar la consulta original, el modelo recibe la conversación como estaba en ese momento:
@@ -629,7 +726,16 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps): Promise<De
   // "¿Y mi pedido?", "¿me atienden?": no es una consulta nueva. Pasa a una persona, con prioridad.
   if (intent === "insistencia") return derive("CUSTOMER_INSISTS", { intent, modelUsage: usage, priority: true });
   // "Quiero hacer un pedido": es un pedido aunque no tenga un tema del conocimiento. Lo toma una persona.
-  if (intent === "pedido") return derive("ORDER_REQUESTED", { intent, modelUsage: usage, topic: classifiedTopic, topicEnabled: classifiedTopic === null ? null : enabledTopics.includes(classifiedTopic) });
+  if (intent === "pedido") {
+    const about = { intent, modelUsage: usage, topic: classifiedTopic, topicEnabled: classifiedTopic === null ? null : enabledTopics.includes(classifiedTopic) };
+    // Con la ficha (rama 3), el agente lo toma: pregunta lo primero que falta. Sin ficha, o si no puede seguir, pasa a una persona.
+    if (form !== null && isActive(form) && form.status === "en_armado") {
+      form.started = true;
+      const next = orderStep(about);
+      if (next !== null) return next;
+    }
+    return derive("ORDER_REQUESTED", about);
+  }
   // Un saludo que el código no reconoció como tal ("Holis, ¿todo bien?"): el mismo texto fijo, una vez.
   // Un "gracias" no es un saludo, lo clasifique como lo clasifique el modelo: no se le contesta "¡Hola!".
   if (intent === "saludo" && classifiedTopic === null && !orderInProgress && unanswered.every(inThisSegment) && !unanswered.some((m) => m.text !== null && isClosingOnly(m.text)) && !operatorWords) {

@@ -59,7 +59,13 @@ function Detail({ turn }: { turn: TryTurn }) {
         {row("Reglas y verificación", <>{turn.failedRule ? `El texto no pasó la regla ${turn.failedRule}; ` : ""}{turn.secondReading}</>)}
         {row("Filtro de datos", turn.replaced === null ? "No llegó a correr" : turn.replaced.length === 0 ? "No reemplazó nada" : turn.replaced.map((r) => `${r.label}: ${r.count}`).join(" · "))}
         {row("Control final", turn.stopped.length === 0 ? "No frenó nada" : `Frenó por ${turn.stopped.map((c) => STOP_TEXT[c] ?? c).join(", ")}`)}
-        {row("Nota para el operador", turn.note === null ? turn.noteState : <pre className="whitespace-pre-wrap font-sans">{turn.note}</pre>)}
+        {row("Ficha del pedido", turn.note === null ? turn.noteState : (
+          <>
+            <pre className="whitespace-pre-wrap font-sans">{turn.note}</pre>
+            {turn.noteState !== "Hay ficha del pedido" && <p className="mt-1 text-gray-500">{turn.noteState}</p>}
+          </>
+        ))}
+        {turn.orderNotice !== null && row("Aviso para el operador", <pre className="whitespace-pre-wrap font-sans">{turn.orderNotice}</pre>)}
         {row("Llamadas al modelo", turn.modelCalls.length === 0 ? "Ninguna" : (
           <ul className="space-y-0.5">
             {turn.modelCalls.map((c, i) => (
@@ -88,6 +94,11 @@ function Detail({ turn }: { turn: TryTurn }) {
       {turn.notSent.length > 0 && (
         <p className="mt-2 text-xs text-amber-800">
           No salió hacia el modelo ({turn.notSent.map((t) => TASK_LABELS[t] ?? t).join(", ")}): el pedido era más grande que el máximo. No gastó nada, y el agente lo toma como una falla del modelo.
+        </p>
+      )}
+      {turn.repeated.length > 0 && (
+        <p className="mt-2 text-xs text-amber-800">
+          El agente pidió dos veces la misma tarea ({turn.repeated.map((t) => TASK_LABELS[t] ?? t).join(", ")}) y la segunda no salió: el tope del día cuenta una llamada de cada tarea por mensaje. No gastó nada de más.
         </p>
       )}
       {turn.outOfTime.length > 0 && (

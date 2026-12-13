@@ -51,6 +51,8 @@ export const B = { "sucursal id": BRANCH_B };
 /** La planilla modelo completada con el mismo conocimiento que fixture.ts. */
 export function filled(): Tables {
   const t = templateTables();
+  // Las filas de ejemplo de las aclaraciones se borran, como hace quien no las usa.
+  t["Aclaraciones de productos"] = [t["Aclaraciones de productos"][0]];
   set(t, "Direcciones", A, { "atiende público": "sí", "dirección": "Calle Inventada 100", localidad: "Ciudad Inventada" });
   set(t, "Direcciones", B, { "atiende público": "Sí", "dirección": "Avenida Ficticia 200", localidad: "Ciudad Inventada", referencia: "Frente a la plaza" });
   set(t, "Direcciones", { "sucursal id": BRANCH_DEPOSITO }, { "atiende público": "no" });

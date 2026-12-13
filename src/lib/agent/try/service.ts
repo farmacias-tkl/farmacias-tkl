@@ -17,6 +17,8 @@
  */
 import { leakCodes, type LeakCode } from "../core/final-check";
 import type { AgentModel } from "../core/model";
+import { withOrderForm } from "../core/order-agent";
+import { hasOrder, type OrderForm } from "../core/order-form";
 import { revalidate } from "../core/revalidate";
 import { PLACEHOLDER_KINDS, PLACEHOLDER_LABELS } from "../core/pii-filter";
 import { ASSISTANT_IDENTITY_PREFIX } from "../core/tone-rules";
@@ -66,10 +68,17 @@ export interface TryTurn {
   replaced: Array<{ label: string; count: number }> | null;
   /** Qué formas de dato encontró el control final. */
   stopped: LeakCode[];
-  /** La nota que quedaría para el operador con el resumen del pedido. */
+  /** La nota que quedaría para el operador: la ficha del pedido. */
   note: string | null;
-  /** Por qué no hay nota, si no la hay. */
+  /** Por qué no hay nota, si no la hay; o qué le falta, si la hay. */
   noteState: string;
+  /** El aviso para el operador, si en este mensaje hubo un cambio importante en un pedido ya pasado al equipo. */
+  orderNotice: string | null;
+  /**
+   * La ficha del pedido como quedó. La pantalla la manda de vuelta con el mensaje siguiente. No
+   * lleva datos de facturación ni la dirección: solo si llegaron.
+   */
+  form: OrderForm | null;
   modelCalls: TryModelCall[];
   /** Lo que recibió el modelo en cada llamada. `null`: no se muestra, porque el control final le encontró algo. */
   modelInput: Array<{ task: string; texts: string[] }> | null;
@@ -77,6 +86,8 @@ export interface TryTurn {
   notSent: string[];
   /** Tareas que no arrancaron porque ya no entraban en el plazo del mensaje: no gastaron nada. */
   outOfTime: string[];
+  /** Tareas que el mensaje pidió por segunda vez: el tope del día cuenta una llamada de cada tarea por mensaje, y la segunda no sale. */
+  repeated: string[];
 }
 
 /** Lo que puede tardar una llamada, como mucho (model/client.ts, MODEL_CALL_TIMEOUT_MS; una prueba comprueba que es el mismo). */
@@ -126,6 +137,12 @@ export type TryResult =
 
 class RecordFailed extends Error {}
 
+/** De las llamadas que pidió el agente, las que salieron: de una tarea repetida, solo la primera. */
+function sentCalls<T extends { task: string }>(calls: readonly T[], repeated: readonly string[]): T[] {
+  const seen = new Set<string>();
+  return calls.filter((c) => { if (!repeated.includes(c.task)) return true; if (seen.has(c.task)) return false; seen.add(c.task); return true; });
+}
+
 export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResult> {
   const parsed = parseTryRequest(body, deps.options, deps.now);
   if (!parsed.ok) return parsed;
@@ -145,14 +162,20 @@ export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResul
   const notSent: string[] = [];
   const inner = deps.model(record, (task) => { notSent.push(task); });
   const outOfTime: string[] = [];
+  const repeated: string[] = [];
+  const started = new Set<string>();
   const deadline = (deps.enteredAt ?? deps.now).getTime() + TRY_TURN_BUDGET_MS;
   const guarded = <I, O>(task: string, call: (input: I) => Promise<O>) => async (input: I): Promise<O> => {
     if (recordFailed) throw new RecordFailed();
+    // El tope del día reserva una llamada de cada tarea por mensaje (budget.ts): la segunda no sale. Pasa
+    // si la pantalla no mandó la ficha y hay que leer la conversación entera de nuevo.
+    if (started.has(task)) { if (!repeated.includes(task)) repeated.push(task); return { ok: false, failure: "error", usage: null } as O; }
     // Sin tiempo para terminar dentro del plazo, la llamada no arranca: para el agente es una falla del modelo, y deriva.
     if (deps.clock && deps.clock().getTime() + TRY_CALL_MAX_MS > deadline) {
       outOfTime.push(task);
       return { ok: false, failure: "error", usage: null } as O;
     }
+    started.add(task);
     return call(input);
   };
   const model: AgentModel = {
@@ -162,11 +185,11 @@ export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResul
     extract: guarded("extract", (i: Parameters<AgentModel["extract"]>[0]) => inner.extract(i)),
   };
   let result;
-  try { result = await runSnapshot(snapshot, deps.knowledge, model); }
+  try { result = await runSnapshot(snapshot, deps.knowledge, model, parsed.request.form); }
   catch (e) { if (e instanceof RecordFailed) return { ok: false, code: "record_failed" }; throw e; }
   // El agente toma una llamada frenada como una falla del modelo y sigue: acá el mensaje se corta.
   if (recordFailed) return { ok: false, code: "record_failed" };
-  const { decision, summary } = result;
+  const { decision, summary, order } = result;
 
   // Como en una conversación real: antes de mandar, la decisión se revalida con la hora de ahora.
   // y el conocimiento vigente en ese momento.
@@ -174,19 +197,20 @@ export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResul
   if (deps.reloadKnowledge) { try { fresh = await deps.reloadKnowledge(); } catch { fresh = null; } }
   const later = buildTryConversation(parsed.request, deps.options, deps.clock?.() ?? deps.now);
   const check = fresh === null ? { action: "discard", reason: "KNOWLEDGE_NOT_LOADED" } as const
-    : revalidate(decision, buildSnapshot(later.messages, later.state, later.base), { knowledge: fresh.source, branchNames: fresh.branchNames });
+    : revalidate(decision, withOrderForm(buildSnapshot(later.messages, later.state, later.base), order.form), { knowledge: fresh.source, branchNames: fresh.branchNames });
   const expired = check.action === "keep" ? null : check.reason;
-  // Una decisión que dejó de valer no deja nota: habría que decidir de nuevo.
-  const note = expired === null ? result.note : null;
+  // Una decisión que dejó de valer no deja nota: habría que decidir de nuevo. La nota es una
+  // sola, la de la ficha; la del resumen queda para un pedido del menú que no llegó a la ficha.
+  const note = expired === null ? order.note ?? result.note : null;
 
   const replaced = replacedCounts(result);
   const text = decision.text;
   const byCode = decision.template !== null || decision.reason === "ANSWERED_BY_CODE";
   // Lo que recibió el modelo: sin los pedidos que no llegaron a salir.
-  const received = result.modelCalls.filter((c) => !notSent.includes(c.task) && !outOfTime.includes(c.task)).map((c) => ({ task: c.task, texts: [...c.received] }));
+  const received = sentCalls(result.modelCalls, repeated).filter((c) => !notSent.includes(c.task) && !outOfTime.includes(c.task)).map((c) => ({ task: c.task, texts: [...c.received] }));
   // El control final de la decisión y el del resumen del pedido, haya salido el resumen o no.
   const summaryCodes = summary === null ? [] : summary.ok ? summary.summary.leakCodes : summary.reason === "FINAL_CHECK" ? summary.leakCodes : [];
-  const stopped = [...new Set([...decision.leakCodes, ...summaryCodes])];
+  const stopped = [...new Set([...decision.leakCodes, ...summaryCodes, ...order.leakCodes])];
   // Una derivación puede llevar un aviso para el cliente (obra social fuera de la lista): también le llega.
   const reaches = (decision.action === "reply" || decision.action === "derive") && expired === null;
   const inputHasData = stopped.length > 0 || received.some((c) => c.texts.some((t) => leakCodes(t).length > 0));
@@ -205,9 +229,12 @@ export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResul
     stopped,
     note,
     noteState: expired !== null ? "La decisión dejó de valer: no hay nota"
-      : summary === null ? "La decisión no deja armar un resumen de pedido"
-      : summary.ok ? (summary.summary.extraction === "FINAL_CHECK" ? "Hay resumen, sin leer los productos: el control final frenó el texto del pedido" : "Hay resumen")
-      : SUMMARY_REASON_LABELS[summary.reason] ?? summary.reason,
+      : summary !== null && summary.ok && summary.summary.extraction === "FINAL_CHECK" ? "Hay ficha, sin leer los productos: el control final frenó el texto del pedido"
+      : note !== null ? "Hay ficha del pedido"
+      : summary !== null && !summary.ok ? SUMMARY_REASON_LABELS[summary.reason] ?? summary.reason
+      : "No hay un pedido en la conversación",
+    orderNotice: expired === null ? order.notice : null,
+    form: order.form,
     modelCalls: calls.map((c) => {
       const row = modelCallRow(c, "probar");
       return { task: row.task, model: row.model, ok: row.result === "ok", inputTokens: row.inputTokens, outputTokens: row.outputTokens, costMicroUsd: row.costMicroUsd, ms: row.ms };
@@ -215,6 +242,7 @@ export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResul
     modelInput: inputHasData ? null : received,
     notSent,
     outOfTime,
+    repeated,
   };
   // El gasto de después se lee de nuevo: es lo que quedó registrado. Si la lectura falla, se informa el de antes.
   let budget = before;

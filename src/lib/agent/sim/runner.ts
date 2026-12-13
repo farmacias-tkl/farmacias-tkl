@@ -7,9 +7,11 @@
  *
  * No escribe en ningún registro: devuelve datos, y quien lo llama decide qué mostrar.
  */
-import { decide, type Decision } from "../core/decide";
+import type { Decision } from "../core/decide";
+import { decideWithOrder, type OrderOutcome } from "../core/order-agent";
+import { hasOrder, type OrderForm } from "../core/order-form";
 import type { AgentModel, KnowledgeSource, ModelTask } from "../core/model";
-import { renderOrderNote, summarizeOrder, type OrderSummaryResult } from "../core/order-summary";
+import { renderOrderNote, type OrderSummaryResult } from "../core/order-summary";
 import { PLACEHOLDER_KINDS, PLACEHOLDER_LABELS, readSafeText, type PiiCounts } from "../core/pii-filter";
 import { DEFAULT_PRESCRIPTION_DOMAINS } from "../core/gate-patterns";
 import type { AgentMode, AttachmentKind, ConversationSnapshot, MessageAuthor, OrderMode, SnapshotMessage } from "../core/types";
@@ -79,6 +81,12 @@ export interface SimExpect {
    * ítems, cada uno "producto | cantidad" (con "?" si falta confirmar).
    */
   summary?: "none" | { reason: string } | { items: string[]; noteIncludes?: string[]; needsHuman?: boolean };
+  /**
+   * La ficha del pedido (rama 3). "none": no hay pedido. Si no: su estado, sus ítems (cada uno
+   * "producto | cantidad", con "?" si falta confirmar y "(quitado)" si el cliente lo sacó),
+   * fragmentos de su nota, y el aviso para el operador (`null`: no tiene que haber aviso).
+   */
+  order?: "none" | { status?: string; items?: string[]; noteIncludes?: string[]; noteExcludes?: string[]; notice?: string | null };
 }
 
 export interface SimCase {
@@ -104,17 +112,21 @@ export interface SimKnowledge {
 export interface SimOptions {
   /** La hora base: el minuto 0 de los mensajes. */
   base: Date;
+  /** La ficha del pedido como quedó en el paso anterior, si la conversación se decide turno por turno. */
+  priorForm?: OrderForm | null;
 }
 
 export interface ModelCall { task: ModelTask; received: string[] }
 
 export interface SimResult {
   decision: Decision;
-  /** `null` si la decisión no deja armar el resumen. */
+  /** El resumen del pedido que cerró el menú. `null` si en esta vuelta no se leyó ningún cierre. */
   summary: OrderSummaryResult | null;
   note: string | null;
   /** Lo que recibió el modelo en cada llamada: ya pasó por el filtro. */
   modelCalls: ModelCall[];
+  /** La ficha del pedido, sus cambios, su nota y el aviso para el operador. */
+  order: OrderOutcome;
 }
 
 const AUTHOR: Record<SimAuthor, MessageAuthor> = { cliente: "customer", menu: "bot", operador: "operator", agente: "agent", desconocido: "unknown" };
@@ -171,7 +183,7 @@ function recording(model: AgentModel, calls: ModelCall[]): AgentModel {
  * se le pase. Es el camino que comparten el simulador (modelo de reglas o guionado) y la página
  * Probar (el modelo real, que arma quien llama: este archivo no lo importa).
  */
-export async function runSnapshot(snapshot: ConversationSnapshot, knowledge: SimKnowledge, model: AgentModel): Promise<SimResult> {
+export async function runSnapshot(snapshot: ConversationSnapshot, knowledge: SimKnowledge, model: AgentModel, priorForm: OrderForm | null = null): Promise<SimResult> {
   // Una foto no trae mensajes del futuro: un caso así pasaría por el motivo equivocado.
   if (snapshot.messages.some((m) => m.at > snapshot.now)) throw new Error("un mensaje es posterior a la hora de la simulación");
   // El conocimiento es el de este momento, para la decisión, el resumen y la nota.
@@ -179,11 +191,14 @@ export async function runSnapshot(snapshot: ConversationSnapshot, knowledge: Sim
   const branchNames = { ...knowledge.branchNames };
   const modelCalls: ModelCall[] = [];
   const deps = { model: recording(model, modelCalls), knowledge: source, branchNames };
-  const decision = await decide(snapshot, deps);
-  // El resumen se arma cuando la decisión lo deja, como va a hacer quien ejecute las decisiones.
-  const summary = decision.orderSummaryAllowed ? await summarizeOrder(snapshot, deps) : null;
+  // La decisión con la ficha del pedido (rama 3). `priorForm`: la ficha como quedó la vez anterior;
+  // sin ella se lee la conversación entera, que es lo que hace un caso del simulador.
+  const { decision, order } = await decideWithOrder(snapshot, deps, priorForm);
+  // El resumen es el del pedido que cerró el menú, que se arma una vez, al leer el cierre. Un
+  // pedido escrito suelto ya no tiene un resumen aparte: está en la ficha.
+  const summary = order.summary;
   const note = summary?.ok ? renderOrderNote(summary.summary, { knowledge: source, branchNames }) : null;
-  return { decision, summary, note, modelCalls };
+  return { decision, summary, note, modelCalls, order };
 }
 
 export async function simulate(
@@ -191,12 +206,12 @@ export async function simulate(
 ): Promise<SimResult> {
   const snapshot = buildSnapshot(input.messages, input.state ?? {}, options.base);
   // Solo el modelo guionado o el de reglas: acá no entra ningún otro.
-  return runSnapshot(snapshot, knowledge, input.script ? scriptedModel(input.script) : rulesModel());
+  return runSnapshot(snapshot, knowledge, input.script ? scriptedModel(input.script) : rulesModel(), options.priorForm ?? null);
 }
 
 /** Lo que reemplazó el filtro: el de la decisión, o el del resumen si la decisión no llegó a filtrar. */
 export function replacedCounts(result: SimResult): PiiCounts | null {
-  return result.decision.replaced ?? (result.summary?.ok ? result.summary.summary.replaced : null);
+  return result.decision.replaced ?? (result.summary?.ok ? result.summary.summary.replaced : null) ?? result.order.replaced;
 }
 
 const show = (field: { status: string; value?: unknown }) => (field.status === "ok" ? String(field.value) : "?");
@@ -204,6 +219,11 @@ const show = (field: { status: string; value?: unknown }) => (field.status === "
 /** Los ítems del resumen como los escribe un caso: "producto | cantidad". */
 export function summaryItems(result: OrderSummaryResult): string[] {
   return result.ok ? result.summary.items.map((i) => `${show(i.product)} | ${show(i.quantity)}`) : [];
+}
+
+/** Los ítems de la ficha, uno por línea: "producto | cantidad". */
+export function formItems(form: OrderForm): string[] {
+  return form.items.map((i) => `${i.product} | ${i.quantity.value ?? "?"}${i.status === "quitado" ? " (quitado)" : i.status === "a_confirmar" ? " (a confirmar)" : ""}`);
 }
 
 /** En qué se aparta el resultado de lo que el caso espera. Lista vacía: coincide. */
@@ -228,6 +248,17 @@ export function compare(expect: SimExpect, result: SimResult): string[] {
   for (const [kind, count] of Object.entries(expect.replaced ?? {})) same(`reemplazos ${kind}`, replaced?.[kind] ?? 0, count);
 
   const seen = [decision.text ?? "", note ?? "", ...decision.usedKeys, ...modelCalls.flatMap((c) => c.received)].join(" | ").toLowerCase();
+  const { form } = result.order;
+  if (expect.order === "none") {
+    if (hasOrder(form)) diffs.push("hay una ficha de pedido y no correspondía");
+  } else if (expect.order) {
+    if (!hasOrder(form)) diffs.push("no hay ficha de pedido");
+    if (expect.order.status !== undefined) same("estado de la ficha", form.status, expect.order.status);
+    if (expect.order.items !== undefined) same("ítems de la ficha", formItems(form), expect.order.items);
+    for (const piece of expect.order.noteIncludes ?? []) if (!(result.order.note ?? "").includes(piece)) diffs.push(`la ficha no dice "${piece}"`);
+    for (const piece of expect.order.noteExcludes ?? []) if ((result.order.note ?? "").toLowerCase().includes(piece.toLowerCase())) diffs.push(`la ficha dice "${piece}"`);
+    if ("notice" in expect.order) same("aviso para el operador", result.order.notice, expect.order.notice);
+  }
   for (const piece of expect.forbidden ?? []) if (seen.includes(piece.toLowerCase())) diffs.push(`aparece "${piece}", que no podía aparecer`);
 
   const received = modelCalls.flatMap((c) => c.received).join(" | ").toLowerCase();
@@ -280,6 +311,13 @@ export function formatResult(result: SimResult, options: FormatOptions): string[
     const facts = [`${s.items.length} ítems`, ...(s.unverifiedItems > 0 ? [`${s.unverifiedItems} sin comprobar`] : []), ...(s.needsHuman ? ["marcado para una persona"] : [])];
     lines.push(`resumen:    salió (${facts.join(", ")})`);
     if (options.showNote) lines.push(...(note ?? "").split(/\r?\n/).map((l) => `  ${l}`));
+  }
+  const { form } = result.order;
+  if (!hasOrder(form)) lines.push("ficha:      sin pedido");
+  else {
+    lines.push(`ficha:      ${form.status} (${form.items.length} ítems${result.order.notice !== null ? ", con aviso para el operador" : ""})`);
+    // La ficha y el aviso llevan lo que escribió el cliente: se muestran solo si se pide la nota.
+    if (options.showNote) lines.push(...(result.order.note ?? "").split(/\r?\n/).map((l) => `  ${l}`), ...(result.order.notice ?? "").split(/\r?\n/).filter(Boolean).map((l) => `  ${l}`));
   }
   if (options.showModelInput) {
     lines.push("lo que recibió el modelo:");

@@ -68,7 +68,7 @@ import { knowledgeSource } from "../src/lib/agent/knowledge/source";
 import { formatIssue, importWorkbook, workbookBranches } from "../src/lib/agent/knowledge/workbook";
 import { CASES, DEFAULT_BASE, KNOWLEDGE } from "../src/lib/agent/sim/cases";
 import {
-  compare, formatResult, simulate, type SimAuthor, type SimCase, type SimKnowledge, type SimMessage, type SimState,
+  compare, formatResult, simulate, type SimAuthor, type SimCase, type SimKnowledge, type SimMessage, type SimResult, type SimState,
 } from "../src/lib/agent/sim/runner";
 
 const out = (line = "") => process.stdout.write(`${line}\n`);
@@ -239,11 +239,14 @@ async function runFree(args: Args): Promise<number> {
   messages.forEach((m, i) => { if (m.from === "cliente" || i === messages.length - 1) steps.push(i); });
   const format = { showModelInput: args.flags.has("ver-texto-modelo"), showNote: args.flags.has("ver-resumen") };
   const everyStep = args.flags.has("detalle");
+  // Turno por turno, como en una conversación real: cada paso recibe la ficha del pedido del anterior.
+  let form: SimResult["order"]["form"] | null = null;
   for (const last of steps) {
-    const result = await simulate({ messages: messages.slice(0, last + 1), state: { ...state, nowMinute: messages[last].minute + 1 } }, knowledge, { base });
+    const result: SimResult = await simulate({ messages: messages.slice(0, last + 1), state: { ...state, nowMinute: messages[last].minute + 1 } }, knowledge, { base, priorForm: form });
+    form = result.order.form;
     const isLast = last === steps[steps.length - 1];
     if (steps.length > 1) {
-      out(`${messages[last].from === "cliente" ? "al llegar el" : "después del"} mensaje ${last + 1}:  ${result.decision.action} · ${result.decision.reason}${result.summary?.ok ? " · con resumen de pedido" : ""}`);
+      out(`${messages[last].from === "cliente" ? "al llegar el" : "después del"} mensaje ${last + 1}:  ${result.decision.action} · ${result.decision.reason}${result.summary?.ok ? " · con resumen de pedido" : ""}${result.order.notice !== null ? " · con aviso para el operador" : ""}`);
     }
     if (everyStep || isLast) {
       if (steps.length > 1 && !everyStep) out("\ndetalle del último paso:");

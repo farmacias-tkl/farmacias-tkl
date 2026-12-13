@@ -60,11 +60,11 @@ test("la planilla modelo trae todas las hojas, los encabezados y las filas armad
   assert.equal(t["Tienda online"].length, 1 + 6);
 });
 
-test("la planilla modelo sin completar se importa vacía y avisa las sucursales sin marcar", () => {
+test("la planilla modelo sin completar se importa vacía (salvo las dos aclaraciones de ejemplo) y avisa las sucursales sin marcar", () => {
   const r = importWorkbook(buildTemplateWorkbook(INPUT), INPUT);
   assert.equal(r.ok, true);
   if (!r.ok) return;
-  assert.equal(Object.values(r.content).every((rows) => rows.length === 0), true);
+  assert.equal(Object.entries(r.content).every(([section, rows]) => rows.length === (section === "aclaracionesProductos" ? 2 : 0)), true);
   assert.equal(r.counts.sucursalesSinMarcar, 3);
 });
 
@@ -649,6 +649,42 @@ test("una planilla descargada antes de estos cambios se sigue importando, y su c
   if (!r.ok) return;
   assert.deepEqual([r.content.atencionCallCenter, r.content.horarioPedidos], [[], []]);
   assert.equal(contentHash(r.content), contentHash(sampleContent()));
+});
+
+
+// ── Rama 3 (13/12): hoja "Aclaraciones de productos" ──
+
+const CLAR = "Aclaraciones de productos";
+
+test("la planilla modelo trae la hoja de aclaraciones con dos filas de ejemplo inventadas, y se importa tal cual", () => {
+  const t = templateTables();
+  assert.deepEqual(t[CLAR][0], ["producto o familia", "qué preguntar", "opciones", "segunda pregunta", "opciones 2"]);
+  assert.equal(t[CLAR].length, 3);
+  const withExamples = filled();
+  withExamples[CLAR] = t[CLAR];
+  const r = run(withExamples);
+  assert.equal(r.ok, true, r.ok ? "" : r.issues.map(formatIssue).join(" | "));
+  if (!r.ok) return;
+  assert.deepEqual(r.content.aclaracionesProductos, [
+    { producto: ["Analgésico Inventado 400"], pregunta: "presentación", opciones: ["x10", "x20"], pregunta2: null, opciones2: [] },
+    { producto: ["venda inventada", "vendaje inventado"], pregunta: "tipo", opciones: ["elástica", "de gasa", "autoadhesiva"], pregunta2: "ancho", opciones2: ["5 cm", "7,5 cm", "10 cm"] },
+  ]);
+});
+
+test("aclaraciones de productos: la hoja vacía o ausente no pregunta nada, y una fila mal cargada frena en su celda", () => {
+  const empty = filled();
+  empty[CLAR] = [empty[CLAR][0]];
+  const none = filled();
+  delete none[CLAR];
+  for (const t of [empty, none]) {
+    const r = run(t);
+    assert.equal(r.ok, true, r.ok ? "" : r.issues.map(formatIssue).join(" | "));
+    if (r.ok) assert.deepEqual(r.content.aclaracionesProductos, []);
+  }
+  const one = filled();
+  expectIssue(one, CLAR, add(one, CLAR, { "producto o familia": "Jarabe Inventado", "qué preguntar": "tamaño", opciones: "120 ml" }), "opciones");
+  const half = filled();
+  expectIssue(half, CLAR, add(half, CLAR, { "producto o familia": "Jarabe Inventado", "qué preguntar": "tamaño", opciones: "120 ml; 200 ml", "segunda pregunta": "sabor" }), "opciones 2");
 });
 
 console.log(`\nagent/knowledge/workbook: ${passed} ok, ${failures.length} fail`);

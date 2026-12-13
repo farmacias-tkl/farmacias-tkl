@@ -45,6 +45,11 @@ function offer(oferta: string): string {
 }
 const sentence = (s: string) => (/[.!?]$/.test(s) ? s : `${s}.`);
 
+/** La misma oferta en dos partes, para nombrarla dentro de otra frase del código: cuándo vale ("Este mes") y qué es ("está 2x1"). */
+export function promotionParts(p: Promotion, at: Date): { period: string; offer: string } {
+  return { period: period(p, at), offer: offer(p.oferta) };
+}
+
 /** `at`: el momento en que se ofrece. Decide si va "Este mes" o "Hasta el dd/mm". */
 export function promotionOfferText(p: Promotion, at: Date): string {
   return [

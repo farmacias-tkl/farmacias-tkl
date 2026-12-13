@@ -149,9 +149,11 @@ function bounded(text: string, at: number, length: number): boolean {
   const before = text[at - 1], after = text[end];
   if (before !== undefined && JOINS.test(before)) return false;
   if (after !== undefined && JOINS.test(after)) return false;
-  // "1 250" también es un solo número: un espacio entre dígitos no es un borde.
-  if (before === " " && DIGIT.test(text[at] ?? "") && DIGIT.test(text[at - 2] ?? "")) return false;
-  if (after === " " && DIGIT.test(text[end - 1] ?? "") && DIGIT.test(text[end + 1] ?? "")) return false;
+  // "1 250" también es un solo número: un espacio entre dígitos no es un borde si lo que sigue
+  // es un grupo de miles (tres cifras). "400 1 venda" son dos números: dos productos seguidos.
+  const digitsFrom = (i: number) => { let n = 0; while (DIGIT.test(text[i + n] ?? "")) n++; return n; };
+  if (before === " " && DIGIT.test(text[at - 2] ?? "") && digitsFrom(at) === 3) return false;
+  if (after === " " && DIGIT.test(text[end - 1] ?? "") && digitsFrom(end + 1) === 3) return false;
   // "2,5" y "1/2" son un solo número: un fragmento no puede empezar ni terminar en el medio.
   if (before !== undefined && /[.,/]/.test(before) && DIGIT.test(text[at] ?? "") && DIGIT.test(text[at - 2] ?? "")) return false;
   if (after !== undefined && /[.,/]/.test(after) && DIGIT.test(text[end - 1] ?? "") && DIGIT.test(text[end + 1] ?? "")) return false;
@@ -168,7 +170,7 @@ function locate(text: string, part: string): number {
   return found;
 }
 
-interface Checked {
+export interface Checked {
   kind: string;
   n: number;
   start: number;
@@ -180,12 +182,49 @@ interface Checked {
 }
 
 /** La forma de lo que devolvió el modelo. Cualquier cosa fuera de esto invalida la respuesta entera. */
-function wellFormed(value: unknown): value is ExtractOutput {
+export function wellFormed(value: unknown): value is ExtractOutput {
   if (!value || typeof value !== "object" || !Array.isArray((value as ExtractOutput).items)) return false;
   const items = (value as ExtractOutput).items;
   if (items.length > MAX_ITEMS) return false;
   return items.every((i) => i !== null && typeof i === "object" && typeof i.message === "number" && typeof i.span === "string"
     && KINDS.includes(i.kind) && FIELDS.every((f) => i[f] === null || typeof i[f] === "string"));
+}
+
+/**
+ * Comprueba cada ítem que devolvió el modelo contra el mensaje del que dice que salió. Lo que
+ * no se puede comprobar queda en `null`. `texts`: los mensajes que se le mandaron, en ese orden.
+ */
+export function checkItems(value: ExtractOutput, texts: ReadonlyArray<{ id: string; plain: string }>): Array<Checked | null> {
+  const checked: Array<Checked | null> = value.items.map((raw) => {
+    const message = Number.isInteger(raw.message) ? texts[raw.message - 1] : undefined;
+    if (!message || raw.span === "" || raw.span.length > MAX_SPAN_CHARS) return null;
+    // Tiene que estar tal cual, una sola vez (si aparece dos veces no se sabe cuál es) y sin cortar una palabra o un número.
+    const at = locate(message.plain, raw.span);
+    if (at === -1) return null;
+    // Un tramo es UN ítem: si adentro hay un separador de ítems ("dos cremas y tres"), puede traer el dato de otro.
+    // Una cancelación solo marca, no trae valores: puede ser la frase entera.
+    if (raw.kind !== "cancellation" && ITEM_SEPARATOR.test(raw.span)) return null;
+    // Y no toca una marca del filtro: lo que hay adentro de los corchetes no lo escribió el cliente.
+    const end = at + raw.span.length;
+    for (const mark of message.plain.matchAll(/\[[^\]]*\]/g)) if (at < mark.index + mark[0].length && mark.index < end) return null;
+    const fields = Object.fromEntries(FIELDS.map((f) => {
+      const fragment = raw[f]?.trim() ?? "";
+      // Dentro del tramo de su ítem, una sola vez, entero y sin marcas del filtro.
+      const valid = fragment !== "" && !/[[\]]/.test(fragment) && locate(raw.span, fragment) !== -1;
+      return [f, valid ? fragment : null];
+    })) as Checked["fields"];
+    // Un ítem nuevo sin producto comprobado no se puede nombrar.
+    if (raw.kind === "item" && fields.product === null) return null;
+    const rejected = FIELDS.some((f) => raw[f] !== null && fields[f] === null);
+    return { kind: raw.kind, n: raw.message, start: at, end: at + raw.span.length, messageId: message.id, fields, rejected };
+  });
+  // Los tramos de dos ítems no se pisan: si se pisan, no se usa ninguno de los dos.
+  const overlapping = new Set<number>();
+  checked.forEach((a, i) => checked.forEach((b, j) => {
+    if (a && b && i < j && a.n === b.n && a.start < b.end && b.start < a.end) { overlapping.add(i); overlapping.add(j); }
+  }));
+  for (const i of overlapping) checked[i] = null;
+  return checked;
 }
 
 export async function summarizeOrder(s: ConversationSnapshot, deps: OrderSummaryDeps): Promise<OrderSummaryResult> {
@@ -307,35 +346,7 @@ export async function summarizeOrder(s: ConversationSnapshot, deps: OrderSummary
   if (!wellFormed(r.value)) return failed("MODEL_INVALID_OUTPUT");
 
   // 5. Comprobación de cada ítem contra el mensaje.
-  const checked: Array<Checked | null> = r.value.items.map((raw) => {
-    const message = Number.isInteger(raw.message) ? texts[raw.message - 1] : undefined;
-    if (!message || raw.span === "" || raw.span.length > MAX_SPAN_CHARS) return null;
-    // Tiene que estar tal cual, una sola vez (si aparece dos veces no se sabe cuál es) y sin cortar una palabra o un número.
-    const at = locate(message.plain, raw.span);
-    if (at === -1) return null;
-    // Un tramo es UN ítem: si adentro hay un separador de ítems ("dos cremas y tres"), puede traer el dato de otro.
-    // Una cancelación solo marca, no trae valores: puede ser la frase entera.
-    if (raw.kind !== "cancellation" && ITEM_SEPARATOR.test(raw.span)) return null;
-    // Y no toca una marca del filtro: lo que hay adentro de los corchetes no lo escribió el cliente.
-    const end = at + raw.span.length;
-    for (const mark of message.plain.matchAll(/\[[^\]]*\]/g)) if (at < mark.index + mark[0].length && mark.index < end) return null;
-    const fields = Object.fromEntries(FIELDS.map((f) => {
-      const fragment = raw[f]?.trim() ?? "";
-      // Dentro del tramo de su ítem, una sola vez, entero y sin marcas del filtro.
-      const valid = fragment !== "" && !/[[\]]/.test(fragment) && locate(raw.span, fragment) !== -1;
-      return [f, valid ? fragment : null];
-    })) as Checked["fields"];
-    // Un ítem nuevo sin producto comprobado no se puede nombrar.
-    if (raw.kind === "item" && fields.product === null) return null;
-    const rejected = FIELDS.some((f) => raw[f] !== null && fields[f] === null);
-    return { kind: raw.kind, n: raw.message, start: at, end: at + raw.span.length, messageId: message.id, fields, rejected };
-  });
-  // Los tramos de dos ítems no se pisan: si se pisan, no se usa ninguno de los dos.
-  const overlapping = new Set<number>();
-  checked.forEach((a, i) => checked.forEach((b, j) => {
-    if (a && b && i < j && a.n === b.n && a.start < b.end && b.start < a.end) { overlapping.add(i); overlapping.add(j); }
-  }));
-  for (const i of overlapping) checked[i] = null;
+  const checked = checkItems(r.value, texts);
   summary.unverifiedItems = checked.filter((x) => x === null).length;
 
   const toItem = (x: Checked, note: ItemNote | null): SummaryItem => ({
