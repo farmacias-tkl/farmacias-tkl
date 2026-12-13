@@ -11,6 +11,7 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { buildSiafProposal, type SalesDay } from "./obras-sociales-proposal";
 import { promotionOfferText } from "./offer-text";
+import { sectionsDenyingInsurer } from "./denial";
 import {
   SECTION_NAMES, activePromotions, arDayISO, branchCoverage, buildDocument, contentHash, diffContent,
   type BranchCoverage, type KnowledgeContent, type KnowledgeDocument, type SectionName,
@@ -143,6 +144,10 @@ function buildWarnings(content: KnowledgeContent, counts: ImportCounts, changes:
   if (expired.length > 0) w.push(`${plural(expired.length, "promoción ya está vencida", "promociones ya están vencidas")}: ${expired.map((p) => p.id).join(", ")}.`);
   const soon = content.promociones.filter((p) => p.hasta >= today && p.hasta <= addDays(today, 7));
   if (soon.length > 0) w.push(`${plural(soon.length, "promoción vence", "promociones vencen")} en los próximos siete días: ${soon.map((p) => p.id).join(", ")}.`);
+
+  // Un texto para el cliente que dice que no se trabaja con una obra social (13/12): no frena la carga, avisa.
+  const denying = sectionsDenyingInsurer(content);
+  if (denying.length > 0) w.push(`Hay un texto que dice que no se trabaja con una obra social ("no hay convenio", "no trabajamos con…") en: ${denying.map((s) => `"${sheetOf(s)}"`).join(", ")}. El agente nunca le dice eso a un cliente: revisalo.`);
 
   if (counts.hojasDesconocidas > 0) w.push(`${plural(counts.hojasDesconocidas, "hoja", "hojas")} que la plataforma no conoce: se ignoran.`);
   if (counts.columnasDesconocidas > 0) w.push(`${plural(counts.columnasDesconocidas, "columna", "columnas")} que la plataforma no conoce: se ignoran.`);
