@@ -96,6 +96,35 @@ export function exclamationCount(text: string): number {
   return Math.max(units(t, /¡+/g, /!/g), count(t, /¡/g), count(t, /!/g));
 }
 
+/**
+ * Una respuesta informativa no cierra con una pregunta que empuja ("¿Pasás por la farmacia?")
+ * (Dirección/Supervisión, 12/12). Si lo que redactó el modelo dice algo y termina con una
+ * pregunta, la pregunta se saca (y la anterior, si también es una pregunta): lo que queda es lo
+ * que se revisa y se manda. Si el texto es solo una pregunta, queda como está y lo miran las demás reglas.
+ */
+export function dropClosingQuestion(text: string): string {
+  let kept = text;
+  for (let i = 0; i < 5; i++) {
+    const next = dropOne(kept);
+    if (next === kept) break;
+    kept = next;
+  }
+  return kept;
+}
+
+function dropOne(text: string): string {
+  // El final, sin espacios ni emojis: si no es un signo de pregunta, no hay nada que sacar.
+  const body = text.replace(/(?:\s|\uFE0F|\p{Extended_Pictographic})+$/u, "");
+  if (!/[?\u061F\u2E2E]$/.test(body)) return text;
+  // Dónde empieza la última oración: después del último cierre de oración seguido de un espacio.
+  const before = body.replace(/[?\u061F\u2E2E]+$/, "");
+  let start = -1;
+  for (const m of before.matchAll(/[.!?…]\s+/gu)) start = (m.index as number) + m[0].length;
+  if (start === -1) return text;
+  const kept = body.slice(0, start).trimEnd();
+  return kept === "" ? text : kept;
+}
+
 /** La primera regla de tono que no cumple, o `null`. */
 export function toneViolation(text: string): ToneRule | null {
   // Un carácter invisible puede estar partiendo una palabra o haciendo de espacio: se mira de las dos formas.

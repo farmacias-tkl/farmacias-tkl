@@ -9,6 +9,7 @@ import { INSURER_UNDER_REVIEW_ORDER_TEXT, INSURER_UNDER_REVIEW_TEXT, insurerText
 import {
   ASSISTANT_IDENTITY_PREFIX, ASSISTANT_IDENTITY_TEXT, asksIdentity, emojiCount, statesIdentity, exclamationCount, isIdentityQuestion, MAX_EMOJIS, MAX_EXCLAMATIONS, MAX_QUESTIONS, questionCount, toneViolation,
 } from "./tone-rules";
+import { dropClosingQuestion } from "./tone-rules";
 
 let passed = 0;
 const failures: string[] = [];
@@ -167,6 +168,23 @@ test("los textos que arma el código no chocan con el control", () => {
     programTexts.accepted("Programa Gamma"), programTexts.someBranches(["Inventada A", "Inventada B"], "Programa Gamma"),
   ];
   for (const t of texts) assert.equal(toneViolation(t), null, t);
+});
+
+test("una respuesta informativa no cierra con una pregunta que empuja: se saca la pregunta", () => {
+  for (const [text, expected] of [
+    ["Aceptamos tarjeta de débito. ¿Pasás por la farmacia?", "Aceptamos tarjeta de débito."],
+    ["Aceptamos tarjeta de débito. ¿Pasás por la farmacia? 🙂", "Aceptamos tarjeta de débito."],
+    ["Sí, tomamos la presión. Te lo preparo?", "Sí, tomamos la presión."],
+    ["¡Dale! Se retira en el mostrador. ¿Venís hoy?", "¡Dale! Se retira en el mostrador."],
+    ["Se retira en el mostrador.\n¿Te lo guardo?", "Se retira en el mostrador."],
+    ["Aceptamos débito. ¿Pasás a retirar? ¿O preferís que te lo guardemos?", "Aceptamos débito."],
+  ] as const) assert.equal(dropClosingQuestion(text), expected, text);
+});
+
+test("sin una pregunta al final, o si la respuesta es solo la pregunta, queda como está", () => {
+  for (const text of ["Aceptamos tarjeta de débito.", "¿Para qué día la necesitás?", "¿Es para hoy? Se retira en el mostrador.", "", "Abrimos de 8 a 20 🙂"]) {
+    assert.equal(dropClosingQuestion(text), text, text);
+  }
 });
 
 console.log(`\ntone-rules: ${passed} ok, ${failures.length} fail`);
