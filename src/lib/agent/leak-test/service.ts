@@ -40,7 +40,7 @@ import { evaluateConversation, leakTestFilterConfig, type LeakTestMessage } from
 import { FILTER_FINGERPRINT } from "./fingerprint";
 import { insurersFingerprint, sameIdentity, type FilterIdentity } from "./identity";
 import { contactNamesOf, toSnapshotMessages, type StoredMessage } from "./photo";
-import { purgeExpiredLeakTestText, retentionCutoff, textExpiresAt } from "./purge";
+import { openTextExpiresAt, purgeExpiredLeakTestText, retentionCutoff, textExpiresAt } from "./purge";
 import {
   buildFlags, confirmedSubset, gateRun, leakTestGate, parseConfirmInput, parseReviewInput, parseStoredFlags, parseStoredMessages, readItemState,
   sameFlags, summarizeRun, type Flag, type GateRun, type ItemState, type LeakTestGate, type RunStatus, type RunSummary, type RunVerdict,
@@ -472,7 +472,7 @@ function runInfo(row: RunRow, items: ReadonlyArray<{ state: ItemState; stratum: 
   const gate = gateRun(row.number, { status, current, sampleSize: row.sampleSize, offGroup }, summary, required);
   return {
     ...row, status, summary, current, gate, verdict: gate.verdict,
-    textExpiresAt: row.textPurgedAt === null && status === "CLOSED" && row.closedAt ? textExpiresAt(row.closedAt) : null,
+    textExpiresAt: row.textPurgedAt !== null ? null : status === "CLOSED" && row.closedAt ? textExpiresAt(row.closedAt) : status === "REVIEW" ? openTextExpiresAt(row.startedAt) : null,
   };
 }
 
@@ -526,7 +526,7 @@ export interface LeakTestItemDetail extends LeakTestItemInfo {
 
 const ITEM_DETAIL = {
   ...LIST_ITEM, counts: true, reviewedAt: true, confirmedAt: true,
-  run: { select: { id: true, number: true, status: true, sampleSize: true, closedAt: true, textPurgedAt: true } },
+  run: { select: { id: true, number: true, status: true, sampleSize: true, startedAt: true, closedAt: true, textPurgedAt: true } },
 } as const;
 
 /**
@@ -540,7 +540,9 @@ export async function loadLeakTestItem(
   const row = await prisma.agentLeakTestConversation.findUnique({ where, select: ITEM_DETAIL });
   if (!row) return null;
   const status = statusOf(row.run.status);
-  const expired = row.run.closedAt !== null && row.run.closedAt.getTime() <= retentionCutoff(input.now).getTime();
+  // Vence a los 30 días de cerrada; si sigue abierta, a los 30 días de capturada (revisión del 13/12).
+  const cutoff = retentionCutoff(input.now).getTime();
+  const expired = (row.run.closedAt !== null && row.run.closedAt.getTime() <= cutoff) || (status === "REVIEW" && row.run.startedAt.getTime() <= cutoff);
   const textAvailable = row.run.textPurgedAt === null && status !== "DISCARDED" && !expired;
   const stored = textAvailable && input.includeText
     ? await prisma.agentLeakTestConversation.findUnique({ where, select: { messages: true } })

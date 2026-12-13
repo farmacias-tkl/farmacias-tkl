@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import type { PrismaClient } from "@prisma/client";
-import { TEXT_RETENTION_DAYS, errorKind, expiredWithText, purgeExpiredLeakTestText, purgeOnVisit, retentionCutoff, textExpiresAt } from "./purge";
+import { TEXT_RETENTION_DAYS, errorKind, expiredOpenWithText, expiredWithText, purgeExpiredLeakTestText, purgeOnVisit, retentionCutoff, textExpiresAt } from "./purge";
 
 let passed = 0;
 const failures: string[] = [];
@@ -22,8 +22,8 @@ const PREVIEW = { VERCEL_ENV: "preview", DATABASE_URL: "postgres://usuario@base.
 const LOCAL = { DATABASE_URL: "postgres://usuario@localhost:5432/tkl_dev" };
 const REMOTE_NO_VERCEL = { DATABASE_URL: "postgres://usuario@base.example.com/tkl" };
 
-type Run = { id: string; status: string; closedAt: Date | null; textPurgedAt: Date | null };
-type Where = { id?: string; status?: string; textPurgedAt?: null; closedAt?: { lte: Date } };
+type Run = { id: string; status: string; closedAt: Date | null; textPurgedAt: Date | null; startedAt?: Date };
+type Where = { id?: string; status?: string; textPurgedAt?: null; closedAt?: { lte: Date }; startedAt?: { lte: Date } };
 /**
  * Una base con esas corridas. Anota cada cosa que se le pide. Con `takenByAnother`, otro borrado
  * vacía esa corrida justo después de que este la eligió.
@@ -35,7 +35,8 @@ function db(runs: Run[], options: { fail?: Error; takenByAnother?: string } = {}
   const matches = (r: Run, where: Where) => (where.id === undefined || r.id === where.id)
     && (!("textPurgedAt" in where) || r.textPurgedAt === null)
     && (where.status === undefined || r.status === where.status)
-    && (where.closedAt === undefined || (r.closedAt !== null && r.closedAt.getTime() <= where.closedAt.lte.getTime()));
+    && (where.closedAt === undefined || (r.closedAt !== null && r.closedAt.getTime() <= where.closedAt.lte.getTime()))
+    && (where.startedAt === undefined || (r.startedAt !== undefined && r.startedAt.getTime() <= where.startedAt.lte.getTime()));
   const prisma = {
     agentLeakTestRun: {
       findMany: async ({ where }: { where: Where }) => {
@@ -83,6 +84,23 @@ async function main() {
     const closedAt = new Date(NOW.getTime() - 30 * DAY);
     assert.equal(textExpiresAt(closedAt).getTime(), NOW.getTime());
     assert.equal(retentionCutoff(NOW).getTime(), closedAt.getTime());
+  });
+
+  await test("revisión 13/12: una corrida que sigue abierta vence a los 30 días de capturada, la cierren o no", async () => {
+    const runs: Run[] = [
+      { id: "abierta-30", status: "REVIEW", closedAt: null, textPurgedAt: null, startedAt: new Date(NOW.getTime() - 30 * DAY) },
+      { id: "abierta-29", status: "REVIEW", closedAt: null, textPurgedAt: null, startedAt: new Date(NOW.getTime() - 30 * DAY + 1000) },
+      { id: "abierta-vieja-ya-vaciada", status: "REVIEW", closedAt: null, textPurgedAt: new Date(NOW.getTime() - DAY), startedAt: new Date(NOW.getTime() - 60 * DAY) },
+      // Una cerrada sigue con su regla: 30 días desde el cierre, aunque se haya capturado antes.
+      { id: "cerrada-hace-poco", status: "CLOSED", closedAt: new Date(NOW.getTime() - 2 * DAY), textPurgedAt: null, startedAt: new Date(NOW.getTime() - 40 * DAY) },
+    ];
+    assert.deepEqual(expiredOpenWithText(NOW), { textPurgedAt: null, status: "REVIEW", startedAt: { lte: retentionCutoff(NOW) } });
+    const { prisma, emptied } = db(runs);
+    assert.equal(await purgeExpiredLeakTestText(prisma, NOW), 1);
+    assert.deepEqual(emptied, ["abierta-30"]);
+    assert.equal(runs[0].textPurgedAt?.getTime(), NOW.getTime());
+    // Otra pasada no encuentra nada.
+    assert.equal(await purgeExpiredLeakTestText(prisma, NOW), 0);
   });
 
   await test("vacía solo las corridas cerradas hace 30 días o más: ni las abiertas, ni las más nuevas, ni las que ya se vaciaron", async () => {

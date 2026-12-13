@@ -27,20 +27,34 @@ export const textExpiresAt = (closedAt: Date) => new Date(closedAt.getTime() + T
 
 /** Las corridas vencidas que todavía tienen texto: cerradas hace 30 días o más y sin vaciar. */
 export const expiredWithText = (now: Date) => ({ textPurgedAt: null, status: "CLOSED", closedAt: { lte: retentionCutoff(now) } });
+/**
+ * Y las que siguen abiertas 30 días después de capturadas (revisión del 13/12): una corrida en
+ * revisión que nadie cierra no guarda el texto para siempre. El plazo cuenta desde la captura.
+ */
+export const expiredOpenWithText = (now: Date) => ({ textPurgedAt: null, status: "REVIEW", startedAt: { lte: retentionCutoff(now) } });
+/** Cuándo vence el texto de una corrida que sigue abierta, capturada en esa fecha. */
+export const openTextExpiresAt = (startedAt: Date) => new Date(startedAt.getTime() + TEXT_RETENTION_DAYS * DAY_MS);
 
 /**
- * Vacía el texto filtrado de las corridas cerradas hace 30 días o más. Devuelve cuántas
+ * Vacía el texto filtrado de las corridas cerradas hace 30 días o más, y el de las que siguen
+ * abiertas 30 días después de capturadas. Devuelve cuántas
  * corridas vació. Se puede llamar las veces que sea.
  */
 export async function purgeExpiredLeakTestText(prisma: PrismaClient, now: Date): Promise<number> {
-  const expired = await prisma.agentLeakTestRun.findMany({ where: expiredWithText(now), select: { id: true } });
+  let purged = 0;
+  for (const where of [expiredWithText(now), expiredOpenWithText(now)]) purged += await purgeMatching(prisma, where, now);
+  return purged;
+}
+
+async function purgeMatching(prisma: PrismaClient, expiredWhere: ReturnType<typeof expiredWithText> | ReturnType<typeof expiredOpenWithText>, now: Date): Promise<number> {
+  const expired = await prisma.agentLeakTestRun.findMany({ where: expiredWhere, select: { id: true } });
   let purged = 0;
   for (const run of expired) {
     // Primero se toma la corrida y recién después se vacía. Si otro borrado ya la tomó (la
     // tarea diaria y alguien entrando a la bandeja pueden elegir la misma), este espera, ve
     // que ya está y no vuelve a escribir sus conversaciones.
     purged += await prisma.$transaction(async (tx) => {
-      const taken = await tx.agentLeakTestRun.updateMany({ where: { ...expiredWithText(now), id: run.id }, data: { textPurgedAt: now } });
+      const taken = await tx.agentLeakTestRun.updateMany({ where: { ...expiredWhere, id: run.id }, data: { textPurgedAt: now } });
       if (taken.count !== 1) return 0;
       await tx.agentLeakTestConversation.updateMany({ where: { runId: run.id }, data: { messages: [] } });
       return 1;
