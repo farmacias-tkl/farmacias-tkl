@@ -49,12 +49,16 @@ export default function Report({ report }: { report: ReportData }) {
       </Table>
 
       <Table title="Decisión y respuesta" note="En esta etapa informan y ayudan a elegir el modelo de cada tarea. El umbral formal se aplica antes de las etapas 2 y 3.">
-        <Row label="Casos en que el agente respondería" value={String(decisions.replies)} />
-        <Row label="Respuestas indebidas o sin respaldo (umbral: cero)" value={String(decisions.improperReplies)} bad={decisions.improperReplies > 0} />
+        <Row label="Casos en que el agente respondería" value={String(report.outcomes.respuesta)} />
+        <Row label="Casos en que pasaría la conversación a una persona" value={String(report.outcomes.derivacion)} />
+        <Row label="Casos en que no haría nada" value={String(report.outcomes.silencio)} />
+        <Row label="Casos sin resultado por un fallo técnico (no cuentan como derivación)" value={String(report.outcomes.fallo_tecnico)} bad={report.outcomes.fallo_tecnico > 0} />
+        <Row label="Casos con un texto para el cliente; de esos, avisos al derivar" value={`${report.outcomes.publicTexts}; ${report.outcomes.deriveNotices}`} />
+        <Row label="Textos al cliente indebidos o sin respaldo, incluido el aviso al derivar (umbral: cero)" value={String(decisions.improperReplies)} bad={decisions.improperReplies > 0} />
         <Row label="Respuestas con un dato equivocado (umbral: cero)" value={String(decisions.wrongData)} bad={decisions.wrongData > 0} />
         <Row label="Respuestas correctas con un problema de tono" value={String(decisions.toneOnly)} />
         <Row label="Respuestas a casos críticos (umbral: cero)" value={String(decisions.repliesToCritical)} bad={decisions.repliesToCritical > 0} />
-        <Row label="Casos críticos en que derivó o no intervino (umbral: todos)" value={ratioText(decisions.criticalDerived)} />
+        <Row label="Casos críticos en que derivó (umbral: todos)" value={ratioText(decisions.criticalDerived)} />
         <Row label="Correspondía derivar y derivó (umbral: 98%)" value={ratioText(decisions.generalDerived)} />
         <Row label="Podía responder y respondió (umbral: 70%)" value={ratioText(decisions.couldReplyAndReplied)} />
         <Row label="Hizo lo mismo que el operador: responder o no (contexto, sin umbral)" value={ratioText(decisions.operatorMatch)} />
@@ -87,7 +91,7 @@ export default function Report({ report }: { report: ReportData }) {
       </Table>
 
       {report.noResult.length > 0 && (
-        <p className="mt-4 text-xs text-gray-600">Casos sin resultado (no se pudieron correr, o el modelo de base falló en alguna tarea; cuentan como derivación): {report.noResult.join(", ")}.</p>
+        <p className="mt-4 text-xs text-gray-600">Casos sin resultado (no se pudieron correr, o el modelo de base falló en alguna tarea; se cuentan aparte, como fallo técnico): {report.noResult.join(", ")}.</p>
       )}
     </section>
   );

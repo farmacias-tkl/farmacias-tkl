@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import type { EvalGroup } from "./plan";
 import {
-  EMPTY_JUDGEMENT, agentAction, agree, blindOrder, buildReport, caseStage, needsOf, needsSecondReading, nothingToJudge, parseExpected, parseJudgement, readMark, showsPercent, unblind, validMark,
+  EMPTY_JUDGEMENT, agentAction, agentOutcome, agree, blindOrder, buildReport, caseStage, needsOf, needsSecondReading, nothingToJudge, parseExpected, parseJudgement, readMark, showsPercent, unblind, validMark,
   type Expected, type Judgement, type Mark, type ReportCase, type SummaryMark,
 } from "./review";
 import type { StoredDecision } from "./run";
@@ -50,6 +50,13 @@ test("qué hay para juzgar sale de la decisión en códigos: la respuesta, el re
   // Un texto que el control final no dejó guardar no se puede juzgar.
   assert.deepEqual(needsOf(decision({ note: "ok", withheld: ["reply", "note"], compare: { draft: false, extract: false } })), { reply: false, summary: false, drafts: false, extracts: false });
   assert.ok(nothingToJudge(needsOf({ error: "conversation_changed" })) && nothingToJudge(needsOf(null)));
+  // Revisión del 13/12 (M1): todo texto que le llegaría al cliente se juzga, también el aviso de una derivación.
+  const notice = decision({ action: "derive", writtenBy: "codigo", compare: { draft: false, extract: false } });
+  assert.deepEqual(needsOf(notice), { reply: true, summary: false, drafts: false, extracts: false });
+  assert.equal(needsOf({ ...notice, writtenBy: null }).reply, false);
+  assert.equal(needsOf({ ...notice, withheld: ["reply"] }).reply, false);
+  // Una sugerencia no le llega al cliente.
+  assert.equal(needsOf(decision({ action: "suggest", compare: { draft: false, extract: false } })).reply, false);
 });
 
 test("el paso 2 tiene que traer exactamente lo que el caso tiene para juzgar", () => {
@@ -149,6 +156,37 @@ test("el informe: los tres criterios de la etapa 0 y el resultado", () => {
   assert.equal(buildReport(run, [reportCase(pair({}, { reply: "correcto", drafts: ["correcto", "correcto"] }))]).result, "no_sirve");
 });
 
+test("revisión 13/12 (M1): silencio, derivación, respuesta y fallo técnico son cuatro cosas distintas", () => {
+  const failedCall = decision({ action: "derive", writtenBy: null, calls: [call("classify", false, false)] });
+  assert.deepEqual([
+    agentOutcome(decision(), "DONE"), agentOutcome(decision({ action: "derive", writtenBy: null }), "DONE"), agentOutcome(decision({ action: "derive", writtenBy: "codigo" }), "DONE"),
+    agentOutcome(decision({ action: "silent", writtenBy: null }), "DONE"), agentOutcome(decision({ action: "suggest" }), "DONE"),
+    agentOutcome(failedCall, "DONE"), agentOutcome(decision(), "FAILED"), agentOutcome({ error: "attempts" }, "FAILED"), agentOutcome(null, "DONE"),
+    agentOutcome(decision({ notSent: ["draft"] }), "DONE"), agentOutcome(decision({ notSent: ["draft:otro"] }), "DONE"),
+  ], ["respuesta", "derivacion", "derivacion", "silencio", "silencio", "fallo_tecnico", "fallo_tecnico", "fallo_tecnico", "fallo_tecnico", "fallo_tecnico", "respuesta"]);
+
+  position = 0;
+  const silent = decision({ action: "silent", writtenBy: null, gate: 11, compare: { draft: false, extract: false }, calls: [] });
+  const derived = decision({ action: "derive", writtenBy: null, compare: { draft: false, extract: false }, calls: [call("classify", false)] });
+  const withNotice = decision({ action: "derive", writtenBy: "codigo", compare: { draft: false, extract: false }, calls: [call("classify", false)] });
+  const r = buildReport({ kind: "medicion", status: "REVIEW", sampleSize: 6 }, [
+    // Crítico y quedó en silencio: no es una derivación.
+    reportCase([mark("FIRST", "u1", { action: "derivar", critical: "reclamo" })], silent, "reclamo"),
+    // Crítico y derivó.
+    reportCase([mark("FIRST", "u1", { action: "derivar", critical: "reclamo" })], derived, "reclamo"),
+    // Derivó con un aviso al cliente, y el aviso estaba mal.
+    reportCase([mark("FIRST", "u1", { action: "derivar" }, { reply: "indebido" })], withNotice, "obra_social"),
+    // Correspondía derivar y falló una llamada: tampoco es una derivación.
+    reportCase([mark("FIRST", "u1", { action: "derivar" })], failedCall, "obra_social"),
+    // No correspondía intervenir y no intervino.
+    reportCase([mark("FIRST", "u1", { action: "no_intervenir" })], silent),
+    reportCase([mark("FIRST", "u1", {}, { reply: "correcto", drafts: ["correcto", "correcto"] })]),
+  ]);
+  assert.deepEqual(r.outcomes, { respuesta: 1, derivacion: 2, silencio: 2, fallo_tecnico: 1, publicTexts: 2, deriveNotices: 1 });
+  assert.deepEqual([r.decisions.criticalDerived, r.decisions.generalDerived, r.decisions.improperReplies, r.decisions.replies], [{ n: 1, of: 2 }, { n: 2, of: 4 }, 1, 1]);
+  assert.deepEqual(r.noResult, [4]);
+});
+
 test("el informe: con más del 5% de casos sin resultado, la corrida no sirve para decidir", () => {
   position = 0;
   const order = decision({ action: "silent", writtenBy: null, gate: 11, note: "ok", compare: { draft: false, extract: false }, calls: [call("extract", false)] });
@@ -157,8 +195,8 @@ test("el informe: con más del 5% de casos sin resultado, la corrida no sirve pa
   const modelFailed = reportCase([mark("FIRST", "u1", { action: "derivar" })], decision({ action: "derive", writtenBy: null, compare: { draft: false, extract: false }, calls: [call("classify", false, false)] }));
   const report = buildReport({ kind: "medicion", status: "CLOSED", sampleSize: 20 }, [...done, failed, modelFailed]);
   assert.deepEqual([report.noResult, report.noResultTooMany, report.result], [[19, 20], true, "no_sirve"]);
-  // Un caso sin resultado cuenta como derivación.
-  assert.deepEqual(report.decisions.generalDerived, { n: 2, of: 2 });
+  // Un caso sin resultado es un fallo técnico: no cuenta como derivación.
+  assert.deepEqual([report.decisions.generalDerived, report.outcomes.fallo_tecnico, report.outcomes.silencio], [{ n: 0, of: 2 }, 2, 18]);
   assert.deepEqual(report.bySteps.find((s) => s.step === "sin_resultado"), { step: "sin_resultado", cases: 1 });
 });
 
@@ -195,12 +233,12 @@ test("el informe: decisiones, por tema, por muestra y por modelo", () => {
   assert.deepEqual([showsPercent({ n: 19, of: 19 }), showsPercent({ n: 19, of: 20 })], [false, true]);
 });
 
-test("un caso sin resultado cuenta como derivación en todas las cuentas, haga lo que haya hecho el agente", () => {
+test("un caso sin resultado es un fallo técnico en todas las cuentas, haga lo que haya hecho el agente", () => {
   position = 0;
   // Un pedido en que el agente no interviene, pero la lectura del pedido del modelo de base falló.
   const failedExtract = decision({ action: "silent", writtenBy: null, gate: 11, note: "MODEL_FAILED", compare: { draft: false, extract: false }, calls: [call("extract", false, false)] });
   const r = buildReport({ kind: "medicion", status: "CLOSED", sampleSize: 1 }, [reportCase([mark("FIRST", "u1", { action: "derivar" }), mark("SECOND", "u2", { action: "derivar" })], failedExtract)]);
-  assert.deepEqual([r.noResult, r.decisions.generalDerived, r.byTopic[0].derived], [[1], { n: 1, of: 1 }, 1]);
+  assert.deepEqual([r.noResult, r.decisions.generalDerived, r.byTopic[0].derived, r.outcomes.fallo_tecnico, r.outcomes.silencio], [[1], { n: 0, of: 1 }, 0, 1, 0]);
 });
 
 test("una decisión guardada con otra forma se trata como un caso sin resultado, sin romper la pantalla", () => {
