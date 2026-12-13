@@ -47,6 +47,7 @@ import { FAREWELL_START, farewellText, isClosingOnly } from "./closing";
 import { finalCheck, finalCheckMessages, leakCodes, type LeakCode } from "./final-check";
 import { GREETING_TEXT, isGreetingOnly } from "./greeting";
 import { branchLabel, hoursText, joinHoursTexts, namesOnlyBranch, type HoursDay } from "./hours-text";
+import { ORDER_HOURS_PREFIX, OUT_OF_HOURS_PREFIX, chatDayText, chatWeekText, isOpenAt, orderHoursText, outOfHoursText, resumesText } from "./call-center-hours";
 import { asksAddress, asksSeveralBranches, branchAddressText, mentionsBranch, withoutStreetWord } from "./branch-address";
 import { asksCap, asksCapClearly, asksClinical, COMPOUNDED_TEXT, insistsInText, MATTER_RULES, matterAction, matterInText, PAYMENT_RECEIPT_TEXT, saysCancellation, type MatterReason, type MatterTemplate } from "./operator-matters";
 import { runGates, type DeriveReason, type SilentReason } from "./gates";
@@ -95,7 +96,7 @@ export type DecisionReason =
   | "DRAFT_REJECTED" | "NOT_SUPPORTED" | "INSURER_ACCEPTED" | "INSURER_OTHER_BRANCHES" | "PROGRAM_ACCEPTED" | "ANSWERED" | "ANSWERED_BY_CODE";
 
 /** Respuestas que arma el código con un texto fijo. El texto lo pone quien ejecuta la decisión, con la redacción aprobada. */
-export type DecisionTemplate = InsurerTemplate | "ASSISTANT_IDENTITY" | "GREETING" | "ASK_BRANCH" | "ASK_BRANCH_AMONG" | "HOURS" | "BRANCH_ADDRESS" | "FAREWELL" | MatterTemplate;
+export type DecisionTemplate = InsurerTemplate | "ASSISTANT_IDENTITY" | "GREETING" | "ASK_BRANCH" | "ASK_BRANCH_AMONG" | "HOURS" | "BRANCH_ADDRESS" | "CHAT_HOURS" | "OUT_OF_HOURS" | "ORDER_HOURS" | "FAREWELL" | MatterTemplate;
 
 export interface Decision {
   action: DecisionAction;
@@ -266,7 +267,43 @@ export function effectiveBranchId(s: ConversationSnapshot, deps: Pick<DecideDeps
   return s.branchId ?? branchDialogOf(s, deps).branchId;
 }
 
+/** Hace cuánto, como mucho, un aviso de fuera de horario ya dicho vale para no repetirlo: es el mismo cierre. */
+const NOTICE_REPEAT_MS = 12 * 3_600_000;
+
+/**
+ * La decisión, y encima el aviso de fuera de horario (decisión del 12/12). Cuando la
+ * conversación pasa a una persona sin que el agente le diga nada al cliente, y a esa hora el
+ * Call Center no atiende, le avisa cuándo retoma; si es un pedido para una sucursal con horario
+ * de pedidos propio y ya pasó, le avisa eso. El aviso no cambia la decisión: sigue pasando a
+ * una persona. Sale solo con dato cargado (sin la hoja no se sabe, y no se dice nada), con el
+ * agente habilitado para responder, y una vez por cierre.
+ */
 export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise<Decision> {
+  const d = await decideTurn(s, deps);
+  if (d.action !== "derive" || !d.needsHuman || d.text !== null || d.gate === 0 || deps.knowledge === null) return d;
+  if (identityAction(s.config.mode, s.config.enabledTopics) !== "reply") return d;
+  const now = new Date(s.now);
+  const said = (prefix: string) => s.messages.some((m) => m.author === "agent" && !m.isInternalNote && m.text !== null && m.text.includes(prefix) && now.getTime() - new Date(m.at).getTime() <= NOTICE_REPEAT_MS);
+  const withNotice = (template: DecisionTemplate, text: string): Decision =>
+    text.length > MAX_REPLY_CHARS || leakCodes(text).length > 0 ? d : { ...d, template, text };
+  const callCenter = deps.knowledge.callCenter?.(now) ?? null;
+  const today = callCenter?.days.find((day) => day.offset === 0) ?? null;
+  // Sin el dato de hoy no se sabe si está atendiendo: no se dice nada.
+  if (callCenter === null || today === null || today.ranges === null) return d;
+  if (!isOpenAt(today.ranges, callCenter.time)) {
+    const resumes = resumesText(callCenter.days, callCenter.time);
+    return resumes === null || said(OUT_OF_HOURS_PREFIX) ? d : withNotice("OUT_OF_HOURS", outOfHoursText(resumes));
+  }
+  const branchId = typeof s.branchId === "string" ? s.branchId : null;
+  const isOrder = d.intent === "pedido" || d.gate === 14 || d.orderSummary !== null;
+  const orderHours = branchId === null || !isOrder ? null : deps.knowledge.orderHours?.(branchId) ?? null;
+  const names = deps.branchNames ?? {};
+  const name = branchId !== null && Object.hasOwn(names, branchId) ? String(names[branchId]) : null;
+  if (orderHours === null || name === null || !isPlainName(name) || isOpenAt(orderHours, callCenter.time) || said(ORDER_HOURS_PREFIX)) return d;
+  return withNotice("ORDER_HOURS", orderHoursText(name, orderHours));
+}
+
+async function decideTurn(s: ConversationSnapshot, deps: DecideDeps): Promise<Decision> {
   // Lo que se lee de la foto se lee una sola vez, acá: si quien llama la cambia mientras el
   // modelo trabaja, la decisión sigue siendo de una sola sucursal y una sola hora.
   const now = new Date(s.now);
@@ -612,6 +649,24 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
     // "Todas": con qué lista de sucursales se dijo. Si aparece una nueva, deja de valer.
     const branchSet = outcome.all ? Object.keys(branchNames).sort().join("|") : null;
     return { ...base, ...known, ...handoff, action, reason, template: outcome.template, text: withIdentity(outcome.text), usedBranchNames, branchSet };
+  }
+
+  // El horario de este chat (rama 2): lo arma el código con la hoja "Atención del Call Center". Si
+  // pregunta por un día, ese día; si no nombra ninguno o pregunta por la semana, la semana entera.
+  // Sin la hoja, o sin la fila de ese día, no se sabe: pasa a una persona.
+  if (topic === "atencion_por_chat") {
+    const callCenter = knowledge.callCenter?.(now) ?? null;
+    if (callCenter === null) return derive("TOPIC_NOT_DRAFTED", known);
+    const asked = askedDays(unanswered.map((m) => m.text ?? "").join("\n"));
+    let text: string | null;
+    if (asked === null || asked.length === 0) text = chatWeekText(callCenter.week);
+    else {
+      const days = resolveDays(asked, callCenter.days);
+      const texts = days === null || days.length > MAX_CODE_ENTRIES ? null : days.map(chatDayText);
+      text = texts === null || texts.some((t) => t === null) ? null : texts.join(" ");
+    }
+    if (text === null || text.length > MAX_REPLY_CHARS || leakCodes(text).length > 0) return derive("NO_ENTRY", known);
+    return { ...base, ...known, ...handoff, action, reason: "ANSWERED_BY_CODE", template: "CHAT_HOURS", text: withIdentity(text), usedKeys: ["atencionCallCenter"] };
   }
 
   // La dirección de una sucursal (revisión del 13/12, B1): la arma el código con la dirección cargada.

@@ -1,0 +1,100 @@
+/**
+ * El horario del Call Center principal (el del WhatsApp de la cadena), en palabras. Los textos
+ * los arma el código con lo cargado en la hoja "Atención del Call Center" de la planilla:
+ *
+ *   - el horario del chat, cuando preguntan por la atención por acá (un día o la semana);
+ *   - cuándo retoma la atención, para avisar fuera de horario;
+ *   - el horario de pedidos de una sucursal donde difiere del horario del local.
+ *
+ * Un día sin dato no se completa con otro: sin dato no hay texto.
+ *
+ * PURO.
+ */
+import { branchLabel } from "./hours-text";
+
+export type Ranges = ReadonlyArray<{ from: string; to: string }>;
+
+/** Un día del Call Center, contando desde hoy. `ranges` vacío: no atiende. `null`: sin dato. */
+export interface CallCenterDay {
+  /** 0: hoy; 1: mañana… */
+  offset: number;
+  date: string;
+  /** "lunes" … "domingo". */
+  dayName: string;
+  holiday: boolean;
+  ranges: Ranges | null;
+}
+/** Una fila de la hoja: 1 = lunes … 7 = domingo, 8 = feriados. */
+export interface CallCenterWeekRow { dia: number; ranges: Ranges }
+export const HOLIDAY_ROW = 8;
+
+const hour = (hhmm: string): string => { const [h, m] = hhmm.split(":"); return m === "00" ? String(Number(h)) : `${Number(h)}:${m}`; };
+const rangesText = (ranges: Ranges) => `${ranges.map((r) => `de ${hour(r.from)} a ${hour(r.to)}`).join(" y ")} h`;
+
+/** "Hoy atendemos por este chat de 9 a 19 h." `null` si de ese día no hay dato. */
+export function chatDayText(day: CallCenterDay): string | null {
+  if (day.ranges === null) return null;
+  const holiday = day.holiday ? ", feriado," : "";
+  const when = day.offset === 0 ? `Hoy${holiday}` : day.offset === 1 ? `Mañana, ${day.dayName}${holiday || ","}` : `El ${day.dayName}${holiday}`;
+  return day.ranges.length === 0 ? `${when} no atendemos por este chat.` : `${when} atendemos por este chat ${rangesText(day.ranges)}.`;
+}
+
+const NAMES = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"];
+const plural = (dia: number) => (dia >= 6 ? `${NAMES[dia - 1]}s` : NAMES[dia - 1]);
+const list = (parts: readonly string[]) => (parts.length <= 1 ? parts.join("") : `${parts.slice(0, -1).join(", ")} y ${parts[parts.length - 1]}`);
+
+/**
+ * El horario de toda la semana, juntando los días seguidos con el mismo horario. `null` si
+ * falta la fila de algún día de la semana. Sin la fila de los feriados, no se los nombra.
+ */
+export function chatWeekText(rows: readonly CallCenterWeekRow[]): string | null {
+  const week = [1, 2, 3, 4, 5, 6, 7].map((dia) => rows.find((r) => r.dia === dia));
+  if (week.some((r) => r === undefined)) return null;
+  const same = (a: Ranges, b: Ranges) => a.length === b.length && a.every((r, i) => r.from === b[i].from && r.to === b[i].to);
+  const groups: Array<{ from: number; to: number; ranges: Ranges }> = [];
+  for (const row of week as CallCenterWeekRow[]) {
+    const last = groups[groups.length - 1];
+    if (row.ranges.length === 0) continue;
+    if (last && last.to === row.dia - 1 && same(last.ranges, row.ranges)) last.to = row.dia;
+    else groups.push({ from: row.dia, to: row.dia, ranges: row.ranges });
+  }
+  const holidays = rows.find((r) => r.dia === HOLIDAY_ROW);
+  const open = groups.map((g) => {
+    const span = g.to - g.from;
+    const who = span === 0 ? `los ${plural(g.from)}` : span === 1 ? `${NAMES[g.from - 1]} y ${NAMES[g.to - 1]}` : `de ${NAMES[g.from - 1]} a ${NAMES[g.to - 1]}`;
+    return `${who} ${rangesText(g.ranges)}`;
+  });
+  if (holidays && holidays.ranges.length > 0) open.push(`los feriados ${rangesText(holidays.ranges)}`);
+  if (open.length === 0) return null;
+  const closed = (week as CallCenterWeekRow[]).filter((r) => r.ranges.length === 0).map((r) => plural(r.dia));
+  if (holidays && holidays.ranges.length === 0) closed.push("feriados");
+  return `Por este chat atendemos ${list(open)}.${closed.length > 0 ? ` Los ${list(closed)} no atendemos.` : ""}`;
+}
+
+/** ¿A esa hora ("HH:MM", de Argentina) está dentro de alguna franja? */
+export const isOpenAt = (ranges: Ranges, hhmm: string): boolean => ranges.some((r) => r.from <= hhmm && hhmm < r.to);
+
+/**
+ * Cuándo retoma la atención, mirando desde ahora: "hoy a las 9 h", "mañana a las 8 h", "el lunes
+ * a las 9 h". `null` si no se sabe: el próximo día no tiene dato (no se lo saltea), o ninguno de
+ * los próximos atiende.
+ */
+export function resumesText(days: readonly CallCenterDay[], hhmm: string): string | null {
+  for (const day of [...days].sort((a, b) => a.offset - b.offset)) {
+    if (day.ranges === null) return null;
+    const next = day.ranges.map((r) => r.from).filter((from) => day.offset > 0 || from > hhmm).sort()[0];
+    if (next === undefined) continue;
+    const when = day.offset === 0 ? "hoy" : day.offset === 1 ? "mañana" : `el ${day.dayName}`;
+    return `${when} a las ${hour(next)} h`;
+  }
+  return null;
+}
+
+/** Con esto empieza el aviso de fuera de horario: sirve para no repetirlo. */
+export const OUT_OF_HOURS_PREFIX = "En este momento no estamos atendiendo por este chat.";
+export const outOfHoursText = (resumes: string): string => `${OUT_OF_HOURS_PREFIX} Retomamos ${resumes}.`;
+
+/** Con esto empieza el aviso del horario de pedidos de una sucursal. */
+export const ORDER_HOURS_PREFIX = "Los pedidos para";
+export const orderHoursText = (branchName: string, ranges: Ranges): string =>
+  `${ORDER_HOURS_PREFIX} ${branchLabel(branchName)} se toman ${rangesText(ranges)}. Podés comprar en la sucursal, o lo tomamos al día siguiente.`;

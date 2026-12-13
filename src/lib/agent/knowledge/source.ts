@@ -16,6 +16,7 @@ import { AR_HOLIDAYS_2026 } from "../../holidays/ar-2026";
 import { AR_HOLIDAYS_2027 } from "../../holidays/ar-2027";
 import type { InsurerAtBranch, KnowledgeInsurer, KnowledgeSource, RawEntry, SelectResult, Topic } from "../core/model";
 import { joinOfferTexts, promotionOfferText } from "./offer-text";
+import { HOLIDAY_ROW, type CallCenterDay, type CallCenterWeekRow } from "../core/call-center-hours";
 import { activePromotions, arDayISO, dispatchBranchIds, entryKey, insurerKind, programNames, type DayRanges, type KnowledgeContent } from "./schema";
 
 /** Qué días son feriado, y para qué años se sabe. Un año sin lista NO es un año sin feriados. */
@@ -172,10 +173,8 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
           optional: [],
         })));
       // La dirección de un local la inserta el código y la respuesta sobre una obra social la arma el código.
-      // El horario del chat y de la toma de pedidos está en la configuración de métricas, no acá.
-      // REQUISITOS DE LA ETAPA 2 (Dirección, 07/12), a resolver antes de habilitar cada tema:
-      //  - atencion_por_chat: una fuente para el horario del chat y de la toma de pedidos, distinta del horario del local.
-      //  - sucursales: la dirección insertada por código. Hoy el tema deriva siempre.
+      // El horario del chat lo arma el código con la hoja "Atención del Call Center" (callCenter), y la
+      // dirección de una sucursal también la arma el código (branchAddress): ninguno pasa por acá.
       case "atencion_por_chat":
       case "sucursales":
       case "obras_sociales":
@@ -229,5 +228,25 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
     const row = content.sucursales.find((s) => s.branchId === branchId && s.atiendePublico);
     return row && row.direccion !== null && row.direccion.trim() !== "" ? { address: row.direccion, locality: row.localidad } : null;
   };
-  return { version, insurers, insurerAtBranch, insurerDisplayName, branchesAccepting, allBranchIds, publicBranchIds, branchLocality, branchAddress, dispatchBranchIds: dispatch, select, approvedText, joinApproved: joinOfferTexts, stillHolds };
+  /**
+   * El horario del Call Center desde ese momento. Un feriado usa la fila de los feriados. Un día
+   * sin fila, o de una fecha que el calendario no puede asegurar, va sin dato: no se completa.
+   */
+  function callCenter(at: Date): { days: CallCenterDay[]; week: CallCenterWeekRow[]; time: string } | null {
+    if (content.atencionCallCenter.length === 0) return null;
+    const today = arDayISO(at);
+    const row = (dia: number) => content.atencionCallCenter.find((r) => r.dia === dia)?.franjas ?? null;
+    const days = Array.from({ length: HOURS_DAYS_AHEAD }, (_, offset): CallCenterDay => {
+      const date = addDays(today, offset);
+      const known = calendar.hasYear(Number(date.slice(0, 4))) && !calendar.isUncertain?.(date);
+      const holiday = known && calendar.isHoliday(date);
+      return { offset, date, dayName: DAY_NAMES[weekday(date) - 1], holiday, ranges: !known ? null : row(holiday ? HOLIDAY_ROW : weekday(date)) };
+    });
+    // Argentina no cambia la hora: siempre tres horas menos que UTC.
+    const time = new Date(at.getTime() - 3 * 3_600_000).toISOString().slice(11, 16);
+    return { days, week: content.atencionCallCenter.map((r) => ({ dia: r.dia, ranges: r.franjas })), time };
+  }
+  const orderHours = (branchId: string) => content.horarioPedidos.find((r) => r.branchId === branchId)?.franjas ?? null;
+
+  return { version, insurers, insurerAtBranch, insurerDisplayName, branchesAccepting, allBranchIds, publicBranchIds, branchLocality, branchAddress, callCenter, orderHours, dispatchBranchIds: dispatch, select, approvedText, joinApproved: joinOfferTexts, stillHolds };
 }
