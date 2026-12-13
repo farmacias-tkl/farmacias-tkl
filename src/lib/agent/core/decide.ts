@@ -423,7 +423,9 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     // El menú cerró el pedido y cedió la palabra: si un producto quedó sin definir y está en la
     // hoja de aclaraciones, el agente lo pregunta mientras el cliente espera (13/12).
     // Con el menú otra vez con la palabra, o con la ventana de 24 horas cerrada, no se le escribe.
-    const ask = s.status === "pending" || windowClosed(s) ? null : orderStep({ gate: gate.gate, orderSummary: closed.orderSummary, orderSummaryAllowed: true });
+    // Tampoco si lo último que se dijo es del agente: sin un mensaje nuevo del cliente no se avanza ni se repregunta.
+    const lastPublic = [...s.messages].reverse().find((m) => !m.isInternalNote);
+    const ask = s.status === "pending" || windowClosed(s) || lastPublic?.author === "agent" ? null : orderStep({ gate: gate.gate, orderSummary: closed.orderSummary, orderSummaryAllowed: true });
     return ask !== null && ask.reason === "ORDER_QUESTION" ? ask : closed;
   }
   if (gate.action === "derive" && (gate.gate === 13 || gate.gate === 14) && order?.consumed === true && !turnAsks && (gate.gate === 14 || form?.prescription.received === true)) {

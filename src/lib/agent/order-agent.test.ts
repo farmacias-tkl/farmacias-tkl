@@ -280,13 +280,13 @@ test("antes de enviar: la pregunta se mantiene con la misma foto y se decide de 
 
 // ── Revisión de la rama 3 (13/12) ──────────────────────────────────────────────────────
 
-function menuOrder() {
+function menuOrder(products = "analgesico inventado 400") {
   const t = conversation();
   t.add("customer", MENU_ORDER_OPTION);
   t.add("bot", `¿Tenés ${MENU_ORDER_FLOW_FRAGMENT} particular?`);
   t.add("customer", "Particular");
   t.add("bot", "¿Qué necesitás?");
-  t.add("customer", "analgesico inventado 400");
+  t.add("customer", products);
   t.add("bot", "¿Cómo lo recibís?");
   t.add("customer", HOME_DELIVERY_OPTION);
   t.add("bot", `${MENU_CLOSING_PREFIX} Un asesor va a continuar con tu pedido.`);
@@ -306,6 +306,36 @@ test("la pregunta que sigue al cierre del menú no se manda si el menú volvió 
   // Y al decidir de nuevo, un día después, no pregunta: queda el resumen para el operador.
   const again = await decideWithOrder(later, deps, order.form);
   assert.deepEqual([short(again.decision), again.decision.text], ["silent:ORDER_FLOW_CLOSED", null]);
+});
+
+test("sin mensaje nuevo del cliente no se avanza ni se repregunta: decidir dos veces da una sola pregunta", async () => {
+  // Con la pregunta todavía sin enviar: decidir de nuevo da la misma.
+  const t = menuOrder();
+  t.add("customer", "y una venda inventada");
+  const deps = { model: scriptedModel({ extract }), knowledge: KNOWLEDGE, branchNames: NAMES };
+  const s = t.snap();
+  const first = await decideWithOrder(s, deps, null);
+  const same = await decideWithOrder(s, deps, first.order.form);
+  assert.deepEqual([short(same.decision), same.decision.text], [short(first.decision), first.decision.text]);
+  // Con la pregunta ya enviada y sin respuesta: no sale la siguiente ni se repite.
+  const u = conversation();
+  let r = await u.say("quiero un analgesico inventado 400 y una venda inventada, lo retiro en la Inventada B y es particular");
+  assert.ok(r.decision.text?.startsWith("¿Qué presentación querés de Analgésico Inventado 400?"));
+  r = await u.decideNow();
+  assert.deepEqual([r.decision.action === "reply" || r.decision.action === "suggest", r.decision.text], [false, null]);
+  r = await u.decideNow();
+  assert.deepEqual([r.decision.action === "reply" || r.decision.action === "suggest", u.messages.filter((m) => m.author === "agent").length], [false, 1]);
+  // Cuando contesta, sigue con la que falta.
+  r = await u.say("x20");
+  assert.ok(r.decision.text?.startsWith("¿Qué tipo querés de venda inventada?"));
+  // Lo mismo después del cierre del menú, con dos productos sin definir.
+  const m = menuOrder("analgesico inventado 400 y venda inventada");
+  r = await m.decideNow();
+  assert.ok(r.decision.text?.startsWith("¿Qué presentación querés de Analgésico Inventado 400?"));
+  r = await m.decideNow();
+  assert.deepEqual([r.decision.action, r.decision.text, m.messages.filter((x) => x.author === "agent").length], ["silent", null, 1]);
+  r = await m.say("x10");
+  assert.ok(r.decision.text?.startsWith("¿Qué tipo querés de venda inventada?"));
 });
 
 test("lo que el cliente eligió por chat vale más que la etiqueta: la foto con la ficha lleva su modalidad y su sucursal", async () => {
