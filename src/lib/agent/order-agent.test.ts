@@ -98,7 +98,8 @@ test("pedido con retiro: una pregunta por vez, solo lo que falta, y al final pas
   assert.deepEqual([short(r.decision), r.decision.text, r.decision.needsHuman, r.decision.template], ["reply:ORDER_TAKEN", ORDER_TAKEN_TEXT, true, "ORDER_TAKEN"]);
   assert.deepEqual((r.order.note ?? "").split("\n"), [
     "Ficha del pedido, armada por el agente. Revisar contra la conversación.",
-    "Estado: en armado",
+    // La nota que acompaña al aviso ya dice que el pedido pasó al equipo.
+    "Estado: lista",
     "Modalidad: retiro en sucursal",
     "Sucursal: Inventada B",
     "Cobertura: particular",
@@ -112,6 +113,26 @@ test("pedido con retiro: una pregunta por vez, solo lo que falta, y al final pas
   // El cliente agradece: el pedido ya está en manos del equipo. Ni otra respuesta ni otra llamada.
   r = await t.say("gracias!");
   assert.deepEqual([short(r.decision), t.form().status, t.tasks.length], ["silent:ORDER_HANDED", "lista", 1]);
+});
+
+test("después de pasado el pedido, cambia de retiro a envío: avisa el cambio, pide la dirección y la conversación sigue marcada", async () => {
+  const t = conversation();
+  await t.say("Quiero un jarabe inventado, lo retiro en la Inventada B");
+  let r = await t.say("particular");
+  assert.equal(short(r.decision), "reply:ORDER_TAKEN");
+  r = await t.say("mejor mandámelo a domicilio");
+  assert.deepEqual([short(r.decision), r.decision.text, r.decision.needsHuman, r.order.notice], ["reply:ORDER_QUESTION", ASK_ADDRESS_TEXT, true, "Cambios en el pedido:\n- modalidad: retiro en sucursal → envío a domicilio"]);
+  r = await t.say("Calle Falsa 742");
+  assert.deepEqual([short(r.decision), r.decision.text, r.decision.needsHuman], ["reply:ORDER_UPDATED", ORDER_UPDATED_TEXT, true]);
+  assert.ok((r.order.note ?? "").includes("Dirección: recibida"));
+});
+
+test("un reclamo en medio del pedido: pasa a una persona con prioridad, sin texto, y la ficha conserva lo que se juntó", async () => {
+  const t = conversation();
+  await t.say("Quiero un jarabe inventado");
+  const r = await t.say("Quiero hacer un reclamo, la última vez me cobraron de más");
+  assert.deepEqual([short(r.decision), r.decision.text, r.decision.priority, t.tasks], ["derive:CLAIM", null, true, ["extract"]]);
+  assert.ok((r.order.note ?? "").includes("1. jarabe inventado"));
 });
 
 test("pedido con envío: la dirección la toma el código, y pregunta si es para hoy y cómo prefiere pagar", async () => {

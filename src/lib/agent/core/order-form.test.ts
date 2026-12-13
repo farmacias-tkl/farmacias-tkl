@@ -49,6 +49,35 @@ test("un cambio después de que la ficha quedó lista es importante y la deja mo
   assert.deepEqual([f.billing.address, f.branch.value], [false, null]);
 });
 
+test("cambiar la modalidad después de lista deja sin valor lo que dependía de ella, y eso se vuelve a preguntar; lo que vino del menú, no", () => {
+  const ctx = { closed: false, paymentMethods: 1, branches: 2 };
+  const f = fresh();
+  addItem(f, { product: "jarabe inventado", presentation: null, concentration: null, quantity: null }, null, by("m1"));
+  setField(f, "mode", "pickup", "cliente", by("m2"));
+  setField(f, "branch", "suc-b", "cliente", { ...by("m3"), show: "TKL Inventada B" });
+  setField(f, "coverage", "particular", "cliente", by("m4"));
+  markReady(f, by("m5"));
+  assert.equal(missingStep(f, ctx).kind, "complete");
+  setField(f, "mode", "delivery", "cliente", by("m6", 9));
+  assert.equal(missingStep(f, ctx).kind, "address");
+  setField(f, "mode", "pickup", "cliente", by("m7", 10));
+  assert.equal(missingStep(f, ctx).kind, "pickup_branch");
+  // Un pedido que cerró el menú con envío: la dirección la pide el equipo, como hasta ahora.
+  const menu = fresh();
+  setField(menu, "mode", "delivery", "menu", by("m1"));
+  markReady(menu, by("m2"));
+  assert.equal(missingStep(menu, ctx).kind, "complete");
+});
+
+test("el cambio de sucursal se muestra con los nombres, no con el identificador", () => {
+  const f = fresh();
+  setField(f, "mode", "pickup", "cliente", by("m1"));
+  setField(f, "branch", "suc-b", "cliente", { ...by("m2"), show: "TKL Inventada B" });
+  f.status = "lista";
+  const events = setField(f, "branch", "suc-a", "cliente", { ...by("m3", 5), show: "TKL Inventada A", showBefore: "TKL Inventada B" });
+  assert.deepEqual(events.map((e) => [e.before, e.after, e.important]), [["TKL Inventada B", "TKL Inventada A", true]]);
+});
+
 test("ítems: un producto que está en la hoja queda 'a confirmar' hasta la respuesta; uno que no está, 'falta confirmar' sin pregunta", () => {
   const f = fresh();
   const a = addItem(f, { product: "analgesico inventado 400", quantity: "1", presentation: null, concentration: null }, CLAR, by("m1"));
@@ -159,6 +188,22 @@ test("una ficha que vuelve de afuera se acepta solo con la forma exacta de una f
   assert.equal(parseOrderForm({ ...f, receipts: [{ type: "factura", number: "1", date: "2026-12-15", status: "emitida" }] }), null);
   assert.equal(parseOrderForm({ ...f, items: [{ ...f.items[0], product: 7 }] }), null);
   assert.equal(parseOrderForm(null), null);
+  // Ni un campo de más, en ningún nivel: lo que no es de la ficha no viaja con ella.
+  setField(f, "branch", "suc-a", "cliente", by("m3"));
+  addCommitment(f, "averiguar", { ...by("m4"), by: "operador" });
+  f.asked = { kind: "mode", itemId: null, detail: null, messageId: "m5" };
+  f.offer = { key: "promociones/x", messageId: "m5" };
+  const whole = JSON.parse(JSON.stringify(f));
+  assert.deepEqual(parseOrderForm(whole), f);
+  const extra = <T extends object>(o: T) => ({ ...o, direccion: "Calle Falsa 742" });
+  for (const bad of [
+    extra(whole), { ...whole, mode: extra(whole.mode) }, { ...whole, billing: extra(whole.billing) }, { ...whole, prescription: extra(whole.prescription) },
+    { ...whole, items: [extra(whole.items[0])] }, { ...whole, items: [{ ...whole.items[0], quantity: extra(whole.items[0].quantity) }] },
+    { ...whole, items: [{ ...whole.items[0], details: [extra(whole.items[0].details[0])] }] }, { ...whole, events: [extra(whole.events[0])] },
+    { ...whole, commitments: [extra(whole.commitments[0])] }, { ...whole, asked: extra(whole.asked) }, { ...whole, offer: extra(whole.offer) },
+  ]) assert.equal(parseOrderForm(bad), null);
+  const { turnConsumed: _dropped, ...missing } = whole;
+  assert.equal(parseOrderForm(missing), null);
 });
 
 test("quitar un ítem y cambiar una cantidad después de lista son cambios importantes, con su antes y después", () => {

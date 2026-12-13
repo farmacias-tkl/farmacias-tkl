@@ -7,9 +7,9 @@
 import assert from "node:assert/strict";
 import { DEFAULT_PRESCRIPTION_DOMAINS, MENU_CLOSING_PREFIX, MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION, HOME_DELIVERY_OPTION } from "./core/gate-patterns";
 import type { ExtractInput } from "./core/model";
-import type { OrderForm } from "./core/order-form";
+import { missingStep, type OrderForm } from "./core/order-form";
 import { advanceOrderForm } from "./core/order-intake";
-import { ASK_ADDRESS_TEXT, ASK_COVERAGE_TEXT, ASK_MODE_TEXT, ASK_TODAY_TEXT, ORDER_TAKEN_TEXT, askPickupBranchText, clarificationText } from "./core/order-texts";
+import { ASK_ADDRESS_TEXT, ASK_COVERAGE_TEXT, ASK_ITEMS_TEXT, ASK_MODE_TEXT, ASK_TODAY_TEXT, ORDER_TAKEN_TEXT, askPickupBranchText, clarificationText } from "./core/order-texts";
 import { readSafeText } from "./core/pii-filter";
 import type { AgentConfig, ConversationSnapshot, MessageAuthor, SnapshotMessage } from "./core/types";
 import { BRANCH_A, BRANCH_B, sampleContent } from "./knowledge/fixture";
@@ -186,6 +186,45 @@ test("cancela: la ficha queda cancelada, con aviso, y los compromisos pendientes
   t.c(7, "mejor cancelo el pedido, ya no lo necesito");
   r = await advance(r.form, t.snap());
   assert.deepEqual([r.form.status, r.form.commitments.map((c) => c.status), r.notice], ["cancelada", ["cancelado"], "Cambios en el pedido:\n- pedido: cancelado por el cliente"]);
+});
+
+test("un segundo pedido por el menú es otra ficha: lo del primero no se vuelve a leer ni se mezcla", async () => {
+  const round = (t: ReturnType<typeof chat>, minute: number, order: string) => t.c(minute, MENU_ORDER_OPTION).b(minute + 0.1, "¿Qué necesitás?").c(minute + 1, order).b(minute + 1.1, `${MENU_CLOSING_PREFIX} Un asesor va a continuar con tu pedido.`);
+  const t = round(chat(), 0, "un jarabe inventado");
+  const first = await advance(null, t.snap());
+  assert.deepEqual(lines(first.form), ["jarabe inventado|-|vigente|"]);
+  round(t.c(30, "Volver al menú"), 31, "una crema inventada");
+  // Con la ficha anterior: el cierre nuevo la reemplaza.
+  const second = await advance(first.form, t.snap());
+  assert.deepEqual([lines(second.form), second.form.status, second.received], [["crema inventada|-|vigente|"], "lista", ["Pedir medicamentos", "una crema inventada"]]);
+  // Sin ficha anterior (se lee la conversación entera): lo del primer pedido tampoco va al modelo.
+  const fresh = await advance(null, t.snap());
+  assert.deepEqual([lines(fresh.form), fresh.extracts, fresh.received.some((text) => text.includes("jarabe"))], [["crema inventada|-|vigente|"], 1, false]);
+});
+
+test("pide algo y la lectura no encuentra ningún producto: se le pregunta qué necesita una vez; si tampoco, queda para el operador", async () => {
+  const t = chat().c(0, "Necesito un medicamento");
+  const first = await advance(null, t.snap());
+  assert.deepEqual([first.form.items.length, first.form.itemsUnread, first.form.started, first.consumed, first.replaced?.DNI], [0, false, true, true, 0]);
+  assert.equal(missingStep(first.form, { closed: false, paymentMethods: 0, branches: 2 }).kind, "items");
+  t.a(1, ASK_ITEMS_TEXT).c(2, "el de siempre");
+  const second = await advance(first.form, t.snap());
+  assert.deepEqual([second.form.items.length, second.form.itemsUnread], [0, true]);
+  assert.notEqual(missingStep(second.form, { closed: false, paymentMethods: 0, branches: 2 }).kind, "items");
+});
+
+test("cambia de sucursal después de pasado el pedido: el aviso nombra las dos sucursales", async () => {
+  const t = chat().c(0, "quiero un jarabe inventado, lo retiro en la Inventada B").a(1, ASK_COVERAGE_TEXT).c(2, "particular").a(3, ORDER_TAKEN_TEXT);
+  const taken = await advance(null, t.snap());
+  t.c(5, "mejor lo retiro en la Inventada A");
+  const changed = await advance(taken.form, t.snap());
+  assert.equal(changed.notice, "Cambios en el pedido:\n- sucursal: TKL Inventada B → TKL Inventada A");
+});
+
+test("al leer la conversación entera, lo que se pidió antes de un reclamo se lee igual que si se hubiera leído en su momento", async () => {
+  const t = chat().c(0, "quiero un jarabe inventado").a(1, ASK_MODE_TEXT).c(2, "quiero hacer un reclamo, me cobraron de más");
+  const whole = await advance(null, t.snap());
+  assert.deepEqual([lines(whole.form), whole.extracts], [["jarabe inventado|-|vigente|"], 1]);
 });
 
 test("vuelve en otro tramo: la ficha empieza de nuevo, y la compra anterior no se da por válida", async () => {

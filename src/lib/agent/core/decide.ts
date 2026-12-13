@@ -392,7 +392,8 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   // La toma de pedido (rama 3). Con la ficha como está, el próximo paso lo decide el código y el
   // texto también es suyo. El permiso es el del tema "pedidos y pagos": sin él queda como sugerencia.
   // Una pregunta no marca la conversación (el agente la está atendiendo), salvo que haya una
-  // receta, que siempre mira una persona; el pedido terminado, o una sugerencia, sí.
+  // receta, que siempre mira una persona, o que el pedido ya esté en manos del equipo; el pedido
+  // terminado, o una sugerencia, sí.
   const form = order?.form ?? null;
   const orderStep = (extra: Partial<Decision> = {}): Decision | null => {
     if (form === null || knowledgeOrNull === null || !hasOrder(form) || !isActive(form)) return null;
@@ -404,7 +405,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     if (step.kind === "stuck" || step.text.length > MAX_REPLY_CHARS || leakCodes(step.text).length > 0 || mentionsContact(step.text, contactNames)) return derive("ORDER_REQUESTED", { intent: "pedido", ...extra });
     return {
       ...base, ...extra, action: allowed, reason: step.kind === "ask" ? "ORDER_QUESTION" : step.kind === "taken" ? "ORDER_TAKEN" : "ORDER_UPDATED", template: step.template, text: step.text,
-      usedKeys: step.usedKeys, usedBranchNames: step.usedBranchNames, needsHuman: extra.needsHuman === true || step.kind !== "ask" || allowed === "suggest" || form.prescription.received,
+      usedKeys: step.usedKeys, usedBranchNames: step.usedBranchNames, needsHuman: extra.needsHuman === true || step.kind !== "ask" || allowed === "suggest" || form.prescription.received || form.status !== "en_armado",
     };
   };
   /** Lo último que escribió el cliente trae una pregunta: no es solo una respuesta a lo que se le preguntó. */

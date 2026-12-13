@@ -115,7 +115,7 @@ export interface OrderForm {
   turnConsumed: boolean;
 }
 
-export interface Meta { at: number; messageId: string | null; by: EventAuthor; /** Cómo se muestra el valor, si no es el valor mismo (el nombre de una sucursal). */ show?: string }
+export interface Meta { at: number; messageId: string | null; by: EventAuthor; /** Cómo se muestra el valor, si no es el valor mismo (el nombre de una sucursal). */ show?: string; /** Y cómo se muestra el que había antes. */ showBefore?: string }
 
 export const COMMITMENT_MINUTES = 15;
 /** Tope del historial: de más viejo a más nuevo, se guardan los últimos. */
@@ -184,7 +184,7 @@ export function setField<K extends FieldName>(f: OrderForm, name: K, value: Valu
     if (f.branch.value === v && f.branch.state === state) return [];
     const before = f.branch.value;
     put(f.branch, v);
-    return [record(f, meta, "sucursal", before, meta.show ?? v, before !== null)];
+    return [record(f, meta, "sucursal", before === null ? null : meta.showBefore ?? before, meta.show ?? v, before !== null)];
   }
   if (name === "coverage") {
     const v = value as CoverageState;
@@ -368,6 +368,11 @@ export function missingStep(f: OrderForm, ctx: MissingContext): MissingStep {
     if (f.mode.value === "delivery" && !f.billing.address) return required("address");
     if (f.coverage.value === null) return required("coverage");
   }
+  // Pasado el pedido, el cliente cambió la modalidad: lo que dependía de la anterior dejó de valer y se pregunta de nuevo.
+  else if (f.mode.source === "cliente") {
+    if (f.mode.value === "pickup" && f.branch.state !== "confirmado" && ctx.branches > 0) return required("pickup_branch");
+    if (f.mode.value === "delivery" && !f.billing.address) return required("address");
+  }
   for (const item of f.items) {
     if (item.status === "quitado") continue;
     const detail = item.details.findIndex((d, i) => d.answer.state === "a_confirmar" && !asked(detailKey(item.id, i)));
@@ -511,8 +516,14 @@ const STATUSES: readonly string[] = ["en_armado", "lista", "tomada", "modificada
 const STATES: readonly string[] = ["confirmado", "a_confirmar", "falta_confirmar", "a_confirmar_operador", "no_aplica", "no_se_pregunto"];
 const short = (v: unknown, max = 300): v is string => typeof v === "string" && v.length <= max;
 const optional = (v: unknown, max = 300): v is string | null => v === null || short(v, max);
+/** Tiene esas claves y ninguna más. */
+const exact = (v: Record<string, unknown>, keys: readonly string[]): boolean => Object.keys(v).length === keys.length && keys.every((k) => Object.hasOwn(v, k));
+const FORM_KEYS = [
+  "version", "conversationKey", "segmentStartAt", "status", "cursor", "started", "itemsUnread", "items", "nextId", "mode", "branch", "coverage", "insurerIds", "programIds", "unlistedInsurer",
+  "prescription", "forToday", "payment", "billing", "paymentReceipt", "receipts", "asked", "askedKinds", "offer", "commitments", "events", "seeded", "readyAt", "taken", "turnConsumed",
+];
 const isField = (v: unknown, value: (x: unknown) => boolean): boolean =>
-  isObject(v) && (v.value === null || value(v.value)) && STATES.includes(v.state as string) && (v.source === null || ["cliente", "etiqueta", "menu", "operador"].includes(v.source as string)) && optional(v.messageId, 100);
+  isObject(v) && exact(v, ["value", "state", "source", "messageId"]) && (v.value === null || value(v.value)) && STATES.includes(v.state as string) && (v.source === null || ["cliente", "etiqueta", "menu", "operador"].includes(v.source as string)) && optional(v.messageId, 100);
 const strings = (v: unknown, max: number, each = 300): v is string[] => Array.isArray(v) && v.length <= max && v.every((x) => short(x, each));
 
 /**
@@ -520,30 +531,30 @@ const strings = (v: unknown, max: number, each = 300): v is string[] => Array.is
  * acepta solo si tiene exactamente la forma de una ficha. Lo que no, se descarta y se empieza de nuevo.
  */
 export function parseOrderForm(v: unknown): OrderForm | null {
-  if (!isObject(v) || v.version !== 1 || !short(v.conversationKey) || typeof v.segmentStartAt !== "number" || !STATUSES.includes(v.status as string)) return null;
+  if (!isObject(v) || !exact(v, FORM_KEYS) || v.version !== 1 || !short(v.conversationKey) || typeof v.segmentStartAt !== "number" || !STATUSES.includes(v.status as string)) return null;
   const isText = (x: unknown) => short(x);
   if (!optional(v.cursor, 100) || typeof v.started !== "boolean" || typeof v.itemsUnread !== "boolean" || typeof v.nextId !== "number" || typeof v.paymentReceipt !== "boolean") return null;
   if (!isField(v.mode, (x) => x === "pickup" || x === "delivery") || !isField(v.branch, isText) || !isField(v.coverage, (x) => x === "obra_social" || x === "particular")) return null;
   if (!isField(v.forToday, (x) => typeof x === "boolean") || !isField(v.payment, isText)) return null;
   if (!strings(v.insurerIds, 50) || !strings(v.programIds, 50) || typeof v.unlistedInsurer !== "boolean" || !strings(v.askedKinds, 200) || !strings(v.seeded, 50)) return null;
   const p = v.prescription, b = v.billing;
-  if (!isObject(p) || typeof p.received !== "boolean" || !strings(p.providers, 20) || typeof p.attachments !== "number") return null;
-  if (!isObject(b) || typeof b.dni !== "boolean" || typeof b.affiliate !== "boolean" || typeof b.address !== "boolean") return null;
+  if (!isObject(p) || !exact(p, ["received", "providers", "attachments"]) || typeof p.received !== "boolean" || !strings(p.providers, 20) || typeof p.attachments !== "number") return null;
+  if (!isObject(b) || !exact(b, ["dni", "affiliate", "address"]) || typeof b.dni !== "boolean" || typeof b.affiliate !== "boolean" || typeof b.address !== "boolean") return null;
   if (!Array.isArray(v.receipts) || v.receipts.length !== 0) return null;
   const asked = v.asked;
-  if (asked !== null && !(isObject(asked) && short(asked.kind, 30) && (asked.itemId === null || typeof asked.itemId === "number") && (asked.detail === null || typeof asked.detail === "number") && optional(asked.messageId, 100))) return null;
-  if (v.offer !== null && !(isObject(v.offer) && short(v.offer.key) && optional(v.offer.messageId, 100))) return null;
+  if (asked !== null && !(isObject(asked) && exact(asked, ["kind", "itemId", "detail", "messageId"]) && short(asked.kind, 30) && (asked.itemId === null || typeof asked.itemId === "number") && (asked.detail === null || typeof asked.detail === "number") && optional(asked.messageId, 100))) return null;
+  if (v.offer !== null && !(isObject(v.offer) && exact(v.offer, ["key", "messageId"]) && short(v.offer.key) && optional(v.offer.messageId, 100))) return null;
   if (v.readyAt !== null && typeof v.readyAt !== "number") return null;
   if (typeof v.taken !== "boolean" || typeof v.turnConsumed !== "boolean") return null;
   const items = v.items;
-  if (!Array.isArray(items) || items.length > 60 || !items.every((i) => isObject(i) && typeof i.id === "number" && short(i.product) && optional(i.label) && optional(i.messageId, 100)
+  if (!Array.isArray(items) || items.length > 60 || !items.every((i) => isObject(i) && exact(i, ["id", "product", "label", "presentation", "concentration", "quantity", "details", "status", "messageId"]) && typeof i.id === "number" && short(i.product) && optional(i.label) && optional(i.messageId, 100)
     && ["vigente", "quitado", "a_confirmar"].includes(i.status as string) && isField(i.presentation, isText) && isField(i.concentration, isText) && isField(i.quantity, isText)
-    && Array.isArray(i.details) && i.details.length <= 2 && i.details.every((d) => isObject(d) && short(d.ask) && strings(d.options, 10) && isField(d.answer, isText)))) return null;
+    && Array.isArray(i.details) && i.details.length <= 2 && i.details.every((d) => isObject(d) && exact(d, ["ask", "options", "answer"]) && short(d.ask) && strings(d.options, 10) && isField(d.answer, isText)))) return null;
   const commitments = v.commitments;
-  if (!Array.isArray(commitments) || commitments.length > 60 || !commitments.every((c) => isObject(c) && typeof c.id === "number" && ["averiguar", "confirmar", "llamar", "avisar"].includes(c.kind as string)
+  if (!Array.isArray(commitments) || commitments.length > 60 || !commitments.every((c) => isObject(c) && exact(c, ["id", "kind", "messageId", "at", "dueAt", "status"]) && typeof c.id === "number" && ["averiguar", "confirmar", "llamar", "avisar"].includes(c.kind as string)
     && optional(c.messageId, 100) && typeof c.at === "number" && typeof c.dueAt === "number" && ["pendiente", "cumplido", "cancelado", "pendiente_de_revision"].includes(c.status as string))) return null;
   const events = v.events;
-  if (!Array.isArray(events) || events.length > MAX_EVENTS || !events.every((e) => isObject(e) && typeof e.at === "number" && optional(e.messageId, 100) && ["cliente", "operador", "agente", "menu"].includes(e.by as string)
+  if (!Array.isArray(events) || events.length > MAX_EVENTS || !events.every((e) => isObject(e) && exact(e, ["at", "messageId", "by", "field", "before", "after", "important"]) && typeof e.at === "number" && optional(e.messageId, 100) && ["cliente", "operador", "agente", "menu"].includes(e.by as string)
     && short(e.field) && optional(e.before) && optional(e.after) && typeof e.important === "boolean")) return null;
   return JSON.parse(JSON.stringify(v)) as OrderForm;
 }

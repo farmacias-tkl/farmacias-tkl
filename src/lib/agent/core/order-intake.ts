@@ -32,7 +32,7 @@ import {
 } from "./order-form";
 import { checkItems, MAX_MESSAGES, summarizeOrder, wellFormed, type OrderSummaryResult } from "./order-summary";
 import { NONE_OPEN_TODAY_TEXT, OPEN_TODAY_START, ORDER_TAKEN_TEXT, askedIn, optionPromotionText } from "./order-texts";
-import { DEFAULT_PII_FILTER_CONFIG, PLACEHOLDER_LABELS, filterConversation, readSafeText, type FilteredMessage, type PiiFilterConfig } from "./pii-filter";
+import { DEFAULT_PII_FILTER_CONFIG, PLACEHOLDER_LABELS, filterConversation, readSafeText, type FilteredMessage, type PiiCounts, type PiiFilterConfig } from "./pii-filter";
 import { asksForProduct, compiled, isMenuClosing } from "./text-rules";
 import type { ConversationSnapshot, OrderMode, SnapshotMessage } from "./types";
 
@@ -56,6 +56,8 @@ export interface IntakeResult {
   modelUsage: ModelUsage[];
   /** Si el control final frenó un mensaje antes de mandarlo al modelo: los códigos, nunca el texto. */
   leakCodes: LeakCode[];
+  /** Cuántos datos reemplazó el filtro en la conversación, por tipo. `null` si no llegó a correr. */
+  replaced: PiiCounts | null;
 }
 
 const L = "\\p{L}";
@@ -95,7 +97,7 @@ const clone = (form: OrderForm): OrderForm => JSON.parse(JSON.stringify(form)) a
 export async function advanceOrderForm(prior: OrderForm | null, s: ConversationSnapshot, deps: IntakeDeps): Promise<IntakeResult> {
   const key = conversationKey(s);
   const start = segmentMs(s);
-  const untouched = (form: OrderForm): IntakeResult => ({ form, events: [], notice: null, consumed: form.turnConsumed, seededSummary: null, modelUsage: [], leakCodes: [] });
+  const untouched = (form: OrderForm): IntakeResult => ({ form, events: [], notice: null, consumed: form.turnConsumed, seededSummary: null, modelUsage: [], leakCodes: [], replaced: null });
   // Sin tramo conocido no se sabe qué es de esta compra y qué de una anterior: no se lee nada.
   if (start === null) return untouched(prior ? clone(prior) : emptyForm(key, 0));
   // Otro tramo, u otra conversación: la ficha empieza de nuevo. Una compra anterior no se da por válida.
@@ -113,10 +115,15 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
     if (seen === -1) form = emptyForm(key, start);
     else from = seen + 1;
   }
+  // Al leer la conversación entera, lo anterior al último pedido que cerró el menú ya fue de otra ficha: no se lee.
+  if (form.cursor === null) {
+    const closings = all.flatMap((m, i) => (m.at.getTime() >= start && !m.isInternalNote && isMenuClosing(m) && closedOrderRound({ ...s, messages: all.slice(0, i + 1), triggerMessageId: m.id }) !== null ? [i] : []));
+    if (closings.length >= 2) from = closings[closings.length - 2] + 1;
+  }
   const knowledge = deps.knowledge;
   const now = new Date(s.now).getTime();
   const known = new Set(form.events);
-  const result: IntakeResult = { form, events: [], notice: null, consumed: false, seededSummary: null, modelUsage: [], leakCodes: [] };
+  const result: IntakeResult = { form, events: [], notice: null, consumed: false, seededSummary: null, modelUsage: [], leakCodes: [], replaced: null };
   const finish = (): IntakeResult => {
     result.events = form.events.filter((e) => !known.has(e));
     result.notice = eventsNotice(result.events);
@@ -129,6 +136,7 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
   const filterConfig: PiiFilterConfig = { ...DEFAULT_PII_FILTER_CONFIG, prescriptionDomains: s.config.prescriptionDomains, insurers: knowledge?.insurers ?? [], contactNames: [...(s.contactNames ?? [])] };
   let whole;
   try { whole = filterConversation(all, filterConfig); } catch { return untouched(prior ? clone(prior) : emptyForm(key, start)); }
+  result.replaced = whole.counts;
   const safeById = new Map<string, FilteredMessage>(whole.messages.map((m) => [m.id, m]));
   const cross = crossMessageCodes(whole.messages);
   const crossById = new Map(whole.messages.map((m, i) => [m.id, cross[i]]));
@@ -137,10 +145,13 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
   // Con un reclamo o una urgencia la conversación es de una persona: no se llama al modelo.
   const modelAllowed = knowledge !== null && !(gate.action === "derive" && (gate.gate === 9 || gate.gate === 10));
   const isPublic = (m: SnapshotMessage) => !m.isInternalNote && m.author !== "unknown";
+  /** Si la tanda que se está leyendo es la última del cliente: la que disparó esta vuelta. */
+  let readingLatest = true;
 
   /** Los productos que nombra esa tanda de mensajes del cliente. `null` si no se pudieron leer. */
   async function extract(run: readonly SnapshotMessage[]) {
-    if (!modelAllowed) return null;
+    // El reclamo o la urgencia frenan la lectura de lo que llega ahora. Lo anterior se lee como se habría leído en su momento.
+    if (knowledge === null || (!modelAllowed && readingLatest)) return null;
     const texts = run.flatMap((m) => { const safe = safeById.get(m.id); return safe ? [{ id: m.id, text: safe.text, plain: readSafeText(safe.text) }] : []; }).slice(-MAX_MESSAGES);
     // Solo marcas del filtro (un link de receta, un dato tapado): no hay nada que leer.
     if (!texts.some((t) => /\p{L}{3}/u.test(t.plain.replace(/\[[^\]]*\]/g, "")))) return [];
@@ -213,7 +224,9 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
       const chosen = match.kind === "one" ? branches.find((b) => b.id === match.id) : undefined;
       // Sin la pregunta, solo si la dijo junto con el retiro o el mensaje no dice otra cosa.
       if (chosen && (q?.kind === "pickup_branch" || modeChanged || SAYS_PICKUP.test(raw) || answersOnlyBranch(raw, branches))) {
-        took(setField(form, "branch", chosen.id, "cliente", { ...meta, show: `TKL ${chosen.name.replace(/^tkl\s+/i, "")}` }));
+        const shown = (name: string) => `TKL ${name.replace(/^tkl\s+/i, "")}`;
+        const before = branches.find((b) => b.id === form.branch.value);
+        took(setField(form, "branch", chosen.id, "cliente", { ...meta, show: shown(chosen.name), ...(before ? { showBefore: shown(before.name) } : {}) }));
         if (q?.kind === "pickup_branch") answered();
       }
     }
@@ -271,7 +284,9 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
     // Los productos: lo único que lee el modelo. Solo si el mensaje pide algo, contesta "¿qué
     // necesitás?", o hay un pedido en marcha y el código no supo de qué habla.
     const requests = asksForProduct(run, null);
-    if (requests) form.started = true;
+    // Pide algo: el pedido empezó, se pueda o no leer qué producto es.
+    if (requests) { form.started = true; resolved = true; }
+    const itemsBefore = form.items.length;
     const plain = run.some((m) => m.text !== null && !isClosingOnly(m.text) && !isGreetingOnly(m.text));
     const wanted = q?.kind === "items" || requests || (hasOrder(form) && !resolved && !asks && plain);
     if (wanted && plain) {
@@ -309,6 +324,8 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
         }
         if (q?.kind === "items" && (active().length > 0 || form.prescription.received)) answered();
       }
+      // Contestó qué necesita y no quedó ningún producto leído: no se le pregunta de nuevo. Lo lee el operador.
+      if (q?.kind === "items" && form.items.length === itemsBefore && !form.prescription.received) form.itemsUnread = true;
     }
     if (resolved) form.turnConsumed = true;
   }
@@ -319,12 +336,15 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
     if (form.seeded.includes(closing.id)) return;
     const prefix: ConversationSnapshot = { ...s, messages: all.slice(0, index + 1), triggerMessageId: closing.id };
     if (closedOrderRound(prefix) === null) return;
+    // Otro pedido por el menú es otra ficha (un cierre nuevo es un pedido nuevo, 07/12): la anterior no se mezcla.
+    if (form.seeded.length > 0) Object.assign(form, emptyForm(key, start as number), { seeded: [...form.seeded], taken: false });
     form.seeded.push(closing.id);
     form.started = true;
     const menu: Meta = { at: closing.at.getTime(), messageId: closing.id, by: "menu" };
-    const read = modelAllowed ? await summarizeOrder(prefix, deps) : null;
-    if (read !== null && index === all.length - 1) result.seededSummary = read;
-    if (read === null || !read.ok) form.itemsUnread = true;
+    // El resumen decide por su cuenta si puede leer (con un reclamo o una urgencia no llama al modelo).
+    const read = await summarizeOrder(prefix, deps);
+    if (index === all.length - 1) result.seededSummary = read;
+    if (!read.ok) form.itemsUnread = true;
     else {
       const summary = read.summary;
       result.modelUsage.push(...summary.modelUsage);
@@ -360,6 +380,7 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
       for (let p = i - 1; p >= 0 && previous === null; p--) if (isPublic(all[p]) && all[p].author !== "customer") previous = all[p];
       // Lo que el cliente le contesta al menú no se lee acá: se lee con el cierre.
       const menuTurn = next !== null ? next.author === "bot" : s.status === "pending";
+      readingLatest = !all.slice(end + 1).some((x) => x.author === "customer" && isPublic(x));
       if (!menuTurn) await readCustomer(run, previous);
       i = end;
       continue;

@@ -16,6 +16,7 @@
 import { decideWithForm, type DecideDeps, type Decision } from "./decide";
 import type { LeakCode } from "./final-check";
 import type { ModelUsage } from "./model";
+import type { PiiCounts } from "./pii-filter";
 import { hasOrder, isActive, renderFormNote, type FormEvent, type OrderForm } from "./order-form";
 import { advanceOrderForm } from "./order-intake";
 import type { OrderSummaryResult } from "./order-summary";
@@ -36,6 +37,8 @@ export interface OrderOutcome {
   modelUsage: ModelUsage[];
   /** Si el control final frenó un mensaje antes de mandarlo al modelo. Códigos, nunca el texto. */
   leakCodes: LeakCode[];
+  /** Cuántos datos reemplazó el filtro al leer la conversación para la ficha. `null` si no llegó a correr. */
+  replaced: PiiCounts | null;
 }
 
 /**
@@ -57,9 +60,12 @@ export async function decideWithOrder(s: ConversationSnapshot, deps: DecideDeps,
   const form = intake.form;
   const decision = await decideWithForm(withOrderForm(s, form), deps, { form, consumed: intake.consumed });
   const names = deps.branchNames ?? {};
-  const note = hasOrder(form) ? renderFormNote(form, {
+  // La nota que acompaña al aviso "ya le pasamos tu pedido al equipo" dice que el pedido pasó. La
+  // ficha cambia de estado recién cuando ese aviso figura en la conversación: si no sale, no pasó.
+  const shown: OrderForm = decision.reason === "ORDER_TAKEN" && decision.action === "reply" && form.status === "en_armado" ? { ...form, status: "lista" } : form;
+  const note = hasOrder(form) ? renderFormNote(shown, {
     insurerName: (id) => deps.knowledge?.insurerDisplayName(id) ?? null,
     branchName: (id) => (Object.hasOwn(names, id) ? String(names[id]) : null),
   }) : null;
-  return { decision, order: { form, events: intake.events, notice: intake.notice, note, summary: intake.seededSummary, modelUsage: intake.modelUsage, leakCodes: intake.leakCodes } };
+  return { decision, order: { form, events: intake.events, notice: intake.notice, note, summary: intake.seededSummary, modelUsage: intake.modelUsage, leakCodes: intake.leakCodes, replaced: intake.replaced } };
 }
