@@ -27,26 +27,26 @@ const WEEK = [1, 2, 3, 4, 5].map((dia) => ({ dia, ranges: WEEKDAY })).concat([{ 
 
 test("el horario de un día: hoy, mañana, otro día, cerrado y feriado", () => {
   const [mon, tue, , , , sat, sun] = days(1);
-  assert.equal(chatDayText(mon), "Hoy atendemos por este chat de 9 a 19 h.");
-  assert.equal(chatDayText(tue), "Mañana, martes, atendemos por este chat de 9 a 19 h.");
-  assert.equal(chatDayText(sat), "El sábado atendemos por este chat de 8 a 13 h.");
+  assert.equal(chatDayText(mon), "Hoy atendemos por este chat de 9 a 19.");
+  assert.equal(chatDayText(tue), "Mañana, martes, atendemos por este chat de 9 a 19.");
+  assert.equal(chatDayText(sat), "El sábado atendemos por este chat de 8 a 13.");
   assert.equal(chatDayText(sun), "El domingo no atendemos por este chat.");
   assert.equal(chatDayText(days(1, [0])[0]), "Hoy, feriado, no atendemos por este chat.");
-  assert.equal(chatDayText({ ...mon, ranges: [{ from: "09:30", to: "13:00" }, { from: "16:00", to: "20:30" }] }), "Hoy atendemos por este chat de 9:30 a 13 y de 16 a 20:30 h.");
+  assert.equal(chatDayText({ ...mon, ranges: [{ from: "09:30", to: "13:00" }, { from: "16:00", to: "20:30" }] }), "Hoy atendemos por este chat de 9:30 a 13 y de 16 a 20:30.");
   // Sin dato de ese día no hay oración.
   assert.equal(chatDayText({ ...mon, ranges: null }), null);
 });
 
 test("el horario de la semana junta los días seguidos con el mismo horario", () => {
-  assert.equal(chatWeekText(WEEK), "Por este chat atendemos de lunes a viernes de 9 a 19 h y los sábados de 8 a 13 h. Los domingos y feriados no atendemos.");
+  assert.equal(chatWeekText(WEEK), "Por este chat atendemos de lunes a viernes de 9 a 19 y los sábados de 8 a 13. Los domingos y feriados no atendemos.");
   const every = [1, 2, 3, 4, 5, 6, 7].map((dia) => ({ dia, ranges: WEEKDAY }));
-  assert.equal(chatWeekText(every), "Por este chat atendemos de lunes a domingo de 9 a 19 h.");
-  assert.equal(chatWeekText([...every, { dia: 8, ranges: SATURDAY }]), "Por este chat atendemos de lunes a domingo de 9 a 19 h y los feriados de 8 a 13 h.");
+  assert.equal(chatWeekText(every), "Por este chat atendemos de lunes a domingo de 9 a 19.");
+  assert.equal(chatWeekText([...every, { dia: 8, ranges: SATURDAY }]), "Por este chat atendemos de lunes a domingo de 9 a 19 y los feriados de 8 a 13.");
   const split = WEEK.map((r) => (r.dia === 3 ? { dia: 3, ranges: [] } : r));
-  assert.equal(chatWeekText(split), "Por este chat atendemos lunes y martes de 9 a 19 h, jueves y viernes de 9 a 19 h y los sábados de 8 a 13 h. Los miércoles, domingos y feriados no atendemos.");
+  assert.equal(chatWeekText(split), "Por este chat atendemos lunes y martes de 9 a 19, jueves y viernes de 9 a 19 y los sábados de 8 a 13. Los miércoles, domingos y feriados no atendemos.");
   // Si falta un día de la semana, no se arma: no se inventa. Sin la fila de los feriados, no se los nombra.
   assert.equal(chatWeekText(WEEK.filter((r) => r.dia !== 4)), null);
-  assert.equal(chatWeekText(WEEK.filter((r) => r.dia !== 8)), "Por este chat atendemos de lunes a viernes de 9 a 19 h y los sábados de 8 a 13 h. Los domingos no atendemos.");
+  assert.equal(chatWeekText(WEEK.filter((r) => r.dia !== 8)), "Por este chat atendemos de lunes a viernes de 9 a 19 y los sábados de 8 a 13. Los domingos no atendemos.");
   assert.equal(chatWeekText([]), null);
 });
 
@@ -55,14 +55,14 @@ test("abierto o cerrado a una hora", () => {
 });
 
 test("cuándo retoma: hoy más tarde, mañana, o el próximo día que atiende", () => {
-  assert.equal(resumesText(days(2), "08:10"), "hoy a las 9 h");
-  assert.equal(resumesText(days(2), "20:30"), "mañana a las 9 h");
-  assert.equal(resumesText(days(5), "19:30"), "mañana a las 8 h");
+  assert.equal(resumesText(days(2), "08:10"), "hoy a las 9");
+  assert.equal(resumesText(days(2), "20:30"), "mañana a las 9");
+  assert.equal(resumesText(days(5), "19:30"), "mañana a las 8");
   // Sábado a la tarde: el domingo no atiende.
-  assert.equal(resumesText(days(6), "15:00"), "el lunes a las 9 h");
-  assert.equal(resumesText(days(7), "11:00"), "mañana a las 9 h");
+  assert.equal(resumesText(days(6), "15:00"), "el lunes a las 9");
+  assert.equal(resumesText(days(7), "11:00"), "mañana a las 9");
   // Jueves a la noche con el viernes feriado: el sábado.
-  assert.equal(resumesText(days(4, [1]), "20:00"), "el sábado a las 8 h");
+  assert.equal(resumesText(days(4, [1]), "20:00"), "el sábado a las 8");
   // Si el día que seguiría no tiene dato, no se dice nada: no se saltea un día desconocido.
   assert.equal(resumesText(days(2, [], [1]), "20:30"), null);
   // Ningún día de los próximos atiende.
@@ -70,11 +70,11 @@ test("cuándo retoma: hoy más tarde, mañana, o el próximo día que atiende", 
 });
 
 test("los avisos", () => {
-  assert.equal(outOfHoursText("mañana a las 9 h"), "En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9 h.");
-  assert.ok(outOfHoursText("hoy a las 9 h").startsWith(OUT_OF_HOURS_PREFIX));
+  assert.equal(outOfHoursText("mañana a las 9"), "En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9. Dejanos tu consulta o tu pedido y te respondemos apenas volvamos.");
+  assert.ok(outOfHoursText("hoy a las 9").startsWith(OUT_OF_HOURS_PREFIX));
   // Después del cierre de pedidos del día; antes de que abran, solo el horario (el local puede estar cerrado, y se toman hoy).
-  assert.equal(orderHoursText("Inventada B", [{ from: "09:30", to: "18:00" }], "18:30"), "Los pedidos para TKL Inventada B se toman de 9:30 a 18 h. Podés comprar en la sucursal, o lo tomamos al día siguiente.");
-  assert.equal(orderHoursText("Inventada B", [{ from: "09:30", to: "18:00" }], "09:05"), "Los pedidos para TKL Inventada B se toman de 9:30 a 18 h.");
+  assert.equal(orderHoursText("Inventada B", [{ from: "09:30", to: "18:00" }], "18:30"), "Los pedidos para TKL Inventada B se toman de 9:30 a 18. Podés comprar en la sucursal, o lo tomamos cuando vuelva a abrir el sector de pedidos.");
+  assert.equal(orderHoursText("Inventada B", [{ from: "09:30", to: "18:00" }], "09:05"), "Los pedidos para TKL Inventada B se toman de 9:30 a 18.");
   // La próxima apertura, con su fecha: sirve para saber si un aviso anterior es del mismo cierre.
   assert.deepEqual(nextOpening(days(6), "15:00"), { date: "2026-12-16", from: "09:00", offset: 2, dayName: "lunes" });
   assert.equal(nextOpening(days(2, [], [1]), "20:30"), null);

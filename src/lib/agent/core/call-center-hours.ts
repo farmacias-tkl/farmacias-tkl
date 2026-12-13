@@ -29,9 +29,10 @@ export interface CallCenterWeekRow { dia: number; ranges: Ranges }
 export const HOLIDAY_ROW = 8;
 
 const hour = (hhmm: string): string => { const [h, m] = hhmm.split(":"); return m === "00" ? String(Number(h)) : `${Number(h)}:${m}`; };
-const rangesText = (ranges: Ranges) => `${ranges.map((r) => `de ${hour(r.from)} a ${hour(r.to)}`).join(" y ")} h`;
+// Sin "h" después de la hora: así se dice en el chat ("de 9 a 19").
+const rangesText = (ranges: Ranges) => ranges.map((r) => `de ${hour(r.from)} a ${hour(r.to)}`).join(" y ");
 
-/** "Hoy atendemos por este chat de 9 a 19 h." `null` si de ese día no hay dato. */
+/** "Hoy atendemos por este chat de 9 a 19." `null` si de ese día no hay dato. */
 export function chatDayText(day: CallCenterDay): string | null {
   if (day.ranges === null) return null;
   const holiday = day.holiday ? ", feriado," : "";
@@ -78,15 +79,15 @@ export function chatWeekText(rows: readonly CallCenterWeekRow[]): string | null 
 export const isOpenAt = (ranges: Ranges, hhmm: string): boolean => ranges.some((r) => r.from <= hhmm && hhmm < r.to);
 
 /**
- * Cuándo retoma la atención, mirando desde ahora: "hoy a las 9 h", "mañana a las 8 h", "el lunes
- * a las 9 h". `null` si no se sabe: el próximo día no tiene dato (no se lo saltea), o ninguno de
+ * Cuándo retoma la atención, mirando desde ahora: "hoy a las 9", "mañana a las 8", "el lunes
+ * a las 9". `null` si no se sabe: el próximo día no tiene dato (no se lo saltea), o ninguno de
  * los próximos atiende.
  */
 export function resumesText(days: readonly CallCenterDay[], hhmm: string): string | null {
   const next = nextOpening(days, hhmm);
   if (next === null) return null;
   const when = next.offset === 0 ? "hoy" : next.offset === 1 ? "mañana" : `el ${next.dayName}`;
-  return `${when} a las ${hour(next.from)} h`;
+  return `${when} a las ${hour(next.from)}`;
 }
 
 /** La próxima apertura, con su fecha. Con las mismas reglas: un día sin dato no se saltea. */
@@ -101,7 +102,7 @@ export function nextOpening(days: readonly CallCenterDay[], hhmm: string): { dat
 
 /** Con esto empieza el aviso de fuera de horario: sirve para no repetirlo. */
 export const OUT_OF_HOURS_PREFIX = "En este momento no estamos atendiendo por este chat.";
-export const outOfHoursText = (resumes: string): string => `${OUT_OF_HOURS_PREFIX} Retomamos ${resumes}.`;
+export const outOfHoursText = (resumes: string): string => `${OUT_OF_HOURS_PREFIX} Retomamos ${resumes}. Dejanos tu consulta o tu pedido y te respondemos apenas volvamos.`;
 
 /** Con esto empieza el aviso del horario de pedidos de una sucursal. */
 export const ORDER_HOURS_PREFIX = "Los pedidos para";
@@ -111,5 +112,5 @@ export const ORDER_HOURS_PREFIX = "Los pedidos para";
  */
 export function orderHoursText(branchName: string, ranges: Ranges, hhmm: string): string {
   const hours = `${ORDER_HOURS_PREFIX} ${branchLabel(branchName)} se toman ${rangesText(ranges)}.`;
-  return ranges.every((r) => r.to <= hhmm) ? `${hours} Podés comprar en la sucursal, o lo tomamos al día siguiente.` : hours;
+  return ranges.every((r) => r.to <= hhmm) ? `${hours} Podés comprar en la sucursal, o lo tomamos cuando vuelva a abrir el sector de pedidos.` : hours;
 }

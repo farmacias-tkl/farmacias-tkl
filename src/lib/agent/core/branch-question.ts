@@ -37,7 +37,14 @@ export const BRANCH_ANSWER_MAX_CHARS = 80;
 export const BRANCH_ANSWER_MAX_WORDS = 8;
 /** "No la de Rosal", "la otra", "menos esa": nombra una sucursal sin elegirla. Y un porcentaje o un importe es otra consulta. */
 const NOT_A_CHOICE = /(?<!\p{L})(?:no|ni|tampoco|menos|salvo|excepto|otra|otro|pero)(?!\p{L})|[%$]/iu;
-const isPlainAnswer = (text: string) => text.length <= BRANCH_ANSWER_MAX_CHARS && !/[?¿]/.test(text) && !NOT_A_CHOICE.test(text) && words(text).length <= BRANCH_ANSWER_MAX_WORDS;
+/**
+ * La respuesta sin sus preguntas: "Rosal, ¿y mañana?" deja "Rosal,". La sucursal se lee solo de
+ * ahí: nombrada adentro de una pregunta ("¿Rosal abre mañana?") no está elegida. Una pregunta
+ * sin el signo de apertura va desde la coma, el punto o el renglón anterior.
+ */
+const outsideQuestions = (text: string) => text.replace(/¿[^?]*\?/g, " ").replace(/[^,.;\n]*\?/g, " ").replace(/¿.*/s, " ");
+// Copiar la pregunta del agente (que nombra a todas) no es elegir.
+const isPlainAnswer = (text: string) => text.length <= BRANCH_ANSWER_MAX_CHARS && !text.includes(ASK_BRANCH_START) && !text.includes(ASK_BRANCH_AMONG_START) && !NOT_A_CHOICE.test(text) && words(outsideQuestions(text)).length <= BRANCH_ANSWER_MAX_WORDS;
 
 /** Sin acentos, en minúsculas, y solo letras y números. */
 const words = (text: string): string[] => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().split(/[^\p{L}\p{Nd}]+/u).filter((w) => w !== "");
@@ -146,7 +153,7 @@ export function readBranchDialog(
 
   let lastReply = -1;
   for (let i = publicMessages.length - 1; i >= 0 && lastReply === -1; i--) if (publicMessages[i].author !== "customer") lastReply = i;
-  const read = (text: string, among: readonly KnownBranch[], byNameOnly = false): BranchMatch => (isPlainAnswer(text) ? matchBranch(text, among, byNameOnly) : { kind: "none" });
+  const read = (text: string, among: readonly KnownBranch[], byNameOnly = false): BranchMatch => (isPlainAnswer(text) ? matchBranch(outsideQuestions(text), among, byNameOnly) : { kind: "none" });
   const first = read(answerTo(ask), branches);
   // La segunda pregunta, si la hubo: el primer mensaje que no es del cliente después de la respuesta.
   let next = ask + 1;
