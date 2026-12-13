@@ -15,9 +15,9 @@
 import { AR_HOLIDAYS_2026 } from "../../holidays/ar-2026";
 import { AR_HOLIDAYS_2027 } from "../../holidays/ar-2027";
 import type { InsurerAtBranch, KnowledgeInsurer, KnowledgeSource, RawEntry, SelectResult, Topic } from "../core/model";
-import { joinOfferTexts, promotionOfferText } from "./offer-text";
+import { joinOfferTexts, promotionOfferText, promotionParts } from "./offer-text";
 import { HOLIDAY_ROW, type CallCenterDay, type CallCenterWeekRow } from "../core/call-center-hours";
-import { activePromotions, arDayISO, dispatchBranchIds, entryKey, insurerKind, programNames, type DayRanges, type KnowledgeContent } from "./schema";
+import { activePromotions, arDayISO, dispatchBranchIds, entryKey, insurerKind, normalizeName, programNames, type DayRanges, type KnowledgeContent } from "./schema";
 
 /** Qué días son feriado, y para qué años se sabe. Un año sin lista NO es un año sin feriados. */
 export interface HolidayCalendar {
@@ -247,8 +247,42 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
     const time = new Date(at.getTime() - 3 * 3_600_000).toISOString().slice(11, 16);
     return { days, week: content.atencionCallCenter.map((r) => ({ dia: r.dia, ranges: r.franjas })), time };
   }
+  const wordsOf = (text: string) => normalizeName(text).split(" ").filter(Boolean);
+  /**
+   * La aclaración cargada para ese producto. Una fila vale si todas las palabras de alguna de sus
+   * formas están, enteras, en el producto. Si valen varias, gana la más específica (más palabras
+   * y, a igualdad, más larga); si siguen iguales, la primera de la hoja.
+   */
+  function productClarification(product: string) {
+    const have = new Set(wordsOf(product));
+    let best: { row: KnowledgeContent["aclaracionesProductos"][number]; words: number; chars: number } | null = null;
+    for (const row of content.aclaracionesProductos) {
+      for (const form of row.producto) {
+        const wanted = wordsOf(form);
+        if (wanted.length === 0 || !wanted.every((w) => have.has(w))) continue;
+        const chars = wanted.join(" ").length;
+        if (best === null || wanted.length > best.words || (wanted.length === best.words && chars > best.chars)) best = { row, words: wanted.length, chars };
+      }
+    }
+    if (best === null) return null;
+    const { row } = best;
+    return {
+      key: entryKey("aclaracionesProductos", row), product: row.producto[0],
+      questions: [{ ask: row.pregunta, options: [...row.opciones] }, ...(row.pregunta2 === null ? [] : [{ ask: row.pregunta2, options: [...row.opciones2] }])],
+    };
+  }
+  /** La promoción vigente de ese producto con esa opción, para un pedido por chat (sucursales). Con más de una, ninguna: no se elige. */
+  function optionPromotion(product: string, option: string, at: Date) {
+    const wanted = [...wordsOf(product), ...wordsOf(option)];
+    const found = activePromotions(content, at).filter((p) => {
+      const have = new Set(wordsOf(p.producto));
+      return p.canal !== "online" && wanted.length > 0 && wanted.every((w) => have.has(w));
+    });
+    return found.length === 1 ? { key: entryKey("promociones", found[0]), ...promotionParts(found[0], at) } : null;
+  }
+  const paymentMethods = (mode: "pickup" | "delivery") => content.mediosDePago.filter((m) => m.valeEn.includes(mode === "pickup" ? "sucursal" : "envio")).map((m) => m.medio);
   const insurerAsksToken = (insurerId: string) => content.obrasSociales.some((o) => o.id === insurerId && o.pideToken === true);
   const orderHours = (branchId: string) => content.horarioPedidos.find((r) => r.branchId === branchId)?.franjas ?? null;
 
-  return { version, insurers, insurerAtBranch, insurerDisplayName, branchesAccepting, allBranchIds, publicBranchIds, branchLocality, branchAddress, callCenter, orderHours, insurerAsksToken, dispatchBranchIds: dispatch, select, approvedText, joinApproved: joinOfferTexts, stillHolds };
+  return { version, insurers, insurerAtBranch, insurerDisplayName, branchesAccepting, allBranchIds, publicBranchIds, branchLocality, branchAddress, callCenter, orderHours, insurerAsksToken, productClarification, optionPromotion, paymentMethods, dispatchBranchIds: dispatch, select, approvedText, joinApproved: joinOfferTexts, stillHolds };
 }

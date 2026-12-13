@@ -279,6 +279,20 @@ const rowSchemas = {
    * local (12/12). Sin fila: vale el horario del local.
    */
   horarioPedidos: z.object({ branchId: id, franjas: dayRanges.pipe(z.array(timeRange).min(1)) }).strict(),
+
+  /**
+   * Qué preguntarle al cliente cuando pide un producto sin decir la presentación o el tipo
+   * (13/12). `producto`: los nombres o palabras que lo identifican. Las opciones las carga una
+   * persona: el modelo nunca las inventa. La segunda pregunta va con sus opciones o no va.
+   * Más adelante lo reemplaza el catálogo de SIAF (etapa 5).
+   */
+  aclaracionesProductos: z.object({
+    producto: z.array(shortText).min(1).max(10),
+    pregunta: shortText,
+    opciones: z.array(shortText).min(2).max(10),
+    pregunta2: shortText.nullable(),
+    opciones2: z.array(shortText).max(10),
+  }).strict().refine((r) => (r.pregunta2 === null ? r.opciones2.length === 0 : r.opciones2.length >= 2), { path: ["opciones2"] }),
 } as const;
 
 /**
@@ -286,7 +300,7 @@ const rowSchemas = {
  * no las trae: se lee con la sección vacía, y una sección vacía no entra en la huella, así la
  * huella de esas versiones sigue siendo la que tienen guardada.
  */
-export const LATER_SECTIONS = ["atencionCallCenter", "horarioPedidos"] as const satisfies readonly (keyof typeof rowSchemas)[];
+export const LATER_SECTIONS = ["atencionCallCenter", "horarioPedidos", "aclaracionesProductos"] as const satisfies readonly (keyof typeof rowSchemas)[];
 const isLater = (s: string) => (LATER_SECTIONS as readonly string[]).includes(s);
 
 export type SectionName = keyof typeof rowSchemas;
@@ -299,7 +313,7 @@ const MAX_ROWS: Record<SectionName, number> = {
   sucursales: 100, horarios: 700, feriados: 4000, obrasSociales: 2000, obrasSocialesAlias: 6000,
   obrasSocialesSiaf: 8000, obrasSocialesManual: 8000, envios: 20, retiro: 101, servicios: 1000,
   tiendaOnline: 10, mediosDePago: 100, promociones: 2000, promocionesPorSucursal: 100,
-  atencionCallCenter: 8, horarioPedidos: 100,
+  atencionCallCenter: 8, horarioPedidos: 100, aclaracionesProductos: 500,
 };
 
 /** Normaliza un nombre para compararlo: mayúsculas, sin acentos ni signos. Es la misma regla que usa el núcleo. */
@@ -364,6 +378,7 @@ const rowKeys: { [S in SectionName]: (row: Row<S>) => string } = {
   promocionesPorSucursal: (r) => r.branchId,
   atencionCallCenter: (r) => String(r.dia),
   horarioPedidos: (r) => r.branchId,
+  aclaracionesProductos: (r) => opaque(...r.producto.map(normalizeName)),
 };
 /** Tope de largo de una clave guardada. Holgado respecto del máximo que puede generar `rowKeys`. */
 const MAX_KEY_LENGTH = 400;
@@ -410,6 +425,8 @@ export const FIELD_DESTINATIONS: { [S in SectionName]: { [F in keyof Row<S>]-?: 
   // El horario del Call Center y el de pedidos los dice el código, con su texto fijo.
   atencionCallCenter: { dia: "codigo", franjas: "codigo" },
   horarioPedidos: { branchId: "codigo", franjas: "codigo" },
+  // La pregunta de aclaración la arma el código con estas celdas: nada de esto va al modelo.
+  aclaracionesProductos: { producto: "codigo", pregunta: "codigo", opciones: "codigo", pregunta2: "codigo", opciones2: "codigo" },
 };
 
 export function fieldsWithDestination(section: SectionName, destination: FieldDestination): string[] {

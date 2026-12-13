@@ -314,6 +314,7 @@ test("cada campo de cada sección tiene un destino declarado, de una lista cerra
     obrasSociales: sample.obrasSociales.map((o, i) => (i === 0 ? { ...o, pideToken: true as const } : o)),
     atencionCallCenter: [{ dia: 1, franjas: [{ from: "09:00", to: "19:00" }] }],
     horarioPedidos: [{ branchId: BRANCH_B, franjas: [{ from: "09:30", to: "18:00" }] }],
+    aclaracionesProductos: [{ producto: ["Analgésico Inventado 400"], pregunta: "presentación", opciones: ["x10", "x20"], pregunta2: null, opciones2: [] }],
   } as unknown as Record<string, Array<Record<string, unknown>>>;
   assert.equal(parseKnowledgeContent(content).ok, true);
   for (const section of SECTION_NAMES) {
@@ -472,6 +473,24 @@ test("atención del Call Center y horario de pedidos: un día por fila, sin repe
   assert.equal(unknown.ok, false);
   const empty = parseKnowledgeContent({ ...sampleContent(), horarioPedidos: [{ branchId: BRANCH_B, franjas: [] }] });
   assert.equal(empty.ok, false);
+});
+
+
+// ── Rama 3 (13/12): aclaraciones de productos ──
+
+test("aclaraciones de productos: la sección es opcional, no cambia la huella si está vacía y valida sus filas", () => {
+  const { aclaracionesProductos: _a, ...before } = sampleContent();
+  const old = parseKnowledgeContent(before);
+  assert.equal(old.ok, true);
+  if (old.ok) assert.deepEqual([old.content.aclaracionesProductos, contentHash(old.content)], [[], contentHash(sampleContent())]);
+  const row = { producto: ["Analgésico Inventado 400"], pregunta: "presentación", opciones: ["x10", "x20"], pregunta2: null, opciones2: [] };
+  assert.equal(parseKnowledgeContent({ ...sampleContent(), aclaracionesProductos: [row] }).ok, true);
+  const bad = (change: Record<string, unknown>) => parseKnowledgeContent({ ...sampleContent(), aclaracionesProductos: [{ ...row, ...change }] }).ok;
+  // Una sola opción no es una pregunta; la segunda pregunta va con sus opciones o no va.
+  assert.deepEqual([bad({ opciones: ["x10"] }), bad({ pregunta2: "ancho" }), bad({ opciones2: ["1 cm", "2 cm"] }), bad({ producto: [] })], [false, false, false, false]);
+  assert.equal(bad({ pregunta2: "ancho", opciones2: ["1 cm", "2 cm"] }), true);
+  // Nada de esta hoja va al modelo: la pregunta la arma el código.
+  assert.deepEqual(fieldsWithDestination("aclaracionesProductos", "modelo"), []);
 });
 
 console.log(`\nagent/knowledge/schema: ${passed} ok, ${failures.length} fail`);

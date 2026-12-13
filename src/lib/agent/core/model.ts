@@ -170,6 +170,13 @@ export type SelectFailure =
  */
 export type SelectResult = { ok: true; entries: RawEntry[]; writtenByCode: boolean } | { ok: false; reason: SelectFailure };
 
+/** La aclaración de un producto: el nombre con que lo cargó una persona y las preguntas con sus opciones. */
+export interface ProductClarification {
+  key: string;
+  product: string;
+  questions: Array<{ ask: string; options: string[] }>;
+}
+
 /** Lo que sabe una sucursal de una obra social. `sin_dato`: no hay fila para ese par. */
 export type InsurerAtBranch = "se_trabaja" | "no_se_trabaja" | "sin_dato";
 
@@ -202,6 +209,12 @@ export interface KnowledgeSource {
   callCenter?(at: Date): { days: CallCenterDay[]; week: CallCenterWeekRow[]; time: string } | null;
   /** Si esa obra social pide el token de la credencial para validar la orden (columna "pide token" de la planilla). Sin el dato: no. */
   insurerAsksToken?(insurerId: string): boolean;
+  /** Qué preguntar de ese producto (hoja "Aclaraciones de productos"): hasta dos preguntas, cada una con sus opciones. `null`: no está en la hoja, y no se pregunta. */
+  productClarification?(product: string): ProductClarification | null;
+  /** La promoción vigente de ese producto con esa opción, para un pedido por chat: cuándo vale ("Este mes") y qué es ("está 2x1"). */
+  optionPromotion?(product: string, option: string, at: Date): { key: string; period: string; offer: string } | null;
+  /** Los medios de pago cargados que valen para esa modalidad (hoja "Medios de pago"). */
+  paymentMethods?(mode: "pickup" | "delivery"): string[];
   /** Hasta qué hora se toman pedidos para esa sucursal, si difiere del horario del local. `null`: vale el del local. */
   orderHours?(branchId: string): ReadonlyArray<{ from: string; to: string }> | null;
   /** Las sucursales de las que salen los envíos (dato de la planilla). Vacío si no está cargado. */
