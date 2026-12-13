@@ -8,6 +8,7 @@
  *
  * PURO.
  */
+import type { CallCenterDay, CallCenterWeekRow } from "./call-center-hours";
 import type { HoursDay } from "./hours-text";
 import type { SafeText } from "./pii-filter";
 
@@ -139,6 +140,8 @@ export interface RawEntry {
    */
   typedKey?: string;
   fields: Readonly<Record<string, string | null>>;
+  /** Otros nombres que identifican la entrada (los productos equivalentes de una promoción). Sirven para elegir qué se manda; no van al modelo. */
+  related?: readonly string[];
   /** Campos que se pueden ocultar sin perder la entrada (las condiciones de una promoción). */
   optional: readonly string[];
   /** La entrada dice que de eso NO hay dato (un feriado sin fila). Si el modelo la cita, se deriva. */
@@ -191,6 +194,16 @@ export interface KnowledgeSource {
   branchLocality?(branchId: string): string | null;
   /** La dirección cargada de una sucursal que atiende público; `null` si no atiende público o no tiene dirección. */
   branchAddress?(branchId: string): { address: string; locality: string | null } | null;
+  /**
+   * El horario del Call Center principal, mirado desde ese momento: hoy y los seis días
+   * siguientes, las filas de la semana como están cargadas y la hora de Argentina. `null` si la
+   * versión de la planilla no trae esa hoja: no se sabe, y no se inventa.
+   */
+  callCenter?(at: Date): { days: CallCenterDay[]; week: CallCenterWeekRow[]; time: string } | null;
+  /** Si esa obra social pide el token de la credencial para validar la orden (columna "pide token" de la planilla). Sin el dato: no. */
+  insurerAsksToken?(insurerId: string): boolean;
+  /** Hasta qué hora se toman pedidos para esa sucursal, si difiere del horario del local. `null`: vale el del local. */
+  orderHours?(branchId: string): ReadonlyArray<{ from: string; to: string }> | null;
   /** Las sucursales de las que salen los envíos (dato de la planilla). Vacío si no está cargado. */
   dispatchBranchIds: readonly string[];
   select(topic: Topic, branchId: string | null, at: Date): SelectResult;

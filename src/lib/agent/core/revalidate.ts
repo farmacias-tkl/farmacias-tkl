@@ -13,12 +13,16 @@
  *
  * PURO.
  */
-import { conversationKey, effectiveAction, effectiveBranchId, identityAction, lastCustomerMessageId, lastPublicMessage, looseOrderSummaryAllowed, segmentMs, type Decision } from "./decide";
+import { conversationKey, effectiveAction, effectiveBranchId, hoursNoticeFor, identityAction, lastCustomerMessageId, lastPublicMessage, looseOrderSummaryAllowed, segmentMs, type Decision } from "./decide";
 import { runGates, type SilentReason } from "./gates";
 import type { KnowledgeSource } from "./model";
+import { CHAT_WEEK_PREFIX } from "./call-center-hours";
 import { farewellText } from "./closing";
 import { matterAction, MATTER_TEXT_REASONS } from "./operator-matters";
 import type { ConversationSnapshot } from "./types";
+
+/** El día de Argentina (tres horas menos que UTC, sin cambio de hora). */
+const arDay = (d: Date) => new Date(new Date(d).getTime() - 3 * 3_600_000).toISOString().slice(0, 10);
 
 export type RevalidationReason =
   | "UNCHANGED"
@@ -49,6 +53,17 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
   }
   if (gate.action === "derive" && gate.reason === "WINDOW_CLOSED") {
     return decision.action === "derive" && decision.reason === "WINDOW_CLOSED" ? { action: "keep", reason: "UNCHANGED" } : { action: "derive", reason: "WINDOW_CLOSED" };
+  }
+  // El aviso de fuera de horario (o del horario de pedidos) dice algo de este momento: si el modo
+  // ya no deja mandarlo, si ya abrió, o si "mañana" ya es hoy, se decide de nuevo.
+  if (decision.action === "derive" && decision.text !== null && (decision.template === "OUT_OF_HOURS" || decision.template === "ORDER_HOURS")) {
+    if (identityAction(s.config.mode, s.config.enabledTopics) !== "reply") return { action: "recalculate", reason: "MODE_NO_LONGER_ALLOWS" };
+    const still = hoursNoticeFor({ ...decision, text: null, template: null }, s, deps);
+    if (still === null || still.text !== decision.text) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
+  }
+  // El horario del chat dicho por un día ("hoy", "mañana", "el lunes") es de la fecha en que se decidió: si cambió el día, se arma de nuevo.
+  if (decision.template === "CHAT_HOURS" && decision.text !== null && arDay(decision.decidedAt) !== arDay(s.now) && !decision.text.includes(CHAT_WEEK_PREFIX)) {
+    return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
   }
   // El modo y los temas también son frenos: van antes que el mensaje nuevo.
   // El pedido del comprobante y el aviso del magistral llevan la marca para el operador: si el

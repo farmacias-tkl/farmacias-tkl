@@ -49,7 +49,7 @@ const PATTERNS: [PostRule, RegExp][] = [
     + "|se acredit[oó]|(?:qued[oó]|est[aá]) (?:registrad[oa]|acreditad[oa]|confirmad[oa]) (?:el|tu|la) (?:pago|transferencia)|transferencia (?:est[aá] |fue |qued[oó] )?(?:acreditada|recibida|confirmada)")],
   ["COVERAGE_PROMISE", word("(?:te|lo|la|se) cubren?|cubre el|cobertura del|descuento del|cubiert[oa]s?|sin cargo|gratis")],
   // Lo que se dice de una obra social lo arma el código. El modelo no la nombra, ni para decir que no se trabaja.
-  ["INSURER_CLAIM", word("obras? sociales?|prepagas?|mutual(?:es)?|no (?:la |lo |las |los )?(?:trabajamos|aceptamos|atendemos)|no se trabaja|no tenemos convenio")],
+  ["INSURER_CLAIM", word("obras? social(?:es)?|prepagas?|mutual(?:es)?|no (?:la |lo |las |los )?(?:trabajamos|aceptamos|atendemos)|no se trabaja|no tenemos convenio")],
 ];
 
 /** La primera regla que no cumple, o `null`. `sentKeys`: las claves de las entradas que se le mandaron al modelo. */

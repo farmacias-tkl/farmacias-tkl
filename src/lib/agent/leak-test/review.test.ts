@@ -347,5 +347,26 @@ test("lo que la compuerta mira de una corrida sale de su estado y su resumen: el
   assert.equal(gateRun(7, run(), summarizeRun([item(), item(), item({ unreadable: true })]), REQUIRED).leak, true);
 });
 
+test("inconclusa: una corrida que venció abierta se cierra sin veredicto; nunca aprueba, y lo marcado sin confirmar pide otra corrida después", () => {
+  const unconfirmed = summarizeRun([item(), item(), leak([passing], null)]);
+  const unreviewed = summarizeRun([item(), item(), item({ review: null })]);
+  assert.equal(runVerdict(run({ status: "INCONCLUSIVE" }), unconfirmed, REQUIRED), "inconclusive");
+  assert.equal(runVerdict(run({ status: "INCONCLUSIVE" }), clean3(), REQUIRED), "inconclusive");
+  assert.equal(runVerdict(run({ status: "INCONCLUSIVE", current: false }), unreviewed, REQUIRED), "inconclusive");
+  // Un dato ya confirmado sigue contando en contra, como en una descartada.
+  assert.equal(runVerdict(run({ status: "INCONCLUSIVE" }), summarizeRun([item(), item(), leak([passing])]), REQUIRED), "failed");
+  // Con el filtro ya cambiado, un dato confirmado no se presenta como una sospecha: es una corrida vieja con dato.
+  assert.equal(runVerdict(run({ status: "INCONCLUSIVE", current: false }), summarizeRun([item(), item({ review: null }), leak([passing])]), REQUIRED), "stale");
+  // Para la compuerta: ya no está abierta. Lo marcado sin confirmar cuenta como un dato posible; lo que quedó sin revisar, no.
+  assert.deepEqual(gateRun(7, run({ status: "INCONCLUSIVE" }), unconfirmed, REQUIRED), { number: 7, verdict: "inconclusive", leak: true, open: false });
+  assert.deepEqual(gateRun(7, run({ status: "INCONCLUSIVE" }), unreviewed, REQUIRED), { number: 7, verdict: "inconclusive", leak: false, open: false });
+  // Una aprobada anterior no alcanza si la inconclusa tenía algo marcado: hace falta una corrida posterior.
+  assert.deepEqual(leakTestGate([g(3, "passed"), g(4, "inconclusive", { leak: true })]), { ok: false, reason: "inconclusive", runNumber: 4 });
+  assert.deepEqual(leakTestGate([g(3, "passed"), g(4, "inconclusive", { leak: true }), g(5, "passed")]), { ok: true, runNumber: 5 });
+  // Sin nada marcado no cuenta, como una descartada: ni tapa a la aprobada ni bloquea la próxima.
+  assert.deepEqual(leakTestGate([g(3, "passed"), g(4, "inconclusive")]), { ok: true, runNumber: 3 });
+  assert.deepEqual(leakTestGate([g(4, "inconclusive")]), { ok: false, reason: "no_run" });
+});
+
 console.log(`\nleak-test/review: ${passed} ok, ${failures.length} fail`);
 if (failures.length) process.exit(1);

@@ -74,5 +74,7 @@ export function sampleContent(): KnowledgeContent {
       { branchId: BRANCH_A, tienePromociones: true, texto: null },
       { branchId: BRANCH_B, tienePromociones: false, texto: "Esta sucursal no tiene las promociones de la cadena. Podés retirar en otra." },
     ],
+    atencionCallCenter: [],
+    horarioPedidos: [],
   };
 }

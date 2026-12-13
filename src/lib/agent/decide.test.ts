@@ -10,6 +10,7 @@ import { DEFAULT_PRESCRIPTION_DOMAINS } from "./core/gate-patterns";
 import type { ClassifyInput, DraftInput, KnowledgeSource, VerifyInput } from "./core/model";
 import type { KnowledgeContent } from "./knowledge/schema";
 import { readSafeText } from "./core/pii-filter";
+import { revalidate } from "./core/revalidate";
 import type { AgentConfig, ConversationSnapshot, MessageAuthor, SnapshotMessage } from "./core/types";
 import { INSURER_UNDER_REVIEW_ORDER_TEXT, INSURER_UNDER_REVIEW_TEXT, insurerTexts, programTexts } from "./core/insurer-reply";
 import { ASSISTANT_IDENTITY_PREFIX, ASSISTANT_IDENTITY_TEXT } from "./core/tone-rules";
@@ -1149,7 +1150,8 @@ test("las condiciones de una promoción nunca van al modelo, y el texto aprobado
   const content = sampleContent();
   const source = knowledgeSource(content, 7);
   const model = scriptedModel({ classify: CLASSIFY_PROMO, draft: () => { content.promociones[1].condiciones = "A nombre de Lunoria"; return { text: "", citations: ["e2"] }; } });
-  const d = await decide(snap(PROMO_QUESTION()), { model, knowledge: source });
+  // Pregunta por las promociones en general: van las dos (si nombrara un producto, iría solo la de ese producto).
+  const d = await decide(snap([c(0, "¿Qué promociones tienen este mes?")]), { model, knowledge: source });
   for (const e of (model.calls[1].input as DraftInput).entries) assert.deepEqual(Object.keys(e.fields).sort(), ["canal", "oferta", "producto"]);
   assert.equal(short(d), "reply:ANSWERED_BY_CODE");
   assert.ok(d.text?.includes("Hasta 2 unidades") && !d.text.includes("Lunoria"));
@@ -1642,6 +1644,10 @@ test("segunda vuelta (A4): un día corregido al contestar la sucursal reemplaza 
   const corrected = await run([c(0, "¿A qué hora cierran hoy?"), msg("agent", 1, ASK), c(2, "Inventada A, mejor para mañana")], HAPPY, { branchId: null });
   assert.match(corrected.decision.text ?? "", /^Mañana/);
   assert.doesNotMatch(corrected.decision.text ?? "", /Hoy/i);
+  // La sucursal se lee aunque la respuesta traiga una pregunta: no se pasa a una persona por eso.
+  const withQuestion = await run([c(0, "¿A qué hora cierran hoy?"), msg("agent", 1, ASK), c(2, "Inventada A, ¿y mañana?")], HAPPY, { branchId: null });
+  assert.deepEqual([withQuestion.decision.action, withQuestion.decision.branchId], ["reply", BRANCH_A]);
+  assert.match(withQuestion.decision.text ?? "", /^Mañana, miércoles, TKL Inventada A/);
   const typo = await run([c(0, "¿A qué hora cierran hoy?"), msg("agent", 1, ASK), c(2, "Inventadaa A")], HAPPY, { branchId: null });
   assert.equal((typo.model.calls[0].input as ClassifyInput).messages.length, 1);
   assert.equal(typo.decision.action, "reply");
@@ -1662,6 +1668,150 @@ test("tercera vuelta: consulta clínica con 'aplicar', 'bueno cancelo', tope sin
   const ASK = "¿De qué sucursal? Tenemos TKL Inventada A y TKL Inventada B.";
   const kept = await run([c(0, "¿A qué hora cierran mañana?"), msg("agent", 1, ASK), c(2, "Inventada A, paso a retirar")], HAPPY, { branchId: null });
   assert.match(kept.decision.text ?? "", /^Mañana/);
+});
+
+// ── Rama 2: el horario del Call Center ───────────────────────────────────────────
+
+const CC_WEEKDAY = [{ from: "09:00", to: "19:00" }];
+/** El conocimiento con la hoja "Atención del Call Center" y un horario de pedidos propio para la sucursal B. */
+const withCallCenter = (change: (content: ReturnType<typeof sampleContent>) => void = () => {}): KnowledgeSource => {
+  const content = sampleContent();
+  content.atencionCallCenter = [...[1, 2, 3, 4, 5].map((dia) => ({ dia, franjas: CC_WEEKDAY })), { dia: 6, franjas: [{ from: "08:00", to: "13:00" }] }, { dia: 7, franjas: [] }, { dia: 8, franjas: [] }];
+  content.horarioPedidos = [{ branchId: BRANCH_B, franjas: [{ from: "09:30", to: "18:00" }] }];
+  change(content);
+  return knowledgeSource(content, 7);
+};
+const CLASSIFY_CHAT = { classify: { value: { topic: "atencion_por_chat", intent: "consulta", clear: true } } } as Script;
+const CHAT_CONFIG = { ...CONFIG, enabledTopics: [...CONFIG.enabledTopics, "atencion_por_chat"] };
+/** Martes 15/12/2026 a esa hora de Argentina. */
+const arTime = (hhmm: string) => new Date(`2026-12-15T${hhmm}:00.000-03:00`);
+const minuteOf = (d: Date) => (d.getTime() - T0) / 60_000;
+
+test("rama 2 · el horario de este chat lo arma el código con la hoja del Call Center: la semana, o el día por el que preguntan", async () => {
+  const ask = (text: string, knowledge = withCallCenter(), config: AgentConfig = CHAT_CONFIG) => run([c(0, text)], CLASSIFY_CHAT, { config }, knowledge);
+  const week = await ask("¿En qué horario atienden por WhatsApp?");
+  assert.deepEqual([short(week.decision), week.decision.template, week.decision.text, week.tasks, week.decision.usedKeys],
+    ["reply:ANSWERED_BY_CODE", "CHAT_HOURS", "Por este chat atendemos de lunes a viernes de 9 a 19 y los sábados de 8 a 13. Los domingos y feriados no atendemos.", ["classify"], ["atencionCallCenter"]]);
+  assert.equal((await ask("¿Atienden mañana por acá?")).decision.text, "Mañana, miércoles, atendemos por este chat de 9 a 19.");
+  assert.equal((await ask("¿El domingo atienden por este chat?")).decision.text, "El domingo no atendemos por este chat.");
+  assert.equal((await ask("¿Hoy hasta qué hora toman pedidos por acá?")).decision.text, "Hoy atendemos por este chat de 9 a 19.");
+  // El 25/12 es feriado: vale la fila de los feriados.
+  const christmasWeek = new Date("2026-12-22T12:00:00.000-03:00");
+  const holiday = await run([c(minuteOf(christmasWeek) - 2, "¿El viernes atienden por acá?")], CLASSIFY_CHAT, { config: CHAT_CONFIG, now: christmasWeek }, withCallCenter());
+  assert.equal(holiday.decision.text, "El viernes, feriado, no atendemos por este chat.");
+  // Con el tema sin habilitar queda como sugerencia.
+  assert.equal((await ask("¿En qué horario atienden por WhatsApp?", withCallCenter(), CONFIG)).decision.action, "suggest");
+});
+
+test("rama 2 (M6) · una versión de la planilla sin la hoja del Call Center, o sin la fila de un día: no se sabe, pasa a una persona", async () => {
+  const missingDay = withCallCenter((k) => { k.atencionCallCenter = k.atencionCallCenter.filter((r) => r.dia !== 3); });
+  for (const [knowledge, reason] of [[KNOWLEDGE, "derive:TOPIC_NOT_DRAFTED"], [missingDay, "derive:NO_ENTRY"]] as const) {
+    const { decision: d } = await run([c(0, "¿Atienden mañana por acá?")], CLASSIFY_CHAT, { config: CHAT_CONFIG }, knowledge);
+    assert.deepEqual([short(d), d.text, d.needsHuman], [reason, null, true]);
+  }
+  // La semana entera no se arma si falta un día.
+  const week = await run([c(0, "¿En qué horario atienden por WhatsApp?")], CLASSIFY_CHAT, { config: CHAT_CONFIG }, withCallCenter((k) => { k.atencionCallCenter = k.atencionCallCenter.filter((r) => r.dia !== 3); }));
+  assert.deepEqual([short(week.decision), week.decision.text], ["derive:NO_ENTRY", null]);
+});
+
+test("rama 2 · fuera del horario del Call Center, al pasar a una persona le avisa al cliente cuándo retoma, una sola vez", async () => {
+  const night = arTime("20:30");
+  const claim = (extra: Partial<ConversationSnapshot> = {}, knowledge: KnowledgeSource | null = withCallCenter(), before: SnapshotMessage[] = []) =>
+    run([...before, c(minuteOf(night) - 2, "Quiero hacer un reclamo, me llegó mal el pedido")], HAPPY, { now: night, ...extra }, knowledge);
+  const { decision: d } = await claim();
+  assert.deepEqual([d.action, d.needsHuman, d.template, d.text], ["derive", true, "OUT_OF_HOURS", "En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9. Dejanos tu consulta o tu pedido y te respondemos apenas volvamos."]);
+  // En horario no hay aviso.
+  const day = await run([c(0, "Quiero hacer un reclamo, me llegó mal el pedido")], HAPPY, {}, withCallCenter());
+  assert.deepEqual([day.decision.action, day.decision.text, day.decision.template], ["derive", null, null]);
+  // Ya se lo dijo hace un rato: no lo repite.
+  const again = await claim({}, withCallCenter(), [c(minuteOf(night) - 30, "Hola"), msg("agent", minuteOf(night) - 29, "En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9. Dejanos tu consulta o tu pedido y te respondemos apenas volvamos.")]);
+  assert.deepEqual([again.decision.action, again.decision.text], ["derive", null]);
+  // Sin la hoja cargada, en "solo sugerir" o apagado, no dice nada.
+  assert.equal((await claim({}, KNOWLEDGE)).decision.text, null);
+  assert.equal((await claim({ config: { ...CONFIG, mode: "suggest" } })).decision.text, null);
+  // Sábado a la tarde: retoma el lunes.
+  const saturday = new Date("2026-12-19T15:00:00.000-03:00");
+  const weekend = await run([c(minuteOf(saturday) - 2, "Quiero hacer un reclamo, me llegó mal el pedido")], HAPPY, { now: saturday }, withCallCenter());
+  assert.equal(weekend.decision.text, "En este momento no estamos atendiendo por este chat. Retomamos el lunes a las 9. Dejanos tu consulta o tu pedido y te respondemos apenas volvamos.");
+});
+
+test("rama 2 · un pedido para una sucursal con horario de pedidos propio, fuera de ese horario: avisa que puede comprar en la sucursal o que se toma al día siguiente", async () => {
+  const evening = arTime("18:30");
+  const order = (branchId: string, now: Date) => run([c(minuteOf(now) - 2, "Quiero pedir dos ibuprofeno 600 para retirar")], { classify: { value: { topic: null, intent: "pedido", clear: true } } }, { now, branchId, orderMode: "pickup" }, withCallCenter());
+  const late = await order(BRANCH_B, evening);
+  assert.deepEqual([late.decision.needsHuman, late.decision.template, late.decision.text],
+    [true, "ORDER_HOURS", "Los pedidos para TKL Inventada B se toman de 9:30 a 18. Podés comprar en la sucursal, o lo tomamos cuando vuelva a abrir el sector de pedidos."]);
+  // Dentro de ese horario, o para una sucursal sin horario propio, no hay aviso.
+  assert.equal((await order(BRANCH_B, arTime("17:00"))).decision.template, null);
+  assert.equal((await order(BRANCH_A, evening)).decision.template, null);
+  // Con el Call Center cerrado manda el aviso general, no este.
+  assert.equal((await order(BRANCH_B, arTime("20:30"))).decision.template, "OUT_OF_HOURS");
+});
+
+test("rama 2 · el aviso de horario no sale con la ventana vencida, con el menú activo ni sin permiso del tema; y no se repite en el mismo cierre", async () => {
+  const night = arTime("20:30");
+  const CLAIM_TEXT = "Quiero hacer un reclamo, me llegó mal el pedido";
+  // El último mensaje del cliente es de hace más de 24 horas: no se le puede escribir.
+  const stale = await run([c(minuteOf(night) - 24 * 60 - 10, CLAIM_TEXT)], HAPPY, { now: night }, withCallCenter());
+  assert.equal(stale.decision.text, null);
+  // El menú todavía tiene la conversación.
+  const menu = await run([c(minuteOf(night) - 2, CLAIM_TEXT)], HAPPY, { now: night, status: "pending" }, withCallCenter());
+  assert.deepEqual([menu.decision.action, menu.decision.gate, menu.decision.needsHuman, menu.decision.text], ["derive", 9, true, null]);
+  // El mismo reclamo con la conversación abierta sí lleva el aviso: lo que lo frena es el menú.
+  const open = await run([c(minuteOf(night) - 2, CLAIM_TEXT)], HAPPY, { now: night }, withCallCenter());
+  assert.deepEqual([open.decision.gate, open.decision.template], [9, "OUT_OF_HOURS"]);
+  // Una derivación de un tema sin habilitar: sin aviso, así la revalidación no la manda a decidir de nuevo sin fin.
+  const config = { ...CONFIG, enabledTopics: ["promociones"] };
+  const asked = [c(minuteOf(night) - 2, "¿Trabajan con Mar Azul Salud?")];
+  const insurer = await run(asked, { classify: CLASSIFY_INSURER }, { now: night, config }, withCallCenter());
+  assert.deepEqual([insurer.decision.action, insurer.decision.reason, insurer.decision.topic, insurer.decision.needsHuman, insurer.decision.text], ["derive", "TOPIC_NOT_DRAFTED", "obras_sociales", true, null]);
+  assert.equal(revalidate(insurer.decision, snap(asked, { now: night, config }), { knowledge: withCallCenter() }).reason, "UNCHANGED");
+  // Con el tema habilitado, la misma derivación sí lleva el aviso: lo que lo frena es el permiso.
+  const allowed = await run([c(minuteOf(night) - 2, "¿Trabajan con Mar Azul Salud?")], { classify: CLASSIFY_INSURER }, { now: night, config: { ...CONFIG, enabledTopics: ["promociones", "obras_sociales"] } }, withCallCenter());
+  assert.deepEqual([allowed.decision.reason, allowed.decision.template], ["TOPIC_NOT_DRAFTED", "OUT_OF_HOURS"]);
+  // Sábado 15 h: avisó "el lunes". Domingo 8 h, otro reclamo: es el mismo cierre, no repite.
+  const sunday = new Date("2026-12-20T08:00:00.000-03:00");
+  const saturday = new Date("2026-12-19T15:00:00.000-03:00");
+  const sameClosure = await run([c(minuteOf(saturday), "Hola"), msg("agent", minuteOf(saturday) + 1, "En este momento no estamos atendiendo por este chat. Retomamos el lunes a las 9. Dejanos tu consulta o tu pedido y te respondemos apenas volvamos."), c(minuteOf(sunday) - 2, CLAIM_TEXT)], HAPPY, { now: sunday }, withCallCenter());
+  assert.equal(sameClosure.decision.text, null);
+  // Avisó el lunes a la noche; el martes abrió y volvió a cerrar: el martes a la noche avisa de nuevo.
+  const monday = new Date("2026-12-14T21:00:00.000-03:00");
+  const reopened = await run([c(minuteOf(monday), "Hola"), msg("agent", minuteOf(monday) + 1, "En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9. Dejanos tu consulta o tu pedido y te respondemos apenas volvamos."), c(minuteOf(night) - 2, CLAIM_TEXT)], HAPPY, { now: night }, withCallCenter());
+  assert.equal(reopened.decision.template, "OUT_OF_HOURS");
+});
+
+test("rama 2 · el aviso del horario de pedidos necesita un pedido, y usa la sucursal que el cliente eligió por chat", async () => {
+  const evening = arTime("18:30");
+  const cost = await run([c(minuteOf(evening) - 2, "¿Cuánto cuesta el envío?")], {}, { now: evening, branchId: BRANCH_B }, withCallCenter());
+  assert.deepEqual([cost.decision.action, cost.decision.template], ["derive", null]);
+  const ASK = "¿De qué sucursal? Tenemos TKL Inventada A y TKL Inventada B.";
+  const chosen = await run([c(minuteOf(evening) - 6, "Quiero pedir dos ibuprofeno 600 para retirar"), msg("agent", minuteOf(evening) - 5, ASK), c(minuteOf(evening) - 2, "Inventada B")],
+    { classify: { value: { topic: null, intent: "pedido", clear: true } } }, { now: evening, branchId: null, orderMode: "pickup" }, withCallCenter());
+  assert.deepEqual([chosen.decision.branchId, chosen.decision.action, chosen.decision.template], [BRANCH_B, "derive", "ORDER_HOURS"]);
+});
+
+test("rama 2 · el horario del chat dicho por un día relativo vence si cambia el día antes de enviar", async () => {
+  const lateSaturday = new Date("2026-12-19T23:59:00.000-03:00");
+  const messages = [c(minuteOf(lateSaturday) - 1, "¿Atienden mañana por WhatsApp?")];
+  const d = (await run(messages, CLASSIFY_CHAT, { config: CHAT_CONFIG, now: lateSaturday }, withCallCenter())).decision;
+  assert.equal(d.text, "Mañana, domingo, no atendemos por este chat.");
+  const check = (now: Date) => revalidate(d, snap(messages, { config: CHAT_CONFIG, now }), { knowledge: withCallCenter() });
+  assert.equal(check(lateSaturday).action, "keep");
+  assert.deepEqual([check(new Date("2026-12-20T00:01:00.000-03:00")).action, check(new Date("2026-12-20T00:01:00.000-03:00")).reason], ["recalculate", "CITED_DATA_EXPIRED"]);
+});
+
+test("rama 2 (M7) · si el cliente nombra un producto, al modelo le va solo la promoción de ese producto; si no, todas", async () => {
+  const script = { classify: CLASSIFY_PROMO, draft: { value: { text: "", citations: ["e1"] } } };
+  const entriesSent = (r: Awaited<ReturnType<typeof run>>) => ((r.model.calls.find((call) => call.task === "draft")!.input as DraftInput).entries).map((e) => readSafeText(e.fields.producto as never));
+  const named = await run([c(0, "¿Tienen alguna promo del shampoo?")], script);
+  assert.deepEqual(entriesSent(named), ["Shampoo Inventado 400 ml"]);
+  assert.deepEqual([named.decision.action, named.decision.usedKeys], ["reply", ["promociones/2026-12-b"]]);
+  // Por el nombre de un producto equivalente cargado en la promoción. Ese nombre no viaja al modelo.
+  const equivalent = await run([c(0, "¿La crema ficticia tiene promo?")], script);
+  assert.deepEqual(entriesSent(equivalent), ["Crema Inventada 50 g"]);
+  assert.equal((equivalent.model.calls.find((call) => call.task === "draft")!.input as DraftInput).entries.some((e) => Object.values(e.fields).some((v) => v !== null && readSafeText(v as never).includes("Ficticia 50"))), false);
+  const general = await run([c(0, "¿Qué promociones tienen?")], script);
+  assert.deepEqual(entriesSent(general), ["Crema Inventada 50 g", "Shampoo Inventado 400 ml"]);
 });
 
 Promise.all(pending).then(() => {

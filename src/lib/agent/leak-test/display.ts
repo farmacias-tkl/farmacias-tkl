@@ -21,6 +21,7 @@ export const STOP_LABELS: Readonly<Record<LeakCode, string>> = {
 export const RUN_VERDICT_TEXT: Readonly<Record<RunVerdict, string>> = {
   open: "En revisión",
   discarded: "Descartada",
+  inconclusive: "Inconclusa: venció sin terminar la revisión. No vale como prueba",
   stale: "No vale: el filtro, el control o la lista de obras sociales cambiaron después de esta corrida",
   incomplete: "No vale: la muestra no es la que pide la regla",
   failed: "No pasa: quedó un dato en un mensaje que el control final deja pasar",

@@ -47,7 +47,9 @@ import { FAREWELL_START, farewellText, isClosingOnly } from "./closing";
 import { finalCheck, finalCheckMessages, leakCodes, type LeakCode } from "./final-check";
 import { GREETING_TEXT, isGreetingOnly } from "./greeting";
 import { branchLabel, hoursText, joinHoursTexts, namesOnlyBranch, type HoursDay } from "./hours-text";
+import { ORDER_HOURS_PREFIX, OUT_OF_HOURS_PREFIX, chatDayText, chatWeekText, isOpenAt, nextOpening, orderHoursText, outOfHoursText, resumesText, type CallCenterDay } from "./call-center-hours";
 import { asksAddress, asksSeveralBranches, branchAddressText, mentionsBranch, withoutStreetWord } from "./branch-address";
+import { relevantPromotions } from "./promo-relevance";
 import { asksCap, asksCapClearly, asksClinical, COMPOUNDED_TEXT, insistsInText, MATTER_RULES, matterAction, matterInText, PAYMENT_RECEIPT_TEXT, saysCancellation, type MatterReason, type MatterTemplate } from "./operator-matters";
 import { runGates, type DeriveReason, type SilentReason } from "./gates";
 import {
@@ -95,7 +97,7 @@ export type DecisionReason =
   | "DRAFT_REJECTED" | "NOT_SUPPORTED" | "INSURER_ACCEPTED" | "INSURER_OTHER_BRANCHES" | "PROGRAM_ACCEPTED" | "ANSWERED" | "ANSWERED_BY_CODE";
 
 /** Respuestas que arma el código con un texto fijo. El texto lo pone quien ejecuta la decisión, con la redacción aprobada. */
-export type DecisionTemplate = InsurerTemplate | "ASSISTANT_IDENTITY" | "GREETING" | "ASK_BRANCH" | "ASK_BRANCH_AMONG" | "HOURS" | "BRANCH_ADDRESS" | "FAREWELL" | MatterTemplate;
+export type DecisionTemplate = InsurerTemplate | "ASSISTANT_IDENTITY" | "GREETING" | "ASK_BRANCH" | "ASK_BRANCH_AMONG" | "HOURS" | "BRANCH_ADDRESS" | "CHAT_HOURS" | "OUT_OF_HOURS" | "ORDER_HOURS" | "FAREWELL" | MatterTemplate;
 
 export interface Decision {
   action: DecisionAction;
@@ -266,7 +268,66 @@ export function effectiveBranchId(s: ConversationSnapshot, deps: Pick<DecideDeps
   return s.branchId ?? branchDialogOf(s, deps).branchId;
 }
 
+/** La ventana para escribirle al cliente: 24 horas desde su último mensaje. */
+const NOTICE_WINDOW_MS = 24 * 3_600_000;
+
+/**
+ * La decisión, y encima el aviso de fuera de horario (decisión del 12/12). Cuando la
+ * conversación pasa a una persona sin que el agente le diga nada al cliente, y a esa hora el
+ * Call Center no atiende, le avisa cuándo retoma; si es un pedido para una sucursal con horario
+ * de pedidos propio y ya pasó, le avisa eso. El aviso no cambia la decisión: sigue pasando a
+ * una persona. Sale solo con dato cargado (sin la hoja no se sabe, y no se dice nada), con el
+ * agente habilitado para responder, y una vez por cierre.
+ */
 export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise<Decision> {
+  const d = await decideTurn(s, deps);
+  const notice = hoursNoticeFor(d, s, deps);
+  return notice === null ? d : { ...d, ...notice };
+}
+
+/** El aviso de horario que le corresponde a esa decisión en ese momento, o `null`. También lo usa la revalidación antes de enviar. */
+export function hoursNoticeFor(d: Decision, s: ConversationSnapshot, deps: Pick<DecideDeps, "knowledge" | "branchNames">): { template: DecisionTemplate; text: string } | null {
+  if (d.action !== "derive" || !d.needsHuman || d.text !== null || d.gate === 0 || deps.knowledge === null) return null;
+  if (identityAction(s.config.mode, s.config.enabledTopics) !== "reply") return null;
+  // El aviso de una derivación de un tema necesita el permiso de ese tema, igual que al revalidar.
+  if (d.topic !== null && effectiveAction(s.config.mode, d.topic, s.config.enabledTopics) !== "reply") return null;
+  const now = new Date(s.now);
+  const knowledge = deps.knowledge;
+  // No se le escribe al cliente con el menú todavía a cargo, ni con la ventana de 24 horas vencida.
+  const lastCustomer = [...s.messages].reverse().find((m) => m.author === "customer" && !m.isInternalNote);
+  if (s.status === "pending" || d.reason === "WINDOW_CLOSED" || lastCustomer === undefined || now.getTime() - new Date(lastCustomer.at).getTime() >= NOTICE_WINDOW_MS) return null;
+  const moment = (c: { days: readonly CallCenterDay[]; time: string }) => `${c.days.find((day) => day.offset === 0)?.date ?? ""}T${c.time}`;
+  /** ¿Ya se lo dijo en este mismo cierre? Lo es si desde ese aviso el Call Center todavía no volvió a abrir. */
+  const said = (prefix: string) => s.messages.some((m) => {
+    if (m.author !== "agent" || m.isInternalNote || m.text === null || !m.text.includes(prefix)) return false;
+    const then = knowledge.callCenter?.(new Date(m.at)) ?? null;
+    const reopens = then === null ? null : nextOpening(then.days, then.time);
+    const today = knowledge.callCenter?.(now) ?? null;
+    // Sin poder saber cuándo reabría, vale si es del mismo día.
+    if (then === null || today === null || reopens === null) return then !== null && today !== null && moment(then).slice(0, 10) === moment(today).slice(0, 10);
+    return prefix === ORDER_HOURS_PREFIX ? moment(then).slice(0, 10) === moment(today).slice(0, 10) : `${reopens.date}T${reopens.from}` > moment(today);
+  });
+  const withNotice = (template: DecisionTemplate, text: string) => (text.length > MAX_REPLY_CHARS || leakCodes(text).length > 0 ? null : { template, text });
+  const callCenter = knowledge.callCenter?.(now) ?? null;
+  const today = callCenter?.days.find((day) => day.offset === 0) ?? null;
+  // Sin el dato de hoy no se sabe si está atendiendo: no se dice nada.
+  if (callCenter === null || today === null || today.ranges === null) return null;
+  if (!isOpenAt(today.ranges, callCenter.time)) {
+    const resumes = resumesText(callCenter.days, callCenter.time);
+    return resumes === null || said(OUT_OF_HOURS_PREFIX) ? null : withNotice("OUT_OF_HOURS", outOfHoursText(resumes));
+  }
+  // La sucursal de la decisión: puede ser la que el cliente eligió por chat, sin etiqueta todavía.
+  const branchId = d.branchId ?? (typeof s.branchId === "string" ? s.branchId : null);
+  // Tiene que haber un pedido: una consulta por el costo del envío no lo es.
+  const isOrder = d.intent === "pedido" || d.orderSummary !== null || (d.gate === 14 && asksForProduct(s.messages, s.segmentStartAt));
+  const orderHours = branchId === null || !isOrder ? null : knowledge.orderHours?.(branchId) ?? null;
+  const names = deps.branchNames ?? {};
+  const name = branchId !== null && Object.hasOwn(names, branchId) ? String(names[branchId]) : null;
+  if (orderHours === null || name === null || !isPlainName(name) || isOpenAt(orderHours, callCenter.time) || said(ORDER_HOURS_PREFIX)) return null;
+  return withNotice("ORDER_HOURS", orderHoursText(name, orderHours, callCenter.time));
+}
+
+async function decideTurn(s: ConversationSnapshot, deps: DecideDeps): Promise<Decision> {
   // Lo que se lee de la foto se lee una sola vez, acá: si quien llama la cambia mientras el
   // modelo trabaja, la decisión sigue siendo de una sola sucursal y una sola hora.
   const now = new Date(s.now);
@@ -614,6 +675,24 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
     return { ...base, ...known, ...handoff, action, reason, template: outcome.template, text: withIdentity(outcome.text), usedBranchNames, branchSet };
   }
 
+  // El horario de este chat (rama 2): lo arma el código con la hoja "Atención del Call Center". Si
+  // pregunta por un día, ese día; si no nombra ninguno o pregunta por la semana, la semana entera.
+  // Sin la hoja, o sin la fila de ese día, no se sabe: pasa a una persona.
+  if (topic === "atencion_por_chat") {
+    const callCenter = knowledge.callCenter?.(now) ?? null;
+    if (callCenter === null) return derive("TOPIC_NOT_DRAFTED", known);
+    const asked = askedDays(unanswered.map((m) => m.text ?? "").join("\n"));
+    let text: string | null;
+    if (asked === null || asked.length === 0) text = chatWeekText(callCenter.week);
+    else {
+      const days = resolveDays(asked, callCenter.days);
+      const texts = days === null || days.length > MAX_CODE_ENTRIES ? null : days.map(chatDayText);
+      text = texts === null || texts.some((t) => t === null) ? null : texts.join(" ");
+    }
+    if (text === null || text.length > MAX_REPLY_CHARS || leakCodes(text).length > 0) return derive("NO_ENTRY", known);
+    return { ...base, ...known, ...handoff, action, reason: "ANSWERED_BY_CODE", template: "CHAT_HOURS", text: withIdentity(text), usedKeys: ["atencionCallCenter"] };
+  }
+
   // La dirección de una sucursal (revisión del 13/12, B1): la arma el código con la dirección cargada.
   // Solo eso: un listado de sucursales u otra pregunta sobre el local pasa a una persona, como antes.
   if (topic === "sucursales") {
@@ -651,6 +730,8 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   /** Los días del horario que trae el conocimiento, con la clave que ve el modelo. */
   const knownDays: Array<KnownDay & { alias: string }> = [];
   const approved = new Map<string, string>();
+  /** Las entradas que se pueden usar, con lo que se cargó de cada una. */
+  const usable: Array<{ fields: Readonly<Record<string, string | null>>; related?: readonly string[]; key: string; sent: Record<string, SafeText> }> = [];
   for (const raw of selected.entries) {
     // La clave queda en la decisión: si quien cargó le puso algo con forma de dato, la entrada no se usa.
     // Se mira solo lo que escribió una persona: una huella o un id de sucursal traen cifras seguidas sin ser un dato.
@@ -689,8 +770,20 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
     if (raw.noData) noData.add(alias);
     if (raw.day) knownDays.push({ alias, ...raw.day });
     entries.push({ key: alias, fields });
+    usable.push({ fields: raw.fields, related: raw.related, key: raw.key, sent: fields });
   }
   if (entries.length === 0) return derive("KNOWLEDGE_ENTRY_REJECTED", known);
+  // Promociones (revisión del 13/12, M7): si el cliente nombra un producto, al modelo le van solo las de ese
+  // producto, para no pasar el tamaño de la llamada. Se elige entre las que se pueden usar: si la del
+  // producto nombrado no se puede ofrecer, van las demás, como antes.
+  if (topic === "promociones") {
+    const named = relevantPromotions(usable, unanswered.map((m) => m.text ?? "").join("\n"));
+    if (named.length < usable.length) {
+      entries.length = 0;
+      realKey.clear();
+      named.forEach((u, i) => { realKey.set(`e${i + 1}`, u.key); entries.push({ key: `e${i + 1}`, fields: u.sent }); });
+    }
+  }
   const entriesCheck = finalCheck(entries.flatMap((e) => Object.values(e.fields)));
   if (!entriesCheck.ok) return { ...base, ...known, action: "silent", reason: "FINAL_CHECK", needsHuman: true, leakCodes: entriesCheck.codes };
   const sentKeys = entries.map((e) => e.key);

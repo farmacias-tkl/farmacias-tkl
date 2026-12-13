@@ -394,6 +394,25 @@ test("13/12 · la despedida no depende del conocimiento; si cambió la parte del
   assert.equal(r({ now: new Date("2026-12-15T23:30:00.000Z") }), "recalculate:CITED_DATA_EXPIRED");
 });
 
+test("rama 2 · el aviso de fuera de horario se mantiene mientras siga cerrado; si ya abrió, o cambió lo cargado, se decide de nuevo", async () => {
+  const content = sampleContent();
+  content.atencionCallCenter = [...[1, 2, 3, 4, 5].map((dia) => ({ dia, franjas: [{ from: "09:00", to: "19:00" }] })), { dia: 6, franjas: [{ from: "08:00", to: "13:00" }] }, { dia: 7, franjas: [] }, { dia: 8, franjas: [] }];
+  const withSheet = knowledgeSource(content, 7);
+  const night = new Date("2026-12-15T23:30:00.000Z");
+  const messages = [{ ...msg("customer", 0, "Quiero hacer un reclamo, el pedido llegó mal"), at: new Date(night.getTime() - 60_000) }];
+  const decision = await decide(snap(messages, { now: night }), { model: scriptedModel({}), knowledge: withSheet, branchNames: BN });
+  assert.deepEqual([decision.action, decision.template], ["derive", "OUT_OF_HOURS"]);
+  const r = (now: Date, knowledge: KnowledgeSource | null = withSheet, o: Partial<ConversationSnapshot> = {}) => { const v = revalidate(decision, snap(messages, { now, ...o }), { knowledge, branchNames: BN }); return `${v.action}:${v.reason}`; };
+  assert.equal(r(new Date(night.getTime() + 60_000)), "keep:UNCHANGED");
+  // A las 9:05 del día siguiente ya está atendiendo: "retomamos mañana a las 9" no va.
+  assert.equal(r(new Date("2026-12-16T12:05:00.000Z")), "recalculate:CITED_DATA_EXPIRED");
+  // Pasó la medianoche: "mañana" ya es hoy.
+  assert.equal(r(new Date("2026-12-16T04:00:00.000Z")), "recalculate:CITED_DATA_EXPIRED");
+  // Sin la hoja, o con el agente en "solo sugerir", el aviso no sale.
+  assert.equal(r(new Date(night.getTime() + 60_000), KNOWLEDGE), "recalculate:CITED_DATA_EXPIRED");
+  assert.equal(r(new Date(night.getTime() + 60_000), withSheet, { config: { ...CONFIG, mode: "suggest" } }), "recalculate:MODE_NO_LONGER_ALLOWS");
+});
+
 Promise.all(pending).then(() => {
   console.log(`\nrevalidate: ${passed} ok, ${failures.length} fail`);
   if (failures.length) process.exit(1);

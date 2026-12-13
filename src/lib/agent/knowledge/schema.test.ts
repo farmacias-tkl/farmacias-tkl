@@ -308,7 +308,14 @@ test("un documento que dice haberse cargado en una versión posterior a la suya 
 // ---- Destino de cada campo ----
 
 test("cada campo de cada sección tiene un destino declarado, de una lista cerrada", () => {
-  const content = sampleContent() as unknown as Record<string, Array<Record<string, unknown>>>;
+  // El conocimiento de prueba, con lo que no trae: una obra social que pide token y las dos secciones del Call Center.
+  const sample = sampleContent();
+  const content = { ...sample,
+    obrasSociales: sample.obrasSociales.map((o, i) => (i === 0 ? { ...o, pideToken: true as const } : o)),
+    atencionCallCenter: [{ dia: 1, franjas: [{ from: "09:00", to: "19:00" }] }],
+    horarioPedidos: [{ branchId: BRANCH_B, franjas: [{ from: "09:30", to: "18:00" }] }],
+  } as unknown as Record<string, Array<Record<string, unknown>>>;
+  assert.equal(parseKnowledgeContent(content).ok, true);
   for (const section of SECTION_NAMES) {
     const declared = Object.keys(FIELD_DESTINATIONS[section]).sort();
     const used = [...new Set(content[section].flatMap((row) => Object.keys(row)))].sort();
@@ -425,6 +432,46 @@ test("cobertura: qué dato hay por sucursal que atiende público", () => {
 test("los nombres se normalizan: mayúsculas, sin acentos ni signos", () => {
   assert.equal(normalizeName("  O.S.  Álfa-Salud "), "O S ALFA SALUD");
   assert.equal(normalizeName("Ñandú"), "NANDU");
+});
+
+// ── Rama 2: secciones y campos nuevos, sin romper lo que ya está guardado ───────────
+
+test("la huella de un conocimiento sin las secciones nuevas es la de antes de que existieran", () => {
+  // La huella de `sampleContent()` calculada antes del cambio: las versiones guardadas se comprueban contra la suya al leerlas.
+  assert.equal(contentHash(sampleContent()), "0ebe6fc7de4f45d140b394c63605509f9c8358ab277b8f83570b943a4b147e78");
+  const withHours = { ...sampleContent(), atencionCallCenter: [{ dia: 1, franjas: [{ from: "09:00", to: "19:00" }] }] };
+  assert.notEqual(contentHash(withHours), contentHash(sampleContent()));
+});
+
+test("un documento guardado antes de las secciones nuevas se lee igual, con esas secciones vacías", () => {
+  const doc = buildDocument(sampleContent(), null, 1);
+  const stored = JSON.parse(JSON.stringify(doc));
+  delete stored.sections.atencionCallCenter;
+  delete stored.sections.horarioPedidos;
+  const parsed = parseKnowledgeDocument(stored, 1);
+  assert.equal(parsed.ok, true, parsed.ok ? "" : parsed.errors.join(" | "));
+  if (!parsed.ok) return;
+  assert.deepEqual([parsed.document.sections.atencionCallCenter, parsed.document.sections.horarioPedidos], [[], []]);
+  assert.equal(contentHash(contentOf(parsed.document)), contentHash(sampleContent()));
+  // Y un contenido que llega sin esas secciones (una versión vieja que se restaura) también.
+  const { atencionCallCenter: _a, horarioPedidos: _b, ...before } = sampleContent();
+  const content = parseKnowledgeContent(before, { stored: true });
+  assert.equal(content.ok, true);
+});
+
+test("atención del Call Center y horario de pedidos: un día por fila, sin repetir; la sucursal tiene que existir", () => {
+  const ok = parseKnowledgeContent({ ...sampleContent(),
+    atencionCallCenter: [{ dia: 1, franjas: [{ from: "09:00", to: "19:00" }] }, { dia: 7, franjas: [] }, { dia: 8, franjas: [] }],
+    horarioPedidos: [{ branchId: BRANCH_B, franjas: [{ from: "09:30", to: "18:00" }] }] });
+  assert.equal(ok.ok, true, ok.ok ? "" : ok.errors.join(" | "));
+  const repeated = parseKnowledgeContent({ ...sampleContent(), atencionCallCenter: [{ dia: 1, franjas: [] }, { dia: 1, franjas: [] }] });
+  assert.equal(repeated.ok, false);
+  const day9 = parseKnowledgeContent({ ...sampleContent(), atencionCallCenter: [{ dia: 9, franjas: [] }] });
+  assert.equal(day9.ok, false);
+  const unknown = parseKnowledgeContent({ ...sampleContent(), horarioPedidos: [{ branchId: "suc-que-no-esta", franjas: [{ from: "09:30", to: "18:00" }] }] });
+  assert.equal(unknown.ok, false);
+  const empty = parseKnowledgeContent({ ...sampleContent(), horarioPedidos: [{ branchId: BRANCH_B, franjas: [] }] });
+  assert.equal(empty.ok, false);
 });
 
 console.log(`\nagent/knowledge/schema: ${passed} ok, ${failures.length} fail`);

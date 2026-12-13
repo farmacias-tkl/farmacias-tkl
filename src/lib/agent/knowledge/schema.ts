@@ -99,6 +99,9 @@ const TIENDA_FIELD = {
 } as const;
 const TIENDA_TEMAS = Object.keys(TIENDA_FIELD) as [keyof typeof TIENDA_FIELD, ...Array<keyof typeof TIENDA_FIELD>];
 
+/** En la atención del Call Center, el "día" de los feriados. */
+export const CALL_CENTER_HOLIDAY = 8;
+
 /** Franjas de un día, en orden y sin pisarse. Lista vacía = cerrado. */
 const dayRanges = z.array(timeRange).max(4).refine((ranges) => {
   for (let i = 1; i < ranges.length; i++) if (minutes(ranges[i].from) < minutes(ranges[i - 1].to)) return false;
@@ -152,6 +155,11 @@ const rowSchemas = {
     tipo: z.enum(["obra_social", "programa"]).optional(),
     estado: z.enum(["se_trabaja", "suspendida", "no_se_trabaja"]),
     nota: longText.nullable(),
+    /**
+     * La obra social pide el token de la credencial para validar la orden (12/12). Va solo
+     * cuando es que sí: sin el campo es que no, y una fila que no cambió queda igual que antes.
+     */
+    pideToken: z.literal(true).optional(),
   }).strict(),
 
   obrasSocialesAlias: z.object({ obraSocialId: id, alias: shortText }).strict(),
@@ -258,7 +266,28 @@ const rowSchemas = {
     tienePromociones: z.boolean(),
     texto: longText.nullable(),
   }).strict(),
+
+  /**
+   * Cuándo atiende el Call Center principal, el del WhatsApp de la cadena (12/12): una fila por
+   * día (1 = lunes … 7 = domingo) y una para los feriados (8). Sin franjas = no atiende. Un día
+   * sin fila = sin dato. Es un solo horario para todas las sucursales.
+   */
+  atencionCallCenter: z.object({ dia: z.number().int().min(1).max(CALL_CENTER_HOLIDAY), franjas: dayRanges }).strict(),
+
+  /**
+   * Hasta qué hora se toman pedidos para una sucursal, solo donde difiere del horario del
+   * local (12/12). Sin fila: vale el horario del local.
+   */
+  horarioPedidos: z.object({ branchId: id, franjas: dayRanges.pipe(z.array(timeRange).min(1)) }).strict(),
 } as const;
+
+/**
+ * Secciones que se agregaron después de que hubiera versiones guardadas. Una versión anterior
+ * no las trae: se lee con la sección vacía, y una sección vacía no entra en la huella, así la
+ * huella de esas versiones sigue siendo la que tienen guardada.
+ */
+export const LATER_SECTIONS = ["atencionCallCenter", "horarioPedidos"] as const satisfies readonly (keyof typeof rowSchemas)[];
+const isLater = (s: string) => (LATER_SECTIONS as readonly string[]).includes(s);
 
 export type SectionName = keyof typeof rowSchemas;
 export const SECTION_NAMES = Object.keys(rowSchemas) as SectionName[];
@@ -270,6 +299,7 @@ const MAX_ROWS: Record<SectionName, number> = {
   sucursales: 100, horarios: 700, feriados: 4000, obrasSociales: 2000, obrasSocialesAlias: 6000,
   obrasSocialesSiaf: 8000, obrasSocialesManual: 8000, envios: 20, retiro: 101, servicios: 1000,
   tiendaOnline: 10, mediosDePago: 100, promociones: 2000, promocionesPorSucursal: 100,
+  atencionCallCenter: 8, horarioPedidos: 100,
 };
 
 /** Normaliza un nombre para compararlo: mayúsculas, sin acentos ni signos. Es la misma regla que usa el núcleo. */
@@ -332,6 +362,8 @@ const rowKeys: { [S in SectionName]: (row: Row<S>) => string } = {
   mediosDePago: (r) => opaque(normalizeName(r.medio)),
   promociones: (r) => r.id,
   promocionesPorSucursal: (r) => r.branchId,
+  atencionCallCenter: (r) => String(r.dia),
+  horarioPedidos: (r) => r.branchId,
 };
 /** Tope de largo de una clave guardada. Holgado respecto del máximo que puede generar `rowKeys`. */
 const MAX_KEY_LENGTH = 400;
@@ -356,7 +388,7 @@ export const FIELD_DESTINATIONS: { [S in SectionName]: { [F in keyof Row<S>]-?: 
   horarios: { branchId: "codigo", dia: "modelo", franjas: "modelo" },
   feriados: { fecha: "modelo", branchId: "codigo", franjas: "modelo" },
   // La obra social del cliente no va al modelo: la respuesta sobre obras sociales la arma el código.
-  obrasSociales: { id: "codigo", nombre: "codigo", tipo: "codigo", estado: "codigo", nota: "personas" },
+  obrasSociales: { id: "codigo", nombre: "codigo", tipo: "codigo", estado: "codigo", nota: "personas", pideToken: "codigo" },
   obrasSocialesAlias: { obraSocialId: "codigo", alias: "codigo" },
   obrasSocialesSiaf: { branchId: "codigo", codigoSiaf: "codigo", nombreSiaf: "codigo", obraSocialId: "codigo", seTrabaja: "codigo" },
   obrasSocialesManual: { branchId: "codigo", obraSocialId: "codigo", seTrabaja: "codigo" },
@@ -375,6 +407,9 @@ export const FIELD_DESTINATIONS: { [S in SectionName]: { [F in keyof Row<S>]-?: 
     condiciones: "modelo", equivaleA: "codigo",
   },
   promocionesPorSucursal: { branchId: "codigo", tienePromociones: "codigo", texto: "modelo" },
+  // El horario del Call Center y el de pedidos los dice el código, con su texto fijo.
+  atencionCallCenter: { dia: "codigo", franjas: "codigo" },
+  horarioPedidos: { branchId: "codigo", franjas: "codigo" },
 };
 
 export function fieldsWithDestination(section: SectionName, destination: FieldDestination): string[] {
@@ -386,7 +421,10 @@ export function fieldsWithDestination(section: SectionName, destination: FieldDe
 // ---------------------------------------------------------------------------
 
 const contentShape = z
-  .object(Object.fromEntries(SECTION_NAMES.map((s) => [s, z.array(rowSchemas[s]).max(MAX_ROWS[s])])) as {
+  .object(Object.fromEntries(SECTION_NAMES.map((s) => {
+    const rows = z.array(rowSchemas[s]).max(MAX_ROWS[s]);
+    return [s, isLater(s) ? rows.default([]) : rows];
+  })) as unknown as {
     [S in SectionName]: z.ZodArray<(typeof rowSchemas)[S]>;
   })
   .strict();
@@ -415,6 +453,7 @@ function crossChecks(c: KnowledgeContent, checkPrograms: boolean): string[] {
     ["horarios", c.horarios], ["feriados", c.feriados], ["obrasSocialesSiaf", c.obrasSocialesSiaf],
     ["obrasSocialesManual", c.obrasSocialesManual], ["servicios", c.servicios],
     ["promocionesPorSucursal", c.promocionesPorSucursal], ["retiro", c.retiro.filter((r) => r.branchId !== "todas")],
+    ["horarioPedidos", c.horarioPedidos],
   ];
   for (const [section, rows] of branchRefs) {
     const all = c[section] as Array<{ branchId: string }>;
@@ -556,7 +595,8 @@ function sortedEntries<S extends SectionName>(section: S, rows: Array<Row<S>>): 
 
 /** Huella del contenido. No depende del orden de las filas ni de los campos, ni de `since`. */
 export function contentHash(content: KnowledgeContent): string {
-  const sections = SECTION_NAMES.map((s) => [s, sortedEntries(s, content[s] as never)]);
+  // Una sección agregada después, si está vacía, no entra: la huella es la de antes de que existiera.
+  const sections = SECTION_NAMES.filter((s) => !isLater(s) || content[s].length > 0).map((s) => [s, sortedEntries(s, content[s] as never)]);
   return createHash("sha256").update(canonical({ schemaVersion: KNOWLEDGE_SCHEMA_VERSION, sections })).digest("hex");
 }
 
@@ -589,7 +629,7 @@ const entryShape = z.object({ key: z.string().min(1).max(MAX_KEY_LENGTH), since:
 const documentShape = z
   .object({
     schemaVersion: z.literal(KNOWLEDGE_SCHEMA_VERSION),
-    sections: z.object(Object.fromEntries(SECTION_NAMES.map((s) => [s, z.array(entryShape)])) as Record<SectionName, z.ZodArray<typeof entryShape>>).strict(),
+    sections: z.object(Object.fromEntries(SECTION_NAMES.map((s) => [s, isLater(s) ? z.array(entryShape).default([]) : z.array(entryShape)])) as unknown as Record<SectionName, z.ZodArray<typeof entryShape>>).strict(),
   })
   .strict();
 
