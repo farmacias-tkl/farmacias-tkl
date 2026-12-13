@@ -98,11 +98,11 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
       const dayISO = addDays(today, i);
       const name = DAY_NAMES[weekday(dayISO) - 1];
       const r = hoursOn(branchId, dayISO, label(i, name), { when: i === 0 ? "today" : i === 1 ? "tomorrow" : "next", dayName: name });
-      if (r.ok) { entries.push(r.entry); continue; }
+      if (r.ok) { entries.push({ ...r.entry, day: { offset: i, date: dayISO, dayName: name, holiday: r.entry.hours?.holiday ?? false } }); continue; }
       // Hoy tiene que estar. De un día siguiente sin dato va una entrada que lo dice: si el modelo
       // la cita, la consulta es sobre ese día y el núcleo deriva. No se manda en su lugar la fila de otro día.
       if (i === 0) return r;
-      entries.push({ key: `sin-dato/${branchId}/${dayISO}`, typedKey: "", fields: { dia: label(i, name), franjas: "sin dato" }, optional: [], noData: true });
+      entries.push({ key: `sin-dato/${branchId}/${dayISO}`, typedKey: "", fields: { dia: label(i, name), franjas: "sin dato" }, optional: [], noData: true, day: { offset: i, date: dayISO, dayName: name, holiday: r.reason === "HOLIDAY_WITHOUT_ROW" } });
     }
     return { ok: true, entries, writtenByCode: false };
   }

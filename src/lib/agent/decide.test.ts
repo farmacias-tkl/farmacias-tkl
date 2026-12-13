@@ -40,7 +40,7 @@ const msg = (author: MessageAuthor, minute: number, text: string | null, extra: 
 const c = (minute: number, text: string) => msg("customer", minute, text);
 
 const SCOPE = { provider: "prueba", accountId: "cuenta-1", inboxId: "inbox-1", channel: "whatsapp" };
-const CONFIG: AgentConfig = { mode: "reply", enabledTopics: ["horarios", "promociones", "obras_sociales"], scopes: [SCOPE], prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS };
+const CONFIG: AgentConfig = { mode: "reply", enabledTopics: ["horarios", "promociones", "obras_sociales", "pedidos_y_pagos"], scopes: [SCOPE], prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS };
 function snap(messages: SnapshotMessage[], o: Partial<ConversationSnapshot> = {}): ConversationSnapshot {
   return {
     ref: { ...SCOPE, conversationId: "conv-1" }, status: "open", assignee: { kind: "none" }, labels: [],
@@ -216,8 +216,11 @@ test("al modelo le llegan solo las entradas de esa sucursal y esa fecha", async 
   assert.deepEqual([short(b.decision), b.decision.usedKeys], ["reply:ANSWERED", [`horarios/${BRANCH_B}/2`]]);
   // El domingo de la sucursal B no tiene fila: va como "sin dato", y si el modelo lo cita se deriva.
   assert.equal(readSafeText(draftB.entries[5].fields.franjas), "sin dato");
-  const sunday = await run(QUESTION(), { ...HAPPY, draft: { value: { text: "El domingo abrimos.", citations: ["e6"] } } }, { branchId: BRANCH_B });
+  const sunday = await run([c(0, "¿Abren el domingo?")], { ...HAPPY, draft: { value: { text: "El domingo abrimos.", citations: ["e6"] } } }, { branchId: BRANCH_B });
   assert.deepEqual([short(sunday.decision), sunday.decision.text], ["derive:NO_ENTRY", null]);
+  // Aunque el modelo conteste con otro día: el día pedido es el domingo, y de ese no hay dato.
+  const other = await run([c(0, "¿Abren el domingo?")], { ...HAPPY, draft: { value: { text: "Hoy TKL Inventada B abre de 09:00 a 13:00.", citations: ["e1"] } } }, { branchId: BRANCH_B });
+  assert.deepEqual([short(other.decision), other.decision.text], ["derive:NO_ENTRY", null]);
 });
 
 test("una cita de la otra sucursal no respalda nada: no se mandó", async () => {
@@ -324,7 +327,7 @@ test("si lo último que hay es la respuesta del agente, no hay nada que contesta
   const { decision: d, tasks } = await run([c(0, "¿A qué hora cierran hoy?"), msg("agent", 1, "Hoy TKL Inventada A abre de 08:00 a 20:00.")], HAPPY);
   assert.deepEqual([short(d), d.text, d.needsHuman, tasks], ["silent:NO_CUSTOMER_MESSAGE", null, false, []]);
   // Con un mensaje nuevo del cliente, sí.
-  assert.equal(short((await run([c(0, "¿A qué hora cierran hoy?"), msg("agent", 1, "Hoy TKL Inventada A abre de 08:00 a 20:00."), c(2, "¿Y mañana a qué hora abren?")], HAPPY)).decision), "reply:ANSWERED");
+  assert.equal(short((await run([c(0, "¿A qué hora cierran hoy?"), msg("agent", 1, "Hoy TKL Inventada A abre de 08:00 a 20:00."), c(2, "¿Y mañana a qué hora abren?")], HAPPY)).decision), "reply:ANSWERED_BY_CODE");
 });
 
 test("15 · un bono o programa fuera de la lista: el mismo aviso que una obra social, y deriva", async () => {
@@ -1255,6 +1258,14 @@ test("pago · si el cliente dice que pagó, pide el comprobante una vez y marca 
   assert.deepEqual([short(suggest.decision), suggest.decision.needsHuman], ["suggest:PAYMENT_REPORTED", true]);
   const noTopics = await run([c(0, "Ya pagué")], MATTER("pago_realizado"), { config: { ...CONFIG, enabledTopics: [] } });
   assert.equal(short(noTopics.decision), "suggest:PAYMENT_REPORTED");
+  // 13/12: el permiso es propio. Con otros temas habilitados y sin "pedidos y pagos", queda como sugerencia.
+  const otherTopics = await run([c(0, "Ya pagué")], MATTER("pago_realizado"), { config: { ...CONFIG, enabledTopics: ["horarios", "medios_de_pago"] } });
+  assert.deepEqual([short(otherTopics.decision), otherTopics.decision.needsHuman], ["suggest:PAYMENT_REPORTED", true]);
+  const compounded = await run([c(0, "¿Hacen magistrales?")], MATTER("magistral"), { config: { ...CONFIG, enabledTopics: ["horarios"] } });
+  assert.deepEqual([short(compounded.decision), compounded.decision.needsHuman], ["suggest:COMPOUNDED", true]);
+  // Si el comprobante ya lo pidió un operador con el mismo texto, tampoco se repite.
+  const byOperator = await run([c(0, "Ya pagué"), msg("operator", 1, PAYMENT_RECEIPT_TEXT), msg("agent", 2, "Hoy TKL Inventada A abre de 08:00 a 20:00."), c(3, "Ya pagué")], MATTER("pago_realizado"));
+  assert.deepEqual([short(byOperator.decision), byOperator.decision.text], ["derive:PAYMENT_REPORTED", null]);
   // Ningún texto del agente dice que el pago está recibido o confirmado.
   assert.ok(!/recib|confirm|acredit|registr/i.test(PAYMENT_RECEIPT_TEXT));
 });
@@ -1355,10 +1366,50 @@ test("cierre · si el cliente solo agradece después de que lo atendió un opera
     assert.deepEqual([short(d), d.text, d.needsHuman, tasks.length], ["silent:CLOSING_AFTER_OPERATOR", null, false, 0], text);
   }
   // Con una consulta al lado no es un cierre: sigue su camino.
-  assert.equal(short((await run(attended("Gracias, ¿y mañana a qué hora cierran?"), HAPPY)).decision), "reply:ANSWERED");
+  assert.equal(short((await run(attended("Gracias, ¿y hoy a qué hora cierran?"), HAPPY)).decision), "reply:ANSWERED");
   // Sin un operador en la conversación, la regla no aplica.
-  const alone = await run([c(0, "¿A qué hora cierran?"), msg("agent", 1, "Hoy TKL Inventada A abre de 08:00 a 20:00."), c(2, "Gracias!")], { classify: { value: { topic: null, intent: "otro", clear: false } } });
-  assert.equal(short(alone.decision), "derive:NO_CLEAR_TOPIC");
+});
+
+test("despedida · un 'gracias' después de una respuesta del agente, sin operador: se despide una vez, sin modelo y sin pasar a una persona", async () => {
+  const answered = [c(0, "¿A qué hora cierran?"), msg("agent", 1, "Hoy TKL Inventada A abre de 08:00 a 20:00.")];
+  // Las 12:02 de Argentina: buena tarde.
+  const text = "Fue un placer ayudarte. Cualquier duda, estamos a tu disposición. ¡Que tengas una buena tarde!";
+  for (const thanks of ["Gracias!", "Dale, muchas gracias", "👍"]) {
+    const { decision: d, tasks } = await run([...answered, c(2, thanks)], {});
+    assert.deepEqual([short(d), d.text, d.template, d.needsHuman, tasks], ["reply:FAREWELL", text, "FAREWELL", false, []], thanks);
+  }
+  // Una sola vez: a otro "gracias" después de la despedida, calla.
+  const again = await run([...answered, c(2, "Gracias"), msg("agent", 3, text), c(4, "Gracias 🙏")], {});
+  assert.deepEqual([short(again.decision), again.decision.text, again.decision.needsHuman, again.tasks], ["silent:FAREWELL_ALREADY_SAID", null, false, []]);
+  // En "solo sugerir" queda como sugerencia.
+  assert.equal(short((await run([...answered, c(2, "Gracias")], {}, { config: { ...CONFIG, mode: "suggest" } })).decision), "suggest:FAREWELL");
+  // Si lo último que dijo el agente es una pregunta, un "dale" la contesta: no es una despedida.
+  const other = { classify: { value: { topic: null, intent: "otro", clear: false } } };
+  assert.equal(short((await run([c(0, "Ya pagué"), msg("agent", 1, PAYMENT_RECEIPT_TEXT), c(2, "Dale")], other)).decision), "derive:NO_CLEAR_TOPIC");
+  // Con un pedido en marcha no hay despedida: está esperando a una persona.
+  assert.equal(short((await run([c(0, "Quiero un ibuprofeno"), msg("agent", 1, "Hoy TKL Inventada A abre de 08:00 a 20:00."), c(2, "Gracias")], other)).decision), "derive:NO_CLEAR_TOPIC");
+  // Sin una respuesta del agente antes, un "gracias" suelto sigue como siempre.
+  assert.equal(short((await run([c(0, "Gracias")], other)).decision), "derive:NO_CLEAR_TOPIC");
+  // Con un operador en la conversación, sigue callando.
+  const attended = await run([c(0, "¿A qué hora cierran?"), msg("operator", 1, "Hasta las 20"), msg("agent", 2, "Cualquier cosa avisanos."), c(3, "Gracias")], {});
+  assert.equal(short(attended.decision), "silent:CLOSING_AFTER_OPERATOR");
+});
+
+test("horario · el día lo resuelve el código con lo que escribió el cliente, cite lo que cite el modelo", async () => {
+  // El modelo contesta con hoy (cita e1) a una pregunta por mañana: sale la oración de mañana.
+  const tomorrow = await run([c(0, "¿Y mañana a qué hora abren?")], HAPPY);
+  assert.deepEqual([short(tomorrow.decision), tomorrow.decision.text, tomorrow.decision.usedKeys], ["reply:ANSWERED_BY_CODE", "Mañana, miércoles, TKL Inventada A abre de 8 a 20.", [`horarios/${BRANCH_A}/3`]]);
+  // Cita dos días a una pregunta por hoy: sale solo hoy.
+  const both = await run([c(0, "¿A qué hora cierran hoy?")], { ...HAPPY, draft: { value: { text: "Hoy TKL Inventada A abre de 08:00 a 20:00 y mañana también.", citations: ["e1", "e2"] } } });
+  assert.deepEqual([short(both.decision), both.decision.text], ["reply:ANSWERED_BY_CODE", "Hoy TKL Inventada A abre de 8 a 20."]);
+  // Si el modelo cita el mismo día que resolvió el código y nombra la sucursal, sale su texto, revisado.
+  const same = await run([c(0, "¿A qué hora cierran hoy?")], HAPPY);
+  assert.deepEqual([short(same.decision), same.tasks], ["reply:ANSWERED", ["classify", "draft", "verify"]]);
+  // Un día que no está entre los próximos, o un feriado que no hay: no se contesta con otro día.
+  for (const text of ["¿Abren el 31?", "¿Abren el feriado?"]) assert.equal(short((await run([c(0, text)], HAPPY)).decision), "derive:NO_ENTRY", text);
+  // Un rango no son días sueltos: vale lo que redacta el modelo, con sus controles.
+  const range = await run([c(0, "¿Qué horario tienen de lunes a viernes?")], HAPPY);
+  assert.equal(short(range.decision), "reply:ANSWERED");
 });
 
 test("horario · siempre nombra la sucursal: si el texto del modelo no la nombra, sale la oración del código", async () => {

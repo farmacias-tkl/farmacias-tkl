@@ -4,7 +4,7 @@
  *   npx tsx src/lib/agent/core/closing.test.ts
  */
 import assert from "node:assert/strict";
-import { isClosingOnly } from "./closing";
+import { farewellText, isClosingOnly } from "./closing";
 
 let passed = 0;
 const failures: string[] = [];
@@ -30,6 +30,17 @@ test("con una consulta, un pedido, una queja o cualquier otra cosa, no", () => {
 
 test("un signo de pregunta de ancho completo también es una pregunta", () => {
   assert.equal(isClosingOnly("Ok？"), false);
+});
+
+test("la despedida: el saludo final va con la hora de Argentina", () => {
+  const at = (utc: string) => farewellText(new Date(`2026-12-15T${utc}:00.000Z`));
+  const start = "Fue un placer ayudarte. Cualquier duda, estamos a tu disposición. ";
+  assert.equal(at("12:00"), `${start}¡Que tengas un buen día!`);      // 9:00
+  assert.equal(at("14:59"), `${start}¡Que tengas un buen día!`);      // 11:59
+  assert.equal(at("15:00"), `${start}¡Que tengas una buena tarde!`);  // 12:00
+  assert.equal(at("22:59"), `${start}¡Que tengas una buena tarde!`);  // 19:59
+  assert.equal(at("23:00"), `${start}¡Que tengas una buena noche!`);  // 20:00
+  assert.equal(at("05:00"), `${start}¡Que tengas una buena noche!`);  // 2:00
 });
 
 console.log(`\n${passed} ok, ${failures.length} con error`);

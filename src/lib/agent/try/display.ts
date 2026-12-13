@@ -42,6 +42,8 @@ export const REASON_LABELS: Readonly<Record<DecisionReason, string>> = {
   CLOSING_AFTER_OPERATOR: "Solo agradece o cierra después de que lo atendió un operador: el cierre lo hace el operador",
   ORDER_REQUESTED: "Quiere hacer un pedido: lo toma una persona",
   CUSTOMER_INSISTS: "Pregunta por su pedido o pide que lo atiendan: pasa a una persona, con prioridad",
+  FAREWELL: "Solo agradece después de una respuesta del agente: se despide, una vez",
+  FAREWELL_ALREADY_SAID: "Vuelve a agradecer después de la despedida: no hace falta contestar",
   PAYMENT_REPORTED: "Dice que pagó: se le pide el comprobante y lo confirma el operador",
   CANCELLATION: "Quiere cancelar: lo resuelve el operador",
   COMPOUNDED: "Pide un preparado magistral: la receta pasa al laboratorio y lo sigue el operador",

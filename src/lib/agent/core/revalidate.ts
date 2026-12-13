@@ -16,7 +16,7 @@
 import { conversationKey, effectiveAction, effectiveBranchId, identityAction, lastCustomerMessageId, lastPublicMessage, looseOrderSummaryAllowed, segmentMs, type Decision } from "./decide";
 import { runGates, type SilentReason } from "./gates";
 import type { KnowledgeSource } from "./model";
-import { MATTER_TEXT_REASONS } from "./operator-matters";
+import { matterAction, MATTER_TEXT_REASONS } from "./operator-matters";
 import type { ConversationSnapshot } from "./types";
 
 export type RevalidationReason =
@@ -53,14 +53,14 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
   // El pedido del comprobante y el aviso del magistral llevan la marca para el operador: si el
   // modo ya no deja mandar el texto, no se descartan. Se decide de nuevo y la marca queda.
   if ((decision.action === "reply" || decision.action === "suggest") && MATTER_TEXT_REASONS.includes(decision.reason)) {
-    const allowed = identityAction(s.config.mode, s.config.enabledTopics);
+    const allowed = matterAction(s.config.mode, s.config.enabledTopics);
     if (allowed === null || (decision.action === "reply" && allowed !== "reply")) return { action: "recalculate", reason: "MODE_NO_LONGER_ALLOWS" };
   }
   if (decision.action === "reply" || decision.action === "suggest") {
     // La respuesta a "¿sos un bot?" no es de ningún tema: tiene su propio permiso.
     // Tampoco la pregunta entre las sucursales de una localidad, que se hace sin saber todavía el tema.
     // Ni el pedido del comprobante o el aviso del magistral, que son de un asunto y no de un tema.
-    const noTopic = decision.reason === "IDENTITY_QUESTION" || decision.reason === "GREETING" || MATTER_TEXT_REASONS.includes(decision.reason) || (decision.reason === "BRANCH_ASKED" && decision.topic === null);
+    const noTopic = decision.reason === "IDENTITY_QUESTION" || decision.reason === "GREETING" || decision.reason === "FAREWELL" || MATTER_TEXT_REASONS.includes(decision.reason) || (decision.reason === "BRANCH_ASKED" && decision.topic === null);
     const allowed = noTopic ? identityAction(s.config.mode, s.config.enabledTopics)
       : decision.topic === null ? null : effectiveAction(s.config.mode, decision.topic, s.config.enabledTopics);
     const disabled = decision.topicEnabled === true && decision.topic !== null && !s.config.enabledTopics.includes(decision.topic);

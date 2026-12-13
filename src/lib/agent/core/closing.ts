@@ -20,6 +20,18 @@ const ONLY = new RegExp(String.raw`^(?:(?:${WORD})(?: |$))+$`, "iu");
 const CLOSES = /(?<!\p{L})(?:gracias+|ok+|oka|okey|okay|dale+|listo|perfecto|genial|excelente|buen[ií]simo|joya|b[aá]rbaro|muy amable|de nada|igualmente|saludos|chau+|hasta luego|nos vemos)(?!\p{L})/iu;
 const CLOSING_EMOJIS = /[👍🙏😊🙂☺❤👌🙌😀😁🤝✅]|️|[\u{1F3FB}-\u{1F3FF}]/gu;
 
+/**
+ * La despedida (Dirección/Supervisión, 13/12): si el cliente solo agradece después de una
+ * respuesta del agente, y en la conversación no hay un operador, el agente se despide una vez.
+ * El saludo final va con la hora de Argentina (UTC−3, sin horario de verano).
+ */
+export const FAREWELL_START = "Fue un placer ayudarte.";
+export function farewellText(now: Date): string {
+  const hour = new Date(now.getTime() - 3 * 60 * 60 * 1000).getUTCHours();
+  const wish = hour >= 6 && hour < 12 ? "un buen día" : hour >= 12 && hour < 20 ? "una buena tarde" : "una buena noche";
+  return `${FAREWELL_START} Cualquier duda, estamos a tu disposición. ¡Que tengas ${wish}!`;
+}
+
 /** ¿Ese texto es solo un agradecimiento o un cierre? */
 export function isClosingOnly(text: string): boolean {
   if (text.length > CLOSING_MAX_CHARS) return false;

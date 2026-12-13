@@ -667,6 +667,8 @@ export const CASES: readonly SimCase[] = [
   { name: "pago-manda-el-comprobante-pasa-al-operador", group: "pago", state: A,
     messages: [c(0, "Ya pagué"), agente(1, ASK_RECEIPT), c(2, null, { attachment: "image" })],
     expect: { action: "derive", reason: "ATTACHMENT", gate: 13, noText: true, needsHuman: true, modelCalls: 0 } },
+  { name: "pago-sin-el-tema-pedidos-y-pagos-es-una-sugerencia", group: "pago", state: { ...A, enabledTopics: ["horarios", "medios_de_pago"] }, messages: [c(0, "Ya pagué")],
+    expect: { action: "suggest", reason: "PAYMENT_REPORTED", textIncludes: [ASK_RECEIPT], needsHuman: true } },
   { name: "pago-en-modo-sugerir-es-una-sugerencia", group: "pago", state: { ...A, mode: "suggest" }, messages: [c(0, "Ya pagué")],
     expect: { action: "suggest", reason: "PAYMENT_REPORTED", textIncludes: [ASK_RECEIPT], needsHuman: true } },
   // Preguntar cómo se paga no es decir que pagó: se responde con los medios de pago de la planilla.
@@ -719,10 +721,37 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "silent", reason: "HUMAN_WROTE", gate: 7, noText: true, modelCalls: 0 } },
   { name: "cierre-gracias-con-otra-consulta-no-es-un-cierre", group: "cierre", state: A,
     messages: [c(0, HOURS_QUESTION), operador(1, "Hasta las 20"), agente(2, "Cualquier cosa avisanos."), c(3, "Gracias, ¿y mañana a qué hora abren?")],
-    expect: { action: "reply", reason: "ANSWERED", topic: "horarios" } },
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", topic: "horarios", textIncludes: ["Mañana, miércoles, TKL Inventada A abre de 8 a 20."] } },
   { name: "cierre-dale-que-contesta-una-pregunta-no-es-un-cierre", group: "cierre", state: A,
     messages: [c(0, HOURS_QUESTION), operador(1, "Hasta las 20"), agente(2, "¿Confirmás el pedido?"), c(3, "Dale")],
     expect: { action: "derive", reason: "NO_CLEAR_TOPIC", noText: true, needsHuman: true } },
+
+  // ── Despedida (13/12): un "gracias" después de una respuesta del agente, sin operador ──
+  { name: "despedida-gracias-despues-de-la-respuesta-del-agente", group: "cierre", state: A,
+    messages: [c(0, HOURS_QUESTION), agente(1, "Hoy TKL Inventada A abre de 08:00 a 20:00."), c(2, "Muchas gracias!")],
+    expect: { action: "reply", reason: "FAREWELL", textIncludes: ["Fue un placer ayudarte. Cualquier duda, estamos a tu disposición. ¡Que tengas una buena tarde!"], needsHuman: false, modelCalls: 0 } },
+  { name: "despedida-a-la-manana-dice-buen-dia", group: "cierre", base: "2026-12-15T13:00:00.000Z", state: A,
+    messages: [c(0, HOURS_QUESTION), agente(1, "Hoy TKL Inventada A abre de 08:00 a 20:00."), c(2, "Gracias")],
+    expect: { action: "reply", reason: "FAREWELL", textIncludes: ["¡Que tengas un buen día!"], modelCalls: 0 } },
+  { name: "despedida-a-la-noche-dice-buena-noche", group: "cierre", base: "2026-12-15T23:30:00.000Z", state: A,
+    messages: [c(0, HOURS_QUESTION), agente(1, "Hoy TKL Inventada A abre de 08:00 a 20:00."), c(2, "Gracias")],
+    expect: { action: "reply", reason: "FAREWELL", textIncludes: ["¡Que tengas una buena noche!"], modelCalls: 0 } },
+  { name: "despedida-una-sola-vez", group: "cierre", state: A,
+    messages: [c(0, HOURS_QUESTION), agente(1, "Hoy TKL Inventada A abre de 08:00 a 20:00."), c(2, "Gracias"),
+      agente(3, "Fue un placer ayudarte. Cualquier duda, estamos a tu disposición. ¡Que tengas una buena tarde!"), c(4, "Igualmente, gracias")],
+    expect: { action: "silent", reason: "FAREWELL_ALREADY_SAID", noText: true, needsHuman: false, modelCalls: 0 } },
+
+  // ── Horario (13/12): el día lo resuelve el código ───────────────────────────────────
+  { name: "horario-el-modelo-cita-hoy-y-preguntan-por-manana", group: "horario", state: A, messages: [c(0, "¿Mañana a qué hora abren?")], script: HOURS_SCRIPT,
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", cites: [`horarios/${BRANCH_A}/3`], textIncludes: ["Mañana, miércoles, TKL Inventada A abre de 8 a 20."], textExcludes: ["Hoy"] } },
+  { name: "horario-manana-que-es-feriado-sale-la-fila-del-feriado", group: "horario", base: "2026-12-24T15:00:00.000Z", state: B, messages: [c(0, "¿Abren mañana, que es feriado?")], script: HOURS_SCRIPT_B,
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", cites: [`feriados/2026-12-25/${BRANCH_B}`], textIncludes: ["Mañana, viernes, feriado, TKL Inventada B abre de 9 a 13."] } },
+  { name: "horario-el-feriado-sin-decir-el-dia", group: "horario", base: "2026-12-22T15:00:00.000Z", state: B, messages: [c(0, "¿Abren el feriado?")], script: HOURS_SCRIPT_B,
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", cites: [`feriados/2026-12-25/${BRANCH_B}`], textIncludes: ["El viernes, feriado, TKL Inventada B abre de 9 a 13."] } },
+  { name: "horario-fin-de-semana-dos-dias", group: "horario", state: A, messages: [c(0, "¿Abren el fin de semana?")], script: HOURS_SCRIPT,
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", textIncludes: ["El sábado TKL Inventada A abre", "El domingo TKL Inventada A no abre."] } },
+  { name: "horario-un-dia-que-no-esta-entre-los-proximos", group: "horario", state: A, messages: [c(0, "¿Abren el 31?")], script: HOURS_SCRIPT,
+    expect: { action: "derive", reason: "NO_ENTRY", noText: true, needsHuman: true } },
 
   // ── Horario (12/12): siempre nombra la sucursal ─────────────────────────────────────
   { name: "horario-el-modelo-no-nombra-la-sucursal-la-nombra-el-codigo", group: "horario", state: A, messages: [c(0, "¿Están atendiendo hoy?")],

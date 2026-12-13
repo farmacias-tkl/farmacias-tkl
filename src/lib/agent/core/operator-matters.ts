@@ -18,6 +18,17 @@ import type { Matter } from "./model";
 export const PAYMENT_RECEIPT_TEXT = "¿Me pasás el comprobante del pago?";
 export const COMPOUNDED_TEXT = "La receta del preparado magistral pasa a nuestro laboratorio y te avisamos con el presupuesto.";
 
+/**
+ * El permiso de los textos de pago y magistral (Dirección/Supervisión, 13/12): salen como
+ * respuesta solo con el tema "pedidos y pagos" habilitado. Sin él quedan como sugerencia; la
+ * marca para el operador va siempre.
+ */
+export const ORDERS_AND_PAYMENTS_TOPIC = "pedidos_y_pagos";
+export function matterAction(mode: "off" | "suggest" | "reply" | string, enabledTopics: readonly string[]): "reply" | "suggest" | null {
+  if (mode === "off") return null;
+  return mode !== "suggest" && enabledTopics.includes(ORDERS_AND_PAYMENTS_TOPIC) ? "reply" : "suggest";
+}
+
 export type MatterReason = "PAYMENT_REPORTED" | "CANCELLATION" | "COMPOUNDED" | "INSURER_CAP";
 export type MatterTemplate = "ASK_PAYMENT_RECEIPT" | "COMPOUNDED_NOTICE";
 

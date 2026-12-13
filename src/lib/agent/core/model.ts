@@ -143,6 +143,8 @@ export interface RawEntry {
   optional: readonly string[];
   /** La entrada dice que de eso NO hay dato (un feriado sin fila). Si el modelo la cita, se deriva. */
   noData?: boolean;
+  /** De qué día es la entrada de un horario, haya dato o no: con esto el código resuelve el día por el que pregunta el cliente (asked-day.ts). */
+  day?: { offset: number; date: string; dayName: string; holiday: boolean };
   /** El horario de un día, con sus datos sueltos: con esto el código puede escribir la respuesta nombrando la sucursal (hours-text.ts). */
   hours?: HoursDay;
 }

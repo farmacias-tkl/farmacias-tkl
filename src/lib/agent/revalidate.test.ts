@@ -32,7 +32,7 @@ const msg = (author: MessageAuthor, minute: number, text: string): SnapshotMessa
   ({ id: `m${++seq}`, author, isInternalNote: false, at: at(minute), text, attachment: null });
 
 const SCOPE = { provider: "prueba", accountId: "cuenta-1", inboxId: "inbox-1", channel: "whatsapp" };
-const CONFIG: AgentConfig = { mode: "reply", enabledTopics: ["horarios", "promociones"], scopes: [SCOPE], prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS };
+const CONFIG: AgentConfig = { mode: "reply", enabledTopics: ["horarios", "promociones", "pedidos_y_pagos"], scopes: [SCOPE], prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS };
 function snap(messages: SnapshotMessage[], o: Partial<ConversationSnapshot> = {}): ConversationSnapshot {
   return {
     ref: { ...SCOPE, conversationId: "conv-1" }, status: "open", assignee: { kind: "none" }, labels: [],
@@ -366,6 +366,8 @@ test("12/12 · el pedido del comprobante y el aviso del magistral: textos fijos,
     // la marca para el operador sigue haciendo falta. Se decide de nuevo.
     assert.equal(r({ config: { ...CONFIG, mode: "suggest" } }), "recalculate:MODE_NO_LONGER_ALLOWS", matter);
     assert.equal(r({ config: { ...CONFIG, enabledTopics: [] } }), "recalculate:MODE_NO_LONGER_ALLOWS", matter);
+    // 13/12: el permiso es el de "pedidos y pagos". Si se apaga ese, aunque queden otros temas, se decide de nuevo.
+    assert.equal(r({ config: { ...CONFIG, enabledTopics: ["horarios"] } }), "recalculate:MODE_NO_LONGER_ALLOWS", matter);
     // Si escribió un operador, se descarta: ya lo atiende una persona.
     const taken = revalidate(decision, snap([...messages, msg("operator", 1, "Hola, te ayudo")]), { knowledge: KNOWLEDGE, branchNames: BN });
     assert.deepEqual(taken, { action: "discard", reason: "HUMAN_WROTE" }, matter);

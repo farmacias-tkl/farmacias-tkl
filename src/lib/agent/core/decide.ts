@@ -42,11 +42,12 @@
  * PURO, salvo el modelo, que se pasa desde afuera.
  */
 import { askBranchAmongText, askBranchText, readBranchDialog, type BranchDialog, type KnownBranch } from "./branch-question";
-import { isClosingOnly } from "./closing";
+import { askedDays, resolveDays, type KnownDay } from "./asked-day";
+import { FAREWELL_START, farewellText, isClosingOnly } from "./closing";
 import { finalCheck, leakCodes, type LeakCode } from "./final-check";
 import { GREETING_TEXT, isGreetingOnly } from "./greeting";
 import { branchLabel, hoursText, joinHoursTexts, namesOnlyBranch, type HoursDay } from "./hours-text";
-import { insistsInText, MATTER_RULES, matterInText, type MatterReason, type MatterTemplate } from "./operator-matters";
+import { insistsInText, MATTER_RULES, matterAction, matterInText, type MatterReason, type MatterTemplate } from "./operator-matters";
 import { runGates, type DeriveReason, type SilentReason } from "./gates";
 import {
   INTENTS, MATTERS, TOPICS, type AgentModel, type Intent, type KnowledgeSource, type Matter, type ModelEntry, type ModelFailure, type ModelMessage, type ModelResult,
@@ -79,6 +80,8 @@ export type DecisionReason =
   | "BRANCH_ASKED" | "BRANCH_NOT_IDENTIFIED"
   // El cliente solo agradece o cierra después de que lo atendió un operador: el cierre es del operador
   | "CLOSING_AFTER_OPERATOR"
+  | "FAREWELL"
+  | "FAREWELL_ALREADY_SAID"
   // El modelo
   | "MODEL_REFUSAL" | "MODEL_INVALID_OUTPUT" | "MODEL_ERROR" | "NO_CLEAR_TOPIC" | "INTENT_NOT_HANDLED"
   // Lo que clasificó el modelo y resuelve una persona: quiere hacer un pedido, insiste, o es uno de los asuntos de MATTERS
@@ -89,7 +92,7 @@ export type DecisionReason =
   | "DRAFT_REJECTED" | "NOT_SUPPORTED" | "INSURER_ACCEPTED" | "INSURER_OTHER_BRANCHES" | "PROGRAM_ACCEPTED" | "ANSWERED" | "ANSWERED_BY_CODE";
 
 /** Respuestas que arma el código con un texto fijo. El texto lo pone quien ejecuta la decisión, con la redacción aprobada. */
-export type DecisionTemplate = InsurerTemplate | "ASSISTANT_IDENTITY" | "GREETING" | "ASK_BRANCH" | "ASK_BRANCH_AMONG" | "HOURS" | MatterTemplate;
+export type DecisionTemplate = InsurerTemplate | "ASSISTANT_IDENTITY" | "GREETING" | "ASK_BRANCH" | "ASK_BRANCH_AMONG" | "HOURS" | "FAREWELL" | MatterTemplate;
 
 export interface Decision {
   action: DecisionAction;
@@ -383,6 +386,17 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   if (operatorAttended && !answersQuestion && sinceLastReply.length > 0 && sinceLastReply.every((m) => m.text !== null && m.attachment === null && isClosingOnly(m.text))) {
     return { ...base, action: "silent", reason: "CLOSING_AFTER_OPERATOR" };
   }
+  // La despedida (13/12): solo agradece después de una respuesta del agente y no hay un operador
+  // en la conversación. Se despide una vez, sin modelo y sin pasar a una persona. Si lo último
+  // que dijo el agente es una pregunta, el "dale" la contesta y sigue su camino. Con un pedido
+  // en marcha no hay despedida: el cliente está esperando a una persona.
+  const afterAgent = lastReply !== -1 && publicMessages[lastReply].author === "agent" && (segmentStart === null || publicMessages[lastReply].at.getTime() >= segmentStart);
+  if (afterAgent && !answersQuestion && !orderInProgress && !publicMessages.some((m) => m.author === "operator")
+    && sinceLastReply.length > 0 && sinceLastReply.every((m) => m.text !== null && m.attachment === null && isClosingOnly(m.text))) {
+    if (publicMessages.some((m) => m.author === "agent" && m.text !== null && m.text.includes(FAREWELL_START))) return { ...base, action: "silent", reason: "FAREWELL_ALREADY_SAID" };
+    const allowed = identityAction(mode, enabledTopics);
+    if (allowed !== null) return { ...base, ...handoff, action: allowed, reason: "FAREWELL", template: "FAREWELL", text: farewellText(new Date(s.now)) };
+  }
   // La pregunta por la sucursal. Va una vez por conversación, con todas las que atienden público;
   // sin sus nombres, o con una sola sucursal, no hay pregunta que hacer.
   const mayAskBranch = branchId === null && !dialog.asked && branches !== null && branches.length > 1;
@@ -522,8 +536,10 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
     const rule = MATTER_RULES[matter];
     // Si además insiste ("Ya pagué, ¿me atienden?"), queda con prioridad.
     const about = { matter, intent, modelUsage: usage, priority: intent === "insistencia" || unansweredSays(insistsInText) };
-    const said = rule.text !== null && publicMessages.some((m) => m.author === "agent" && m.text !== null && m.text.includes(rule.text as string));
-    const allowed = identityAction(mode, enabledTopics);
+    // Una vez por conversación, lo haya dicho el agente o un operador con el mismo texto.
+    const said = rule.text !== null && publicMessages.some((m) => m.author !== "customer" && m.text !== null && m.text.includes(rule.text as string));
+    // El permiso es propio (13/12): el tema "pedidos y pagos".
+    const allowed = matterAction(mode, enabledTopics);
     if (rule.text === null || said || allowed === null) return derive(rule.reason, about);
     return { ...base, ...about, action: allowed, reason: rule.reason, needsHuman: true, template: rule.template, text: withIdentity(rule.text) };
   }
@@ -594,6 +610,8 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   const entries: ModelEntry[] = [];
   const realKey = new Map<string, string>();
   const noData = new Set<string>();
+  /** Los días del horario que trae el conocimiento, con la clave que ve el modelo. */
+  const knownDays: Array<KnownDay & { alias: string }> = [];
   const approved = new Map<string, string>();
   for (const raw of selected.entries) {
     // La clave queda en la decisión: si quien cargó le puso algo con forma de dato, la entrada no se usa.
@@ -631,12 +649,26 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
     if (raw.hours) hoursOf.set(alias, raw.hours);
     realKey.set(alias, raw.key);
     if (raw.noData) noData.add(alias);
+    if (raw.day) knownDays.push({ alias, ...raw.day });
     entries.push({ key: alias, fields });
   }
   if (entries.length === 0) return derive("KNOWLEDGE_ENTRY_REJECTED", known);
   const entriesCheck = finalCheck(entries.flatMap((e) => Object.values(e.fields)));
   if (!entriesCheck.ok) return { ...base, ...known, action: "silent", reason: "FINAL_CHECK", needsHuman: true, leakCodes: entriesCheck.codes };
   const sentKeys = entries.map((e) => e.key);
+  // Horarios (13/12): el día por el que pregunta el cliente lo resuelve el código con lo que
+  // escribió ("hoy", "mañana", un día, "el feriado", una fecha), y no depende del que cite el
+  // modelo. Un día que no está entre los próximos, o del que no hay dato, no se cambia por otro:
+  // deriva. Si no son días sueltos ("de lunes a viernes"), o son demasiados, el código no elige.
+  let codeDays: string[] | null = null;
+  if (knownDays.length > 0) {
+    const askedFor = askedDays(unanswered.map((m) => m.text ?? "").join("\n"));
+    if (askedFor !== null) {
+      const days = resolveDays(askedFor, knownDays);
+      if (days === null || days.some((d) => noData.has(d.alias))) return derive("NO_ENTRY", known);
+      if (days.length <= MAX_CODE_ENTRIES) codeDays = days.map((d) => d.alias);
+    }
+  }
 
   // 7. Redactar, y las reglas sobre el texto.
   const drafted = await call("draft", () => deps.model.draft({ messages: messages(), topic, entries: entries.map((e) => ({ ...e, fields: { ...e.fields } })) }));
@@ -650,7 +682,7 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   // Una respuesta informativa no cierra con una pregunta que empuja (12/12): si la trae, se saca antes de revisar el texto.
   const draft = { text: selected.writtenByCode ? value.text : dropClosingQuestion(value.text), citations: [...new Set(value.citations as string[])] };
   // El modelo citó un día del que no hay dato: la consulta es sobre ese día.
-  if (draft.citations.some((key) => noData.has(key))) return derive("NO_ENTRY", known);
+  if (codeDays === null && draft.citations.some((key) => noData.has(key))) return derive("NO_ENTRY", known);
 
   // Una promoción la escribe el código: del modelo solo se toma qué entradas eligió.
   if (selected.writtenByCode) {
@@ -678,11 +710,13 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   // horario cargado de esos días y el nombre de la sucursal. Ese texto no pasa por la segunda
   // lectura: no lo redactó el modelo, sale del horario cargado.
   const hoursNames = hoursOf.size > 0 && branchId !== null ? { usedBranchNames: { [branchId]: hoursBranchName as string } } : {};
-  if (hoursOf.size > 0 && !namesOnlyBranch(draft.text, hoursBranchName as string, Object.values(branchNames))) {
-    if (draft.citations.some((key) => !hoursOf.has(key))) return rejected("UNKNOWN_CITATION");
-    if (draft.citations.length > MAX_CODE_ENTRIES) return rejected("TOO_LONG");
+  // Y el texto del modelo vale solo si cita justo los días que resolvió el código.
+  const sameDays = codeDays === null || (codeDays.length === draft.citations.length && codeDays.every((key) => draft.citations.includes(key)));
+  if (hoursOf.size > 0 && (!sameDays || !namesOnlyBranch(draft.text, hoursBranchName as string, Object.values(branchNames)))) {
+    if (codeDays === null && draft.citations.some((key) => !hoursOf.has(key))) return rejected("UNKNOWN_CITATION");
+    if (codeDays === null && draft.citations.length > MAX_CODE_ENTRIES) return rejected("TOO_LONG");
     // Los días van en orden (hoy, mañana…), los haya citado como los haya citado.
-    const days = sentKeys.filter((key) => draft.citations.includes(key));
+    const days = codeDays ?? sentKeys.filter((key) => draft.citations.includes(key));
     const text = joinHoursTexts(days.map((key) => hoursText(hoursOf.get(key) as HoursDay, hoursBranchName as string)));
     if (text.length > MAX_REPLY_CHARS || leakCodes(text).length > 0 || mentionsContact(text, contactNames)) return rejected("PERSONAL_DATA_SHAPE");
     return { ...base, ...known, ...handoff, ...hoursNames, action, reason: "ANSWERED_BY_CODE", template: "HOURS", text: withIdentity(text), usedKeys: days.map((key) => realKey.get(key) as string) };

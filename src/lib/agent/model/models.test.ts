@@ -198,7 +198,7 @@ function snapshot(text: string): ConversationSnapshot {
   return {
     ref: { ...scope, conversationId: "conv-1" }, status: "open", assignee: { kind: "none" }, labels: [], messages: [message], triggerMessageId: message.id,
     now: at(30), segmentStartAt: at(-600), pending: { unconfirmedAgentSend: false, errorFlagged: false }, masterSwitch: true, branchId: BRANCH_A,
-    config: { mode: "reply", enabledTopics: [...TOPICS], scopes: [scope], prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS },
+    config: { mode: "reply", enabledTopics: [...TOPICS, "pedidos_y_pagos"], scopes: [scope], prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS },
   };
 }
 
