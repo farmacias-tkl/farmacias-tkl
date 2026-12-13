@@ -195,5 +195,14 @@ test("los mensajes seguidos del cliente se revisan juntos", () => {
   assert.deepEqual(finalCheckMessages([agent("hola"), customer("pedido 12345")]), { ok: false, codes: ["DIGITS"] });
 });
 
+test("segunda vuelta: el control conjunto no frena una consulta común y ve el alias y el token que faltaban", () => {
+  const alone = (text: string) => filtered(msg("customer", text))[0];
+  const customer = (text: string) => ({ author: "customer" as const, text: alone(text) });
+  assert.deepEqual(finalCheckMessages([customer("Necesito llevar el DNI"), customer("el 24 para retirar?")]), { ok: true });
+  assert.deepEqual(finalCheckMessages([customer("¿Necesito el DNI para retirar?"), customer("2")]), { ok: true });
+  assert.deepEqual(finalCheckMessages([customer("Mi alias es"), customer("lunacobre")]), { ok: false, codes: ["LABELED_NUMBER"] });
+  for (const t of ["mi token de seguridad es 4821", "tu alias es el siguiente: luna.cobre"]) assert.deepEqual(leakCodes(t), ["LABELED_NUMBER"], t);
+});
+
 console.log(`\nfinal-check: ${passed} ok, ${failures.length} fail`);
 if (failures.length) process.exit(1);

@@ -725,5 +725,31 @@ test("lo que no es un dato partido queda como está", () => {
   assert.equal(all([msg("customer", "1234"), msg("operator", "¿Algo más?"), msg("customer", "5678")]), "1234\n¿Algo más?\n5678");
 });
 
+// ── Segunda vuelta de la revisión del 13/12 ───────────────────────────────────────
+
+test("el alias y el token, en las formas que faltaban", () => {
+  assert.equal(one("Mi alias es el siguiente: luna.cobre"), "Mi alias es el siguiente: [DATO PERSONAL]");
+  assert.equal(one("¿A qué hora cierran hoy? Mi token de seguridad es 4821"), "¿A qué hora cierran hoy? Mi token de seguridad es [NÚMERO]");
+  assert.equal(one("el código del token es 48:21"), "el código del token es [NÚMERO]");
+  assert.equal(all([msg("customer", "Mi alias es"), msg("customer", "luna.cobre")]), "Mi alias es\n[DATO PERSONAL]");
+  assert.equal(all([msg("customer", "te paso el alias:"), msg("customer", "lunacobre, gracias")]), "te paso el alias:\n[DATO PERSONAL], gracias");
+  assert.equal(all([msg("operator", "¿Me pasás el token?"), msg("customer", "4821")]), "¿Me pasás el token?\n[DATO PERSONAL]");
+});
+
+test("la seguidilla no se corta por un bloque ya tapado ni por un 'gracias'", () => {
+  assert.equal(all([msg("customer", "Mi DNI es 1234"), msg("customer", "5678, gracias")]), "Mi DNI es [DNI]\n[DNI], gracias");
+  assert.equal(all([msg("customer", "11 5555"), msg("customer", "0101")]), "[NÚMERO]\n[NÚMERO]");
+  assert.equal(all([msg("customer", "Mi token es"), msg("customer", "48:21, gracias")]), "Mi token es\n[NÚMERO], gracias");
+  // Cada marca se cuenta una vez.
+  const out = run([msg("customer", "1234"), msg("customer", "5678"), msg("customer", "90")]);
+  assert.deepEqual([out.messages.map((m) => T(m.text)), out.counts.NUMERO], [["[NÚMERO]", "[NÚMERO]", "[NÚMERO]"], 3]);
+});
+
+test("preguntar por el documento no es darlo: lo que sigue no se tapa", () => {
+  assert.equal(all([msg("customer", "¿Necesito el DNI para retirar?"), msg("customer", "2 cajas de ibuprofeno")]), "¿Necesito el DNI para retirar?\n2 cajas de ibuprofeno");
+  assert.equal(all([msg("customer", "Necesito llevar el DNI"), msg("customer", "el 24 para retirar?")]), "Necesito llevar el DNI\nel 24 para retirar?");
+  assert.equal(all([msg("customer", "Hay que llevar la credencial para la compra"), msg("customer", "2")]), "Hay que llevar la credencial para la compra\n2");
+});
+
 console.log(`\npii-filter: ${passed} ok, ${failures.length} fail`);
 if (failures.length) process.exit(1);

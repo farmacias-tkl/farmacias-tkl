@@ -114,7 +114,8 @@ const ANSWER_FILLER = new Set([
  */
 export function answersOnlyBranch(text: string, branches: readonly KnownBranch[]): boolean {
   const known = new Set(branches.flatMap((b) => [...nameWords(b.name), ...(b.locality === null ? [] : words(b.locality))]));
-  return words(text).every((w) => known.has(w) || ANSWER_FILLER.has(w));
+  // Con la misma tolerancia que al reconocer la sucursal: una letra de más no es "algo más".
+  return words(text).every((w) => ANSWER_FILLER.has(w) || [...known].some((k) => near(w, k)));
 }
 
 /**

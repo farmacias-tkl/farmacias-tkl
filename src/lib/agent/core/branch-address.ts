@@ -21,3 +21,21 @@ export function branchAddressText(name: string, address: string, locality: strin
   const town = locality !== null && locality.trim() !== "" && !place.toLowerCase().includes(locality.trim().toLowerCase()) ? `, ${locality.trim()}` : "";
   return `TKL ${name.trim().replace(/^tkl\s+/i, "")} queda en ${place}${town}.`;
 }
+
+/** "Todas las sucursales", "¿dónde quedan los locales?": pide más de una dirección. */
+const SEVERAL = new RegExp(`(?<![${L}])(?:todas|todos|sucursales|locales|farmacias|cu[aá]les)(?![${L}])`, "iu");
+export const asksSeveralBranches = (text: string): boolean => SEVERAL.test(text);
+
+/**
+ * La dirección sin las palabras que anuncian una altura ("calle 12", "piso 3"), para pasarla
+ * por el control final: la altura de la calle es lo único que se le perdona. Otro dato cargado
+ * por error en esa celda ("…, token 4821") lo sigue frenando.
+ */
+export const withoutStreetWord = (text: string): string => text.replace(new RegExp(`(?<![${L}])(?:calle|piso|depto|dpto|departamento)(?![${L}])`, "giu"), "vía");
+
+const plain = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^\p{L}\p{Nd}]+/gu, " ").trim();
+/** ¿El texto nombra esa sucursal? Con o sin "TKL" adelante, sin mirar mayúsculas ni acentos. */
+export function mentionsBranch(text: string, branchName: string): boolean {
+  const name = plain(branchName).replace(/^tkl /, "");
+  return name !== "" && ` ${plain(text)} `.includes(` ${name} `);
+}

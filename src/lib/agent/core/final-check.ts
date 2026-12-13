@@ -50,13 +50,13 @@ const LABELED_NUMBER = new RegExp(
   // La palabra puede ir pegada al número ("DNI42").
   "(?<![\\p{L}\\p{Nd}])(?:d\\.?n\\.?i|documento|cuil|cuit|token|afiliad[oa]|credencial|calle|piso|depto|dpto|departamento)(?![\\p{L}])" +
   // En el medio, hasta seis palabras de relleno ("es", "el", "número", "siguiente", "n.º", una marca del filtro)...
-  `(?:${GAP}(?:es|la|el|mi|nro|n[uú]m|n[uú]mero|no?|o|siguiente|marca)(?![\\p{L}\\p{Nd}])){0,6}` +
+  `(?:${GAP}(?:es|la|el|mi|de|del|nro|n[uú]m|n[uú]mero|no?|o|siguiente|seguridad|c[oó]digo|marca)(?![\\p{L}\\p{Nd}])){0,6}` +
   // ...y después una sola palabra que lleve un dígito, con cualquier guion o punto.
   `${GAP}[\\p{L}\\p{Nd}\\p{Pd}/.]{0,20}?\\p{Nd}`, "iu");
 
 /** Un alias bancario dicho con su nombre: después de "alias", una palabra con punto, guion o número adentro. */
 const LABELED_ALIAS = new RegExp(
-  `(?<![\\p{L}\\p{Nd}])alias(?![\\p{L}])(?:${GAP}(?:es|el|mi|tu|su|bancario)(?![\\p{L}\\p{Nd}])){0,4}${GAP}[\\p{L}\\p{Nd}]+(?:[.\\p{Pd}][\\p{L}\\p{Nd}]|\\p{Nd})`, "iu");
+  `(?<![\\p{L}\\p{Nd}])alias(?![\\p{L}])(?:${GAP}(?:es|el|mi|tu|su|bancario|este|siguiente)(?![\\p{L}\\p{Nd}])){0,5}${GAP}[\\p{L}\\p{Nd}]+(?:[.\\p{Pd}][\\p{L}\\p{Nd}]|\\p{Nd})`, "iu");
 
 /** Qué formas de dato tiene un texto. Para las pruebas y para el control; no devuelve el texto. */
 export function leakCodes(text: string): LeakCode[] {
@@ -90,38 +90,57 @@ export function finalCheck(texts: readonly SafeText[]): FinalCheckResult {
 
 export interface CheckedMessage { author: string; text: SafeText }
 
-const DATA_LABEL = /(?<![\p{L}\p{Nd}])(?:d\.?n\.?i|documento|cuil|cuit|token|afiliad[oa]s?|credencial)(?![\p{L}])/iu;
-const HAS_LETTER = /\p{L}/u;
+const LABELS = "d\\.?n\\.?i|documento|cuil|cuit|token|afiliad[oa]s?|credencial";
+const FILLERS = "(?:[\\s:.,;-]|(?<![\\p{L}])(?:es|el|la|mi|de|del|este|siguiente|seguridad|c[oó]digo|nro|n[uú]m|n[uú]mero)(?![\\p{L}]))*";
 /** Una marca del filtro, para leer dos mensajes juntos: una palabra que no es relleno, así lo ya tapado no se cuenta otra vez. */
 const COVERED = " tapado ";
+/** El mensaje termina en un rótulo que anuncia su dato ("mi dni es", "te paso el token", "DNI:"), como lo lee el filtro. */
+const ENDS_IN_LABEL = new RegExp(`(?<![\\p{L}\\p{Nd}])(${LABELS}|alias)(?![\\p{L}])(${FILLERS})$`, "iu");
+/** O termina en un rótulo con su dato ya tapado: lo que siga de solo números es su continuación. */
+const ENDS_IN_COVERED = new RegExp(`(?:(?<![\\p{L}\\p{Nd}])(?:${LABELS})(?![\\p{L}])${FILLERS}tapado[\\s.,;!]*|^[^\\p{L}]*tapado[^\\p{L}]*)$`, "iu");
+const ANNOUNCES = /(?<![\p{L}])(?:paso|pas[oó]|mando|env[ií]o|dejo|va|van|ac[aá]|ah[ií]|anot[aá]|tom[aá])(?![\p{L}])/iu;
+const HAS_LETTER = /\p{L}/u;
+const COURTESY = /(?:(?:muchas\s+)?gracias|por\s+favor|porfa|listo|ese\s+es|eso\s+es|ah[ií]\s+(?:va|est[aá]))[\s.!,]*$/iu;
+
+/** Qué deja abierto ese mensaje: un rótulo que anuncia su dato, un dato ya tapado que puede seguir, o nada. */
+function opens(plain: string): "label" | "alias" | "covered" | null {
+  const text = plain.trim();
+  const m = ENDS_IN_LABEL.exec(text);
+  if (m) {
+    const explicit = /(?:(?<![\p{L}])es(?![\p{L}])|:)/iu.test(m[2]);
+    const fewWords = (text.match(/[\p{L}\p{Nd}]+/gu) ?? []).length <= 3;
+    if (explicit || fewWords || ANNOUNCES.test(text.slice(0, m.index))) return /^alias$/i.test(m[1]) ? "alias" : "label";
+    return null;
+  }
+  return ENDS_IN_COVERED.test(text) ? "covered" : null;
+}
 
 /**
  * Lo que se ve solo al leer juntos los mensajes seguidos del cliente, por mensaje: un rótulo
- * en uno y su número en el siguiente, o un número partido en mensajes de solo números. Un
- * mensaje de otro autor los separa.
+ * en uno y su dato en el siguiente, o un número partido en mensajes de solo números. Un
+ * mensaje de otro autor los separa. Lee los mensajes como los lee el filtro: nombrar el
+ * documento en una consulta no abre nada.
  */
 export function crossMessageCodes(messages: readonly CheckedMessage[]): LeakCode[][] {
   const codes: Set<LeakCode>[] = messages.map(() => new Set());
-  let labelSeen = false;
-  let previous: string | null = null;
+  let open: "label" | "alias" | "covered" | null = null;
   let loose: { index: number; digits: number }[] = [];
   messages.forEach((m, i) => {
-    if (m.author !== "customer") { labelSeen = false; previous = null; loose = []; return; }
+    if (m.author !== "customer") { open = null; loose = []; return; }
     const plain = readSafeText(m.text).normalize("NFKC").replace(INVISIBLE, "").replace(PLACEHOLDER, COVERED);
     const digits = (plain.match(/\p{Nd}/gu) ?? []).length;
-    if (digits > 0 && !HAS_LETTER.test(plain)) {
-      if (labelSeen) codes[i].add("LABELED_NUMBER");
-      else {
-        loose.push({ index: i, digits });
-        if (loose.length >= 2 && loose.reduce((n, l) => n + l.digits, 0) >= SPLIT_NUMBER_DIGITS) for (const l of loose) codes[l.index].add("DIGITS");
-      }
-    } else {
-      loose = [];
-      // El rótulo quedó al final de un mensaje y el número abre el siguiente.
-      if (previous !== null && !LABELED_NUMBER.test(previous) && !LABELED_NUMBER.test(plain) && LABELED_NUMBER.test(`${previous}\n${plain}`)) codes[i].add("LABELED_NUMBER");
-      labelSeen = DATA_LABEL.test(plain);
+    const numeric = digits > 0 && !HAS_LETTER.test(plain.replace(COURTESY, ""));
+    if (numeric && (open === "label" || open === "covered")) { codes[i].add("LABELED_NUMBER"); return; }
+    if (numeric) {
+      loose.push({ index: i, digits });
+      if (loose.length >= 2 && loose.reduce((n, l) => n + l.digits, 0) >= SPLIT_NUMBER_DIGITS) for (const l of loose) codes[l.index].add("DIGITS");
+      return;
     }
-    previous = plain;
+    loose = [];
+    // El rótulo quedó anunciado y este mensaje empieza con su dato: un número, o la palabra que es el alias.
+    if (open === "label" && /^[^\p{L}\p{Nd}]*\p{Nd}/u.test(plain)) codes[i].add("LABELED_NUMBER");
+    if (open === "alias" && !/^\s*tapado/.test(plain)) codes[i].add("LABELED_NUMBER");
+    open = opens(plain);
   });
   return codes.map((found) => LEAK_CODES.filter((c) => found.has(c)));
 }

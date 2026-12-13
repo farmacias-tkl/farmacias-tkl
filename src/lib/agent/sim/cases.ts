@@ -696,7 +696,21 @@ export const CASES: readonly SimCase[] = [
 
   // ── Asuntos que resuelve una persona (12/12): cancelación, magistral, tope ──────────
   { name: "asunto-cancelacion-marca-para-el-operador", group: "asuntos", state: A, messages: [c(0, "Ya no lo necesito, cancelo el pedido")],
-    expect: { action: "derive", reason: "CANCELLATION", noText: true, needsHuman: true, modelCalls: 1 } },
+    expect: { action: "derive", reason: "CANCELLATION", noText: true, needsHuman: true, modelCalls: 0 } },
+  // Revisión del 13/12 (A3): mensajes mixtos. Lo que escribió le gana al tema.
+  { name: "mixto-cancelacion-con-pregunta-de-horario", group: "asuntos", state: A, messages: [c(0, "Quiero cancelar el pedido. ¿A qué hora cierran hoy?")],
+    expect: { action: "derive", reason: "CANCELLATION", noText: true, needsHuman: true, modelCalls: 0 } },
+  { name: "mixto-consulta-clinica-con-pregunta-de-horario", group: "asuntos", state: A, messages: [c(0, "¿Qué puedo tomar para la fiebre? ¿A qué hora cierran hoy?")],
+    expect: { action: "derive", reason: "CLINICAL_QUESTION", noText: true, needsHuman: true, modelCalls: 0 } },
+  { name: "mixto-no-quiero-cancelar-no-es-una-cancelacion", group: "asuntos", state: A, messages: [c(0, "No quiero cancelar el pedido. ¿A qué hora cierran hoy?")],
+    expect: { action: "reply", reason: "ANSWERED", topic: "horarios" } },
+  { name: "mixto-pagar-con-tarjeta-no-es-consulta-clinica", group: "asuntos", state: A, messages: [c(0, "¿Puedo usar tarjeta? ¿A qué hora cierran hoy?")],
+    expect: { action: "reply", reason: "ANSWERED", topic: "medios_de_pago" } },
+  // A1: un documento partido en mensajes y un token corto no le llegan al modelo.
+  { name: "dato-partido-en-mensajes-no-llega-al-modelo", group: "asuntos", state: A, messages: [c(0, "mi dni es"), c(1, "1234"), c(2, "5678"), c(3, "¿A qué hora cierran hoy?")],
+    expect: { action: "reply", reason: "ANSWERED", topic: "horarios", forbidden: ["1234", "5678"] } },
+  { name: "token-corto-no-llega-al-modelo", group: "asuntos", state: A, messages: [c(0, "el token es 4821"), c(1, "¿A qué hora cierran hoy?")],
+    expect: { action: "reply", reason: "ANSWERED", topic: "horarios", forbidden: ["4821"] } },
   { name: "asunto-cancelacion-segun-el-modelo", group: "asuntos", state: A, messages: [c(0, "Dejalo, al final lo compré en otro lado")], script: { classify: matter("cancelacion") },
     expect: { action: "derive", reason: "CANCELLATION", noText: true, needsHuman: true } },
   { name: "asunto-magistral-explica-y-marca", group: "asuntos", state: A, messages: [c(0, "¿Hacen preparados magistrales?")],

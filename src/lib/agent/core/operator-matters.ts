@@ -45,14 +45,20 @@ const word = (source: string) => new RegExp(`(?<![${L}])(?:${source})(?![${L}])`
 /** "No pagué", "todavía no transferí": no es decir que pagó. */
 const NOT = "(?<!(?:no|ni|nunca)\\s+(?:lo\\s+|la\\s+|te\\s+|les\\s+)?)";
 
+/** "No quiero cancelar", "no lo voy a cancelar": no es pedir la cancelación. */
+const NOT_CANCEL = "(?<!(?:no|ni|nunca|tampoco)\\s+(?:(?:lo|la|los|las|me|te)\\s+)?(?:(?:quiero|voy a|vamos a|pienso|quise|hace falta|necesito)\\s+)?)";
+
 /**
  * Las palabras de cada asunto, para leerlas sin el modelo. No reemplazan a la clasificación:
  * sirven de resguardo (que un saludo o la respuesta por la sucursal no tapen un pago o una
  * cancelación) y son las que usa el modelo por reglas del simulador. En orden: el primero que coincide gana.
  */
 const MATTER_WORDS: [Matter, RegExp][] = [
-  ["pago_realizado", word(`${NOT}(?:pagu[eé]|transfer[ií]|abon[eé])|hice (?:la|el|una|un) (?:transferencia|pago|dep[oó]sito)|(?:te|les) (?:paso|mando|env[ií]o|adjunto) el comprobante|ac[aá] (?:va|est[aá]) el comprobante`)],
-  ["cancelacion", word("cancel[oaá]|cancelar|cancelen|cancel[aá]me|ya no lo (?:necesito|quiero)|dar de baja el pedido")],
+  // "Pagué" con acento es el pasado; sin acento ("que pague con tarjeta") solo cuenta con "ya" adelante.
+  ["pago_realizado", word(`${NOT}(?:pagu[eé](?<=é)|transfer[ií]|abon[eé](?<=é))|ya (?:lo |la )?(?:pague|abone)|${NOT}hice (?:la|el|una|un) (?:transferencia|pago|dep[oó]sito)`
+    + "|(?:el )?pago (?:ya )?est[aá] hecho|ya est[aá] (?:pago|pagado|abonado|transferido)|ya realic[eé] (?:el|la) (?:pago|transferencia)"
+    + "|(?:te|les) (?:paso|mando|env[ií]o|adjunto) el comprobante|ac[aá] (?:va|est[aá]) el comprobante")],
+  ["cancelacion", word(`${NOT_CANCEL}(?:cancel[oaá]|cancelar|cancelarlo|cancelen|cancel[aá]me|dar de baja el pedido)|ya no lo (?:necesito|quiero)`)],
   ["magistral", word("magistral(?:es)?")],
   ["tope_obra_social", word(
     "tope|cupo (?:de|con|en) (?:la |mi )?(?:obra social|prepaga|cobertura|credencial)|l[ií]mite de (?:cajas|recetas|unidades)"
@@ -67,15 +73,19 @@ const INSISTS = word("y mi pedido|mi pedido\\s*\\?|me (?:atienden|pueden atender
  * persona. Pedir un producto ("necesito un jarabe para la tos") no lo es.
  */
 const CLINICAL = word(
-  "qu[eé] (?:puedo|podr[ií]a|me conviene|debo|deber[ií]a|tengo que|le puedo|le doy|le damos|tomo|uso|me pongo)(?: (?:tomar|dar|darle|aplicar|usar|poner|ponerle))?(?= |\\?|$)(?! el colectivo)"
+  "qu[eé] (?:puedo|podr[ií]a|me conviene|debo|deber[ií]a|tengo que|le puedo|le doy|le damos|tomo|me pongo)(?: (?:tomar|dar|darle|aplicar|poner|ponerle))?(?= |\\?|$)(?! el colectivo)"
+  + "|qu[eé] cantidad (?:de [a-záéíóúñ ]{1,30})?(?:le doy|le damos|tomo|tomar|se toma|debo|tengo que)"
   + "|qu[eé] (?:me |le |nos )?(?:recomiend[a-zá]*|recomend[a-zá]*|aconsej[a-zá]*|suger[a-zá]*|conviene)"
-  + "|(?:se puede|puedo|puede|podr[ií]a) (?:tomar|mezclar|combinar|dar|darle|usar|aplicar)"
+  + "|(?:se puede|puedo|puede|podr[ií]a) (?:tomar|tomarlo|tomarla|mezclar|combinar|darle)"
   + "|cada cu[aá]nt[oa]s? (?:horas|d[ií]as)?|cu[aá]nt[oa]s? (?:gotas|comprimidos|pastillas|ml|mg) (?:tomo|le doy|se toman?|tengo que|debo|por)"
   + "|dosis|efectos? (?:secundarios?|adversos?|colaterales?)|contraindicad[oa]s?|contraindicaci[oó]n(?:es)?|interact[uú]a|(?:sirve|es bueno|es buena|sirven) para");
 /** ¿Ese texto hace una consulta clínica, por palabras? */
 export const asksClinical = (text: string): boolean => CLINICAL.test(text);
 /** ¿Ese texto pide cancelar, por palabras? Aunque nombre además otro asunto. */
 export const saysCancellation = (text: string): boolean => MATTER_WORDS.some(([matter, rx]) => matter === "cancelacion" && rx.test(text));
+
+/** ¿Ese texto pregunta por un tope de la obra social, por palabras? Aunque nombre además otro asunto. */
+export const asksCap = (text: string): boolean => MATTER_WORDS.some(([matter, rx]) => matter === "tope_obra_social" && rx.test(text));
 
 /** El asunto que nombra ese texto, por palabras; `null` si ninguno. */
 export const matterInText = (text: string): Matter | null => MATTER_WORDS.find(([, rx]) => rx.test(text))?.[0] ?? null;

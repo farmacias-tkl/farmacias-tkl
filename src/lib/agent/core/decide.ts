@@ -47,8 +47,8 @@ import { FAREWELL_START, farewellText, isClosingOnly } from "./closing";
 import { finalCheck, finalCheckMessages, leakCodes, type LeakCode } from "./final-check";
 import { GREETING_TEXT, isGreetingOnly } from "./greeting";
 import { branchLabel, hoursText, joinHoursTexts, namesOnlyBranch, type HoursDay } from "./hours-text";
-import { asksAddress, branchAddressText } from "./branch-address";
-import { asksClinical, COMPOUNDED_TEXT, insistsInText, MATTER_RULES, matterAction, matterInText, PAYMENT_RECEIPT_TEXT, saysCancellation, type MatterReason, type MatterTemplate } from "./operator-matters";
+import { asksAddress, asksSeveralBranches, branchAddressText, mentionsBranch, withoutStreetWord } from "./branch-address";
+import { asksCap, asksClinical, COMPOUNDED_TEXT, insistsInText, MATTER_RULES, matterAction, matterInText, PAYMENT_RECEIPT_TEXT, saysCancellation, type MatterReason, type MatterTemplate } from "./operator-matters";
 import { runGates, type DeriveReason, type SilentReason } from "./gates";
 import {
   INTENTS, MATTERS, TOPICS, type AgentModel, type Intent, type KnowledgeSource, type Matter, type ModelEntry, type ModelFailure, type ModelMessage, type ModelResult,
@@ -338,12 +338,19 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   const answered = pending && sinceLastReply.length > 0 && dialog.branchId !== null;
   // Y solo si la respuesta se limita a elegir la sucursal (revisión del 13/12, A4). Con algo más
   // ("…, mejor para mañana") se evalúa el turno completo: la consulta original y lo que contestó.
-  const resumes = answered && !moreThanBranch && answersOnlyBranch(sinceLastReply.map((m) => m.text ?? "").join("\n"), branches ?? []);
+  const answerText = sinceLastReply.map((m) => m.text ?? "").join("\n");
+  const resumes = answered && !moreThanBranch && answersOnlyBranch(answerText, branches ?? []);
   const original = () => {
     const before = publicMessages.slice(0, dialog.pendingFrom as number);
     return before.slice(lastIndex(before, (m) => m.author !== "customer") + 1).filter((m) => m.author === "customer");
   };
   const unanswered = resumes ? original() : answered ? [...original(), ...sinceLastReply] : sinceLastReply;
+  // Lo que escribió le gana a todo lo que sigue (revisión del 13/12, A3): una cancelación o una
+  // consulta clínica pasan a una persona antes de cualquier texto, incluida la pregunta por la
+  // sucursal. Se lee el turno entero: la consulta puede venir partida en dos mensajes.
+  const turnText = unanswered.map((m) => m.text ?? "").join(" ");
+  if (saysCancellation(turnText)) return derive("CANCELLATION", { matter: "cancelacion", priority: insistsInText(turnText) });
+  if (asksClinical(turnText)) return derive("CLINICAL_QUESTION");
   let asked;
   try { asked = filterConversation(unanswered, filterConfig); } catch { return invalid; }
   // La pregunta por quién atiende junto con otra consulta: la consulta sigue su camino y, si tiene
@@ -534,18 +541,16 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   // Resguardo, por palabras: una pregunta por el tope ("¿cuántas cajas me cubren por año?") que el
   // modelo leyó como una consulta por la obra social no recibe el "sí, trabajamos".
   const unansweredSays = (reads: (text: string) => boolean) => unanswered.some((m) => m.text !== null && reads(m.text));
-  const capAsked = (classifiedTopic === "obras_sociales" || asked.insurerIds.length > 0) && unansweredSays((t) => matterInText(t) === "tope_obra_social");
+  const capAsked = (classifiedTopic === "obras_sociales" || asked.insurerIds.length > 0) && unansweredSays(asksCap);
   // Lo que escribió le gana a lo que eligió el modelo (revisión del 13/12, A3): una cancelación
   // o un tope dichos con palabras no quedan tapados por otro asunto ni por un tema.
-  const matter: Matter | null = unansweredSays(saysCancellation) ? "cancelacion" : capAsked ? "tope_obra_social" : modelMatter;
+  const matter: Matter | null = capAsked ? "tope_obra_social" : modelMatter;
   // Lo que escribió nombra un asunto para una persona o insiste, lo haya marcado el modelo o no.
   const operatorWords = unansweredSays((t) => matterInText(t) !== null || insistsInText(t));
 
   // Lo que resuelve una persona (12/12). Va antes que el tema: "ya pagué con tarjeta" no es una consulta por los medios de pago.
   // Un asunto: el agente no lo responde. Pago y magistral llevan un texto fijo, una vez por
   // conversación; los cuatro marcan la conversación para el operador. Nunca se confirma un pago.
-  // Una consulta clínica junto con otra cosa ("¿qué puedo tomar? ¿A qué hora cierran?"): pasa a una persona entera.
-  if (unansweredSays(asksClinical)) return derive("CLINICAL_QUESTION", { matter, intent, modelUsage: usage });
   if (matter !== null) {
     const rule = MATTER_RULES[matter];
     // Si además insiste ("Ya pagué, ¿me atienden?"), queda con prioridad.
@@ -612,14 +617,16 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   // La dirección de una sucursal (revisión del 13/12, B1): la arma el código con la dirección cargada.
   // Solo eso: un listado de sucursales u otra pregunta sobre el local pasa a una persona, como antes.
   if (topic === "sucursales") {
-    if (!unansweredSays(asksAddress)) return derive("TOPIC_NOT_DRAFTED", known);
+    // Solo la de la sucursal de la conversación: si nombra otra, o pide las de todas, no se contesta con esta.
+    const otherBranch = Object.entries(branchNames).some(([id, name]) => id !== branchId && unansweredSays((t) => mentionsBranch(t, String(name))));
+    if (!unansweredSays(asksAddress) || otherBranch || unansweredSays(asksSeveralBranches)) return derive("TOPIC_NOT_DRAFTED", known);
     if (branchId === null) return askBranch(topic, { ...known, ...handoff }) ?? derive("NO_BRANCH", known);
     const name = Object.hasOwn(branchNames, branchId) && isPlainName(String(branchNames[branchId])) ? String(branchNames[branchId]) : null;
     const address = knowledge.branchAddress?.(branchId) ?? null;
     if (name === null || address === null) return derive("NO_ENTRY", known);
     const text = branchAddressText(name, address.address, address.locality);
-    // Una dirección lleva un número: lo único que se le perdona al control es "calle 12". Cifras largas o una arroba, no.
-    if (text.length > MAX_REPLY_CHARS || leakCodes(text).some((code) => code !== "LABELED_NUMBER") || mentionsContact(text, contactNames)) return derive("NO_ENTRY", known);
+    // Una dirección lleva un número: lo único que se le perdona al control es la altura después de "calle" o "piso". Todo lo demás pasa el control entero.
+    if (text.length > MAX_REPLY_CHARS || leakCodes(withoutStreetWord(text)).length > 0 || mentionsContact(text, contactNames)) return derive("NO_ENTRY", known);
     return { ...base, ...known, ...handoff, action, reason: "ANSWERED_BY_CODE", template: "BRANCH_ADDRESS", text: withIdentity(text), usedKeys: [`sucursales/${branchId}`], usedBranchNames: { [branchId]: name } };
   }
 
@@ -693,7 +700,9 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   // deriva. Si no son días sueltos ("de lunes a viernes"), o son demasiados, el código no elige.
   let codeDays: string[] | null = null;
   if (knownDays.length > 0) {
-    const askedFor = askedDays(unanswered.map((m) => m.text ?? "").join("\n"));
+    // Si al contestar la sucursal corrigió el día ("…, mejor para mañana"), vale el corregido y no el de la consulta original.
+    const correction = answered && !resumes ? askedDays(answerText) : null;
+    const askedFor = correction ?? askedDays(unanswered.map((m) => m.text ?? "").join("\n"));
     if (askedFor !== null) {
       const days = resolveDays(askedFor, knownDays);
       if (days === null || days.some((d) => noData.has(d.alias))) return derive("NO_ENTRY", known);

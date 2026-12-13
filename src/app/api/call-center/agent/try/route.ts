@@ -29,6 +29,8 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 export async function POST(req: NextRequest) {
+  // El plazo del mensaje cuenta desde acá: la sesión, los permisos y la lectura del pedido también gastan tiempo.
+  const enteredAt = new Date();
   const session = await auth();
   const access = await tryAccess(prisma, session?.user?.id);
   const { status, body } = await tryPost({
@@ -39,6 +41,7 @@ export async function POST(req: NextRequest) {
     store: prisma,
     canRecord: () => canRecordModelCalls(prisma, "probar"),
     clock: () => new Date(),
+    enteredAt,
     log: (errorName) => console.error("[call-center/agent/try]", errorName),
   });
   return NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });

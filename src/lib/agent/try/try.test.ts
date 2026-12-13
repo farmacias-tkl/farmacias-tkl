@@ -634,6 +634,11 @@ test("revisión 13/12 (M8): el mensaje tiene un plazo total; una llamada que no 
   assert.ok(r.ok, JSON.stringify(r));
   assert.deepEqual([transport.requests.length, rows.length, r.turn.outOfTime], [1, 1, ["draft"]]);
   assert.equal(r.turn.action, "derive");
+  // El plazo cuenta desde que el pedido entró a la función: si antes de llegar acá ya se fueron 30 segundos, ni la primera llamada entra.
+  const late = setup();
+  const slow = await runTryTurn(request(NEW, [msg("¿A qué hora cierran hoy?")]), { ...late.deps, enteredAt: new Date(NOW.getTime() - 30_000), clock: () => new Date(NOW.getTime() + 5_000) });
+  assert.ok(slow.ok);
+  assert.deepEqual([late.transport.requests.length, slow.turn.outOfTime, slow.turn.action], [0, ["classify"], "derive"]);
   // Con tiempo de sobra no cambia nada.
   const calm = setup();
   const ok = await runTryTurn(request(NEW, [msg("¿A qué hora cierran hoy?")]), { ...calm.deps, clock: () => new Date(NOW.getTime() + 1000) });

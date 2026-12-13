@@ -399,10 +399,15 @@ export async function closeLeakTestRun(prisma: PrismaClient, input: { runId: str
     if (run.status !== "REVIEW") return { ok: false, code: "not_open" };
     const summary = summarizeRun((await tx.agentLeakTestConversation.findMany({ where: { runId: input.runId }, select: STATE })).map(toState));
     if (!summary.readyToClose) return { ok: false, code: "not_ready" };
+    // Si ya había vencido estando abierta (30 días desde la captura), cerrarla no le da otros 30 días al
+    // texto: se vacía en este mismo paso, con la corrida tomada.
+    const started = await tx.agentLeakTestRun.findUnique({ where: { id: input.runId }, select: { startedAt: true, textPurgedAt: true } });
+    const expiredOpen = started !== null && started.textPurgedAt === null && started.startedAt.getTime() <= retentionCutoff(input.now).getTime();
     await tx.agentLeakTestRun.update({
       where: { id: input.runId },
-      data: { status: "CLOSED" satisfies RunStatus, openSlot: null, closedByUserId: input.actorUserId, closedAt: input.now },
+      data: { status: "CLOSED" satisfies RunStatus, openSlot: null, closedByUserId: input.actorUserId, closedAt: input.now, ...(expiredOpen ? { textPurgedAt: input.now } : {}) },
     });
+    if (expiredOpen) await tx.agentLeakTestConversation.updateMany({ where: { runId: input.runId }, data: { messages: [] } });
     await tx.auditLog.create({
       data: {
         userId: input.actorUserId, action: LEAK_TEST_AUDIT.closed, entity: LEAK_TEST_AUDIT_ENTITY, entityId: input.runId,

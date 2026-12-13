@@ -101,6 +101,8 @@ export interface TryDeps {
   now: Date;
   /** La hora al terminar, para revalidar la decisión. Si falta, es `now`. */
   clock?: () => Date;
+  /** Cuándo entró el pedido a la función: el plazo del mensaje cuenta desde ahí. Si falta, desde `now`. */
+  enteredAt?: Date;
 }
 
 /** Lo que se puede elegir en la situación de partida, del conocimiento vigente: las sucursales que atienden público y las obras sociales y programas cargados. */
@@ -143,7 +145,7 @@ export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResul
   const notSent: string[] = [];
   const inner = deps.model(record, (task) => { notSent.push(task); });
   const outOfTime: string[] = [];
-  const deadline = deps.now.getTime() + TRY_TURN_BUDGET_MS;
+  const deadline = (deps.enteredAt ?? deps.now).getTime() + TRY_TURN_BUDGET_MS;
   const guarded = <I, O>(task: string, call: (input: I) => Promise<O>) => async (input: I): Promise<O> => {
     if (recordFailed) throw new RecordFailed();
     // Sin tiempo para terminar dentro del plazo, la llamada no arranca: para el agente es una falla del modelo, y deriva.

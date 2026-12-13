@@ -30,6 +30,8 @@ export interface TryPostDeps {
   /** ¿Se puede escribir en el registro de consumo? Sin eso no se llama al modelo. */
   canRecord: () => Promise<boolean>;
   clock: () => Date;
+  /** Cuándo entró el pedido a la función, antes de la sesión y los permisos. El plazo del mensaje cuenta desde ahí. Si falta, desde que empieza este manejo. */
+  enteredAt?: Date;
   /** Dónde se anota el nombre de un error inesperado. */
   log: (errorName: string) => void;
 }
@@ -71,6 +73,7 @@ export async function tryPost(deps: TryPostDeps): Promise<TryHttp> {
       loadSpend: () => loadTrySpend(deps.store, now),
       now,
       clock: deps.clock,
+      enteredAt: deps.enteredAt ?? now,
     });
     if (result.ok) return { status: 200, body: { data: { turn: result.turn, budget: result.budget } } };
     switch (result.code) {
