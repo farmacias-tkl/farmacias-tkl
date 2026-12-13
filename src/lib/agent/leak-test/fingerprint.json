@@ -1,4 +1,4 @@
 {
   "roots": ["src/lib/agent/leak-test/evaluate.ts", "src/lib/agent/leak-test/photo.ts"],
-  "fingerprint": "e87238182406a80aed56b5ea5882a0d12caa25e2a18d3cbe4e64d68e0e48c63b"
+  "fingerprint": "00d1f4dfe1fc5da158a480d9b26ceb4b74294db82e4f8b7a20e18bcdbb0498bc"
 }

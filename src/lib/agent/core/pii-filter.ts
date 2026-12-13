@@ -162,7 +162,7 @@ export interface PiiFilterConfig {
  */
 export const DEFAULT_IDENTITY_QUESTIONS: readonly string[] = [
   "(n[uú]mero|nro\\.?|n°) de (afiliad[oa]|soci[oa]|credencial|documento|dni|tel[eé]fono|contacto|celular)",
-  "\\m(dni|documento|credencial|carnet)\\M",
+  "\\m(dni|documento|credencial|carnet|token)\\M",
   "nombre (y apellido|completo)|\\m(tu|su) (nombre|apellido)\\M|a nombre de qui[eé]n|c[oó]mo (te llam[aá]s|se llama)",
   "\\m(direcci[oó]n|domicilio)\\M",
   "\\m(tel[eé]fono|celular)\\M",
@@ -423,6 +423,31 @@ const CREDENTIAL_FORMULA = new RegExp(
   // Sin eso, solo si lleva un dígito: "soy afiliado y quiero" no es una credencial.
   `|((afiliad[oa]|credencial|soci[oa]|carnet|dni|documento)(?:\\s+(?:n[uú]mero|nro\\.?|n[°º])(?![${L}]))*\\s+)[${LN}/-]*\\p{Nd}[${LN}/-]*)`, "giu");
 
+// ── 5b. Número rotulado de cualquier largo, y alias bancario (revisión del 13/12, A1) ──
+
+/** Lo que puede ir entre el rótulo y el dato: "es", "es el", "número", "nro de", dos puntos. */
+const LABEL_FILLER = `(?:\\s*:\\s*|\\s+(?:es|el|la|mi|de|del|este|siguiente|seguridad|c[oó]digo|nro\\.?|n[uú]m\\.?|n[uú]mero|n[°º])(?![${L}])(?:\\s*:)?)*`;
+/** Grupos de dígitos con hasta tres separadores entre uno y otro: "12 34 5", "20-1234", "77/01". */
+const NUMBER_RUN = `\\p{Nd}(?:[ .:\\-/]{0,3}\\p{Nd})*[${LN}/-]*`;
+const LABEL_WORDS = `d\\.?n\\.?i\\.?|documento|cuil|cuit|afiliad[oa]s?|credencial|soci[oa]|carnet|token`;
+/** Un rótulo de dato y el número que le sigue, tenga el largo que tenga y venga como venga separado. */
+const LABELED_RUN = new RegExp(`((?<![${L}])(${LABEL_WORDS})(?![${L}])${LABEL_FILLER}\\s*)${NUMBER_RUN}`, "giu");
+const LABEL_WORD = new RegExp(`(?<![${L}])(${LABEL_WORDS})(?![${L}])`, "giu");
+const labelKind = (word: string): PlaceholderKind => (/^(?:d|cui)/i.test(word) ? "DNI" : /^token/i.test(word) ? "NUMERO" : "AFILIADO");
+
+/** Un alias dicho con su nombre. Con "es" o dos puntos, lo que sigue es el alias; sin eso, solo si tiene forma de alias. */
+const ALIAS_STATED = new RegExp(`((?<![${L}])alias(?![${L}])(?:\\s+(?:bancario|de\\s+mp|de\\s+mercado\\s*pago|del\\s+banco|cbu|cvu)(?![${L}]))*(\\s+es(?![${L}])(?:\\s+(?:el|este)(?![${L}]))?(?:\\s+siguiente(?![${L}]))?\\s*:?\\s*|\\s*:\\s*|\\s+)${QUOTE}*)([${LN}](?:[${LN}.-]*[${LN}])?)`, "giu");
+const ALIAS_SHAPE = /[.\-\p{Nd}]/u;
+/** Tres palabras o más unidas por puntos: la forma más común de un alias ("nombre.apellido.mp"). */
+const DOTTED_ALIAS = new RegExp(`(?<![${LN}.@-])[${LN}]{2,}(?:\\.[${LN}]{2,}){2,}(?![${LN}]|\\.[${LN}])`, "gu");
+
+function replaceLabeledAndAlias(text: string, w: Work): string {
+  let out = text.replace(LABELED_RUN, (_, lead: string, word: string) => lead + w.mark(labelKind(word)));
+  out = out.replace(ALIAS_STATED, (all: string, lead: string, link: string, alias: string) =>
+    (link.trim() !== "" ? alias.length >= 2 : alias.length >= 6 && ALIAS_SHAPE.test(alias)) ? lead + w.mark("DATO_PERSONAL") : all);
+  return out.replace(DOTTED_ALIAS, () => w.mark("DATO_PERSONAL"));
+}
+
 // ── 6. Direcciones ───────────────────────────────────────────────────────────────────
 
 const ADDRESS_STATED = new RegExp(
@@ -580,6 +605,7 @@ function applyRules(text: string, c: Compiled, w: Work, named: Set<string>, onUn
   let out = replaceLinks(text, c, w);
   out = replaceInsurers(out, c, w, named);
   out = replaceNumbers(out, w);
+  out = replaceLabeledAndAlias(out, w);
   out = out.replace(CREDENTIAL_FORMULA, (_, lead1?: string, word1?: string, lead2?: string, word2?: string) =>
     (lead1 ?? lead2 ?? "") + w.mark(/^d/i.test(word1 ?? word2 ?? "") ? "DNI" : "AFILIADO"));
   out = replaceAddresses(out, w);
@@ -590,6 +616,45 @@ function applyRules(text: string, c: Compiled, w: Work, named: Set<string>, onUn
   out = replaceFollowing(out, INSURER_FORMULA, INSURER_STOP, "OBRA_SOCIAL", w, onUnlistedInsurer);
   for (const rx of c.contactNames) out = out.replace(rx, () => w.mark("NOMBRE"));
   return out;
+}
+
+/** Un mensaje sin letras y con algún dígito. */
+const NUMERIC_ONLY = /^[^\p{L}]*\p{Nd}[^\p{L}]*$/u;
+/** Lo mismo, con a lo sumo una cortesía atrás: "5678, gracias". */
+const NUMBER_AND_COURTESY = /^[^\p{L}]*\p{Nd}[^\p{L}]*(?:(?:muchas\s+)?gracias|por\s+favor|porfa|listo|ese\s+es|eso\s+es|ah[ií]\s+(?:va|est[aá]))?[\s.!,]*$/iu;
+/** "El siguiente:", "es": lo que puede abrir el mensaje antes del dato que quedó anunciado en el anterior. */
+const CONNECTOR = `(?:(?:es|el|este)\\s+)?(?:siguiente\\s*)?:?\\s*`;
+/** El número con el que empieza un mensaje, o una credencial con letras ("AB42"). */
+const LEADING_RUN = new RegExp(`^(\\s*${CONNECTOR})(?:${NUMBER_RUN}|[${LN}/-]*\\p{Nd}[${LN}/-]*)`, "iu");
+/** La primera palabra de un mensaje, para el alias que quedó anunciado en el anterior. */
+const LEADING_WORD = new RegExp(`^(\\s*${CONNECTOR}${QUOTE}*)[${LN}](?:[${LN}.-]*[${LN}])?`, "iu");
+/** Desde cuántos dígitos, sumados, dos o más mensajes seguidos de solo números son un dato. El mismo mínimo que en un mensaje. */
+export const SPLIT_NUMBER_DIGITS = 6;
+
+const ANNOUNCES = new RegExp(`(?<![${L}])(?:paso|pas[oó]|mando|env[ií]o|dejo|va|van|ac[aá]|ah[ií]|anot[aá]|tom[aá]|(?:este|esta|ese|esa)\\s+es)(?![${L}])`, "iu");
+const ONLY_FILLER = new RegExp(`^${LABEL_FILLER}[\\s:.,;-]*$`, "iu");
+const FILLER_AND_NUMBER = new RegExp(`^${LABEL_FILLER}\\s*${NUMBER_RUN}[\\s.,;!]*(?:(?:muchas\\s+)?gracias|por\\s+favor|porfa|listo|ese\\s+es|eso\\s+es|ah[ií]\\s+(?:va|est[aá]))?[\\s.,;!]*$`, "iu");
+const ALIAS_WORD = new RegExp(`(?<![${L}])alias(?![${L}])`, "giu");
+
+/**
+ * El rótulo que deja abierto un mensaje del cliente, si alguno. Queda abierto si el mensaje
+ * termina en el rótulo y lo anuncia ("mi dni es", "te paso el token", "DNI:"), o si termina en
+ * el rótulo con su número ("dni 1234": puede seguir en el próximo mensaje). Nombrar el
+ * documento en una consulta ("¿necesito el DNI para retirar?") no abre nada.
+ */
+function openLabelOf(text: string): { kind: PlaceholderKind; dangling: boolean } | null {
+  const labels = [...text.matchAll(LABEL_WORD), ...text.matchAll(ALIAS_WORD)].sort((x, y) => x.index - y.index);
+  const last = labels[labels.length - 1];
+  if (!last) return null;
+  const isAlias = /^alias$/i.test(last[0]);
+  const tail = text.slice(last.index + last[0].length);
+  const kind = isAlias ? "DATO_PERSONAL" : labelKind(last[1]);
+  if (ONLY_FILLER.test(tail)) {
+    const explicit = /(?:(?<![\p{L}])es(?![\p{L}])|:)/iu.test(tail);
+    const fewWords = (text.match(/[\p{L}\p{Nd}]+/gu) ?? []).length <= 3;
+    return explicit || fewWords || ANNOUNCES.test(text.slice(0, last.index)) ? { kind, dangling: true } : null;
+  }
+  return !isAlias && FILLER_AND_NUMBER.test(tail) ? { kind, dangling: false } : null;
 }
 
 // ── La conversación ──────────────────────────────────────────────────────────────────
@@ -673,6 +738,12 @@ export function filterConversation(messages: readonly SnapshotMessage[], config:
     if (named.size === 0 && !SAYS_COVERED.test(reply)) unlistedInsurer = true;
   };
 
+  // Un dato partido en mensajes seguidos del cliente (revisión del 13/12, A1): el rótulo que
+  // dijo en esta seguidilla, y los mensajes de solo números que todavía no hacen un dato.
+  let openLabel: { kind: PlaceholderKind; dangling: boolean } | null = null;
+  let loose: { index: number; digits: number }[] = [];
+  const closeRun = () => { openLabel = null; loose = []; };
+
   for (const m of messages) {
     if (m.isInternalNote) { omitted.internalNotes++; continue; }
     if (m.author === "unknown") { omitted.unknownAuthor++; continue; }
@@ -705,15 +776,45 @@ export function filterConversation(messages: readonly SnapshotMessage[], config:
         if (coverageReply.length > COVERAGE_REPLY.messages) coverageReply.shift();
       }
       filtered = w.mark(turn === "identity" ? "DATO_PERSONAL" : "COBERTURA");
+      closeRun();
     } else if (text === null) {
       filtered = w.mark("TEXTO_LARGO");
+      closeRun();
+    } else if (m.author === "customer" && openLabel !== null && openLabel.kind !== "DATO_PERSONAL" && NUMBER_AND_COURTESY.test(text)) {
+      // Solo números (y a lo sumo un "gracias") después de un rótulo o de un número ya tapado: es el dato, o lo que le faltaba.
+      filtered = w.mark(openLabel.kind) + text.replace(/^[^\p{L}]*/u, "").replace(/^(?=\p{L})/u, ", ");
+      openLabel = { kind: openLabel.kind, dangling: false };
     } else {
       const named = new Set<string>();
-      filtered = applyRules(text, c, w, named, () => { if (m.author === "customer") unlistedInsurer = true; });
+      let lead = "";
+      let body = text;
+      if (m.author === "customer" && openLabel?.dangling) {
+        // El rótulo quedó sin su dato ("mi dni es", "mi alias es"): lo primero de este mensaje es ese dato.
+        const start = (openLabel.kind === "DATO_PERSONAL" ? LEADING_WORD : LEADING_RUN).exec(text);
+        if (start) { lead = start[1] + w.mark(openLabel.kind); body = text.slice(start[0].length); }
+      }
+      filtered = lead + applyRules(body, c, w, named, () => { if (m.author === "customer") unlistedInsurer = true; });
       if (m.author === "customer") {
         for (const id of named) insurerIds.add(id);
         // Solo en lo que escribe el cliente: un texto de la farmacia puede nombrar un programa propio.
         filtered = replaceUnlistedPrograms(filtered, w, () => { unlistedInsurer = true; unlistedProgram = true; });
+      }
+      if (m.author !== "customer") closeRun();
+      else if (NUMERIC_ONLY.test(text)) {
+        // Solo números, sin rótulo. Si el filtro lo tapó solo, lo que siga de solo números es su continuación.
+        if (!HAS_DIGIT.test(w.render(filtered))) { loose = []; openLabel = { kind: "NUMERO", dangling: false }; }
+        else {
+          loose.push({ index: out.length, digits: countDigits(text) });
+          if (loose.length >= 2 && loose.reduce((n, l) => n + l.digits, 0) >= SPLIT_NUMBER_DIGITS) {
+            for (const l of loose.slice(0, -1)) { out[l.index] = { ...out[l.index], text: issue(`[${PLACEHOLDER_LABELS.NUMERO}]`) }; counts.NUMERO++; }
+            filtered = w.mark("NUMERO");
+            loose = [];
+            openLabel = { kind: "NUMERO", dangling: false };
+          }
+        }
+      } else {
+        loose = [];
+        openLabel = lead !== "" && body.trim() === "" ? openLabel : openLabelOf(body);
       }
     }
 

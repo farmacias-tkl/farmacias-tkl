@@ -24,10 +24,13 @@ import { canRecordModelCalls } from "@/lib/agent/usage/record";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-// Hasta cuatro llamadas al modelo de 12 segundos cada una (model/client.ts), con margen para la base.
+// Cada llamada al modelo tarda 12 segundos como mucho (model/client.ts) y el mensaje entero tiene un
+// plazo de 45 (try/service.ts): una llamada que no entra no arranca. El resto es margen para la base.
 export const maxDuration = 60;
 
 export async function POST(req: NextRequest) {
+  // El plazo del mensaje cuenta desde acá: la sesión, los permisos y la lectura del pedido también gastan tiempo.
+  const enteredAt = new Date();
   const session = await auth();
   const access = await tryAccess(prisma, session?.user?.id);
   const { status, body } = await tryPost({
@@ -38,6 +41,7 @@ export async function POST(req: NextRequest) {
     store: prisma,
     canRecord: () => canRecordModelCalls(prisma, "probar"),
     clock: () => new Date(),
+    enteredAt,
     log: (errorName) => console.error("[call-center/agent/try]", errorName),
   });
   return NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });

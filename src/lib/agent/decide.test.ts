@@ -783,6 +783,24 @@ test("el modelo recibe el texto filtrado y la decisión cuenta lo reemplazado, s
   assert.ok(!JSON.stringify(d).includes("30.555") && !JSON.stringify(d).includes("Ficticia"));
 });
 
+test("revisión 13/12 (A1): un documento partido en mensajes y un token corto no le llegan al modelo", async () => {
+  const split = await run([c(0, "mi dni es"), c(1, "1234"), c(2, "5678"), c(3, "¿a qué hora cierran hoy?")], HAPPY);
+  const token = await run([c(0, "el token es 4821"), c(1, "¿a qué hora cierran hoy?")], HAPPY);
+  const loose = await run([c(0, "1234"), c(1, "5678"), c(2, "¿a qué hora cierran hoy?")], HAPPY);
+  for (const [r, data] of [[split, ["1234", "5678"]], [token, ["4821"]], [loose, ["1234", "5678"]]] as const) {
+    assert.ok(r.model.calls.length > 0);
+    const seen = JSON.stringify(r.model.calls.map((call) => ("messages" in (call.input as object) ? (call.input as DraftInput).messages.map((m) => readSafeText(m.text)) : [])));
+    for (const d of data) assert.ok(!seen.includes(d), `${d} en ${seen}`);
+    assert.equal(r.decision.action, "reply");
+  }
+});
+
+test("revisión 13/12 (A1): un borrador que repite un token no sale, aunque la segunda lectura lo apruebe", async () => {
+  const { decision: d, tasks } = await run(QUESTION(), { classify: CLASSIFY_HOURS, draft: { value: { text: "Tu token 4821 está bien. Hoy TKL Inventada A abre de 08:00 a 20:00.", citations: ["e1"] } }, verify: SUPPORTED });
+  assert.deepEqual([short(d), d.leakCodes, d.needsHuman, tasks], ["silent:FINAL_CHECK", ["LABELED_NUMBER"], true, ["classify", "draft"]]);
+  assert.ok(!JSON.stringify(d).includes("4821"));
+});
+
 test("control final: si queda algo con forma de dato, calla, marca para una persona y no llama al modelo", async () => {
   const { decision: d, tasks } = await run([c(0, "mi código es 12345, ¿a qué hora cierran?")], {});
   assert.deepEqual([short(d), d.needsHuman, tasks.length], ["silent:FINAL_CHECK", true, 0]);
@@ -1280,7 +1298,11 @@ test("magistral · explica que la receta pasa al laboratorio, una vez, y marca p
 
 test("cancelación y topes de obra social · el agente no responde el tema: marca para el operador, sin texto", async () => {
   const cancel = await run([c(0, "Ya no lo necesito, cancelo el pedido")], MATTER("cancelacion"));
-  assert.deepEqual([short(cancel.decision), cancel.decision.text, cancel.decision.needsHuman, cancel.decision.matter, cancel.tasks], ["derive:CANCELLATION", null, true, "cancelacion", ["classify"]]);
+  // Dicha con palabras, deriva antes de llamar al modelo (segunda vuelta del 13/12).
+  assert.deepEqual([short(cancel.decision), cancel.decision.text, cancel.decision.needsHuman, cancel.decision.matter, cancel.tasks], ["derive:CANCELLATION", null, true, "cancelacion", []]);
+  // Si las palabras no alcanzan y la ve el modelo, también.
+  const byModel = await run([c(0, "Al final dejalo sin efecto")], MATTER("cancelacion"));
+  assert.deepEqual([short(byModel.decision), byModel.decision.text, byModel.tasks], ["derive:CANCELLATION", null, ["classify"]]);
   // El tope: aunque la obra social se trabaje y el modelo diga que el tema es obras sociales, no se informa ni se calcula nada.
   const cap = await run([c(0, "¿Cuántas cajas por año me cubre Obra Social Alfa?")], MATTER("tope_obra_social", "obras_sociales"));
   assert.deepEqual([short(cap.decision), cap.decision.text, cap.decision.needsHuman, cap.decision.matter], ["derive:INSURER_CAP", null, true, "tope_obra_social"]);
@@ -1344,9 +1366,10 @@ test("asunto · si además insiste, la conversación queda con prioridad", async
 
 test("saludo · un saludo junto a un pago o una cancelación sin contestar no recibe el saludo", async () => {
   const greets = { classify: { value: { topic: null, intent: "saludo", clear: false } } };
-  for (const first of ["Ya pagué", "Cancelo el pedido", "¿Y mi pedido?"]) {
+  // Desde la revisión del 13/12 (A3), la cancelación dicha con palabras deriva con su propia marca aunque el modelo no la haya visto.
+  for (const [first, reason] of [["Ya pagué", "NO_CLEAR_TOPIC"], ["Cancelo el pedido", "CANCELLATION"], ["¿Y mi pedido?", "NO_CLEAR_TOPIC"]] as const) {
     const { decision: d } = await run([c(0, first), c(1, "Holaa")], greets);
-    assert.deepEqual([short(d), d.text, d.needsHuman], ["derive:NO_CLEAR_TOPIC", null, true], first);
+    assert.deepEqual([short(d), d.text, d.needsHuman], [`derive:${reason}`, null, true], first);
   }
 });
 
@@ -1465,6 +1488,180 @@ test("sin preguntas que empujan · si el modelo cierra una respuesta informativa
   assert.deepEqual([short(hours.decision), hours.decision.text], ["reply:ANSWERED", "Hoy TKL Inventada A abre de 08:00 a 20:00."]);
   // Sin pregunta al final, el texto no cambia.
   assert.equal((await pay("Sí, aceptamos tarjeta de débito.")).decision.text, "Sí, aceptamos tarjeta de débito.");
+});
+
+// ── Revisión del 13/12: A2 y A3 ──────────────────────────────────────────────────
+
+test("revisión 13/12 (A2): el comprobante se pide solo si el cliente dijo que pagó; una etiqueta sola del modelo no alcanza", async () => {
+  // Una pregunta de horario que el modelo marcó, mal, como pago.
+  const wrong = { classify: { value: { topic: "horarios", intent: "consulta", clear: false, matter: "pago_realizado" } } } as Script;
+  for (const config of [CONFIG, { ...CONFIG, enabledTopics: ["horarios"] }, { ...CONFIG, mode: "suggest" as const }]) {
+    const { decision: d } = await run(QUESTION(), wrong, { config });
+    assert.deepEqual([short(d), d.text, d.template, d.needsHuman], ["derive:PAYMENT_REPORTED", null, null, true]);
+  }
+  // Dicho por el cliente, sigue saliendo.
+  const said = await run([c(0, "Ya pagué, te paso el comprobante")], MATTER("pago_realizado"));
+  assert.deepEqual([short(said.decision), said.decision.template], ["reply:PAYMENT_REPORTED", "ASK_PAYMENT_RECEIPT"]);
+});
+
+test("revisión 13/12 (A3): una cancelación le gana al tema que eligió el modelo", async () => {
+  for (const text of ["Quiero cancelar el pedido. ¿A qué hora cierran hoy?", "¿A qué hora cierran hoy? Si es tarde cancelen el pedido", "Ya no lo necesito. ¿A qué hora cierran hoy?"]) {
+    const { decision: d, tasks } = await run([c(0, text)], HAPPY);
+    assert.deepEqual([short(d), d.matter, d.text, d.needsHuman, tasks], ["derive:CANCELLATION", "cancelacion", null, true, []], text);
+  }
+  // También si el modelo marcó otro asunto: no se pide un comprobante a quien cancela.
+  const paid = await run([c(0, "Ya pagué pero quiero cancelar el pedido")], MATTER("pago_realizado"));
+  assert.deepEqual([short(paid.decision), paid.decision.text], ["derive:CANCELLATION", null]);
+});
+
+test("revisión 13/12 (A3): una consulta clínica le gana al tema que eligió el modelo", async () => {
+  for (const text of ["¿Qué puedo tomar para la fiebre? ¿A qué hora cierran hoy?", "¿A qué hora cierran hoy? ¿Y qué me recomendás para la tos?", "¿Cada cuántas horas le doy el jarabe? ¿A qué hora cierran hoy?",
+    "¿El ibuprofeno se puede tomar con alcohol? ¿A qué hora cierran hoy?", "Qué dosis le doy al nene? a qué hora cierran hoy?"]) {
+    const { decision: d, tasks } = await run([c(0, text)], HAPPY);
+    assert.deepEqual([short(d), d.text, d.needsHuman, tasks], ["derive:CLINICAL_QUESTION", null, true, []], text);
+  }
+  // Preguntar por un producto o por el horario no es una consulta clínica.
+  for (const text of ["¿Tienen ibuprofeno? ¿A qué hora cierran hoy?", "Tengo que tomar el colectivo, ¿a qué hora cierran hoy?", "¿A qué hora cierran hoy? Necesito comprar un jarabe para la tos"]) {
+    assert.equal((await run([c(0, text)], HAPPY)).decision.action, "reply", text);
+  }
+});
+
+test("revisión 13/12 (A3): reclamo, urgencia y devolución en un mensaje mixto derivan antes de llamar al modelo", async () => {
+  for (const [text, reason] of [["Me cobraron de más. ¿A qué hora cierran hoy?", "CLAIM"], ["Quiero la devolución. ¿A qué hora cierran hoy?", "CLAIM"], ["Es urgente, ¿a qué hora cierran hoy?", "URGENT"]] as const) {
+    const { decision: d, tasks } = await run([c(0, text)], HAPPY);
+    assert.deepEqual([short(d), d.needsHuman, tasks], [`derive:${reason}`, true, []], text);
+  }
+});
+
+test("revisión 13/12 (A4): si contesta la sucursal y agrega otra cosa, se evalúa el turno completo", async () => {
+  const ASK = "¿De qué sucursal? Tenemos TKL Inventada A y TKL Inventada B.";
+  const turn = (answer: string) => [c(0, "¿A qué hora cierran hoy?"), msg("agent", 1, ASK), c(2, answer)];
+  const read = (r: Awaited<ReturnType<typeof run>>) => (r.model.calls[0].input as ClassifyInput).messages.map((m) => readSafeText(m.text));
+  // Solo la sucursal: se retoma la consulta original, y el modelo no lee la respuesta.
+  for (const answer of ["Inventada A", "En la Inventada A, gracias", "la de inventada a por favor"]) {
+    const plain = await run(turn(answer), HAPPY, { branchId: null });
+    assert.deepEqual([plain.decision.action, read(plain)], ["reply", ["¿A qué hora cierran hoy?"]], answer);
+    assert.doesNotMatch(plain.decision.text ?? "", /mañana/i, answer);
+  }
+  // Con una corrección: el modelo lee el turno entero y el día corregido entra en la respuesta.
+  const corrected = await run(turn("Inventada A, mejor para mañana"), HAPPY, { branchId: null });
+  assert.equal(read(corrected).length, 3);
+  assert.ok(read(corrected).some((t) => t.includes("mejor para mañana")));
+  assert.equal(corrected.decision.action, "reply");
+  assert.match(corrected.decision.text ?? "", /mañana/i);
+  assert.match(corrected.decision.text ?? "", /Inventada A/);
+  // Con otra cosa que no se entiende sola: también se lee entero, no se contesta a ciegas la consulta original.
+  const extra = await run(turn("Inventada A y también necesito una receta"), HAPPY, { branchId: null });
+  assert.equal(read(extra).length, 3);
+  // Con una cancelación o una consulta clínica agregadas: pasa a una persona.
+  assert.equal(short((await run(turn("Inventada A y cancelen el pedido"), HAPPY, { branchId: null })).decision), "derive:CANCELLATION");
+  assert.equal((await run(turn("Inventada A y decime qué puedo tomar"), HAPPY, { branchId: null })).decision.reason, "CLINICAL_QUESTION");
+});
+
+test("revisión 13/12 (B1): la dirección de una sucursal la arma el código, con la dirección cargada", async () => {
+  const classify = { classify: { value: { topic: "sucursales", intent: "consulta", clear: true } } } as Script;
+  const config = { ...CONFIG, enabledTopics: [...CONFIG.enabledTopics, "sucursales"] };
+  for (const text of ["¿Dónde queda la sucursal?", "Me pasás la dirección?", "en qué calle están", "¿Cómo llego?", "¿Cuál es la ubicación del local?"]) {
+    const { decision: d, tasks } = await run([c(0, text)], classify, { config });
+    assert.deepEqual([short(d), d.template, d.text, d.needsHuman, tasks], ["reply:ANSWERED_BY_CODE", "BRANCH_ADDRESS", "TKL Inventada A queda en Calle Inventada 100, Ciudad Inventada.", false, ["classify"]], text);
+    assert.deepEqual([d.usedKeys, d.usedBranchNames], [[`sucursales/${BRANCH_A}`], { [BRANCH_A]: "Inventada A" }]);
+  }
+  // Sin saber la sucursal, la pregunta una vez; en "solo sugerir" es una sugerencia.
+  const noBranch = await run([c(0, "¿Dónde queda la sucursal?")], classify, { config, branchId: null });
+  assert.deepEqual([short(noBranch.decision), noBranch.decision.template], ["reply:BRANCH_ASKED", "ASK_BRANCH"]);
+  assert.equal((await run([c(0, "¿Dónde queda la sucursal?")], classify, { config: { ...config, mode: "suggest" } })).decision.action, "suggest");
+  // Con el tema sin habilitar queda como sugerencia, igual que cualquier otro tema.
+  assert.equal(short((await run([c(0, "¿Dónde queda la sucursal?")], classify)).decision), "suggest:ANSWERED_BY_CODE");
+  // Lo que no es pedir la dirección sigue pasando a una persona: el código no arma un listado ni otra cosa.
+  for (const text of ["¿Qué sucursales tienen?", "¿Tienen estacionamiento?"]) {
+    assert.equal(short((await run([c(0, text)], classify, { config })).decision), "derive:TOPIC_NOT_DRAFTED", text);
+  }
+  // Una sucursal sin dirección cargada no se inventa.
+  const content = sampleContent();
+  content.sucursales = content.sucursales.map((s) => (s.branchId === BRANCH_A ? { ...s, direccion: null } : s));
+  const missing = await run([c(0, "¿Dónde queda la sucursal?")], classify, { config }, knowledgeSource(content, 7));
+  assert.equal(short(missing.decision), "derive:NO_ENTRY");
+});
+
+// ── Segunda vuelta de la revisión del 13/12 ───────────────────────────────────────
+
+test("segunda vuelta (A2): negar el pago o preguntar cómo pagar no es decir que pagó; 'el pago ya está hecho' sí", async () => {
+  for (const text of ["No hice la transferencia", "¿Querés que pague con tarjeta?", "todavía no pude hacer el pago"]) {
+    const { decision: d } = await run([c(0, text)], MATTER("pago_realizado"));
+    assert.deepEqual([short(d), d.text], ["derive:PAYMENT_REPORTED", null], text);
+  }
+  for (const text of ["El pago ya está hecho", "Ya hice la transferencia", "listo, ya pagué", "Ya realicé el pago"]) {
+    assert.equal((await run([c(0, text)], MATTER("pago_realizado"))).decision.template, "ASK_PAYMENT_RECEIPT", text);
+  }
+});
+
+test("segunda vuelta (A3): una cancelación negada no es una cancelación, y el tope se ve aunque también diga que pagó", async () => {
+  for (const text of ["No quiero cancelar el pedido. ¿A qué hora cierran hoy?", "¿A qué hora cierran hoy? No lo voy a cancelar"]) {
+    assert.equal((await run([c(0, text)], HAPPY)).decision.action, "reply", text);
+  }
+  const cap = await run([c(0, "Ya pagué. ¿Cuántas cajas por año me cubre Obra Social Alfa?")], { classify: CLASSIFY_INSURER }, PICKUP);
+  assert.deepEqual([short(cap.decision), cap.decision.text], ["derive:INSURER_CAP", null]);
+});
+
+test("segunda vuelta (A3): la consulta clínica se lee en el turno entero, antes de cualquier texto; pagar con tarjeta no lo es", async () => {
+  for (const text of ["¿Puedo usar tarjeta? ¿A qué hora cierran hoy?", "¿Se puede usar la credencial digital? ¿A qué hora cierran hoy?"]) {
+    assert.equal((await run([c(0, text)], HAPPY)).decision.action, "reply", text);
+  }
+  const amount = await run([c(0, "¿Qué cantidad de jarabe le doy a mi hijo? ¿A qué hora cierran hoy?")], HAPPY);
+  assert.equal(amount.decision.reason, "CLINICAL_QUESTION");
+  const split = await run([c(0, "¿Puedo"), c(1, "tomar ibuprofeno durante el embarazo? ¿A qué hora cierran hoy?")], HAPPY);
+  assert.equal(split.decision.reason, "CLINICAL_QUESTION");
+  // Antes de preguntar la sucursal por una obra social: no sale ningún texto.
+  for (const text of ["¿Qué puedo tomar? ¿Trabajan con Obra Social Alfa?", "¿Trabajan con Obra Social Alfa? Quiero cancelar el pedido"]) {
+    const { decision: d } = await run([c(0, text)], { classify: CLASSIFY_INSURER }, { branchId: null, orderMode: "pickup" });
+    assert.deepEqual([d.action, d.text, d.needsHuman], ["derive", null, true], text);
+    assert.ok(["CLINICAL_QUESTION", "CANCELLATION"].includes(d.reason), `${text}: ${d.reason}`);
+  }
+});
+
+test("segunda vuelta (B1): la dirección es la de la sucursal de la conversación; otra sucursal, un listado o un dato en la dirección no salen", async () => {
+  const classify = { classify: { value: { topic: "sucursales", intent: "consulta", clear: true } } } as Script;
+  const config = { ...CONFIG, enabledTopics: [...CONFIG.enabledTopics, "sucursales"] };
+  for (const text of ["¿Dónde queda Inventada B?", "¿Dónde están todas las sucursales?", "¿Dónde quedan las sucursales?"]) {
+    const { decision: d } = await run([c(0, text)], classify, { config });
+    assert.deepEqual([short(d), d.text], ["derive:TOPIC_NOT_DRAFTED", null], text);
+  }
+  assert.equal((await run([c(0, "¿Dónde queda Inventada A?")], classify, { config })).decision.template, "BRANCH_ADDRESS");
+  // Una altura en la dirección pasa; otro dato cargado por error en esa celda, no.
+  for (const [address, ok] of [["Calle 9 de Julio 123", true], ["Calle Luna 12, token 4821", false], ["Calle Luna 12, DNI 30", false], ["Calle Luna 12, tel 1155550000", false]] as const) {
+    const content = sampleContent();
+    content.sucursales = content.sucursales.map((s) => (s.branchId === BRANCH_A ? { ...s, direccion: address } : s));
+    const { decision: d } = await run([c(0, "¿Dónde queda la sucursal?")], classify, { config }, knowledgeSource(content, 7));
+    assert.equal(d.action === "reply", ok, address);
+    if (!ok) assert.equal(d.text, null, address);
+  }
+});
+
+test("segunda vuelta (A4): un día corregido al contestar la sucursal reemplaza al de la consulta original; una letra de más no es 'algo más'", async () => {
+  const ASK = "¿De qué sucursal? Tenemos TKL Inventada A y TKL Inventada B.";
+  const corrected = await run([c(0, "¿A qué hora cierran hoy?"), msg("agent", 1, ASK), c(2, "Inventada A, mejor para mañana")], HAPPY, { branchId: null });
+  assert.match(corrected.decision.text ?? "", /^Mañana/);
+  assert.doesNotMatch(corrected.decision.text ?? "", /Hoy/i);
+  const typo = await run([c(0, "¿A qué hora cierran hoy?"), msg("agent", 1, ASK), c(2, "Inventadaa A")], HAPPY, { branchId: null });
+  assert.equal((typo.model.calls[0].input as ClassifyInput).messages.length, 1);
+  assert.equal(typo.decision.action, "reply");
+});
+
+test("tercera vuelta: consulta clínica con 'aplicar', 'bueno cancelo', tope sin obra social nombrada, día sin corregir y 'ver si el pago está hecho'", async () => {
+  const branches = { classify: { value: { topic: "sucursales", intent: "consulta", clear: true } } } as Script;
+  const config = { ...CONFIG, enabledTopics: [...CONFIG.enabledTopics, "sucursales"] };
+  const clinical = await run([c(0, "¿Puedo aplicar esta crema durante el embarazo? ¿Dónde queda la sucursal?")], branches, { config });
+  assert.deepEqual([short(clinical.decision), clinical.decision.text], ["derive:CLINICAL_QUESTION", null]);
+  const cancel = await run([c(0, "Bueno cancelo el pedido. ¿Dónde queda la sucursal?")], branches, { config });
+  assert.deepEqual([short(cancel.decision), cancel.decision.text], ["derive:CANCELLATION", null]);
+  const cap = await run([c(0, "Ya pagué. ¿Cuántas cajas por año me cubren?")], MATTER("pago_realizado"));
+  assert.deepEqual([short(cap.decision), cap.decision.text], ["derive:INSURER_CAP", null]);
+  const check = await run([c(0, "¿Podés ver si el pago ya está hecho?")], MATTER("pago_realizado"));
+  assert.deepEqual([short(check.decision), check.decision.text], ["derive:PAYMENT_REPORTED", null]);
+  // Al contestar la sucursal sin nombrar un día, vale el de la consulta original.
+  const ASK = "¿De qué sucursal? Tenemos TKL Inventada A y TKL Inventada B.";
+  const kept = await run([c(0, "¿A qué hora cierran mañana?"), msg("agent", 1, ASK), c(2, "Inventada A, paso a retirar")], HAPPY, { branchId: null });
+  assert.match(kept.decision.text ?? "", /^Mañana/);
 });
 
 Promise.all(pending).then(() => {
