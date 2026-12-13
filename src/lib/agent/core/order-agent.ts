@@ -1,0 +1,65 @@
+/**
+ * El agente con la ficha de pedido (Dirección/Supervisión, 13/12): la entrada para quien ejecuta.
+ *
+ * Recibe la foto de la conversación y la ficha como quedó la vez anterior (`null` la primera
+ * vez). Devuelve la decisión y la ficha actualizada, que quien llama guarda y vuelve a pasar. En
+ * las ramas 3 y 4 la ficha no tiene tabla: la guardan el simulador y la página Probar.
+ *
+ * Primero se lee lo nuevo (order-intake.ts) y después se decide con la ficha ya al día. La
+ * decisión sigue llevando solo códigos, claves y el texto para el cliente: la ficha, sus cambios
+ * y su nota van aparte, y no se escriben en ningún registro.
+ *
+ * Con un operador presente el agente no le escribe al cliente (compuerta 7). La ficha se sigue
+ * actualizando, y `notice` trae el aviso para el operador cuando hay un cambio importante o
+ * venció un compromiso: uno solo, consolidado.
+ */
+import { decideWithForm, type DecideDeps, type Decision } from "./decide";
+import type { LeakCode } from "./final-check";
+import type { ModelUsage } from "./model";
+import { hasOrder, isActive, renderFormNote, type FormEvent, type OrderForm } from "./order-form";
+import { advanceOrderForm } from "./order-intake";
+import type { OrderSummaryResult } from "./order-summary";
+import type { ConversationSnapshot } from "./types";
+
+export interface OrderOutcome {
+  /** La ficha actualizada. Quien llama la guarda y la pasa la próxima vez. */
+  form: OrderForm;
+  /** Los cambios de esta vuelta, con su mensaje de origen. */
+  events: FormEvent[];
+  /** El aviso para el operador: un cambio importante después de pasado el pedido, o un compromiso vencido. `null`: nada que avisar. */
+  notice: string | null;
+  /** La ficha como nota interna, si hay un pedido. Es una sola: la nueva reemplaza a la anterior. */
+  note: string | null;
+  /** El resumen del pedido que cerró el menú, cuando se leyó en esta vuelta. */
+  summary: OrderSummaryResult | null;
+  /** Las llamadas al modelo para leer productos. Se suman a las de la decisión. */
+  modelUsage: ModelUsage[];
+  /** Si el control final frenó un mensaje antes de mandarlo al modelo. Códigos, nunca el texto. */
+  leakCodes: LeakCode[];
+}
+
+/**
+ * La foto con lo que ya dice la ficha: la modalidad y la sucursal que el cliente eligió por chat
+ * valen como las de la etiqueta. Es la foto con la que se decide, y la que hay que pasar al revalidar.
+ */
+export function withOrderForm(s: ConversationSnapshot, form: OrderForm | null): ConversationSnapshot {
+  if (form === null || !hasOrder(form) || !isActive(form)) return s;
+  const labelled = s.orderMode === "pickup" || s.orderMode === "delivery";
+  return {
+    ...s,
+    orderMode: labelled ? s.orderMode : form.mode.value,
+    branchId: s.branchId ?? (form.mode.value === "pickup" && form.branch.state === "confirmado" ? form.branch.value : null),
+  };
+}
+
+export async function decideWithOrder(s: ConversationSnapshot, deps: DecideDeps, prior: OrderForm | null): Promise<{ decision: Decision; order: OrderOutcome }> {
+  const intake = await advanceOrderForm(prior, s, deps);
+  const form = intake.form;
+  const decision = await decideWithForm(withOrderForm(s, form), deps, { form, consumed: intake.consumed });
+  const names = deps.branchNames ?? {};
+  const note = hasOrder(form) ? renderFormNote(form, {
+    insurerName: (id) => deps.knowledge?.insurerDisplayName(id) ?? null,
+    branchName: (id) => (Object.hasOwn(names, id) ? String(names[id]) : null),
+  }) : null;
+  return { decision, order: { form, events: intake.events, notice: intake.notice, note, summary: intake.seededSummary, modelUsage: intake.modelUsage, leakCodes: intake.leakCodes } };
+}

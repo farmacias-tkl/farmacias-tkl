@@ -39,6 +39,22 @@ const short = (o: GateOutcome) => (o.action === "pass" ? "pass" : `${o.action}:$
 
 const QUESTION = [c(0, "Hola, ¿a qué hora cierran hoy?")];
 
+test("M5 · lo de un tramo anterior no frena el actual: un operador que escribió antes de la reapertura, o una receta vieja", () => {
+  const reopened = { segmentStartAt: at(100), now: at(130) };
+  // El operador atendió ayer y la conversación se reabrió: el agente puede leer el mensaje nuevo.
+  const old = [c(0, "Hola"), msg("operator", 1, "Buenas, ya está"), c(120, "¿A qué hora cierran hoy?")];
+  assert.equal(short(runGates(snap(old, reopened))), "pass");
+  // Si escribe en este tramo, sigue siendo suya. Y asignada a una persona, también, haya escrito o no.
+  assert.equal(short(runGates(snap([...old, msg("operator", 121, "Ya te digo"), c(122, "dale")], reopened))), "silent:7:HUMAN_WROTE");
+  assert.equal(short(runGates(snap(old, { ...reopened, assignee: { kind: "human", id: "op-1" } }))), "silent:7:HUMAN_ASSIGNED");
+  // Una receta o un adjunto de antes de la reapertura no hacen derivar lo de ahora; los de este tramo, sí.
+  const before = [c(0, "Te paso la receta https://app.receto.com.ar/r/abc"), c(1, null, { attachment: "image" }), c(120, "¿A qué hora cierran hoy?")];
+  assert.equal(short(runGates(snap(before, reopened))), "pass");
+  assert.equal(short(runGates(snap([...before, c(121, null, { attachment: "image" })], reopened))), "derive:13:ATTACHMENT");
+  // Sin saber dónde empieza el tramo, como antes: cuenta toda la conversación.
+  assert.equal(short(runGates(snap(old, { segmentStartAt: null, now: at(130) }))), "silent:7:HUMAN_WROTE");
+});
+
 test("una consulta común en una conversación abierta pasa todas las compuertas", () => {
   assert.deepEqual(runGates(snap(QUESTION)), { action: "pass" });
 });

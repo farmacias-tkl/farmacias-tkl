@@ -99,7 +99,7 @@ export interface OrderForm {
   receipts: SiafReceipt[];
   /** La pregunta del agente que espera respuesta. */
   asked: AskedQuestion | null;
-  /** Lo que ya se preguntó: nada se pregunta dos veces. */
+  /** Lo que ya se preguntó, una entrada por vez que se preguntó. */
   askedKinds: string[];
   /** La oferta de la conversación, si ya se nombró una: es una sola. */
   offer: { key: string; messageId: string | null } | null;
@@ -155,8 +155,9 @@ type ValueOf = { mode: OrderMode; branch: string; coverage: CoverageState; forTo
 export type FieldName = keyof ValueOf;
 
 /**
- * Pone un dato de la ficha. Devuelve los eventos que generó (ninguno si ya valía eso). Modalidad,
- * sucursal y cobertura son cambios importantes una vez que la ficha quedó lista o tomada.
+ * Pone un dato de la ficha. Devuelve los eventos que generó (ninguno si ya valía eso). Cambiar la
+ * modalidad, la sucursal o la cobertura es importante una vez que la ficha quedó lista o tomada;
+ * completarlas por primera vez, no.
  */
 export function setField<K extends FieldName>(f: OrderForm, name: K, value: ValueOf[K], source: FieldSource, meta: Meta, state: FieldState = "confirmado"): FormEvent[] {
   const put = <T>(target: FormField<T>, v: T) => { target.value = v; target.state = state; target.source = source; target.messageId = meta.messageId; };
@@ -176,21 +177,21 @@ export function setField<K extends FieldName>(f: OrderForm, name: K, value: Valu
     if (changed) { f.billing.address = false; f.branch = field("falta_confirmar"); }
     if (v === "delivery" && f.branch.value === null) f.branch = field("no_aplica");
     if (v === "pickup" && f.branch.state === "no_aplica") f.branch = field("falta_confirmar");
-    return [record(f, meta, "modalidad", before, MODE_TEXT[v], true)];
+    return [record(f, meta, "modalidad", before, MODE_TEXT[v], before !== null)];
   }
   if (name === "branch") {
     const v = value as string;
     if (f.branch.value === v && f.branch.state === state) return [];
     const before = f.branch.value;
     put(f.branch, v);
-    return [record(f, meta, "sucursal", before, meta.show ?? v, true)];
+    return [record(f, meta, "sucursal", before, meta.show ?? v, before !== null)];
   }
   if (name === "coverage") {
     const v = value as CoverageState;
     if (f.coverage.value === v && f.coverage.state === state) return [];
     const before = f.coverage.value === null ? null : COVERAGE_TEXT[f.coverage.value];
     put(f.coverage, v);
-    return [record(f, meta, "cobertura", before, COVERAGE_TEXT[v], true)];
+    return [record(f, meta, "cobertura", before, COVERAGE_TEXT[v], before !== null)];
   }
   if (name === "forToday") {
     const v = value as boolean;
@@ -348,11 +349,14 @@ export type MissingStep =
   | { kind: "stuck" };
 
 export const detailKey = (itemId: number, detail: number) => `clarification:${itemId}:${detail}`;
+/** Cuántas veces, como mucho, se hace una pregunta obligatoria. Las demás ("para hoy", el medio de pago, una aclaración), una. */
+export const MAX_ASKS = 2;
 
 /** Lo próximo que falta, de a una cosa. El código decide qué falta; el modelo no participa. */
 export function missingStep(f: OrderForm, ctx: MissingContext): MissingStep {
   const asked = (kind: string) => f.askedKinds.includes(kind);
-  const required = (kind: Exclude<QuestionKind, "clarification">): MissingStep => (asked(kind) ? { kind: "stuck" } : { kind });
+  // Una pregunta obligatoria se puede repetir una vez, si en el medio el cliente escribió otra cosa. Dos, no.
+  const required = (kind: Exclude<QuestionKind, "clarification">): MissingStep => (f.askedKinds.filter((k) => k === kind).length >= MAX_ASKS ? { kind: "stuck" } : { kind });
   // Lo que venía del menú ya está en manos del equipo: solo quedan las aclaraciones de los productos.
   if (f.status === "en_armado") {
     const listed = f.items.some((i) => i.status !== "quitado");

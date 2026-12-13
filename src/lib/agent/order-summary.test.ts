@@ -633,6 +633,12 @@ test("el resumen y sus fragmentos no llegan a ningún registro: ni a la consola,
   // prueba aunque no escriba nada él mismo: puede pasarle el resumen a otro que sí. Antes de
   // agregarlo acá hay que revisar a mano adónde lo manda.
   assert.deepEqual(touching.map((f) => path.relative(root, f).split(path.sep).join("/")).sort(), [
+    // La entrada del agente con la ficha de pedido (rama 3): devuelve a quien la llama el resumen
+    // del pedido que cerró el menú. No escribe nada.
+    "lib/agent/core/order-agent.ts",
+    // La lectura de lo nuevo para la ficha: usa el resumen para leer, una vez, el pedido que cerró
+    // el menú, y la comprobación de los ítems. Lo pasa a la ficha y a quien llama; no escribe nada.
+    "lib/agent/core/order-intake.ts",
     "lib/agent/core/order-summary.ts",
     // El motor del simulador: devuelve el resumen a quien lo llama y no escribe nada. El script
     // de la terminal (scripts/agente-simulador.ts) sí lo muestra, en la pantalla de quien lo corre.

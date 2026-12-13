@@ -110,6 +110,9 @@ test("'para hoy' y el medio de pago se preguntan solo cuando corresponde, y nunc
   // Un dato obligatorio ya preguntado y que sigue faltando no se pregunta de nuevo: pasa a una persona.
   const g = fresh();
   addItem(g, { product: "jarabe inventado", quantity: "1", presentation: null, concentration: null }, null, by("m1"));
+  // Una pregunta obligatoria se puede repetir una vez (si en el medio contestó otra cosa); dos, no.
+  g.askedKinds.push("mode");
+  assert.equal(missingStep(g, ctx).kind, "mode");
   g.askedKinds.push("mode");
   assert.equal(missingStep(g, ctx).kind, "stuck");
 });
@@ -169,6 +172,17 @@ test("quitar un ítem y cambiar una cantidad después de lista son cambios impor
   assert.equal(eventsNotice(events), "Cambios en el pedido:\n- cantidad de jarabe inventado: 1 → 2\n- ítem quitado: crema inventada");
   // Lo que no es importante no avisa.
   assert.equal(eventsNotice(events.map((e) => ({ ...e, important: false }))), null);
+});
+
+test("después de tomada, completar por primera vez la sucursal o la cobertura no es un cambio: cambiarlas, sí", () => {
+  const f = fresh();
+  f.started = true;
+  setField(f, "mode", "pickup", "cliente", by("m1"));
+  f.status = "tomada";
+  assert.deepEqual(setField(f, "branch", "suc-a", "cliente", by("m2")).map((e) => e.important), [false]);
+  assert.deepEqual(setField(f, "coverage", "particular", "cliente", by("m3")).map((e) => e.important), [false]);
+  assert.deepEqual(setField(f, "branch", "suc-b", "cliente", by("m4")).map((e) => [e.before, e.after, e.important]), [["suc-a", "suc-b", true]]);
+  assert.equal(f.status, "modificada");
 });
 
 test("un dato de facturación en la ficha es solo su presencia: el evento dice que se recibió, nunca el valor", () => {

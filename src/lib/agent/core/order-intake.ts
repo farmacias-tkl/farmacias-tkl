@@ -187,7 +187,8 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
     const providers = s.config.prescriptionDomains.filter((domain) => { const rx = compiled(prescriptionLinkRegex([domain])); return run.some((m) => m.text !== null && rx.test(m.text)); }).map((d) => d.replace(/\\/g, ""));
     const prescription = SAYS_PRESCRIPTION.test(raw);
     if (providers.length > 0 || (attachments > 0 && prescription)) { took(notePrescription(form, { providers, attachments: prescription ? attachments : 0 }, meta)); resolved = true; }
-    else if (attachments > 0 && SAYS_RECEIPT.test(raw)) took(noteReceipt(form, meta));
+    // Un comprobante se anota, pero lo mira una persona: no cuenta como parte de la toma del pedido.
+    else if (attachments > 0 && SAYS_RECEIPT.test(raw)) noteReceipt(form, meta);
 
     // Una cancelación. Si nombra uno solo de varios productos, se quita ese; si no, es el pedido.
     if (raw !== "" && saysCancellation(raw) && hasOrder(form) && isActive(form)) {
@@ -370,7 +371,7 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
       form.asked = asked === null ? null : { ...asked, messageId: m.id };
       if (asked !== null) {
         const kind = asked.kind === "clarification" ? detailKey(asked.itemId as number, asked.detail as number) : asked.kind;
-        if (!form.askedKinds.includes(kind)) form.askedKinds.push(kind);
+        form.askedKinds.push(kind);
         // La promoción dicha junto con la pregunta es la oferta de la conversación.
         const item = asked.kind === "clarification" ? form.items.find((x) => x.id === asked.itemId) : undefined;
         const text = m.text;

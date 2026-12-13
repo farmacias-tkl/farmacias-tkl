@@ -48,7 +48,8 @@ export const NONE_OPEN_TODAY_TEXT = "Hoy ya no queda ninguna sucursal abierta.";
 /** Las sucursales que todavía están abiertas hoy, cuando el chat está fuera de horario y el cliente lo necesita hoy. */
 export function openTodayText(open: ReadonlyArray<{ name: string; until: string }>): string {
   if (open.length === 0) return NONE_OPEN_TODAY_TEXT;
-  const list = and(open.map((b) => `${tkl(b.name)} hasta las ${b.until}`));
+  const hour = (hhmm: string) => { const [h, m] = hhmm.split(":"); return m === "00" ? String(Number(h)) : `${Number(h)}:${m}`; };
+  const list = and(open.map((b) => `${tkl(b.name)} hasta las ${hour(b.until)}`));
   return open.length === 1 ? `${OPEN_TODAY_START} abierta ${list}.` : `${OPEN_TODAY_START}n abiertas ${list}.`;
 }
 
