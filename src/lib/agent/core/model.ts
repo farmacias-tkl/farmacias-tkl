@@ -200,6 +200,8 @@ export interface KnowledgeSource {
    * versión de la planilla no trae esa hoja: no se sabe, y no se inventa.
    */
   callCenter?(at: Date): { days: CallCenterDay[]; week: CallCenterWeekRow[]; time: string } | null;
+  /** Si esa obra social pide el token de la credencial para validar la orden (columna "pide token" de la planilla). Sin el dato: no. */
+  insurerAsksToken?(insurerId: string): boolean;
   /** Hasta qué hora se toman pedidos para esa sucursal, si difiere del horario del local. `null`: vale el del local. */
   orderHours?(branchId: string): ReadonlyArray<{ from: string; to: string }> | null;
   /** Las sucursales de las que salen los envíos (dato de la planilla). Vacío si no está cargado. */

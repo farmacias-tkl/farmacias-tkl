@@ -204,5 +204,29 @@ test("obras sociales: nombres y alias para el filtro, y qué sabe cada sucursal"
   assert.equal(source.version, 3);
 });
 
+test("rama 2 · el horario del Call Center, el de pedidos por sucursal y si una obra social pide token salen de la planilla; sin el dato, no se sabe", () => {
+  const content = sampleContent();
+  const old = knowledgeSource(content, 3);
+  // Una versión anterior de la planilla no trae nada de esto: desconocido, nunca inventado.
+  assert.deepEqual([old.callCenter?.(new Date("2026-12-15T15:00:00.000Z")), old.orderHours?.(BRANCH_A), old.insurerAsksToken?.("os-alfa")], [null, null, false]);
+
+  content.atencionCallCenter = [...[1, 2, 3, 4].map((dia) => ({ dia, franjas: [{ from: "09:00", to: "19:00" }] })), { dia: 6, franjas: [{ from: "08:00", to: "13:00" }] }, { dia: 7, franjas: [] }, { dia: 8, franjas: [] }];
+  content.horarioPedidos = [{ branchId: BRANCH_B, franjas: [{ from: "09:30", to: "18:00" }] }];
+  content.obrasSociales = content.obrasSociales.map((o) => (o.id === "os-alfa" ? { ...o, pideToken: true as const } : o));
+  const source = knowledgeSource(content, 4);
+  // Martes 22/12/2026, 20:30 de Argentina (23:30 UTC): la hora es la de Argentina y el día no se corre.
+  const cc = source.callCenter!(new Date("2026-12-22T23:30:00.000Z"))!;
+  assert.equal(cc.time, "20:30");
+  assert.deepEqual(cc.days.map((d) => [d.offset, d.dayName, d.holiday, d.ranges === null ? "sin dato" : d.ranges.map((r) => `${r.from}-${r.to}`).join(",")]), [
+    [0, "martes", false, "09:00-19:00"], [1, "miércoles", false, "09:00-19:00"], [2, "jueves", false, "09:00-19:00"],
+    // El viernes 25/12 es feriado: vale la fila de los feriados, no la del viernes (que además no está cargada).
+    [3, "viernes", true, ""], [4, "sábado", false, "08:00-13:00"], [5, "domingo", false, ""], [6, "lunes", false, "09:00-19:00"],
+  ]);
+  // El viernes no tiene fila: un viernes común va sin dato.
+  assert.equal(source.callCenter!(new Date("2026-12-15T15:00:00.000Z"))!.days[3].ranges, null);
+  assert.deepEqual([source.orderHours!(BRANCH_B), source.orderHours!(BRANCH_A)], [[{ from: "09:30", to: "18:00" }], null]);
+  assert.deepEqual([source.insurerAsksToken!("os-alfa"), source.insurerAsksToken!("os-beta"), source.insurerAsksToken!("no-existe")], [true, false, false]);
+});
+
 console.log(`\nsource: ${passed} ok, ${failures.length} fail`);
 if (failures.length) process.exit(1);

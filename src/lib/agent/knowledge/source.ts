@@ -247,7 +247,8 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
     const time = new Date(at.getTime() - 3 * 3_600_000).toISOString().slice(11, 16);
     return { days, week: content.atencionCallCenter.map((r) => ({ dia: r.dia, ranges: r.franjas })), time };
   }
+  const insurerAsksToken = (insurerId: string) => content.obrasSociales.some((o) => o.id === insurerId && o.pideToken === true);
   const orderHours = (branchId: string) => content.horarioPedidos.find((r) => r.branchId === branchId)?.franjas ?? null;
 
-  return { version, insurers, insurerAtBranch, insurerDisplayName, branchesAccepting, allBranchIds, publicBranchIds, branchLocality, branchAddress, callCenter, orderHours, dispatchBranchIds: dispatch, select, approvedText, joinApproved: joinOfferTexts, stillHolds };
+  return { version, insurers, insurerAtBranch, insurerDisplayName, branchesAccepting, allBranchIds, publicBranchIds, branchLocality, branchAddress, callCenter, orderHours, insurerAsksToken, dispatchBranchIds: dispatch, select, approvedText, joinApproved: joinOfferTexts, stillHolds };
 }
