@@ -751,5 +751,15 @@ test("preguntar por el documento no es darlo: lo que sigue no se tapa", () => {
   assert.equal(all([msg("customer", "Hay que llevar la credencial para la compra"), msg("customer", "2")]), "Hay que llevar la credencial para la compra\n2");
 });
 
+test("tercera vuelta: credencial con letras, 'este es mi token', el conector antes del alias y la cortesía después del primer bloque", () => {
+  assert.equal(all([msg("customer", "Mi credencial es"), msg("customer", "AB42")]), "Mi credencial es\n[AFILIADO]");
+  assert.equal(all([msg("customer", "Este es mi token"), msg("customer", "4821")]), "Este es mi token\n[NÚMERO]");
+  assert.equal(all([msg("customer", "Mi alias es"), msg("customer", "el siguiente: lunacobre")]), "Mi alias es\nel siguiente: [DATO PERSONAL]");
+  assert.equal(all([msg("customer", "DNI 1234, gracias"), msg("customer", "5678")]), "DNI [DNI], gracias\n[DNI]");
+  // Y lo que no es un dato sigue igual.
+  assert.equal(all([msg("customer", "Mi credencial es"), msg("customer", "de Salud Inventada, quiero ibuprofeno")]), "Mi credencial es\nde [OBRA SOCIAL], quiero ibuprofeno");
+  assert.equal(all([msg("customer", "¿Necesito el token?"), msg("customer", "2 cajas")]), "¿Necesito el token?\n2 cajas");
+});
+
 console.log(`\npii-filter: ${passed} ok, ${failures.length} fail`);
 if (failures.length) process.exit(1);

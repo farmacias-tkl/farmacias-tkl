@@ -622,15 +622,18 @@ function applyRules(text: string, c: Compiled, w: Work, named: Set<string>, onUn
 const NUMERIC_ONLY = /^[^\p{L}]*\p{Nd}[^\p{L}]*$/u;
 /** Lo mismo, con a lo sumo una cortesía atrás: "5678, gracias". */
 const NUMBER_AND_COURTESY = /^[^\p{L}]*\p{Nd}[^\p{L}]*(?:(?:muchas\s+)?gracias|por\s+favor|porfa|listo|ese\s+es|eso\s+es|ah[ií]\s+(?:va|est[aá]))?[\s.!,]*$/iu;
-const LEADING_RUN = new RegExp(`^(\\s*)${NUMBER_RUN}`, "u");
+/** "El siguiente:", "es": lo que puede abrir el mensaje antes del dato que quedó anunciado en el anterior. */
+const CONNECTOR = `(?:(?:es|el|este)\\s+)?(?:siguiente\\s*)?:?\\s*`;
+/** El número con el que empieza un mensaje, o una credencial con letras ("AB42"). */
+const LEADING_RUN = new RegExp(`^(\\s*${CONNECTOR})(?:${NUMBER_RUN}|[${LN}/-]*\\p{Nd}[${LN}/-]*)`, "iu");
 /** La primera palabra de un mensaje, para el alias que quedó anunciado en el anterior. */
-const LEADING_WORD = new RegExp(`^(\\s*${QUOTE}*)[${LN}](?:[${LN}.-]*[${LN}])?`, "u");
+const LEADING_WORD = new RegExp(`^(\\s*${CONNECTOR}${QUOTE}*)[${LN}](?:[${LN}.-]*[${LN}])?`, "iu");
 /** Desde cuántos dígitos, sumados, dos o más mensajes seguidos de solo números son un dato. El mismo mínimo que en un mensaje. */
 export const SPLIT_NUMBER_DIGITS = 6;
 
-const ANNOUNCES = new RegExp(`(?<![${L}])(?:paso|pas[oó]|mando|env[ií]o|dejo|va|van|ac[aá]|ah[ií]|anot[aá]|tom[aá])(?![${L}])`, "iu");
+const ANNOUNCES = new RegExp(`(?<![${L}])(?:paso|pas[oó]|mando|env[ií]o|dejo|va|van|ac[aá]|ah[ií]|anot[aá]|tom[aá]|(?:este|esta|ese|esa)\\s+es)(?![${L}])`, "iu");
 const ONLY_FILLER = new RegExp(`^${LABEL_FILLER}[\\s:.,;-]*$`, "iu");
-const FILLER_AND_NUMBER = new RegExp(`^${LABEL_FILLER}\\s*${NUMBER_RUN}[\\s.,;!]*$`, "iu");
+const FILLER_AND_NUMBER = new RegExp(`^${LABEL_FILLER}\\s*${NUMBER_RUN}[\\s.,;!]*(?:(?:muchas\\s+)?gracias|por\\s+favor|porfa|listo|ese\\s+es|eso\\s+es|ah[ií]\\s+(?:va|est[aá]))?[\\s.,;!]*$`, "iu");
 const ALIAS_WORD = new RegExp(`(?<![${L}])alias(?![${L}])`, "giu");
 
 /**

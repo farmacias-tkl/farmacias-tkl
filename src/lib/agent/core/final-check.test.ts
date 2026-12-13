@@ -204,5 +204,16 @@ test("segunda vuelta: el control conjunto no frena una consulta común y ve el a
   for (const t of ["mi token de seguridad es 4821", "tu alias es el siguiente: luna.cobre"]) assert.deepEqual(leakCodes(t), ["LABELED_NUMBER"], t);
 });
 
+test("tercera vuelta: el control de salida ve un alias de solo letras dicho con su nombre, y el conjunto ve la credencial con letras", () => {
+  for (const t of ["Calle Luna 12, alias: lunacobre", "mi alias es lunacobre", "el alias es el siguiente: lunacobre"]) assert.deepEqual(leakCodes(t), ["LABELED_NUMBER"], t);
+  for (const t of ["¿me pasás el alias?", "el alias te lo pasa un operador", "mi alias es [DATO PERSONAL]"]) assert.deepEqual(leakCodes(t), [], t);
+  const alone = (text: string) => filtered(msg("customer", text))[0];
+  const customer = (text: string) => ({ author: "customer" as const, text: alone(text) });
+  assert.deepEqual(finalCheckMessages([customer("Mi credencial es"), customer("AB42")]), { ok: false, codes: ["LABELED_NUMBER"] });
+  assert.deepEqual(finalCheckMessages([customer("Este es mi token"), customer("4821")]), { ok: false, codes: ["LABELED_NUMBER"] });
+  assert.deepEqual(finalCheckMessages([customer("DNI 1234, gracias"), customer("5678")]), { ok: false, codes: ["LABELED_NUMBER"] });
+  assert.deepEqual(finalCheckMessages([customer("Mi credencial es"), customer("de la prepaga, quiero ibuprofeno")]), { ok: true });
+});
+
 console.log(`\nfinal-check: ${passed} ok, ${failures.length} fail`);
 if (failures.length) process.exit(1);

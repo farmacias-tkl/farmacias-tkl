@@ -48,7 +48,7 @@ import { finalCheck, finalCheckMessages, leakCodes, type LeakCode } from "./fina
 import { GREETING_TEXT, isGreetingOnly } from "./greeting";
 import { branchLabel, hoursText, joinHoursTexts, namesOnlyBranch, type HoursDay } from "./hours-text";
 import { asksAddress, asksSeveralBranches, branchAddressText, mentionsBranch, withoutStreetWord } from "./branch-address";
-import { asksCap, asksClinical, COMPOUNDED_TEXT, insistsInText, MATTER_RULES, matterAction, matterInText, PAYMENT_RECEIPT_TEXT, saysCancellation, type MatterReason, type MatterTemplate } from "./operator-matters";
+import { asksCap, asksCapClearly, asksClinical, COMPOUNDED_TEXT, insistsInText, MATTER_RULES, matterAction, matterInText, PAYMENT_RECEIPT_TEXT, saysCancellation, type MatterReason, type MatterTemplate } from "./operator-matters";
 import { runGates, type DeriveReason, type SilentReason } from "./gates";
 import {
   INTENTS, MATTERS, TOPICS, type AgentModel, type Intent, type KnowledgeSource, type Matter, type ModelEntry, type ModelFailure, type ModelMessage, type ModelResult,
@@ -541,7 +541,7 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   // Resguardo, por palabras: una pregunta por el tope ("¿cuántas cajas me cubren por año?") que el
   // modelo leyó como una consulta por la obra social no recibe el "sí, trabajamos".
   const unansweredSays = (reads: (text: string) => boolean) => unanswered.some((m) => m.text !== null && reads(m.text));
-  const capAsked = (classifiedTopic === "obras_sociales" || asked.insurerIds.length > 0) && unansweredSays(asksCap);
+  const capAsked = (classifiedTopic === "obras_sociales" || asked.insurerIds.length > 0) && unansweredSays(asksCap) || unansweredSays(asksCapClearly);
   // Lo que escribió le gana a lo que eligió el modelo (revisión del 13/12, A3): una cancelación
   // o un tope dichos con palabras no quedan tapados por otro asunto ni por un tema.
   const matter: Matter | null = capAsked ? "tope_obra_social" : modelMatter;
@@ -701,7 +701,9 @@ export async function decide(s: ConversationSnapshot, deps: DecideDeps): Promise
   let codeDays: string[] | null = null;
   if (knownDays.length > 0) {
     // Si al contestar la sucursal corrigió el día ("…, mejor para mañana"), vale el corregido y no el de la consulta original.
-    const correction = answered && !resumes ? askedDays(answerText) : null;
+    const corrected = answered && !resumes ? askedDays(answerText) : null;
+    // Solo si nombró un día: "…, paso a retirar" no corrige nada.
+    const correction = corrected !== null && corrected.length > 0 ? corrected : null;
     const askedFor = correction ?? askedDays(unanswered.map((m) => m.text ?? "").join("\n"));
     if (askedFor !== null) {
       const days = resolveDays(askedFor, knownDays);

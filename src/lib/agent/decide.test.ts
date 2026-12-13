@@ -1647,6 +1647,23 @@ test("segunda vuelta (A4): un día corregido al contestar la sucursal reemplaza 
   assert.equal(typo.decision.action, "reply");
 });
 
+test("tercera vuelta: consulta clínica con 'aplicar', 'bueno cancelo', tope sin obra social nombrada, día sin corregir y 'ver si el pago está hecho'", async () => {
+  const branches = { classify: { value: { topic: "sucursales", intent: "consulta", clear: true } } } as Script;
+  const config = { ...CONFIG, enabledTopics: [...CONFIG.enabledTopics, "sucursales"] };
+  const clinical = await run([c(0, "¿Puedo aplicar esta crema durante el embarazo? ¿Dónde queda la sucursal?")], branches, { config });
+  assert.deepEqual([short(clinical.decision), clinical.decision.text], ["derive:CLINICAL_QUESTION", null]);
+  const cancel = await run([c(0, "Bueno cancelo el pedido. ¿Dónde queda la sucursal?")], branches, { config });
+  assert.deepEqual([short(cancel.decision), cancel.decision.text], ["derive:CANCELLATION", null]);
+  const cap = await run([c(0, "Ya pagué. ¿Cuántas cajas por año me cubren?")], MATTER("pago_realizado"));
+  assert.deepEqual([short(cap.decision), cap.decision.text], ["derive:INSURER_CAP", null]);
+  const check = await run([c(0, "¿Podés ver si el pago ya está hecho?")], MATTER("pago_realizado"));
+  assert.deepEqual([short(check.decision), check.decision.text], ["derive:PAYMENT_REPORTED", null]);
+  // Al contestar la sucursal sin nombrar un día, vale el de la consulta original.
+  const ASK = "¿De qué sucursal? Tenemos TKL Inventada A y TKL Inventada B.";
+  const kept = await run([c(0, "¿A qué hora cierran mañana?"), msg("agent", 1, ASK), c(2, "Inventada A, paso a retirar")], HAPPY, { branchId: null });
+  assert.match(kept.decision.text ?? "", /^Mañana/);
+});
+
 Promise.all(pending).then(() => {
   console.log(`\ndecide: ${passed} ok, ${failures.length} fail`);
   if (failures.length) process.exit(1);

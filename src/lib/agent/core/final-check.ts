@@ -58,6 +58,10 @@ const LABELED_NUMBER = new RegExp(
 const LABELED_ALIAS = new RegExp(
   `(?<![\\p{L}\\p{Nd}])alias(?![\\p{L}])(?:${GAP}(?:es|el|mi|tu|su|bancario|este|siguiente)(?![\\p{L}\\p{Nd}])){0,5}${GAP}[\\p{L}\\p{Nd}]+(?:[.\\p{Pd}][\\p{L}\\p{Nd}]|\\p{Nd})`, "iu");
 
+/** Con dos puntos o con "es", lo que sigue es el alias aunque sea una palabra de solo letras. Una marca del filtro no cuenta. */
+const STATED_ALIAS = new RegExp(
+  "(?<![\\p{L}\\p{Nd}])alias(?:\\s+bancario)?\\s*(?::|es(?![\\p{L}]))\\s*(?:(?:el|este)\\s+)?(?:siguiente\\s*:?\\s*)?(?!marca(?![\\p{L}])|tapado(?![\\p{L}])|\\[)[\\p{L}\\p{Nd}]{4,}", "iu");
+
 /** Qué formas de dato tiene un texto. Para las pruebas y para el control; no devuelve el texto. */
 export function leakCodes(text: string): LeakCode[] {
   // NFKC lleva a su forma común los dígitos y las letras de ancho completo, en círculo, etcétera.
@@ -70,7 +74,7 @@ export function leakCodes(text: string): LeakCode[] {
   // ("[DNI] 42"); y con un espacio donde había un carácter que no se ve, por si separaba la
   // palabra de la anterior.
   const spaced = text.normalize("NFKC").replace(INVISIBLE, " ");
-  if ([visible.replace(PLACEHOLDER, STAND_IN), visible, spaced.replace(PLACEHOLDER, STAND_IN), spaced].some((t) => LABELED_NUMBER.test(t) || LABELED_ALIAS.test(t))) {
+  if ([visible.replace(PLACEHOLDER, STAND_IN), visible, spaced.replace(PLACEHOLDER, STAND_IN), spaced].some((t) => LABELED_NUMBER.test(t) || LABELED_ALIAS.test(t)) || STATED_ALIAS.test(visible.replace(PLACEHOLDER, STAND_IN))) {
     found.push("LABELED_NUMBER");
   }
   return found;
@@ -98,7 +102,8 @@ const COVERED = " tapado ";
 const ENDS_IN_LABEL = new RegExp(`(?<![\\p{L}\\p{Nd}])(${LABELS}|alias)(?![\\p{L}])(${FILLERS})$`, "iu");
 /** O termina en un rótulo con su dato ya tapado: lo que siga de solo números es su continuación. */
 const ENDS_IN_COVERED = new RegExp(`(?:(?<![\\p{L}\\p{Nd}])(?:${LABELS})(?![\\p{L}])${FILLERS}tapado[\\s.,;!]*|^[^\\p{L}]*tapado[^\\p{L}]*)$`, "iu");
-const ANNOUNCES = /(?<![\p{L}])(?:paso|pas[oó]|mando|env[ií]o|dejo|va|van|ac[aá]|ah[ií]|anot[aá]|tom[aá])(?![\p{L}])/iu;
+const ANNOUNCES = /(?<![\p{L}])(?:paso|pas[oó]|mando|env[ií]o|dejo|va|van|ac[aá]|ah[ií]|anot[aá]|tom[aá]|(?:este|esta|ese|esa)\s+es)(?![\p{L}])/iu;
+const CONNECTOR = /^\s*(?:(?:es|el|este)\s+)?(?:siguiente\s*)?:?\s*/iu;
 const HAS_LETTER = /\p{L}/u;
 const COURTESY = /(?:(?:muchas\s+)?gracias|por\s+favor|porfa|listo|ese\s+es|eso\s+es|ah[ií]\s+(?:va|est[aá]))[\s.!,]*$/iu;
 
@@ -112,7 +117,8 @@ function opens(plain: string): "label" | "alias" | "covered" | null {
     if (explicit || fewWords || ANNOUNCES.test(text.slice(0, m.index))) return /^alias$/i.test(m[1]) ? "alias" : "label";
     return null;
   }
-  return ENDS_IN_COVERED.test(text) ? "covered" : null;
+  // Una cortesía atrás ("DNI [DNI], gracias") no cierra nada.
+  return ENDS_IN_COVERED.test(text.replace(COURTESY, "").trim()) ? "covered" : null;
 }
 
 /**
@@ -138,8 +144,10 @@ export function crossMessageCodes(messages: readonly CheckedMessage[]): LeakCode
     }
     loose = [];
     // El rótulo quedó anunciado y este mensaje empieza con su dato: un número, o la palabra que es el alias.
-    if (open === "label" && /^[^\p{L}\p{Nd}]*\p{Nd}/u.test(plain)) codes[i].add("LABELED_NUMBER");
-    if (open === "alias" && !/^\s*tapado/.test(plain)) codes[i].add("LABELED_NUMBER");
+    const first = plain.replace(CONNECTOR, "");
+    // Un número, o una credencial con letras ("AB42").
+    if (open === "label" && /^[^\p{L}\p{Nd}]*[\p{L}\p{Nd}/-]*\p{Nd}/u.test(first)) codes[i].add("LABELED_NUMBER");
+    if (open === "alias" && !/^tapado/.test(first)) codes[i].add("LABELED_NUMBER");
     open = opens(plain);
   });
   return codes.map((found) => LEAK_CODES.filter((c) => found.has(c)));
