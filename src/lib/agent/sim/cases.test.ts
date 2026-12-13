@@ -12,7 +12,7 @@ import path from "node:path";
 import { TOPICS } from "../core/model";
 import { build, filled, type Tables } from "../knowledge/workbook-fixture";
 import { CASES, DEFAULT_BASE, KNOWLEDGE } from "./cases";
-import { buildSnapshot, compare, formatResult, simulate, type SimCase } from "./runner";
+import { buildSnapshot, compare, formItems, formatResult, simulate, type SimCase } from "./runner";
 
 let passed = 0;
 const failures: string[] = [];
@@ -97,6 +97,15 @@ test("la nota del resumen se muestra solo si se pide; sin conocimiento, se avisa
   // Sin conocimiento cargado la nota sale igual, y dice que el agente no pudo leer el pedido.
   const bare = await simulate(k, KNOWLEDGE.ninguno(), { base: new Date(DEFAULT_BASE) });
   assert.ok(formatResult(bare, { showModelInput: false, showNote: true }).join(" | ").includes("El agente no pudo leer el pedido"));
+});
+
+test("una conversación a mano se decide turno por turno: con la ficha del paso anterior, un mensaje ya leído no vuelve al modelo", async () => {
+  const k = CASES.find((x) => x.name === "toma-retiro-una-pregunta-por-vez")!;
+  const options = { base: new Date(DEFAULT_BASE) };
+  const first = await simulate({ ...k, messages: k.messages.slice(0, 1) }, KNOWLEDGE.muestra(), options);
+  assert.deepEqual(first.modelCalls.map((c) => c.task), ["extract"]);
+  const second = await simulate(k, KNOWLEDGE.muestra(), { ...options, priorForm: first.order.form });
+  assert.deepEqual([second.modelCalls.length, second.decision.reason, formItems(second.order.form)], [0, "ORDER_QUESTION", ["jarabe inventado | ?"]]);
 });
 
 test("la foto no comparte listas con quien la pidió: un cambio posterior no entra a mitad de la simulación", async () => {

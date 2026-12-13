@@ -112,6 +112,8 @@ export interface SimKnowledge {
 export interface SimOptions {
   /** La hora base: el minuto 0 de los mensajes. */
   base: Date;
+  /** La ficha del pedido como quedó en el paso anterior, si la conversación se decide turno por turno. */
+  priorForm?: OrderForm | null;
 }
 
 export interface ModelCall { task: ModelTask; received: string[] }
@@ -204,7 +206,7 @@ export async function simulate(
 ): Promise<SimResult> {
   const snapshot = buildSnapshot(input.messages, input.state ?? {}, options.base);
   // Solo el modelo guionado o el de reglas: acá no entra ningún otro.
-  return runSnapshot(snapshot, knowledge, input.script ? scriptedModel(input.script) : rulesModel());
+  return runSnapshot(snapshot, knowledge, input.script ? scriptedModel(input.script) : rulesModel(), options.priorForm ?? null);
 }
 
 /** Lo que reemplazó el filtro: el de la decisión, o el del resumen si la decisión no llegó a filtrar. */
