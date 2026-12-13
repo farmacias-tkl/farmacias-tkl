@@ -302,7 +302,8 @@ export function hasLeak(summary: RunSummary): boolean {
 
 /** Qué vale una corrida para la regla de paso. `requiredSample`: cuántas conversaciones pide la regla, ni más ni menos. */
 export function runVerdict(run: RunState, summary: RunSummary, requiredSample: number): RunVerdict {
-  if (run.status === "INCONCLUSIVE" && !(run.current && hasLeak(summary))) return "inconclusive";
+  // Una inconclusa con un dato confirmado no es una sospecha: cuenta como cualquier corrida con dato (failed, o stale si el filtro ya es otro).
+  if (run.status === "INCONCLUSIVE" && !hasLeak(summary)) return "inconclusive";
   if (!run.current) return run.status === "DISCARDED" ? "discarded" : "stale";
   if (hasLeak(summary)) return "failed";
   if (run.status === "DISCARDED") return "discarded";

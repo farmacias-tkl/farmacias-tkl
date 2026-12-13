@@ -355,6 +355,8 @@ test("inconclusa: una corrida que venció abierta se cierra sin veredicto; nunca
   assert.equal(runVerdict(run({ status: "INCONCLUSIVE", current: false }), unreviewed, REQUIRED), "inconclusive");
   // Un dato ya confirmado sigue contando en contra, como en una descartada.
   assert.equal(runVerdict(run({ status: "INCONCLUSIVE" }), summarizeRun([item(), item(), leak([passing])]), REQUIRED), "failed");
+  // Con el filtro ya cambiado, un dato confirmado no se presenta como una sospecha: es una corrida vieja con dato.
+  assert.equal(runVerdict(run({ status: "INCONCLUSIVE", current: false }), summarizeRun([item(), item({ review: null }), leak([passing])]), REQUIRED), "stale");
   // Para la compuerta: ya no está abierta. Lo marcado sin confirmar cuenta como un dato posible; lo que quedó sin revisar, no.
   assert.deepEqual(gateRun(7, run({ status: "INCONCLUSIVE" }), unconfirmed, REQUIRED), { number: 7, verdict: "inconclusive", leak: true, open: false });
   assert.deepEqual(gateRun(7, run({ status: "INCONCLUSIVE" }), unreviewed, REQUIRED), { number: 7, verdict: "inconclusive", leak: false, open: false });

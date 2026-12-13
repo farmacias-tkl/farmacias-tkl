@@ -75,6 +75,7 @@ export function failure(code: string): { status: number; error: string } {
     case "filter_failed": return { status: 409, error: "El filtro falló en alguna conversación de la muestra. No se armó nada. Avisá a soporte: es un error para corregir." };
     case "busy": return { status: 409, error: "Algo cambió mientras se armaba la corrida (otra corrida, el conocimiento o mensajes que entraron). No se armó nada: probá de nuevo." };
     case "pending_marks": return { status: 409, error: "Hay algo marcado que la segunda persona todavía no confirmó. Primero se confirma, o quien lo marcó deshace su revisión." };
+    case "ready_to_close": return { status: 409, error: "Esta corrida ya tiene todo revisado: cerrá la revisión." };
     case "not_expired": return { status: 409, error: "El texto de esta corrida todavía se puede leer: se termina de revisar, o se descarta." };
     case "not_found": return { status: 404, error: "No existe." };
     case "run_closed": case "not_open": return { status: 409, error: "La corrida ya se cerró o se descartó." };

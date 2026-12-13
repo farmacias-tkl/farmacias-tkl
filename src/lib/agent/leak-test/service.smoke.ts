@@ -691,6 +691,10 @@ async function main() {
       const r = await start(ana.id);
       assert.ok(r.ok);
       const [one] = await items(r.runId);
+      // Una vencida que ya tiene todo revisado se cierra con su resultado, no como inconclusa.
+      await prisma.agentLeakTestConversation.updateMany({ where: { runId: r.runId }, data: { review: "CLEAN", reviewedByUserId: ana.id } });
+      assert.deepEqual(await quiet(() => service.closeLeakTestRunInconclusive(prisma, { runId: r.runId, actorUserId: bea.id, now: new Date(NOW.getTime() + 30 * DAY) })), { ok: false, code: "ready_to_close" });
+      await prisma.agentLeakTestConversation.updateMany({ where: { runId: r.runId }, data: { review: null, reviewedByUserId: null } });
       assert.deepEqual(await review(one.id, ana.id, { verdict: "LEAK", flags: [{ i: 0, kind: "otro" }] }), { ok: true });
       const inconclusive = (now: Date) => quiet(() => service.closeLeakTestRunInconclusive(prisma, { runId: r.runId, actorUserId: bea.id, now }));
       // Mientras el texto está, se termina de revisar: no hay atajo.

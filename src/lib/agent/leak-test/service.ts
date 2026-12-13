@@ -418,7 +418,7 @@ export async function closeLeakTestRun(prisma: PrismaClient, input: { runId: str
   });
 }
 
-export type InconclusiveResult = { ok: true } | { ok: false; code: "not_found" | "not_open" | "not_expired" };
+export type InconclusiveResult = { ok: true } | { ok: false; code: "not_found" | "not_open" | "not_expired" | "ready_to_close" };
 
 /**
  * Cierra como inconclusa una corrida que venció abierta (30 días desde la captura): su texto ya
@@ -436,6 +436,8 @@ export async function closeLeakTestRunInconclusive(prisma: PrismaClient, input: 
     if (stored === null) return { ok: false, code: "not_found" };
     if (stored.textPurgedAt === null && stored.startedAt.getTime() > retentionCutoff(input.now).getTime()) return { ok: false, code: "not_expired" };
     const summary = summarizeRun((await tx.agentLeakTestConversation.findMany({ where: { runId: input.runId }, select: STATE })).map(toState));
+    // Con todo revisado y confirmado no es inconclusa: se cierra con su resultado.
+    if (summary.readyToClose) return { ok: false, code: "ready_to_close" };
     await tx.agentLeakTestConversation.updateMany({ where: { runId: input.runId }, data: { messages: [] } });
     await tx.agentLeakTestRun.update({
       where: { id: input.runId },

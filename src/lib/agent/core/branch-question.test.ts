@@ -102,12 +102,12 @@ test("una respuesta que trae otra pregunta, que copia la pregunta o que es larga
     assert.equal(readBranchDialog([...asked, msg("customer", answer)], BRANCHES).among, null, answer);
   }
   // Pero la sucursal dicha fuera de la pregunta sí se lee: "Rosal, ¿y mañana?" eligió Rosal.
-  for (const answer of ["Rosal, ¿y mañana?", "rosal. y mañana a qué hora?", "¿Y mañana?\nRosal"]) {
+  for (const answer of ["Rosal, ¿y mañana?", "rosal. y mañana a qué hora?", "¿Y mañana?\nRosal", "Rosal, ¿no abren los domingos?", "Rosal ¿y mañana??", "en la de rosal, ¿hacen envíos?"]) {
     assert.equal(readBranchDialog([...asked, msg("customer", answer)], BRANCHES).branchId, readBranchDialog([...asked, msg("customer", "rosal")], BRANCHES).branchId, answer);
   }
   assert.notEqual(readBranchDialog([...asked, msg("customer", "rosal")], BRANCHES).branchId, null);
   // Nombrada solo adentro de la pregunta, no la eligió.
-  for (const answer of ["¿Rosal abre mañana?", "rosal abre mañana?"]) assert.equal(readBranchDialog([...asked, msg("customer", answer)], BRANCHES).branchId, null, answer);
+  for (const answer of ["¿Rosal abre mañana?", "rosal abre mañana?", "Saben si en Rosal, como ayer, cierran a las ocho?", "¿Cuál me recomiendan? Antes iba a Rosal.", "No la de Rosal, ¿abren mañana?"]) assert.equal(readBranchDialog([...asked, msg("customer", answer)], BRANCHES).branchId, null, answer);
   // La frase citada adentro de otro mensaje del agente no es la pregunta.
   assert.equal(readBranchDialog([msg("agent", `Ayer te escribieron "${ASK}". Ya está.`), msg("customer", "rosal")], BRANCHES).asked, false);
 });
