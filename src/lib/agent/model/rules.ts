@@ -8,6 +8,7 @@
 import type {
   AgentModel, ClassifyOutput, DraftOutput, ExtractOutput, Intent, ModelEntry, ModelResult, ModelTask, ModelUsage, Topic, VerifyOutput,
 } from "../core/model";
+import { insistsInText, matterInText } from "../core/operator-matters";
 import { PLACEHOLDER_LABELS, readSafeText } from "../core/pii-filter";
 
 export const RULES_MODEL_NAME = "reglas";
@@ -28,8 +29,9 @@ const TOPIC_WORDS: [Topic, RegExp][] = [
   ["horarios", word("horario|abren|abierto|cierran|a qu[eé] hora|atienden")],
   ["sucursales", word("direcci[oó]n|d[oó]nde (?:est[aá]n|queda)|sucursal")],
 ];
-const ORDER = word("quiero|necesito|me mand[aá]s|pedir|encargar");
-const GREETING = /^\s*(?:hola|buen(?:as|os)?(?:\s+(?:d[ií]as|tardes|noches))?|gracias)[\s.!,]*$/iu;
+/** "Quiero saber…" o "quiero hablar con alguien" no son un pedido. */
+const ORDER = word("(?:quiero|necesito)(?!\\s+(?:saber|hablar|consultar|preguntar|que me)(?![\\p{L}]))|me mand[aá]s|pedir|encargar");
+const GREETING = /^\s*(?:hola|holis|buen(?:as|os)?(?:\s+(?:d[ií]as|tardes|noches))?)[\s.!,]*$/iu;
 
 const KEPT_MARKS: readonly string[] = [PLACEHOLDER_LABELS.OBRA_SOCIAL, PLACEHOLDER_LABELS.COBERTURA];
 /** Las marcas exactas del filtro. Unos corchetes que escribió el cliente no son una marca. */
@@ -53,10 +55,13 @@ export function rulesModel(): AgentModel {
       // Las marcas del filtro ("[DIRECCIÓN]") no son palabras del cliente: no deciden el tema.
       // Las de obra social y cobertura sí se dejan: dicen de qué habla el mensaje.
       const text = last ? readSafeText(last.text).replace(OTHER_MARKS, " ") : "";
-      const topic = TOPIC_WORDS.find(([, rx]) => rx.test(text))?.[0] ?? null;
-      const intent: Intent = topic !== null && /\?|^\s*(?:hacen|tienen|aceptan|trabajan|abren|cierran)/iu.test(text) ? "consulta"
+      // Los asuntos y la insistencia, con las mismas palabras que usa el núcleo de resguardo.
+      const matter = matterInText(text);
+      const insists = insistsInText(text);
+      const topic = matter !== null || insists ? null : TOPIC_WORDS.find(([, rx]) => rx.test(text))?.[0] ?? null;
+      const intent: Intent = insists ? "insistencia" : topic !== null && /\?|^\s*(?:hacen|tienen|aceptan|trabajan|abren|cierran)/iu.test(text) ? "consulta"
         : ORDER.test(text) ? "pedido" : GREETING.test(text) ? "saludo" : topic !== null ? "consulta" : "otro";
-      return ok<ClassifyOutput>("classify", { topic, intent, clear: topic !== null });
+      return ok<ClassifyOutput>("classify", { topic, intent, clear: topic !== null, matter });
     },
     async draft({ entries }) {
       const first = entries[0];

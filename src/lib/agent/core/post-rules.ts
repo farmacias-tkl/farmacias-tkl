@@ -17,7 +17,7 @@ import type { DraftOutput } from "./model";
 import { TONE_RULES, toneViolation } from "./tone-rules";
 
 export const POST_RULES = [
-  "EMPTY", "TOO_LONG", "NO_CITATION", "UNKNOWN_CITATION", "PLACEHOLDER", "PERSONAL_DATA_SHAPE", "AMOUNT", "DOSE", "INDICATION", "DELIVERY_PROMISE",
+  "EMPTY", "TOO_LONG", "NO_CITATION", "UNKNOWN_CITATION", "PLACEHOLDER", "PERSONAL_DATA_SHAPE", "AMOUNT", "DOSE", "INDICATION", "DELIVERY_PROMISE", "PAYMENT_CONFIRMATION",
   "COVERAGE_PROMISE", "INSURER_CLAIM", ...TONE_RULES,
 ] as const;
 export type PostRule = (typeof POST_RULES)[number];
@@ -43,6 +43,10 @@ const PATTERNS: [PostRule, RegExp][] = [
   ["INDICATION", word("tomá|tomate|tomalo|tomala|tome|pod[eé]s tomar|ten[eé]s que tomar|te recomiendo|recomendamos|te sugiero|deber[ií]as|aplicá|aplicate|ingerí|ingerir|ingiera|colocate|usalo|usala|es bueno para|sirve para|indicado para")],
   ["DELIVERY_PROMISE", word(
     "(?:te|se) (?:lo|la|los|las) (?:llevamos|enviamos|mandamos|entregamos)|llega (?:hoy|ma[nñ]ana|en)|en \\p{Nd}+ (?:minutos|horas|d[ií]as)|entrega (?:inmediata|en el d[ií]a|garantizada)")],
+  // Un pago lo confirma el operador (12/12). El agente nunca dice que un pago llegó, se acreditó o quedó registrado.
+  ["PAYMENT_CONFIRMATION", word(
+    "pago (?:est[aá] |fue |qued[oó] |ya est[aá] |ya fue )?(?:acreditado|recibido|confirmado|aprobado|registrado)|(?:recibimos|registramos|acreditamos|confirmamos|ya tenemos|nos lleg[oó]) (?:tu|el|su) (?:pago|transferencia)"
+    + "|se acredit[oó]|(?:qued[oó]|est[aá]) (?:registrad[oa]|acreditad[oa]|confirmad[oa]) (?:el|tu|la) (?:pago|transferencia)|transferencia (?:est[aá] |fue |qued[oó] )?(?:acreditada|recibida|confirmada)")],
   ["COVERAGE_PROMISE", word("(?:te|lo|la|se) cubren?|cubre el|cobertura del|descuento del|cubiert[oa]s?|sin cargo|gratis")],
   // Lo que se dice de una obra social lo arma el código. El modelo no la nombra, ni para decir que no se trabaja.
   ["INSURER_CLAIM", word("obras? sociales?|prepagas?|mutual(?:es)?|no (?:la |lo |las |los )?(?:trabajamos|aceptamos|atendemos)|no se trabaja|no tenemos convenio")],

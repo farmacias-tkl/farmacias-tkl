@@ -32,7 +32,7 @@ const msg = (author: MessageAuthor, minute: number, text: string): SnapshotMessa
   ({ id: `m${++seq}`, author, isInternalNote: false, at: at(minute), text, attachment: null });
 
 const SCOPE = { provider: "prueba", accountId: "cuenta-1", inboxId: "inbox-1", channel: "whatsapp" };
-const CONFIG: AgentConfig = { mode: "reply", enabledTopics: ["horarios", "promociones"], scopes: [SCOPE], prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS };
+const CONFIG: AgentConfig = { mode: "reply", enabledTopics: ["horarios", "promociones", "pedidos_y_pagos"], scopes: [SCOPE], prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS };
 function snap(messages: SnapshotMessage[], o: Partial<ConversationSnapshot> = {}): ConversationSnapshot {
   return {
     ref: { ...SCOPE, conversationId: "conv-1" }, status: "open", assignee: { kind: "none" }, labels: [],
@@ -42,9 +42,11 @@ function snap(messages: SnapshotMessage[], o: Partial<ConversationSnapshot> = {}
 }
 
 const KNOWLEDGE = knowledgeSource(sampleContent(), 7);
+/** Los nombres de las sucursales: el horario siempre nombra la suya. */
+const BN = { [BRANCH_A]: "Inventada A", [BRANCH_B]: "Inventada B" };
 const HOURS: Script = {
   classify: { value: { topic: "horarios", intent: "consulta", clear: true } },
-  draft: { value: { text: "Hoy abrimos de 08:00 a 20:00.", citations: ["e1"] } },
+  draft: { value: { text: "Hoy TKL Inventada A abre de 08:00 a 20:00.", citations: ["e1"] } },
   verify: { value: { supported: true } },
 };
 const PROMO: Script = {
@@ -55,12 +57,12 @@ const PROMO: Script = {
 /** Una respuesta lista, y la conversación tal como estaba al decidir. */
 async function answered(script: Script = HOURS, text = "¿A qué hora cierran hoy?") {
   const messages = [msg("customer", 0, text)];
-  const decision = await decide(snap(messages), { model: scriptedModel(script), knowledge: KNOWLEDGE });
+  const decision = await decide(snap(messages), { model: scriptedModel(script), knowledge: KNOWLEDGE, branchNames: BN });
   assert.equal(decision.action, "reply");
   return { decision, messages };
 }
 const check = (decision: Decision, s: ConversationSnapshot, knowledge: KnowledgeSource | null = KNOWLEDGE) => {
-  const r = revalidate(decision, s, { knowledge });
+  const r = revalidate(decision, s, { knowledge, branchNames: BN });
   return `${r.action}:${r.reason}`;
 };
 
@@ -106,7 +108,7 @@ test("si coinciden un freno y un mensaje nuevo, manda el freno", async () => {
 test("un envío ya incierto al empezar: la decisión es callar, y sigue siendo callar", async () => {
   const messages = [msg("customer", 0, "¿A qué hora cierran hoy?")];
   const uncertain = { pending: { unconfirmedAgentSend: true, errorFlagged: false } };
-  const decision = await decide(snap(messages, uncertain), { model: scriptedModel({}), knowledge: KNOWLEDGE });
+  const decision = await decide(snap(messages, uncertain), { model: scriptedModel({}), knowledge: KNOWLEDGE, branchNames: BN });
   assert.deepEqual([decision.action, decision.reason], ["silent", "UNCONFIRMED_SEND"]);
   assert.equal(check(decision, snap(messages, uncertain)), "keep:UNCHANGED");
   // Una respuesta lista, en cambio, se descarta si aparece un envío incierto (ver el caso de los frenos).
@@ -151,7 +153,7 @@ test("el modo ya no permite esa acción: se descarta esa acción", async () => {
   // El tema se deshabilitó.
   assert.equal(check(decision, snap(messages, { config: { ...CONFIG, enabledTopics: ["promociones"] } })), "discard:MODE_NO_LONGER_ALLOWS");
   // Una sugerencia sigue valiendo si el modo pasa a responder.
-  const suggested = await decide(snap(messages, { config: { ...CONFIG, mode: "suggest" } }), { model: scriptedModel(HOURS), knowledge: KNOWLEDGE });
+  const suggested = await decide(snap(messages, { config: { ...CONFIG, mode: "suggest" } }), { model: scriptedModel(HOURS), knowledge: KNOWLEDGE, branchNames: BN });
   assert.equal(suggested.action, "suggest");
   assert.equal(check(suggested, snap(messages)), "keep:UNCHANGED");
 });
@@ -159,14 +161,14 @@ test("el modo ya no permite esa acción: se descarta esa acción", async () => {
 test("el paso a 'solo sugerir' durante la redacción: la respuesta pública no sale", async () => {
   const messages = [msg("customer", 0, "¿A qué hora cierran hoy?")];
   // La foto con la que se decide es de antes del cambio; la de la revalidación, de después.
-  const decision = await decide(snap(messages), { model: scriptedModel(HOURS), knowledge: KNOWLEDGE });
+  const decision = await decide(snap(messages), { model: scriptedModel(HOURS), knowledge: KNOWLEDGE, branchNames: BN });
   assert.equal(decision.action, "reply");
   assert.equal(check(decision, snap(messages, { now: at(2), config: { ...CONFIG, mode: "suggest" } })), "discard:MODE_NO_LONGER_ALLOWS");
 });
 
 test("una derivación se mantiene si nada cambió, y se recalcula si una compuerta ahora da otra cosa", async () => {
   const messages = [msg("customer", 0, "¿cuánto sale el envío?")];
-  const decision = await decide(snap(messages), { model: scriptedModel({}), knowledge: KNOWLEDGE });
+  const decision = await decide(snap(messages), { model: scriptedModel({}), knowledge: KNOWLEDGE, branchNames: BN });
   assert.deepEqual([decision.action, decision.gate], ["derive", 14]);
   assert.equal(check(decision, snap(messages, { now: at(2) })), "keep:UNCHANGED");
   // El agente avisó que deriva: la consulta de envío sigue siendo de una persona.
@@ -182,7 +184,7 @@ test("el modo o el tema ganan a un mensaje nuevo: se descarta, no se recalcula",
   assert.equal(check(decision, snap(more, { now: at(3), config: { ...CONFIG, mode: "suggest" } })), "discard:MODE_NO_LONGER_ALLOWS");
   assert.equal(check(decision, snap(more, { now: at(3), config: { ...CONFIG, enabledTopics: [] } })), "discard:MODE_NO_LONGER_ALLOWS");
   // Una sugerencia de un tema que estaba habilitado y se deshabilitó también se descarta.
-  const suggested = await decide(snap(messages, { config: { ...CONFIG, mode: "suggest" } }), { model: scriptedModel(HOURS), knowledge: KNOWLEDGE });
+  const suggested = await decide(snap(messages, { config: { ...CONFIG, mode: "suggest" } }), { model: scriptedModel(HOURS), knowledge: KNOWLEDGE, branchNames: BN });
   assert.equal(check(suggested, snap(messages, { config: { ...CONFIG, mode: "suggest", enabledTopics: [] } })), "discard:MODE_NO_LONGER_ALLOWS");
 });
 
@@ -197,7 +199,7 @@ test("una decisión no vale para otra conversación ni para otro tramo", async (
 test("una decisión de callar que marcaba para una persona no se descarta al revalidar", async () => {
   const messages = [msg("customer", 0, "¿A qué hora cierran hoy?")];
   const unknown = { assignee: { kind: "unknown" } } as Partial<ConversationSnapshot>;
-  const decision = await decide(snap(messages, unknown), { model: scriptedModel({}), knowledge: KNOWLEDGE });
+  const decision = await decide(snap(messages, unknown), { model: scriptedModel({}), knowledge: KNOWLEDGE, branchNames: BN });
   assert.deepEqual([decision.action, decision.needsHuman], ["silent", true]);
   assert.equal(check(decision, snap(messages, unknown)), "keep:UNCHANGED");
 });
@@ -229,13 +231,13 @@ test("si cambia la modalidad del pedido, se decide de nuevo", async () => {
 test("una modalidad que no es ninguna de las dos se lee igual al decidir y al revalidar", async () => {
   const messages = [msg("customer", 0, "¿A qué hora cierran hoy?")];
   const odd = { orderMode: "otra" as never };
-  const decision = await decide(snap(messages, odd), { model: scriptedModel(HOURS), knowledge: KNOWLEDGE });
+  const decision = await decide(snap(messages, odd), { model: scriptedModel(HOURS), knowledge: KNOWLEDGE, branchNames: BN });
   assert.equal(check(decision, snap(messages, odd)), "keep:UNCHANGED");
 });
 
 test("el permiso para armar el resumen de un pedido suelto se vence cuando alguien ya contestó", async () => {
   const messages = [msg("customer", 0, "Quiero una crema")];
-  const decision = await decide(snap(messages), { model: scriptedModel({ classify: { value: { topic: "horarios", intent: "pedido", clear: true } } }), knowledge: KNOWLEDGE });
+  const decision = await decide(snap(messages), { model: scriptedModel({ classify: { value: { topic: "horarios", intent: "pedido", clear: true } } }), knowledge: KNOWLEDGE, branchNames: BN });
   assert.equal(decision.orderSummaryAllowed, true);
   assert.equal(check(decision, snap(messages)), "keep:UNCHANGED");
   assert.equal(check(decision, snap([...messages, msg("agent", 1, "Te derivo con un operador")])), "recalculate:ORDER_SUMMARY_CHANGED");
@@ -255,12 +257,12 @@ test("'todas nuestras sucursales' deja de valer si aparece una sucursal nueva", 
 test("el aviso de obra social fuera de la lista: si el modo deja de permitirlo se decide de nuevo, y el pase a una persona no se pierde", async () => {
   const messages = [msg("customer", 0, "¿Trabajan con la obra social Mutual de la Nube?")];
   const config = { ...CONFIG, enabledTopics: [...CONFIG.enabledTopics, "obras_sociales"] };
-  const decision = await decide(snap(messages, { config }), { model: scriptedModel({}), knowledge: KNOWLEDGE });
+  const decision = await decide(snap(messages, { config }), { model: scriptedModel({}), knowledge: KNOWLEDGE, branchNames: BN });
   assert.ok(decision.action === "derive" && decision.text !== null);
   assert.equal(check(decision, snap(messages, { config })), "keep:UNCHANGED");
   assert.equal(check(decision, snap(messages, { config: { ...config, mode: "suggest" } })), "recalculate:MODE_NO_LONGER_ALLOWS");
   assert.equal(check(decision, snap(messages, { config: { ...config, enabledTopics: [] } })), "recalculate:MODE_NO_LONGER_ALLOWS");
-  const again = await decide(snap(messages, { config: { ...config, mode: "suggest" } }), { model: scriptedModel({}), knowledge: KNOWLEDGE });
+  const again = await decide(snap(messages, { config: { ...config, mode: "suggest" } }), { model: scriptedModel({}), knowledge: KNOWLEDGE, branchNames: BN });
   assert.deepEqual([again.action, again.needsHuman, again.text], ["derive", true, null]);
 });
 
@@ -273,43 +275,123 @@ test("una respuesta que ya salió no se manda otra vez: si el agente ya contest�
     assert.equal(check(decision, sent), "discard:ALREADY_ANSWERED", text);
   }
   // Y decidir sobre una conversación donde el agente ya contestó no arma otra respuesta.
-  const alreadyReplied = [msg("customer", 0, "¿A qué hora cierran hoy?"), msg("agent", 0.5, "Hoy abrimos de 08:00 a 20:00.")];
-  const second = await decide(snap(alreadyReplied), { model: scriptedModel(HOURS), knowledge: KNOWLEDGE });
+  const alreadyReplied = [msg("customer", 0, "¿A qué hora cierran hoy?"), msg("agent", 0.5, "Hoy TKL Inventada A abre de 08:00 a 20:00.")];
+  const second = await decide(snap(alreadyReplied), { model: scriptedModel(HOURS), knowledge: KNOWLEDGE, branchNames: BN });
   assert.deepEqual([second.action, second.reason, second.text], ["silent", "NO_CUSTOMER_MESSAGE", null]);
   // Un mensaje público que ya estaba cuando se decidió no es una respuesta nueva: la decisión se mantiene.
-  const kept = { ...second, action: "reply" as const, reason: "ANSWERED" as const, text: "Hoy abrimos de 08:00 a 20:00." };
+  const kept = { ...second, action: "reply" as const, reason: "ANSWERED" as const, text: "Hoy TKL Inventada A abre de 08:00 a 20:00." };
   assert.notEqual(check(kept, snap(alreadyReplied)), "discard:ALREADY_ANSWERED");
 });
 
 test("un aviso de obra social que ya salió: se decide de nuevo, y sale el pase a una persona sin repetir el aviso", async () => {
   const config = { ...CONFIG, enabledTopics: ["horarios", "obras_sociales"] };
   const messages = [msg("customer", 0, "¿Trabajan con la obra social Mutual de la Nube?")];
-  const decision = await decide(snap(messages, { config }), { model: scriptedModel({}), knowledge: KNOWLEDGE });
+  const decision = await decide(snap(messages, { config }), { model: scriptedModel({}), knowledge: KNOWLEDGE, branchNames: BN });
   assert.deepEqual([decision.action, decision.reason, decision.text !== null], ["derive", "INSURER_NOT_LISTED", true]);
   assert.equal(check(decision, snap(messages, { config })), "keep:UNCHANGED");
   const sent = [...messages, msg("agent", 1, decision.text as string)];
   assert.equal(check(decision, snap(sent, { config, now: at(2) })), "recalculate:ALREADY_ANSWERED");
-  const again = await decide(snap(sent, { config, now: at(2) }), { model: scriptedModel({}), knowledge: KNOWLEDGE });
+  const again = await decide(snap(sent, { config, now: at(2) }), { model: scriptedModel({}), knowledge: KNOWLEDGE, branchNames: BN });
   assert.deepEqual([again.action, again.reason, again.text, again.needsHuman], ["derive", "INSURER_NOT_LISTED", null, true]);
 });
 
 test("la revalidación no devuelve texto", async () => {
   const { decision, messages } = await answered(HOURS, "Zarabanda ¿a qué hora cierran hoy?");
-  const r = revalidate(decision, snap([...messages, msg("customer", 2, "Zarabanda de nuevo")], { now: at(3) }), { knowledge: KNOWLEDGE });
+  const r = revalidate(decision, snap([...messages, msg("customer", 2, "Zarabanda de nuevo")], { now: at(3) }), { knowledge: KNOWLEDGE, branchNames: BN });
   assert.deepEqual(Object.keys(r).sort(), ["action", "reason"]);
   assert.ok(!JSON.stringify(r).includes("Zarabanda"));
 });
 
 test("identidad · la respuesta fija se mantiene; con el modo que ya no deja responder se descarta; sin conocimiento no se recalcula", async () => {
   const messages = [msg("customer", 0, "¿Sos un bot?")];
-  const decision = await decide(snap(messages), { model: scriptedModel(HOURS), knowledge: KNOWLEDGE });
+  const decision = await decide(snap(messages), { model: scriptedModel(HOURS), knowledge: KNOWLEDGE, branchNames: BN });
   assert.deepEqual([decision.action, decision.reason], ["reply", "IDENTITY_QUESTION"]);
-  assert.deepEqual(revalidate(decision, snap(messages), { knowledge: KNOWLEDGE }), { action: "keep", reason: "UNCHANGED" });
-  assert.deepEqual(revalidate(decision, snap(messages, { config: { ...CONFIG, mode: "suggest" } }), { knowledge: KNOWLEDGE }), { action: "discard", reason: "MODE_NO_LONGER_ALLOWS" });
-  assert.deepEqual(revalidate(decision, snap(messages, { config: { ...CONFIG, enabledTopics: [] } }), { knowledge: KNOWLEDGE }), { action: "discard", reason: "MODE_NO_LONGER_ALLOWS" });
-  assert.deepEqual(revalidate(decision, snap([...messages, msg("customer", 1, "¿A qué hora cierran?")]), { knowledge: KNOWLEDGE }), { action: "recalculate", reason: "NEW_CUSTOMER_MESSAGE" });
-  const bare = await decide(snap(messages), { model: scriptedModel(HOURS), knowledge: null });
-  assert.deepEqual(revalidate(bare, snap(messages), { knowledge: null }), { action: "keep", reason: "UNCHANGED" });
+  assert.deepEqual(revalidate(decision, snap(messages), { knowledge: KNOWLEDGE, branchNames: BN }), { action: "keep", reason: "UNCHANGED" });
+  assert.deepEqual(revalidate(decision, snap(messages, { config: { ...CONFIG, mode: "suggest" } }), { knowledge: KNOWLEDGE, branchNames: BN }), { action: "discard", reason: "MODE_NO_LONGER_ALLOWS" });
+  assert.deepEqual(revalidate(decision, snap(messages, { config: { ...CONFIG, enabledTopics: [] } }), { knowledge: KNOWLEDGE, branchNames: BN }), { action: "discard", reason: "MODE_NO_LONGER_ALLOWS" });
+  assert.deepEqual(revalidate(decision, snap([...messages, msg("customer", 1, "¿A qué hora cierran?")]), { knowledge: KNOWLEDGE, branchNames: BN }), { action: "recalculate", reason: "NEW_CUSTOMER_MESSAGE" });
+  const bare = await decide(snap(messages), { model: scriptedModel(HOURS), knowledge: null, branchNames: BN });
+  assert.deepEqual(revalidate(bare, snap(messages), { knowledge: null, branchNames: BN }), { action: "keep", reason: "UNCHANGED" });
+});
+
+test("el saludo: se mantiene si nada cambió; con otro mensaje se decide de nuevo, y sin permiso del modo no sale", async () => {
+  const messages = [msg("customer", 0, "Hola")];
+  const decision = await decide(snap(messages), { model: scriptedModel({}), knowledge: KNOWLEDGE, branchNames: BN });
+  assert.equal(`${decision.action}:${decision.reason}`, "reply:GREETING");
+  assert.equal(check(decision, snap(messages)), "keep:UNCHANGED");
+  assert.equal(check(decision, snap([...messages, msg("customer", 1, "¿A qué hora cierran?")])), "recalculate:NEW_CUSTOMER_MESSAGE");
+  assert.equal(check(decision, snap(messages, { config: { ...CONFIG, mode: "suggest" } })), "discard:MODE_NO_LONGER_ALLOWS");
+  // El menú tomó la palabra mientras tanto: el saludo lo da el menú.
+  assert.equal(check(decision, snap([...messages, msg("bot", 1, "¡Hola! Elegí una opción")])), "discard:MENU_ACTIVE");
+});
+
+test("la pregunta por la sucursal: se mantiene si nada cambió, y se rehace si cambia un nombre o el modo", async () => {
+  const names = { [BRANCH_A]: "Inventada A", [BRANCH_B]: "Inventada B" };
+  const messages = [msg("customer", 0, "¿A qué hora cierran hoy?")];
+  const none = { branchId: null };
+  const decision = await decide(snap(messages, none), { model: scriptedModel(HOURS), knowledge: KNOWLEDGE, branchNames: names });
+  assert.equal(`${decision.action}:${decision.reason}`, "reply:BRANCH_ASKED");
+  const r = (s: ConversationSnapshot, branchNames: Record<string, string> | null = names, knowledge: KnowledgeSource | null = KNOWLEDGE) => { const v = revalidate(decision, s, { knowledge, branchNames: branchNames ?? undefined }); return `${v.action}:${v.reason}`; };
+  assert.equal(r(snap(messages, none)), "keep:UNCHANGED");
+  assert.equal(r(snap(messages, none), { ...names, [BRANCH_B]: "Otro Nombre" }), "recalculate:BRANCH_NAME_CHANGED");
+  assert.equal(r(snap(messages, none), null), "recalculate:BRANCH_NAME_CHANGED");
+  assert.equal(r(snap(messages, none), names, knowledgeSource(sampleContent(), 8)), "recalculate:KNOWLEDGE_VERSION_CHANGED");
+  assert.equal(r(snap(messages, { ...none, config: { ...CONFIG, mode: "suggest" } })), "discard:MODE_NO_LONGER_ALLOWS");
+  // "¿A qué hora cierran hoy?" y pasó la medianoche: la pregunta ya no sirve.
+  assert.equal(r(snap(messages, { ...none, now: new Date(new Date(decision.decidedAt).getTime() + 13 * 60 * 60 * 1000) })), "recalculate:CITED_DATA_EXPIRED");
+  // Mientras tanto la conversación quedó con sucursal: ya no hay que preguntar.
+  assert.equal(r(snap(messages)), "recalculate:BRANCH_CHANGED");
+});
+
+test("una respuesta dada con la sucursal que contestó el cliente se mantiene: la sucursal sale de la conversación", async () => {
+  const names = { [BRANCH_A]: "Inventada A", [BRANCH_B]: "Inventada B" };
+  const none = { branchId: null };
+  const messages = [msg("customer", 0, "¿A qué hora cierran hoy?"), msg("agent", 1, "¿De qué sucursal? Tenemos TKL Inventada A y TKL Inventada B."), msg("customer", 2, "la inventada a")];
+  const decision = await decide(snap(messages, none), { model: scriptedModel(HOURS), knowledge: KNOWLEDGE, branchNames: names });
+  assert.deepEqual([`${decision.action}:${decision.reason}`, decision.branchId], ["reply:ANSWERED", BRANCH_A]);
+  const r = (s: ConversationSnapshot, branchNames: Record<string, string> = names) => { const v = revalidate(decision, s, { knowledge: KNOWLEDGE, branchNames }); return `${v.action}:${v.reason}`; };
+  assert.equal(r(snap(messages, none)), "keep:UNCHANGED");
+  // Si la sucursal cambia de nombre, lo que dijo el cliente ya no la identifica: se decide de nuevo.
+  assert.equal(r(snap(messages, none), { ...names, [BRANCH_A]: "Otro Nombre" }), "recalculate:BRANCH_CHANGED");
+});
+
+test("12/12 · el pedido del comprobante y el aviso del magistral: textos fijos, sin tema; se mantienen, y el modo los puede frenar", async () => {
+  for (const matter of ["pago_realizado", "magistral"]) {
+    const { decision, messages } = await answered({ classify: { value: { topic: null, intent: "otro", clear: false, matter } } } as Script, "Ya pagué");
+    const r = (o: Partial<ConversationSnapshot> = {}, knowledge: KnowledgeSource | null = KNOWLEDGE) => { const v = revalidate(decision, snap(messages, o), { knowledge, branchNames: BN }); return `${v.action}:${v.reason}`; };
+    assert.equal(r(), "keep:UNCHANGED", matter);
+    // No cita nada del conocimiento: pasan las horas del mismo tramo y sigue valiendo.
+    assert.equal(r({ now: at(300) }), "keep:UNCHANGED", matter);
+    // En "solo sugerir", o sin ningún tema habilitado, ya no sale como respuesta. No se descarta:
+    // la marca para el operador sigue haciendo falta. Se decide de nuevo.
+    assert.equal(r({ config: { ...CONFIG, mode: "suggest" } }), "recalculate:MODE_NO_LONGER_ALLOWS", matter);
+    assert.equal(r({ config: { ...CONFIG, enabledTopics: [] } }), "recalculate:MODE_NO_LONGER_ALLOWS", matter);
+    // 13/12: el permiso es el de "pedidos y pagos". Si se apaga ese, aunque queden otros temas, se decide de nuevo.
+    assert.equal(r({ config: { ...CONFIG, enabledTopics: ["horarios"] } }), "recalculate:MODE_NO_LONGER_ALLOWS", matter);
+    // Si escribió un operador, se descarta: ya lo atiende una persona.
+    const taken = revalidate(decision, snap([...messages, msg("operator", 1, "Hola, te ayudo")]), { knowledge: KNOWLEDGE, branchNames: BN });
+    assert.deepEqual(taken, { action: "discard", reason: "HUMAN_WROTE" }, matter);
+  }
+});
+
+test("12/12 · un horario escrito por el código cita su día: vence como cualquier horario, y si la sucursal cambia de nombre se arma de nuevo", async () => {
+  const { decision, messages } = await answered({ ...HOURS, draft: { value: { text: "De 08:00 a 20:00.", citations: ["e1"] } } });
+  assert.deepEqual([decision.reason, decision.text], ["ANSWERED_BY_CODE", "Hoy TKL Inventada A abre de 8 a 20."]);
+  const r = (o: Partial<ConversationSnapshot> = {}, branchNames: Record<string, string> = BN) => { const v = revalidate(decision, snap(messages, o), { knowledge: KNOWLEDGE, branchNames }); return `${v.action}:${v.reason}`; };
+  assert.equal(r(), "keep:UNCHANGED");
+  // Pasó la hora de cierre (20:00 de Argentina): lo que dice ya no vale.
+  assert.equal(r({ now: new Date("2026-12-15T23:30:00.000Z") }), "recalculate:CITED_DATA_EXPIRED");
+  assert.equal(r({}, { ...BN, [BRANCH_A]: "Otro Nombre" }), "recalculate:BRANCH_NAME_CHANGED");
+});
+
+test("13/12 · la despedida no depende del conocimiento; si cambió la parte del día, se arma de nuevo", async () => {
+  const messages = [msg("customer", 0, "¿A qué hora cierran hoy?"), msg("agent", 1, "Hoy TKL Inventada A abre de 08:00 a 20:00."), msg("customer", 2, "Gracias")];
+  const decision = await decide(snap(messages), { model: scriptedModel({}), knowledge: KNOWLEDGE, branchNames: BN });
+  assert.equal(decision.reason, "FAREWELL");
+  const r = (o: Partial<ConversationSnapshot> = {}, knowledge: KnowledgeSource | null = KNOWLEDGE) => { const v = revalidate(decision, snap(messages, o), { knowledge, branchNames: BN }); return `${v.action}:${v.reason}`; };
+  assert.equal(r(), "keep:UNCHANGED");
+  // Las 20:30 de Argentina: ya no es "buena tarde".
+  assert.equal(r({ now: new Date("2026-12-15T23:30:00.000Z") }), "recalculate:CITED_DATA_EXPIRED");
 });
 
 Promise.all(pending).then(() => {

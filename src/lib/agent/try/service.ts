@@ -45,6 +45,8 @@ export interface TryTurn {
   /** La compuerta que frenó, si alguna. */
   gate: number | null;
   needsHuman: boolean;
+  /** La conversación queda como prioridad para el operador (reclamo, urgencia o un cliente que insiste). */
+  priority: boolean;
   topic: string | null;
   intent: string | null;
   /** Lo que le llegaría al cliente: la respuesta, o el aviso que acompaña a una derivación. `null` si el agente no le escribe. */
@@ -172,7 +174,7 @@ export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResul
   const turn: TryTurn = {
     action: decision.action, actionLabel: ACTION_LABELS[decision.action],
     reason: decision.reason, reasonLabel: REASON_LABELS[decision.reason] ?? decision.reason,
-    gate: decision.gate, needsHuman: decision.needsHuman, topic: decision.topic, intent: decision.intent,
+    gate: decision.gate, needsHuman: decision.needsHuman, priority: decision.priority, topic: decision.topic, intent: decision.intent,
     reply: reaches ? text : null,
     expired,
     suggestion: decision.action === "suggest" ? text : null,

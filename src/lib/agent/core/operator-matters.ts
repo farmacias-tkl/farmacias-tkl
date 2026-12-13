@@ -1,0 +1,70 @@
+/**
+ * Asuntos que resuelve una persona (Dirección/Supervisión, 12/12, análisis de 30 días).
+ *
+ * El agente no los responde. Para dos de ellos dice un texto fijo del código, una sola vez por
+ * conversación, y en todos marca la conversación para el operador:
+ *
+ *   pago_realizado    pide el comprobante. Nunca confirma un pago: eso lo hace el operador.
+ *   magistral         explica que la receta pasa al laboratorio y que se avisa con el presupuesto.
+ *   cancelacion       sin texto.
+ *   tope_obra_social  sin texto: el agente no informa ni calcula topes.
+ *
+ * Los textos son los aprobados: no se cambian sin aprobación.
+ *
+ * PURO.
+ */
+import type { Matter } from "./model";
+
+export const PAYMENT_RECEIPT_TEXT = "¿Me pasás el comprobante del pago?";
+export const COMPOUNDED_TEXT = "La receta del preparado magistral pasa a nuestro laboratorio y te avisamos con el presupuesto.";
+
+/**
+ * El permiso de los textos de pago y magistral (Dirección/Supervisión, 13/12): salen como
+ * respuesta solo con el tema "pedidos y pagos" habilitado. Sin él quedan como sugerencia; la
+ * marca para el operador va siempre.
+ */
+export const ORDERS_AND_PAYMENTS_TOPIC = "pedidos_y_pagos";
+export function matterAction(mode: "off" | "suggest" | "reply" | string, enabledTopics: readonly string[]): "reply" | "suggest" | null {
+  if (mode === "off") return null;
+  return mode !== "suggest" && enabledTopics.includes(ORDERS_AND_PAYMENTS_TOPIC) ? "reply" : "suggest";
+}
+
+export type MatterReason = "PAYMENT_REPORTED" | "CANCELLATION" | "COMPOUNDED" | "INSURER_CAP";
+export type MatterTemplate = "ASK_PAYMENT_RECEIPT" | "COMPOUNDED_NOTICE";
+
+/** Qué hace el agente con cada asunto: el motivo de la decisión y, si lo hay, el texto fijo. */
+export const MATTER_RULES: Readonly<Record<Matter, { reason: MatterReason; template: MatterTemplate | null; text: string | null }>> = {
+  pago_realizado: { reason: "PAYMENT_REPORTED", template: "ASK_PAYMENT_RECEIPT", text: PAYMENT_RECEIPT_TEXT },
+  magistral: { reason: "COMPOUNDED", template: "COMPOUNDED_NOTICE", text: COMPOUNDED_TEXT },
+  cancelacion: { reason: "CANCELLATION", template: null, text: null },
+  tope_obra_social: { reason: "INSURER_CAP", template: null, text: null },
+};
+
+const L = "\\p{L}";
+const word = (source: string) => new RegExp(`(?<![${L}])(?:${source})(?![${L}])`, "iu");
+/** "No pagué", "todavía no transferí": no es decir que pagó. */
+const NOT = "(?<!(?:no|ni|nunca)\\s+(?:lo\\s+|la\\s+|te\\s+|les\\s+)?)";
+
+/**
+ * Las palabras de cada asunto, para leerlas sin el modelo. No reemplazan a la clasificación:
+ * sirven de resguardo (que un saludo o la respuesta por la sucursal no tapen un pago o una
+ * cancelación) y son las que usa el modelo por reglas del simulador. En orden: el primero que coincide gana.
+ */
+const MATTER_WORDS: [Matter, RegExp][] = [
+  ["pago_realizado", word(`${NOT}(?:pagu[eé]|transfer[ií]|abon[eé])|hice (?:la|el|una|un) (?:transferencia|pago|dep[oó]sito)|(?:te|les) (?:paso|mando|env[ií]o|adjunto) el comprobante|ac[aá] (?:va|est[aá]) el comprobante`)],
+  ["cancelacion", word("cancel[oaá]|cancelar|cancelen|cancel[aá]me|ya no lo (?:necesito|quiero)|dar de baja el pedido")],
+  ["magistral", word("magistral(?:es)?")],
+  ["tope_obra_social", word(
+    "tope|cupo (?:de|con|en) (?:la |mi )?(?:obra social|prepaga|cobertura|credencial)|l[ií]mite de (?:cajas|recetas|unidades)"
+    + `|cu[aá]ntas (?:cajas|unidades|recetas)[^.?!]*(?:cubr[${L}]*|por a[nñ]o|por mes|al a[nñ]o|al mes|anuales|mensuales)|cajas (?:anuales|por a[nñ]o|al a[nñ]o)`)],
+];
+/** "¿Y mi pedido?", "¿me atienden?": pregunta por algo que ya pidió o pide que lo atiendan. "¿Me atienden los sábados?" es otra cosa. */
+const INSISTS = word("y mi pedido|mi pedido\\s*\\?|me (?:atienden|pueden atender|van a atender|responden|contestan)(?=\\s*[?!.]*\\s*$)|hay alguien|sigo esperando|me env[ií]an el pedido|novedades");
+
+/** El asunto que nombra ese texto, por palabras; `null` si ninguno. */
+export const matterInText = (text: string): Matter | null => MATTER_WORDS.find(([, rx]) => rx.test(text))?.[0] ?? null;
+/** ¿Ese texto insiste, por palabras? */
+export const insistsInText = (text: string): boolean => INSISTS.test(text);
+
+/** Los motivos que llevan un texto fijo: su permiso es el de los textos sin tema, y no se vencen con el conocimiento. */
+export const MATTER_TEXT_REASONS: readonly string[] = ["PAYMENT_REPORTED", "COMPOUNDED"];

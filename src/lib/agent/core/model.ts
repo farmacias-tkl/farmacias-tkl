@@ -8,6 +8,7 @@
  *
  * PURO.
  */
+import type { HoursDay } from "./hours-text";
 import type { SafeText } from "./pii-filter";
 
 // ── Listas cerradas ──────────────────────────────────────────────────────────────────
@@ -19,8 +20,23 @@ export const TOPICS = [
 ] as const;
 export type Topic = (typeof TOPICS)[number];
 
-export const INTENTS = ["consulta", "pedido", "saludo", "otro"] as const;
+/**
+ * `insistencia`: el cliente pregunta por algo que ya pidió o reclama que lo atiendan ("¿y mi
+ * pedido?", "¿me atienden?"). No es una consulta nueva: espera a una persona.
+ */
+export const INTENTS = ["consulta", "pedido", "saludo", "insistencia", "otro"] as const;
 export type Intent = (typeof INTENTS)[number];
+
+/**
+ * Asuntos que no son un tema del conocimiento: los resuelve una persona (Dirección/Supervisión,
+ * 12/12). El agente no los responde; a lo sumo dice un texto fijo del código y marca la conversación.
+ *   pago_realizado    el cliente dice que pagó, o manda o va a mandar el comprobante.
+ *   cancelacion       ya no quiere el pedido.
+ *   magistral         pide un preparado magistral.
+ *   tope_obra_social  pregunta por un tope o un cupo de su cobertura (cuántas cajas por año).
+ */
+export const MATTERS = ["pago_realizado", "cancelacion", "magistral", "tope_obra_social"] as const;
+export type Matter = (typeof MATTERS)[number];
 
 // ── El modelo ────────────────────────────────────────────────────────────────────────
 
@@ -54,8 +70,9 @@ export type ModelResult<T> =
   | { ok: true; value: T; usage: ModelUsage }
   | { ok: false; failure: ModelFailure; usage: ModelUsage | null };
 
-export interface ClassifyInput { messages: readonly ModelMessage[]; topics: readonly Topic[] }
-export interface ClassifyOutput { topic: string | null; intent: string; clear: boolean }
+export interface ClassifyInput { messages: readonly ModelMessage[]; topics: readonly Topic[]; matters?: readonly Matter[] }
+/** `matter`: uno de los asuntos de `MATTERS`, o `null` si no es ninguno. Sin el campo vale como `null`. */
+export interface ClassifyOutput { topic: string | null; intent: string; clear: boolean; matter?: string | null }
 
 export interface DraftInput { messages: readonly ModelMessage[]; topic: Topic; entries: readonly ModelEntry[] }
 /** `citations`: las claves de las entradas que respaldan lo que dice el texto. */
@@ -126,6 +143,10 @@ export interface RawEntry {
   optional: readonly string[];
   /** La entrada dice que de eso NO hay dato (un feriado sin fila). Si el modelo la cita, se deriva. */
   noData?: boolean;
+  /** De qué día es la entrada de un horario, haya dato o no: con esto el código resuelve el día por el que pregunta el cliente (asked-day.ts). */
+  day?: { offset: number; date: string; dayName: string; holiday: boolean };
+  /** El horario de un día, con sus datos sueltos: con esto el código puede escribir la respuesta nombrando la sucursal (hours-text.ts). */
+  hours?: HoursDay;
 }
 
 export type SelectFailure =
@@ -166,6 +187,8 @@ export interface KnowledgeSource {
   allBranchIds: readonly string[];
   /** Todas las sucursales que atienden público. */
   publicBranchIds: readonly string[];
+  /** La localidad de una sucursal, como está cargada ("Munro"). Sirve para reconocer "la de Munro". */
+  branchLocality?(branchId: string): string | null;
   /** Las sucursales de las que salen los envíos (dato de la planilla). Vacío si no está cargado. */
   dispatchBranchIds: readonly string[];
   select(topic: Topic, branchId: string | null, at: Date): SelectResult;

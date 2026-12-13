@@ -13,9 +13,11 @@
  *
  * PURO.
  */
-import { conversationKey, effectiveAction, identityAction, lastCustomerMessageId, lastPublicMessage, looseOrderSummaryAllowed, segmentMs, type Decision } from "./decide";
+import { conversationKey, effectiveAction, effectiveBranchId, identityAction, lastCustomerMessageId, lastPublicMessage, looseOrderSummaryAllowed, segmentMs, type Decision } from "./decide";
 import { runGates, type SilentReason } from "./gates";
 import type { KnowledgeSource } from "./model";
+import { farewellText } from "./closing";
+import { matterAction, MATTER_TEXT_REASONS } from "./operator-matters";
 import type { ConversationSnapshot } from "./types";
 
 export type RevalidationReason =
@@ -49,9 +51,18 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
     return decision.action === "derive" && decision.reason === "WINDOW_CLOSED" ? { action: "keep", reason: "UNCHANGED" } : { action: "derive", reason: "WINDOW_CLOSED" };
   }
   // El modo y los temas también son frenos: van antes que el mensaje nuevo.
+  // El pedido del comprobante y el aviso del magistral llevan la marca para el operador: si el
+  // modo ya no deja mandar el texto, no se descartan. Se decide de nuevo y la marca queda.
+  if ((decision.action === "reply" || decision.action === "suggest") && MATTER_TEXT_REASONS.includes(decision.reason)) {
+    const allowed = matterAction(s.config.mode, s.config.enabledTopics);
+    if (allowed === null || (decision.action === "reply" && allowed !== "reply")) return { action: "recalculate", reason: "MODE_NO_LONGER_ALLOWS" };
+  }
   if (decision.action === "reply" || decision.action === "suggest") {
     // La respuesta a "¿sos un bot?" no es de ningún tema: tiene su propio permiso.
-    const allowed = decision.reason === "IDENTITY_QUESTION" ? identityAction(s.config.mode, s.config.enabledTopics)
+    // Tampoco la pregunta entre las sucursales de una localidad, que se hace sin saber todavía el tema.
+    // Ni el pedido del comprobante o el aviso del magistral, que son de un asunto y no de un tema.
+    const noTopic = decision.reason === "IDENTITY_QUESTION" || decision.reason === "GREETING" || decision.reason === "FAREWELL" || MATTER_TEXT_REASONS.includes(decision.reason) || (decision.reason === "BRANCH_ASKED" && decision.topic === null);
+    const allowed = noTopic ? identityAction(s.config.mode, s.config.enabledTopics)
       : decision.topic === null ? null : effectiveAction(s.config.mode, decision.topic, s.config.enabledTopics);
     const disabled = decision.topicEnabled === true && decision.topic !== null && !s.config.enabledTopics.includes(decision.topic);
     if (allowed === null || disabled || (decision.action === "reply" && allowed !== "reply")) return { action: "discard", reason: "MODE_NO_LONGER_ALLOWS" };
@@ -85,7 +96,8 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
   if (gate.action === "pass" && decision.orderSummaryAllowed !== looseOrderSummaryAllowed(s)) return { action: "recalculate", reason: "ORDER_SUMMARY_CHANGED" };
 
   // 4. Con qué se decidió.
-  if ((s.branchId ?? null) !== decision.branchId) return { action: "recalculate", reason: "BRANCH_CHANGED" };
+  // La sucursal con que se decide puede ser la que el cliente contestó cuando el agente se la preguntó.
+  if (effectiveBranchId(s, deps) !== decision.branchId) return { action: "recalculate", reason: "BRANCH_CHANGED" };
   // Leída igual que al decidir: un valor que no es ninguna de las dos modalidades es "no se sabe".
   const orderMode = s.orderMode === "pickup" || s.orderMode === "delivery" ? s.orderMode : null;
   if (orderMode !== decision.orderMode) return { action: "recalculate", reason: "ORDER_MODE_CHANGED" };
@@ -101,7 +113,16 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
   if (decision.action !== "reply" && decision.action !== "suggest") return { action: "keep", reason: "UNCHANGED" };
 
   // Un texto fijo que no cita nada del conocimiento no se vence con él.
-  if (decision.reason === "IDENTITY_QUESTION") return { action: "keep", reason: "UNCHANGED" };
+  if (decision.reason === "IDENTITY_QUESTION" || decision.reason === "GREETING" || MATTER_TEXT_REASONS.includes(decision.reason)) return { action: "keep", reason: "UNCHANGED" };
+  // La despedida lleva el saludo de la parte del día: si cambió ("buen día" y ya es la tarde), se arma de nuevo.
+  if (decision.reason === "FAREWELL") return decision.text === farewellText(new Date(s.now)) ? { action: "keep", reason: "UNCHANGED" } : { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
+  // La pregunta por la sucursal no cita el conocimiento, pero nombra las sucursales: con otra versión se arma de nuevo (más arriba).
+  if (decision.reason === "BRANCH_ASKED") {
+    // "¿A qué hora cierran hoy?" y ya es otro día: la respuesta a la pregunta no serviría para contestar.
+    const day = (at: Date) => new Date(new Date(at).getTime() - 3 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    if (decision.topic === "horarios" && day(decision.decidedAt) !== day(s.now)) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
+    return { action: "keep", reason: "UNCHANGED" };
+  }
 
   // 5. Una respuesta lista: lo que cita tiene que seguir valiendo, y el modo la tiene que permitir.
   if (!deps.knowledge) return { action: "recalculate", reason: "KNOWLEDGE_NOT_LOADED" };

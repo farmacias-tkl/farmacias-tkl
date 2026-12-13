@@ -9,12 +9,14 @@
  *                            de la planilla). Si alguna la trabaja, se confirma. Si no, deriva.
  *                            Vale también si antes hizo una consulta y recibió un "sí": no se
  *                            rechaza la venta, la sigue un operador.
- *   Consulta sin pedido      el cliente pregunta si se atiende, sin pedir retiro ni envío. Se
- *                            miran todas las sucursales que atienden público. Si alguna la
- *                            trabaja, se responde nombrando cuáles, o "todas". Si ninguna, deriva.
+ *   Consulta, o sin modalidad   el cliente pregunta si se atiende, o no se sabe todavía si
+ *                            retira o es con envío (12/12: no se deriva por eso). Se miran todas
+ *                            las sucursales que atienden público. Si alguna la trabaja, se
+ *                            responde nombrando cuáles, o "todas". Si ninguna, deriva. Con una
+ *                            sucursal elegida, además se dice si esa la trabaja; si no la
+ *                            trabaja, se dice dónde sí.
  *   Fuera de la lista        el aviso de que se va a revisar, y deriva. El aviso agradece la
  *                            consulta o, si el cliente está haciendo un pedido, el pedido (11/12).
- *   No se sabe cuál de las tres   (hay un pedido en curso sin modalidad) deriva.
  *
  * PROGRAMAS DE LABORATORIO (bonos y programas de descuento; Dirección y Supervisión, 11/12).
  * Están cargados en la misma lista, marcados como programa. Se confirman con otro texto, que no
@@ -66,6 +68,12 @@ export const insurerTexts = {
   delivery: (insurer: string) => `Sí, trabajamos con ${insurer}. ${OPERATOR_CONFIRMS}`,
   someBranches: (branches: string[], insurer: string) => `Sí, trabajamos con ${insurer} en ${list(branches.map(tkl), "y")}.`,
   allBranches: (insurer: string) => `Sí, trabajamos con ${insurer} en todas nuestras sucursales.`,
+  // Consulta con una sucursal elegida (12/12): además se dice si esa sucursal la trabaja.
+  hereAndAll: (branch: string, insurer: string) => `Sí, en ${tkl(branch)} trabajamos con ${insurer}, como en todas nuestras sucursales.`,
+  hereAndOthers: (branch: string, others: string[], insurer: string) =>
+    (others.length === 0 ? `Sí, en ${tkl(branch)} trabajamos con ${insurer}.` : `Sí, en ${tkl(branch)} trabajamos con ${insurer}. También en ${list(others.map(tkl), "y")}.`),
+  /** La sucursal elegida no la trabaja: se dice dónde sí, sin negar nada. */
+  elsewhere: (branches: string[], insurer: string) => `Trabajamos con ${insurer} en ${list(branches.map(tkl), "y")}.`,
 };
 
 const PROGRAM_VALIDATES = "Al armar tu pedido validamos el descuento y te lo confirmamos.";
@@ -179,6 +187,25 @@ function coverageOutcome(insurerId: string, c: InsurerContext): InsurerOutcome {
     // Sin esa lista no se puede saber si están todas: no se dice.
     const known = Object.keys(c.branchNames);
     const complete = known.length > 0 && known.every((id) => c.knowledge.allBranchIds.includes(id));
+    // Con una sucursal elegida (12/12): además de dónde se trabaja, se dice si esa la trabaja.
+    if (c.branchId !== null && all.includes(c.branchId)) {
+      const here = c.branchId;
+      const others = accepting.filter((id) => id !== here);
+      if (!accepting.includes(here)) {
+        // No la trabaja, o no hay dato: se dice dónde sí. Nunca que no.
+        const names = others.map(branchName);
+        if (names.some((n) => n === null)) return { ok: false, reason: "INSURER_NO_DATA" };
+        return { ok: true, template: "INSURER_OTHER_BRANCHES", text: insurerTexts.elsewhere(names as string[], name), branchIds: others, named: others, all: false };
+      }
+      const own = branchName(here);
+      if (own === null) return { ok: false, reason: "INSURER_NO_DATA" };
+      if (complete && accepting.length === all.length) {
+        return { ok: true, template: "INSURER_ACCEPTED_CHAIN", text: insurerTexts.hereAndAll(own, name), branchIds: accepting, named: [here], all: true };
+      }
+      const names = others.map(branchName);
+      if (names.some((n) => n === null)) return { ok: false, reason: "INSURER_NO_DATA" };
+      return { ok: true, template: "INSURER_ACCEPTED_CHAIN", text: insurerTexts.hereAndOthers(own, names as string[], name), branchIds: accepting, named: [here, ...others], all: false };
+    }
     if (complete && accepting.length === all.length) {
       return { ok: true, template: "INSURER_ACCEPTED_CHAIN", text: insurerTexts.allBranches(name), branchIds: accepting, named: [], all: true };
     }

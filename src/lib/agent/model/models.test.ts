@@ -58,11 +58,11 @@ const NO_LOG = { conversationId: null, record: async () => {} };
 // ── Anthropic, con cliente falso ─────────────────────────────────────────────────────
 
 test("clasificar: arma el pedido con el texto ya filtrado, la lista de temas y salida estructurada", async () => {
-  const { client, requests, options } = fakeClient(() => response({ topic: "horarios", intent: "consulta", clear: true }));
+  const { client, requests, options } = fakeClient(() => response({ topic: "horarios", intent: "consulta", clear: true, matter: null }));
   let clock = 1000;
   const model = anthropicModel({ ...NO_LOG, client, now: () => (clock += 250) });
   const r = await model.classify({ messages: safeMessages("Hola, mi dni es 30.555.000. ¿A qué hora cierran?"), topics: TOPICS });
-  assert.deepEqual(r, { ok: true, value: { topic: "horarios", intent: "consulta", clear: true }, usage: { task: "classify", model: DEFAULT_TASKS.classify.model, inputTokens: 120, outputTokens: 30, ms: 250 } });
+  assert.deepEqual(r, { ok: true, value: { topic: "horarios", intent: "consulta", clear: true, matter: null }, usage: { task: "classify", model: DEFAULT_TASKS.classify.model, inputTokens: 120, outputTokens: 30, ms: 250 } });
   assert.equal(requests.length, 1);
   // Sin reintentos del SDK: ante una falla el agente deriva.
   assert.deepEqual(options, [{ maxRetries: 0 }]);
@@ -79,15 +79,15 @@ test("clasificar: arma el pedido con el texto ya filtrado, la lista de temas y s
 });
 
 test("redactar y verificar: mandan las entradas con su clave; verificar no manda la conversación", async () => {
-  const draft = fakeClient(() => response({ text: "Hoy abrimos de 08:00 a 20:00.", citations: [ENTRY.key] }));
+  const draft = fakeClient(() => response({ text: "Hoy TKL Inventada A abre de 08:00 a 20:00.", citations: [ENTRY.key] }));
   const d = await anthropicModel({ ...NO_LOG, client: draft.client }).draft({ messages: safeMessages("¿A qué hora cierran?"), topic: "horarios", entries: [ENTRY] });
-  assert.equal(d.ok && d.value.text, "Hoy abrimos de 08:00 a 20:00.");
+  assert.equal(d.ok && d.value.text, "Hoy TKL Inventada A abre de 08:00 a 20:00.");
   const draftData = JSON.parse(draft.requests[0].messages[0].content);
   assert.deepEqual(draftData.entradas, [{ clave: ENTRY.key, campos: { dia: "hoy, martes", franjas: "de 08:00 a 20:00" } }]);
   assert.equal(draft.requests[0].model, DEFAULT_TASKS.draft.model);
 
   const verify = fakeClient(() => response({ supported: true }));
-  const v = await anthropicModel({ ...NO_LOG, client: verify.client }).verify({ text: safe("Hoy abrimos de 08:00 a 20:00."), entries: [ENTRY] });
+  const v = await anthropicModel({ ...NO_LOG, client: verify.client }).verify({ text: safe("Hoy TKL Inventada A abre de 08:00 a 20:00."), entries: [ENTRY] });
   assert.deepEqual(v.ok && v.value, { supported: true });
   assert.deepEqual(Object.keys(JSON.parse(verify.requests[0].messages[0].content)).sort(), ["entradas", "texto"]);
 });
@@ -110,10 +110,10 @@ test("extraer el pedido: manda solo los mensajes, y una respuesta fuera del esqu
 test("una negativa, una respuesta cortada, vacía o que no cumple el esquema no dan un valor", async () => {
   const cases: [ParseResponse, string][] = [
     [response(null, "refusal"), "refusal"],
-    [response({ topic: "horarios", intent: "consulta", clear: true }, "refusal"), "refusal"],
-    [response({ topic: "horarios", intent: "consulta", clear: true }, "max_tokens"), "invalid_output"],
+    [response({ topic: "horarios", intent: "consulta", clear: true, matter: null }, "refusal"), "refusal"],
+    [response({ topic: "horarios", intent: "consulta", clear: true, matter: null }, "max_tokens"), "invalid_output"],
     [response(null), "invalid_output"],
-    [response({ topic: "farmacias_de_turno", intent: "consulta", clear: true }), "invalid_output"],
+    [response({ topic: "farmacias_de_turno", intent: "consulta", clear: true, matter: null }), "invalid_output"],
     [response({ topic: "horarios", intent: "consulta" }), "invalid_output"],
     [response("horarios"), "invalid_output"],
   ];
@@ -159,7 +159,7 @@ test("el núcleo no construye un cliente del SDK ni con una clave en el entorno:
     let networkCalls = 0;
     globalThis.fetch = (async () => { networkCalls++; throw new Error("sin red en las pruebas"); }) as typeof fetch;
     try {
-      const d = await decide(snapshot("¿A qué hora cierran hoy?"), { model: rulesModel(), knowledge: knowledgeSource(sampleContent(), 1) });
+      const d = await decide(snapshot("¿A qué hora cierran hoy?"), { model: rulesModel(), knowledge: knowledgeSource(sampleContent(), 1), branchNames: { [BRANCH_A]: "Inventada A" } });
       assert.equal(d.action, "reply");
       assert.equal(networkCalls, 0);
     } finally { globalThis.fetch = realFetch; }
@@ -198,7 +198,7 @@ function snapshot(text: string): ConversationSnapshot {
   return {
     ref: { ...scope, conversationId: "conv-1" }, status: "open", assignee: { kind: "none" }, labels: [], messages: [message], triggerMessageId: message.id,
     now: at(30), segmentStartAt: at(-600), pending: { unconfirmedAgentSend: false, errorFlagged: false }, masterSwitch: true, branchId: BRANCH_A,
-    config: { mode: "reply", enabledTopics: [...TOPICS], scopes: [scope], prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS },
+    config: { mode: "reply", enabledTopics: [...TOPICS, "pedidos_y_pagos"], scopes: [scope], prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS },
   };
 }
 
@@ -222,14 +222,29 @@ test("reglas: clasifica por palabras, siempre igual", async () => {
 
 test("reglas: recorre el camino completo con el conocimiento de prueba", async () => {
   const knowledge = knowledgeSource(sampleContent(), 1);
-  const hours = await decide(snapshot("¿A qué hora cierran hoy?"), { model: rulesModel(), knowledge });
-  assert.deepEqual([hours.action, hours.reason, hours.text], ["reply", "ANSWERED", "hoy, martes. de 08:00 a 20:00."]);
+  const hours = await decide(snapshot("¿A qué hora cierran hoy?"), { model: rulesModel(), knowledge, branchNames: { [BRANCH_A]: "Inventada A" } });
+  assert.deepEqual([hours.action, hours.reason, hours.text], ["reply", "ANSWERED", "hoy, martes. de 08:00 a 20:00. TKL Inventada A."]);
   const pickup = await decide(snapshot("¿cómo retiro el pedido?"), { model: rulesModel(), knowledge });
   assert.deepEqual([pickup.action, pickup.text], ["reply", "Se retira en el mostrador con el número de pedido."]);
   const promo = await decide(snapshot("¿Tienen alguna promo?"), { model: rulesModel(), knowledge });
   assert.deepEqual([promo.action, promo.reason, promo.usedKeys], ["reply", "ANSWERED_BY_CODE", ["promociones/2026-12-a"]]);
   const order = await decide(snapshot("Quiero un ibuprofeno"), { model: rulesModel(), knowledge });
-  assert.deepEqual([order.action, order.reason], ["derive", "NO_CLEAR_TOPIC"]);
+  assert.deepEqual([order.action, order.reason], ["derive", "ORDER_REQUESTED"]);
+  // 12/12: los asuntos que resuelve una persona y la insistencia, por palabras.
+  const said = async (text: string) => { const d = await decide(snapshot(text), { model: rulesModel(), knowledge }); return [d.action, d.reason, d.matter, d.priority]; };
+  assert.deepEqual(await said("Ya pagué"), ["reply", "PAYMENT_REPORTED", "pago_realizado", false]);
+  assert.deepEqual(await said("Cancelo el pedido"), ["derive", "CANCELLATION", "cancelacion", false]);
+  assert.deepEqual(await said("¿Hacen preparados magistrales?"), ["reply", "COMPOUNDED", "magistral", false]);
+  assert.deepEqual(await said("¿Cuál es el tope de mi cobertura?"), ["derive", "INSURER_CAP", "tope_obra_social", false]);
+  assert.deepEqual(await said("¿Y mi pedido?"), ["derive", "CUSTOMER_INSISTS", null, true]);
+  assert.deepEqual(await said("Quiero hablar con una persona"), ["derive", "NO_CLEAR_TOPIC", null, false]);
+  // Lo que se parece y no es: preguntar si se puede transferir, decir que no pagó, preguntar si atienden un día, un cupo que no es de la cobertura.
+  for (const text of ["¿Puedo transferir?", "No pagué todavía, ¿aceptan tarjeta?", "¿Me atienden los sábados?", "¿Hay cupos para vacunarse?"]) {
+    const [, reason, matter, priority] = await said(text);
+    assert.ok(!["PAYMENT_REPORTED", "CUSTOMER_INSISTS", "INSURER_CAP"].includes(reason as string) && matter === null && priority === false, `${text}: ${reason}`);
+  }
+  // Preguntar cómo se paga no es decir que pagó.
+  assert.deepEqual((await said("¿Puedo pagar con tarjeta de débito?")).slice(1, 3), ["ANSWERED", null]);
 });
 
 // ── Modelo guionado ──────────────────────────────────────────────────────────────────
@@ -254,7 +269,7 @@ test("la guía de tono va en las instrucciones de quien redacta, y en ninguna ot
   assert.ok(examples.length >= 2, String(examples.length));
   for (const example of examples) assert.equal(checkDraft({ text: example, citations: ["e1"] }, ["e1"]), null, example);
   // Y llega al servicio tal cual.
-  const { client, requests } = fakeClient(() => response({ text: "Hoy abrimos de 08:00 a 20:00.", citations: [ENTRY.key] }));
+  const { client, requests } = fakeClient(() => response({ text: "Hoy TKL Inventada A abre de 08:00 a 20:00.", citations: [ENTRY.key] }));
   await anthropicModel({ ...NO_LOG, client }).draft({ messages: safeMessages("¿A qué hora cierran?"), topic: "horarios", entries: [ENTRY] });
   assert.ok(requests[0].system.includes(TONE_GUIDE));
 });
