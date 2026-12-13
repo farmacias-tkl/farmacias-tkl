@@ -423,6 +423,31 @@ const CREDENTIAL_FORMULA = new RegExp(
   // Sin eso, solo si lleva un dígito: "soy afiliado y quiero" no es una credencial.
   `|((afiliad[oa]|credencial|soci[oa]|carnet|dni|documento)(?:\\s+(?:n[uú]mero|nro\\.?|n[°º])(?![${L}]))*\\s+)[${LN}/-]*\\p{Nd}[${LN}/-]*)`, "giu");
 
+// ── 5b. Número rotulado de cualquier largo, y alias bancario (revisión del 13/12, A1) ──
+
+/** Lo que puede ir entre el rótulo y el dato: "es", "es el", "número", "nro de", dos puntos. */
+const LABEL_FILLER = `(?:\\s*:\\s*|\\s+(?:es|el|la|mi|de|nro\\.?|n[uú]m\\.?|n[uú]mero|n[°º])(?![${L}])(?:\\s*:)?)*`;
+/** Grupos de dígitos con hasta tres separadores entre uno y otro: "12 34 5", "20-1234", "77/01". */
+const NUMBER_RUN = `\\p{Nd}(?:[ .\\-/]{0,3}\\p{Nd})*[${LN}/-]*`;
+const LABEL_WORDS = `d\\.?n\\.?i\\.?|documento|cuil|cuit|afiliad[oa]s?|credencial|soci[oa]|carnet|token`;
+/** Un rótulo de dato y el número que le sigue, tenga el largo que tenga y venga como venga separado. */
+const LABELED_RUN = new RegExp(`((?<![${L}])(${LABEL_WORDS})(?![${L}])${LABEL_FILLER}\\s*)${NUMBER_RUN}`, "giu");
+const LABEL_WORD = new RegExp(`(?<![${L}])(${LABEL_WORDS})(?![${L}])`, "giu");
+const labelKind = (word: string): PlaceholderKind => (/^(?:d|cui)/i.test(word) ? "DNI" : /^token/i.test(word) ? "NUMERO" : "AFILIADO");
+
+/** Un alias dicho con su nombre. Con "es" o dos puntos, lo que sigue es el alias; sin eso, solo si tiene forma de alias. */
+const ALIAS_STATED = new RegExp(`((?<![${L}])alias(?![${L}])(?:\\s+(?:bancario|de\\s+mp|de\\s+mercado\\s*pago|del\\s+banco|cbu|cvu)(?![${L}]))*(\\s+es(?![${L}])\\s*:?\\s*|\\s*:\\s*|\\s+)${QUOTE}*)([${LN}](?:[${LN}.-]*[${LN}])?)`, "giu");
+const ALIAS_SHAPE = /[.\-\p{Nd}]/u;
+/** Tres palabras o más unidas por puntos: la forma más común de un alias ("nombre.apellido.mp"). */
+const DOTTED_ALIAS = new RegExp(`(?<![${LN}.@-])[${LN}]{2,}(?:\\.[${LN}]{2,}){2,}(?![${LN}]|\\.[${LN}])`, "gu");
+
+function replaceLabeledAndAlias(text: string, w: Work): string {
+  let out = text.replace(LABELED_RUN, (_, lead: string, word: string) => lead + w.mark(labelKind(word)));
+  out = out.replace(ALIAS_STATED, (all: string, lead: string, link: string, alias: string) =>
+    (link.trim() !== "" ? alias.length >= 2 : alias.length >= 6 && ALIAS_SHAPE.test(alias)) ? lead + w.mark("DATO_PERSONAL") : all);
+  return out.replace(DOTTED_ALIAS, () => w.mark("DATO_PERSONAL"));
+}
+
 // ── 6. Direcciones ───────────────────────────────────────────────────────────────────
 
 const ADDRESS_STATED = new RegExp(
@@ -580,6 +605,7 @@ function applyRules(text: string, c: Compiled, w: Work, named: Set<string>, onUn
   let out = replaceLinks(text, c, w);
   out = replaceInsurers(out, c, w, named);
   out = replaceNumbers(out, w);
+  out = replaceLabeledAndAlias(out, w);
   out = out.replace(CREDENTIAL_FORMULA, (_, lead1?: string, word1?: string, lead2?: string, word2?: string) =>
     (lead1 ?? lead2 ?? "") + w.mark(/^d/i.test(word1 ?? word2 ?? "") ? "DNI" : "AFILIADO"));
   out = replaceAddresses(out, w);
@@ -591,6 +617,12 @@ function applyRules(text: string, c: Compiled, w: Work, named: Set<string>, onUn
   for (const rx of c.contactNames) out = out.replace(rx, () => w.mark("NOMBRE"));
   return out;
 }
+
+/** Un mensaje sin letras y con algún dígito. */
+const NUMERIC_ONLY = /^[^\p{L}]*\p{Nd}[^\p{L}]*$/u;
+const LEADING_RUN = new RegExp(`^\\s*${NUMBER_RUN}`, "u");
+/** Desde cuántos dígitos, sumados, dos o más mensajes seguidos de solo números son un dato. El mismo mínimo que en un mensaje. */
+export const SPLIT_NUMBER_DIGITS = 6;
 
 // ── La conversación ──────────────────────────────────────────────────────────────────
 
@@ -673,6 +705,12 @@ export function filterConversation(messages: readonly SnapshotMessage[], config:
     if (named.size === 0 && !SAYS_COVERED.test(reply)) unlistedInsurer = true;
   };
 
+  // Un dato partido en mensajes seguidos del cliente (revisión del 13/12, A1): el rótulo que
+  // dijo en esta seguidilla, y los mensajes de solo números que todavía no hacen un dato.
+  let openLabel: { kind: PlaceholderKind; dangling: boolean } | null = null;
+  let loose: { index: number; digits: number }[] = [];
+  const closeRun = () => { openLabel = null; loose = []; };
+
   for (const m of messages) {
     if (m.isInternalNote) { omitted.internalNotes++; continue; }
     if (m.author === "unknown") { omitted.unknownAuthor++; continue; }
@@ -705,15 +743,45 @@ export function filterConversation(messages: readonly SnapshotMessage[], config:
         if (coverageReply.length > COVERAGE_REPLY.messages) coverageReply.shift();
       }
       filtered = w.mark(turn === "identity" ? "DATO_PERSONAL" : "COBERTURA");
+      closeRun();
     } else if (text === null) {
       filtered = w.mark("TEXTO_LARGO");
+      closeRun();
+    } else if (m.author === "customer" && openLabel !== null && NUMERIC_ONLY.test(text)) {
+      // Solo números después de un rótulo: es el dato, o lo que le faltaba.
+      filtered = w.mark(openLabel.kind);
     } else {
       const named = new Set<string>();
-      filtered = applyRules(text, c, w, named, () => { if (m.author === "customer") unlistedInsurer = true; });
+      let lead = "";
+      let body = text;
+      if (m.author === "customer" && openLabel?.dangling) {
+        // El rótulo quedó sin su número ("mi dni es"): el número con el que empieza este mensaje es ese.
+        const start = LEADING_RUN.exec(text);
+        if (start) { lead = w.mark(openLabel.kind); body = text.slice(start[0].length); }
+      }
+      filtered = lead + applyRules(body, c, w, named, () => { if (m.author === "customer") unlistedInsurer = true; });
       if (m.author === "customer") {
         for (const id of named) insurerIds.add(id);
         // Solo en lo que escribe el cliente: un texto de la farmacia puede nombrar un programa propio.
         filtered = replaceUnlistedPrograms(filtered, w, () => { unlistedInsurer = true; unlistedProgram = true; });
+      }
+      if (m.author !== "customer") closeRun();
+      else if (NUMERIC_ONLY.test(text)) {
+        // Solo números, sin rótulo. Si el filtro no lo tapó solo, se junta con los de al lado.
+        if (!HAS_DIGIT.test(w.render(filtered))) loose = [];
+        else {
+          loose.push({ index: out.length, digits: countDigits(text) });
+          if (loose.length >= 2 && loose.reduce((n, l) => n + l.digits, 0) >= SPLIT_NUMBER_DIGITS) {
+            for (const l of loose.slice(0, -1)) { out[l.index] = { ...out[l.index], text: issue(`[${PLACEHOLDER_LABELS.NUMERO}]`) }; counts.NUMERO++; }
+            filtered = w.mark("NUMERO");
+          }
+        }
+      } else {
+        loose = [];
+        const labels = [...text.matchAll(LABEL_WORD)];
+        const last = labels[labels.length - 1];
+        // Queda sin su número si después del rótulo no hay ningún dígito.
+        openLabel = last ? { kind: labelKind(last[1]), dangling: !HAS_DIGIT.test(text.slice(last.index)) } : null;
       }
     }
 

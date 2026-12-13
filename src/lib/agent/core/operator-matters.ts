@@ -61,6 +61,22 @@ const MATTER_WORDS: [Matter, RegExp][] = [
 /** "¿Y mi pedido?", "¿me atienden?": pregunta por algo que ya pidió o pide que lo atiendan. "¿Me atienden los sábados?" es otra cosa. */
 const INSISTS = word("y mi pedido|mi pedido\\s*\\?|me (?:atienden|pueden atender|van a atender|responden|contestan)(?=\\s*[?!.]*\\s*$)|hay alguien|sigo esperando|me env[ií]an el pedido|novedades");
 
+/**
+ * Una consulta clínica (revisión del 13/12, A3): qué tomar, cuánto, cada cuánto, con qué se
+ * puede mezclar. El agente no la responde ni contesta otra cosa del mismo mensaje: pasa a una
+ * persona. Pedir un producto ("necesito un jarabe para la tos") no lo es.
+ */
+const CLINICAL = word(
+  "qu[eé] (?:puedo|podr[ií]a|me conviene|debo|deber[ií]a|tengo que|le puedo|le doy|le damos|tomo|uso|me pongo)(?: (?:tomar|dar|darle|aplicar|usar|poner|ponerle))?(?= |\\?|$)(?! el colectivo)"
+  + "|qu[eé] (?:me |le |nos )?(?:recomiend[a-zá]*|recomend[a-zá]*|aconsej[a-zá]*|suger[a-zá]*|conviene)"
+  + "|(?:se puede|puedo|puede|podr[ií]a) (?:tomar|mezclar|combinar|dar|darle|usar|aplicar)"
+  + "|cada cu[aá]nt[oa]s? (?:horas|d[ií]as)?|cu[aá]nt[oa]s? (?:gotas|comprimidos|pastillas|ml|mg) (?:tomo|le doy|se toman?|tengo que|debo|por)"
+  + "|dosis|efectos? (?:secundarios?|adversos?|colaterales?)|contraindicad[oa]s?|contraindicaci[oó]n(?:es)?|interact[uú]a|(?:sirve|es bueno|es buena|sirven) para");
+/** ¿Ese texto hace una consulta clínica, por palabras? */
+export const asksClinical = (text: string): boolean => CLINICAL.test(text);
+/** ¿Ese texto pide cancelar, por palabras? Aunque nombre además otro asunto. */
+export const saysCancellation = (text: string): boolean => MATTER_WORDS.some(([matter, rx]) => matter === "cancelacion" && rx.test(text));
+
 /** El asunto que nombra ese texto, por palabras; `null` si ninguno. */
 export const matterInText = (text: string): Matter | null => MATTER_WORDS.find(([, rx]) => rx.test(text))?.[0] ?? null;
 /** ¿Ese texto insiste, por palabras? */

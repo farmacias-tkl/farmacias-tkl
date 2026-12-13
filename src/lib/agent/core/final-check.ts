@@ -20,7 +20,7 @@
  *
  * PURO.
  */
-import { PLACEHOLDER_LABELS, readSafeText, type SafeText } from "./pii-filter";
+import { PLACEHOLDER_LABELS, readSafeText, SPLIT_NUMBER_DIGITS, type SafeText } from "./pii-filter";
 
 export const LEAK_CODES = Object.freeze(["DIGITS", "AT_SIGN", "LABELED_NUMBER"] as const);
 export type LeakCode = (typeof LEAK_CODES)[number];
@@ -48,11 +48,15 @@ const AT_SIGN = /[@＠﹫]/u;
 const GAP = "[^\\p{L}\\p{Nd}?!]{0,40}";
 const LABELED_NUMBER = new RegExp(
   // La palabra puede ir pegada al número ("DNI42").
-  "(?<![\\p{L}\\p{Nd}])(?:d\\.?n\\.?i|afiliad[oa]|credencial|calle|piso|depto|dpto|departamento)(?![\\p{L}])" +
+  "(?<![\\p{L}\\p{Nd}])(?:d\\.?n\\.?i|documento|cuil|cuit|token|afiliad[oa]|credencial|calle|piso|depto|dpto|departamento)(?![\\p{L}])" +
   // En el medio, hasta seis palabras de relleno ("es", "el", "número", "siguiente", "n.º", una marca del filtro)...
   `(?:${GAP}(?:es|la|el|mi|nro|n[uú]m|n[uú]mero|no?|o|siguiente|marca)(?![\\p{L}\\p{Nd}])){0,6}` +
   // ...y después una sola palabra que lleve un dígito, con cualquier guion o punto.
   `${GAP}[\\p{L}\\p{Nd}\\p{Pd}/.]{0,20}?\\p{Nd}`, "iu");
+
+/** Un alias bancario dicho con su nombre: después de "alias", una palabra con punto, guion o número adentro. */
+const LABELED_ALIAS = new RegExp(
+  `(?<![\\p{L}\\p{Nd}])alias(?![\\p{L}])(?:${GAP}(?:es|el|mi|tu|su|bancario)(?![\\p{L}\\p{Nd}])){0,4}${GAP}[\\p{L}\\p{Nd}]+(?:[.\\p{Pd}][\\p{L}\\p{Nd}]|\\p{Nd})`, "iu");
 
 /** Qué formas de dato tiene un texto. Para las pruebas y para el control; no devuelve el texto. */
 export function leakCodes(text: string): LeakCode[] {
@@ -66,7 +70,7 @@ export function leakCodes(text: string): LeakCode[] {
   // ("[DNI] 42"); y con un espacio donde había un carácter que no se ve, por si separaba la
   // palabra de la anterior.
   const spaced = text.normalize("NFKC").replace(INVISIBLE, " ");
-  if ([visible.replace(PLACEHOLDER, STAND_IN), visible, spaced.replace(PLACEHOLDER, STAND_IN), spaced].some((t) => LABELED_NUMBER.test(t))) {
+  if ([visible.replace(PLACEHOLDER, STAND_IN), visible, spaced.replace(PLACEHOLDER, STAND_IN), spaced].some((t) => LABELED_NUMBER.test(t) || LABELED_ALIAS.test(t))) {
     found.push("LABELED_NUMBER");
   }
   return found;
@@ -79,5 +83,53 @@ export function leakCodes(text: string): LeakCode[] {
 export function finalCheck(texts: readonly SafeText[]): FinalCheckResult {
   const found = new Set<LeakCode>();
   for (const t of texts) for (const code of leakCodes(readSafeText(t))) found.add(code);
+  return found.size === 0 ? { ok: true } : { ok: false, codes: LEAK_CODES.filter((c) => found.has(c)) };
+}
+
+// ── Mensajes seguidos del cliente (revisión del 13/12, A1) ───────────────────────────
+
+export interface CheckedMessage { author: string; text: SafeText }
+
+const DATA_LABEL = /(?<![\p{L}\p{Nd}])(?:d\.?n\.?i|documento|cuil|cuit|token|afiliad[oa]s?|credencial)(?![\p{L}])/iu;
+const HAS_LETTER = /\p{L}/u;
+/** Una marca del filtro, para leer dos mensajes juntos: una palabra que no es relleno, así lo ya tapado no se cuenta otra vez. */
+const COVERED = " tapado ";
+
+/**
+ * Lo que se ve solo al leer juntos los mensajes seguidos del cliente, por mensaje: un rótulo
+ * en uno y su número en el siguiente, o un número partido en mensajes de solo números. Un
+ * mensaje de otro autor los separa.
+ */
+export function crossMessageCodes(messages: readonly CheckedMessage[]): LeakCode[][] {
+  const codes: Set<LeakCode>[] = messages.map(() => new Set());
+  let labelSeen = false;
+  let previous: string | null = null;
+  let loose: { index: number; digits: number }[] = [];
+  messages.forEach((m, i) => {
+    if (m.author !== "customer") { labelSeen = false; previous = null; loose = []; return; }
+    const plain = readSafeText(m.text).normalize("NFKC").replace(INVISIBLE, "").replace(PLACEHOLDER, COVERED);
+    const digits = (plain.match(/\p{Nd}/gu) ?? []).length;
+    if (digits > 0 && !HAS_LETTER.test(plain)) {
+      if (labelSeen) codes[i].add("LABELED_NUMBER");
+      else {
+        loose.push({ index: i, digits });
+        if (loose.length >= 2 && loose.reduce((n, l) => n + l.digits, 0) >= SPLIT_NUMBER_DIGITS) for (const l of loose) codes[l.index].add("DIGITS");
+      }
+    } else {
+      loose = [];
+      // El rótulo quedó al final de un mensaje y el número abre el siguiente.
+      if (previous !== null && !LABELED_NUMBER.test(previous) && !LABELED_NUMBER.test(plain) && LABELED_NUMBER.test(`${previous}\n${plain}`)) codes[i].add("LABELED_NUMBER");
+      labelSeen = DATA_LABEL.test(plain);
+    }
+    previous = plain;
+  });
+  return codes.map((found) => LEAK_CODES.filter((c) => found.has(c)));
+}
+
+/** El control final de una conversación: cada mensaje solo, y los mensajes seguidos del cliente juntos. */
+export function finalCheckMessages(messages: readonly CheckedMessage[]): FinalCheckResult {
+  const found = new Set<LeakCode>();
+  for (const m of messages) for (const code of leakCodes(readSafeText(m.text))) found.add(code);
+  for (const codes of crossMessageCodes(messages)) for (const code of codes) found.add(code);
   return found.size === 0 ? { ok: true } : { ok: false, codes: LEAK_CODES.filter((c) => found.has(c)) };
 }

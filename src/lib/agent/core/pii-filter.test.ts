@@ -293,7 +293,8 @@ test("reemplazar un bono no esconde un dato: lo que el control final frenaba ant
     proven++;
     for (const code of before) assert.ok(after.includes(code), `${text}: ${T(run([msg("customer", text)]).messages[0].text)}`);
   }
-  assert.ok(proven >= 5, `casos que prueban algo: ${proven}`);
+  // Desde el 13/12 el filtro tapa también el número corto que sigue a "d.n.i": ese caso ya no prueba esta regla.
+  assert.ok(proven >= 4, `casos que prueban algo: ${proven}`);
   // Un número no es el nombre de un bono.
   for (const text of ["Tengo el bono de descuento del 15%", "Tengo el bono 4B", "¿El cupón 2 sirve?"]) {
     const out = run([msg("customer", text)]);
@@ -669,6 +670,59 @@ test("un texto del conocimiento con forma de dato personal no se manda", () => {
 
 test("una configuración con una expresión que no se sabe traducir se rechaza", () => {
   assert.throws(() => run([msg("customer", "hola")], { ...config, identityQuestions: ["\\d+"] }), /no se sabe traducir/);
+});
+
+// ── Revisión del 13/12 (A1): número rotulado de cualquier largo, alias y dato partido en mensajes ──
+
+test("un número que sigue a DNI, documento, CUIL, afiliado, credencial o token se tapa, tenga el largo que tenga", () => {
+  assert.equal(one("el token es 4821"), "el token es [NÚMERO]");
+  assert.equal(one("token 48 21, gracias"), "token [NÚMERO], gracias");
+  assert.equal(one("Token: 482"), "Token: [NÚMERO]");
+  assert.equal(one("dni 12 34 5"), "dni [DNI]");
+  // "es el" lo lee también la regla de la credencial dicha con su nombre: quedan dos marcas y ningún número.
+  assert.equal(one("mi documento es el 12.34"), "mi documento es [DNI] [DNI]");
+  assert.equal(one("mi documento: 12.34"), "mi documento: [DNI]");
+  assert.equal(one("cuil 20-1234"), "cuil [DNI]");
+  assert.equal(one("nro de afiliado 12 3 4 y quiero ibuprofeno"), "nro de afiliado [AFILIADO] y quiero ibuprofeno");
+  assert.equal(one("credencial número 77/01"), "credencial número [AFILIADO]");
+  for (const t of ["el token es 4821", "dni 12 34 5", "cuil 20-1234", "mi documento es el 12.34"]) assert.deepEqual(leakCodes(one(t)), [], t);
+});
+
+test("la palabra sola, sin número atrás, no tapa nada", () => {
+  assert.equal(one("tengo el token, quiero 2 cajas"), "tengo el token, quiero 2 cajas");
+  assert.equal(one("no tengo el documento a mano"), "no tengo el documento a mano");
+});
+
+test("el alias bancario se tapa, dicho con su nombre o con su forma", () => {
+  assert.equal(one("mi alias es farma.prueba.mp"), "mi alias es [DATO PERSONAL]");
+  assert.equal(one("Alias: FARMA.PRUEBA"), "Alias: [DATO PERSONAL]");
+  assert.equal(one("el alias farma-prueba1 no me anda"), "el alias [DATO PERSONAL] no me anda");
+  assert.equal(one("transferí a persona.inventada.mp recién"), "transferí a [DATO PERSONAL] recién");
+  // Preguntar por el alias no es decirlo.
+  assert.equal(one("¿me pasás el alias?"), "¿me pasás el alias?");
+  assert.equal(one("a qué alias transfiero"), "a qué alias transfiero");
+});
+
+test("un dato partido en mensajes seguidos del cliente se tapa en todos", () => {
+  assert.equal(all([msg("customer", "mi dni es"), msg("customer", "1234"), msg("customer", "5678")]), "mi dni es\n[DNI]\n[DNI]");
+  assert.equal(all([msg("customer", "dni 1234"), msg("customer", "5678")]), "dni [DNI]\n[DNI]");
+  assert.equal(all([msg("customer", "te paso el token"), msg("customer", "4821")]), "te paso el token\n[NÚMERO]");
+  assert.equal(all([msg("customer", "afiliado"), msg("customer", "12 34 después les paso la receta")]), "afiliado\n[AFILIADO] después les paso la receta");
+  // Sin rótulo: dos mensajes de solo números que juntos hacen un dato.
+  assert.equal(all([msg("customer", "1234"), msg("customer", "5678")]), "[NÚMERO]\n[NÚMERO]");
+  assert.equal(all([msg("customer", "12"), msg("customer", "345"), msg("customer", "678")]), "[NÚMERO]\n[NÚMERO]\n[NÚMERO]");
+  // Una nota interna o un adjunto en el medio no los separa.
+  assert.equal(all([msg("customer", "mi dni es"), msg("operator", "nota", { isInternalNote: true }), msg("customer", null), msg("customer", "1234")]), "mi dni es\n[DNI]");
+});
+
+test("lo que no es un dato partido queda como está", () => {
+  assert.equal(all([msg("customer", "2")]), "2");
+  assert.equal(all([msg("customer", "2"), msg("customer", "600")]), "2\n600");
+  // Un mensaje con palabras cierra el rótulo.
+  assert.equal(all([msg("customer", "mi dni es 12345678"), msg("customer", "quiero 2 cajas"), msg("customer", "600")]), "mi dni es [DNI]\nquiero 2 cajas\n600");
+  // Y un mensaje de la farmacia en el medio, también.
+  assert.equal(all([msg("customer", "no encuentro el token"), msg("operator", "¿Cuántas cajas querés?"), msg("customer", "2")]), "no encuentro el token\n¿Cuántas cajas querés?\n2");
+  assert.equal(all([msg("customer", "1234"), msg("operator", "¿Algo más?"), msg("customer", "5678")]), "1234\n¿Algo más?\n5678");
 });
 
 console.log(`\npii-filter: ${passed} ok, ${failures.length} fail`);
