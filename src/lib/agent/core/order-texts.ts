@@ -1,0 +1,74 @@
+/**
+ * Los textos de la toma de pedido por conversación (Dirección/Supervisión, 12/12 y 13/12).
+ *
+ * Todos los arma el código: voseo, cortos, sin tecnicismos, una pregunta por mensaje. El modelo
+ * no redacta ninguno. Las opciones de una aclaración salen de la hoja "Aclaraciones de productos"
+ * y los medios de pago, de la hoja "Medios de pago": el código no trae ninguna lista propia.
+ *
+ * Dos de estas preguntas abren un turno del filtro, y es a propósito: la que pide la dirección
+ * (lo que conteste el cliente se tapa entero y la ficha anota solo que se recibió) y la de la
+ * cobertura (la respuesta la resuelve el código).
+ *
+ * PURO.
+ */
+import { OUT_OF_HOURS_PREFIX } from "./call-center-hours";
+import type { OrderForm, QuestionKind } from "./order-form";
+
+const tkl = (name: string) => `TKL ${name.trim().replace(/^tkl\s+/i, "")}`;
+const and = (items: readonly string[]) => (items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} y ${items[items.length - 1]}`);
+const or = (items: readonly string[]) => (items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} o ${items[items.length - 1]}`);
+
+export const ASK_ITEMS_TEXT = "¿Qué necesitás? Podés escribirnos los productos o mandarnos la receta.";
+export const ASK_MODE_TEXT = "¿Lo retirás o te lo enviamos?";
+/** Con una receta sola (12/12). */
+export const ASK_MODE_PRESCRIPTION_TEXT = "Recibimos tu receta. ¿Te la enviamos o preferís retirarla en alguna sucursal?";
+export const ASK_PICKUP_BRANCH_START = "¿En qué sucursal lo retirás? Tenemos";
+export const askPickupBranchText = (names: readonly string[]) => `${ASK_PICKUP_BRANCH_START} ${and(names.map(tkl))}.`;
+export const ASK_ADDRESS_TEXT = "¿A qué dirección te lo enviamos?";
+export const ASK_COVERAGE_TEXT = "¿Es por obra social o particular?";
+export const ASK_TODAY_TEXT = "¿Lo necesitás para hoy?";
+export const ASK_PAYMENT_START = "¿Cómo preferís pagar? Tenemos";
+export const askPaymentText = (methods: readonly string[]) => `${ASK_PAYMENT_START} ${and(methods.map((m) => m.charAt(0).toLowerCase() + m.slice(1)))}.`;
+
+/** La aclaración de un producto: qué falta y entre qué opciones. El nombre es el que cargó una persona en la hoja. */
+export const clarificationStart = (label: string, ask: string) => `¿Qué ${ask} querés de ${label}?`;
+export const clarificationText = (label: string, ask: string, options: readonly string[]) => `${clarificationStart(label, ask)} Tenemos ${or(options)}.`;
+/** La promoción de una de las opciones, dicha en la misma pregunta: "Este mes x10 está 2x1." */
+export const optionPromotionText = (option: string, period: string, offer: string) => `${period} ${option} ${offer}.`;
+
+export const ORDER_TAKEN_TEXT = "Listo, ya le pasamos tu pedido al equipo.";
+/** Cuando el pedido ya estaba pasado y el cliente contesta una aclaración o le cambia algo. */
+export const ORDER_UPDATED_TEXT = "Listo, ya lo anotamos en tu pedido.";
+
+/** Fuera de horario, antes de una pregunta del pedido: cuándo se retoma, sin el "dejanos tu consulta". */
+export const outOfHoursLead = (resumes: string) => `${OUT_OF_HOURS_PREFIX} Retomamos ${resumes}.`;
+
+export const OPEN_TODAY_START = "Hoy sigue";
+export const NONE_OPEN_TODAY_TEXT = "Hoy ya no queda ninguna sucursal abierta.";
+/** Las sucursales que todavía están abiertas hoy, cuando el chat está fuera de horario y el cliente lo necesita hoy. */
+export function openTodayText(open: ReadonlyArray<{ name: string; until: string }>): string {
+  if (open.length === 0) return NONE_OPEN_TODAY_TEXT;
+  const list = and(open.map((b) => `${tkl(b.name)} hasta las ${b.until}`));
+  return open.length === 1 ? `${OPEN_TODAY_START} abierta ${list}.` : `${OPEN_TODAY_START}n abiertas ${list}.`;
+}
+
+/**
+ * Qué pregunta del pedido hace ese mensaje del agente, si hace alguna. Se reconoce por el texto,
+ * como la pregunta por la sucursal: lo que vale es lo que el cliente recibió.
+ */
+export function askedIn(text: string, form: OrderForm): { kind: QuestionKind; itemId: number | null; detail: number | null } | null {
+  const plain = (kind: QuestionKind) => ({ kind, itemId: null, detail: null });
+  for (const item of form.items) {
+    for (let d = 0; d < item.details.length; d++) {
+      if (item.label !== null && text.includes(clarificationStart(item.label, item.details[d].ask))) return { kind: "clarification", itemId: item.id, detail: d };
+    }
+  }
+  if (text.includes(ASK_ITEMS_TEXT)) return plain("items");
+  if (text.includes(ASK_MODE_TEXT) || text.includes(ASK_MODE_PRESCRIPTION_TEXT)) return plain("mode");
+  if (text.includes(ASK_PICKUP_BRANCH_START)) return plain("pickup_branch");
+  if (text.includes(ASK_ADDRESS_TEXT)) return plain("address");
+  if (text.includes(ASK_COVERAGE_TEXT)) return plain("coverage");
+  if (text.includes(ASK_TODAY_TEXT)) return plain("today");
+  if (text.includes(ASK_PAYMENT_START)) return plain("payment");
+  return null;
+}

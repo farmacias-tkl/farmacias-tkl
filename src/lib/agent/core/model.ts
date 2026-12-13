@@ -215,6 +215,8 @@ export interface KnowledgeSource {
   optionPromotion?(product: string, option: string, at: Date): { key: string; period: string; offer: string } | null;
   /** Los medios de pago cargados que valen para esa modalidad (hoja "Medios de pago"). */
   paymentMethods?(mode: "pickup" | "delivery"): string[];
+  /** Las sucursales que atienden público y están abiertas en ese momento, con la hora hasta la que atienden (hojas Horarios y Feriados). */
+  openBranchesNow?(at: Date): Array<{ id: string; until: string }>;
   /** Hasta qué hora se toman pedidos para esa sucursal, si difiere del horario del local. `null`: vale el del local. */
   orderHours?(branchId: string): ReadonlyArray<{ from: string; to: string }> | null;
   /** Las sucursales de las que salen los envíos (dato de la planilla). Vacío si no está cargado. */

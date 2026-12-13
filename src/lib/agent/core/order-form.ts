@@ -109,6 +109,10 @@ export interface OrderForm {
   seeded: string[];
   /** Cuándo quedó lista por primera vez: de ahí cuenta la espera al operador (rama 4). */
   readyAt: number | null;
+  /** Un operador ya escribió o tiene asignada la conversación. */
+  taken: boolean;
+  /** Lo que el cliente escribió desde la última respuesta ya se leyó como parte del pedido. */
+  turnConsumed: boolean;
 }
 
 export interface Meta { at: number; messageId: string | null; by: EventAuthor; /** Cómo se muestra el valor, si no es el valor mismo (el nombre de una sucursal). */ show?: string }
@@ -125,7 +129,7 @@ export function emptyForm(conversationKey: string, segmentStartAt: number): Orde
     mode: field("falta_confirmar"), branch: field("falta_confirmar"), coverage: field("falta_confirmar"), insurerIds: [], programIds: [], unlistedInsurer: false,
     prescription: { received: false, providers: [], attachments: 0 }, forToday: field("no_se_pregunto"), payment: field("no_se_pregunto"),
     billing: { dni: false, affiliate: false, address: false }, paymentReceipt: false, receipts: [], asked: null, askedKinds: [], offer: null, commitments: [], events: [],
-    seeded: [], readyAt: null,
+    seeded: [], readyAt: null, taken: false, turnConsumed: false,
   };
 }
 
@@ -157,8 +161,9 @@ export type FieldName = keyof ValueOf;
 export function setField<K extends FieldName>(f: OrderForm, name: K, value: ValueOf[K], source: FieldSource, meta: Meta, state: FieldState = "confirmado"): FormEvent[] {
   const put = <T>(target: FormField<T>, v: T) => { target.value = v; target.state = state; target.source = source; target.messageId = meta.messageId; };
   if (name === "dni" || name === "affiliate" || name === "address") {
-    if (f.billing[name]) return [];
-    f.billing[name] = true;
+    const key = name as "dni" | "affiliate" | "address";
+    if (f.billing[key]) return [];
+    f.billing[key] = true;
     return [record(f, meta, name === "dni" ? "DNI" : name === "affiliate" ? "afiliado" : "dirección", null, name === "address" ? "recibida" : "recibido", false)];
   }
   if (name === "mode") {
@@ -199,6 +204,47 @@ export function setField<K extends FieldName>(f: OrderForm, name: K, value: Valu
   const before = f.payment.value;
   put(f.payment, v);
   return [record(f, meta, "medio de pago preferido", before, v, false)];
+}
+
+/** Llegó una receta: el link de una plataforma (se anota el dominio configurado, nunca el link) o un adjunto. */
+export function notePrescription(f: OrderForm, got: { providers: readonly string[]; attachments: number }, meta: Meta): FormEvent[] {
+  const fresh = got.providers.filter((p) => !f.prescription.providers.includes(p));
+  if (fresh.length === 0 && got.attachments === 0) return [];
+  f.prescription.received = true;
+  f.prescription.providers = [...f.prescription.providers, ...fresh].sort();
+  f.prescription.attachments += got.attachments;
+  return [record(f, meta, "receta", null, "recibida", false)];
+}
+
+export function noteReceipt(f: OrderForm, meta: Meta): FormEvent[] {
+  if (f.paymentReceipt) return [];
+  f.paymentReceipt = true;
+  return [record(f, meta, "comprobante de pago", null, "recibido", false)];
+}
+
+/** El pedido pasó al equipo: lo cerró el menú, o el agente terminó de tomarlo. */
+export function markReady(f: OrderForm, meta: Meta): FormEvent[] {
+  if (f.status !== "en_armado") return [];
+  const event = record(f, meta, "pedido", null, meta.by === "menu" ? "cerrado por el menú" : "pasado al equipo", false);
+  f.status = "lista";
+  f.readyAt = meta.at;
+  f.asked = null;
+  return [event];
+}
+
+/** Un operador escribió o tiene la conversación: el pedido es suyo. La pregunta que hubiera pendiente ya no vale. */
+export function markTaken(f: OrderForm, meta: Meta): FormEvent[] {
+  f.asked = null;
+  if (f.taken || !hasOrder(f) || !isActive(f)) return [];
+  f.taken = true;
+  const event = record(f, meta, "pedido", null, "tomado por un operador", false);
+  if (f.status !== "modificada") f.status = "tomada";
+  return [event];
+}
+
+/** Después de avisar un cambio, la ficha vuelve a su estado: lista, o tomada si ya hay un operador. */
+export function settleModified(f: OrderForm): void {
+  if (f.status === "modificada") f.status = f.taken ? "tomada" : "lista";
 }
 
 // ── Ítems ──────────────────────────────────────────────────────────────────────────────
@@ -312,6 +358,8 @@ export function missingStep(f: OrderForm, ctx: MissingContext): MissingStep {
     const listed = f.items.some((i) => i.status !== "quitado");
     if (!listed && !f.prescription.received && !f.itemsUnread) return required("items");
     if (f.mode.value === null) return required("mode");
+    // Fuera de horario, si lo necesita hoy se le nombran las sucursales abiertas: se pregunta antes de la sucursal.
+    if (ctx.closed && f.forToday.state === "no_se_pregunto" && !asked("today")) return { kind: "today" };
     if (f.mode.value === "pickup" && f.branch.state !== "confirmado") return ctx.branches > 0 ? required("pickup_branch") : { kind: "stuck" };
     if (f.mode.value === "delivery" && !f.billing.address) return required("address");
     if (f.coverage.value === null) return required("coverage");
@@ -482,6 +530,7 @@ export function parseOrderForm(v: unknown): OrderForm | null {
   if (asked !== null && !(isObject(asked) && short(asked.kind, 30) && (asked.itemId === null || typeof asked.itemId === "number") && (asked.detail === null || typeof asked.detail === "number") && optional(asked.messageId, 100))) return null;
   if (v.offer !== null && !(isObject(v.offer) && short(v.offer.key) && optional(v.offer.messageId, 100))) return null;
   if (v.readyAt !== null && typeof v.readyAt !== "number") return null;
+  if (typeof v.taken !== "boolean" || typeof v.turnConsumed !== "boolean") return null;
   const items = v.items;
   if (!Array.isArray(items) || items.length > 60 || !items.every((i) => isObject(i) && typeof i.id === "number" && short(i.product) && optional(i.label) && optional(i.messageId, 100)
     && ["vigente", "quitado", "a_confirmar"].includes(i.status as string) && isField(i.presentation, isText) && isField(i.concentration, isText) && isField(i.quantity, isText)

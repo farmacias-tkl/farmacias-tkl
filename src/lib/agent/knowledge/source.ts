@@ -283,6 +283,16 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
   const paymentMethods = (mode: "pickup" | "delivery") => content.mediosDePago.filter((m) => m.valeEn.includes(mode === "pickup" ? "sucursal" : "envio")).map((m) => m.medio);
   const insurerAsksToken = (insurerId: string) => content.obrasSociales.some((o) => o.id === insurerId && o.pideToken === true);
   const orderHours = (branchId: string) => content.horarioPedidos.find((r) => r.branchId === branchId)?.franjas ?? null;
+  /** Las sucursales que atienden público y están abiertas en ese momento, con la hora hasta la que atienden. Una sin dato para hoy no figura. */
+  function openBranchesNow(at: Date): Array<{ id: string; until: string }> {
+    const today = arDayISO(at);
+    const time = new Date(at.getTime() - 3 * 3_600_000).toISOString().slice(11, 16);
+    return publicBranchIds.flatMap((id) => {
+      const day = hoursOn(id, today, "", { when: "today", dayName: DAY_NAMES[weekday(today) - 1] });
+      const range = day.ok ? (day.entry.hours?.ranges ?? []).find((r) => r.from <= time && time < r.to) : undefined;
+      return range ? [{ id, until: range.to }] : [];
+    });
+  }
 
-  return { version, insurers, insurerAtBranch, insurerDisplayName, branchesAccepting, allBranchIds, publicBranchIds, branchLocality, branchAddress, callCenter, orderHours, insurerAsksToken, productClarification, optionPromotion, paymentMethods, dispatchBranchIds: dispatch, select, approvedText, joinApproved: joinOfferTexts, stillHolds };
+  return { version, insurers, insurerAtBranch, insurerDisplayName, branchesAccepting, allBranchIds, publicBranchIds, branchLocality, branchAddress, callCenter, orderHours, openBranchesNow, insurerAsksToken, productClarification, optionPromotion, paymentMethods, dispatchBranchIds: dispatch, select, approvedText, joinApproved: joinOfferTexts, stillHolds };
 }

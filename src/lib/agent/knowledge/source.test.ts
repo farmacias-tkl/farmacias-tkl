@@ -272,5 +272,15 @@ test("rama 3 · los medios de pago para ofrecer salen de la hoja, según la moda
   assert.deepEqual([s.paymentMethods?.("delivery"), s.paymentMethods?.("pickup")], [["Tarjeta de débito"], ["Tarjeta de débito", "Efectivo"]]);
 });
 
+test("rama 3 · las sucursales abiertas en este momento, con la hora hasta la que atienden; un feriado usa su fila y una sin dato no figura", () => {
+  const at = (iso: string) => source.openBranchesNow?.(new Date(iso));
+  // Martes 12:00: A (8 a 20) y B (9 a 13). A las 14:00 solo A. A las 21:00, ninguna.
+  assert.deepEqual(at("2026-12-15T15:00:00.000Z"), [{ id: BRANCH_A, until: "20:00" }, { id: BRANCH_B, until: "13:00" }]);
+  assert.deepEqual(at("2026-12-15T17:00:00.000Z"), [{ id: BRANCH_A, until: "20:00" }]);
+  assert.deepEqual(at("2026-12-16T00:00:00.000Z"), []);
+  // Feriado del 25/12: A cerrada, B de 9 a 13. El depósito no atiende público.
+  assert.deepEqual(at("2026-12-25T15:00:00.000Z"), [{ id: BRANCH_B, until: "13:00" }]);
+});
+
 console.log(`\nsource: ${passed} ok, ${failures.length} fail`);
 if (failures.length) process.exit(1);

@@ -6,8 +6,8 @@
  */
 import assert from "node:assert/strict";
 import {
-  COMMITMENT_MINUTES, addCommitment, addItem, cancelForm, commitmentKind, emptyForm, eventsNotice, matchOption, missingStep, removeItem, renderFormNote, setDetail,
-  setField, setItemField, settleCommitments, tickCommitments, type OrderForm,
+  COMMITMENT_MINUTES, addCommitment, addItem, cancelForm, commitmentKind, emptyForm, eventsNotice, markReady, markTaken, matchOption, missingStep, notePrescription, parseOrderForm,
+  removeItem, renderFormNote, setDetail, setField, setItemField, settleCommitments, tickCommitments, type OrderForm,
 } from "./order-form";
 
 let passed = 0;
@@ -116,8 +116,46 @@ test("'para hoy' y el medio de pago se preguntan solo cuando corresponde, y nunc
 
 test("una receta alcanza para empezar: no se pregunta qué necesita", () => {
   const f = fresh();
-  f.prescription.received = true;
+  const events = notePrescription(f, { providers: ["recetas.inventada.example"], attachments: 0 }, by("m1"));
+  assert.deepEqual(events.map((e) => [e.field, e.after, e.important]), [["receta", "recibida", false]]);
+  // Otra del mismo proveedor no es una novedad.
+  assert.deepEqual(notePrescription(f, { providers: ["recetas.inventada.example"], attachments: 0 }, by("m2")), []);
   assert.equal(missingStep(f, { closed: false, paymentMethods: 0, branches: 2 }).kind, "mode");
+});
+
+test("fuera de horario, 'para hoy' se pregunta enseguida después de la modalidad: de eso depende qué sucursal conviene", () => {
+  const f = fresh();
+  addItem(f, { product: "jarabe inventado", quantity: "1", presentation: null, concentration: null }, null, by("m1"));
+  setField(f, "mode", "pickup", "cliente", by("m2"));
+  assert.equal(missingStep(f, { closed: true, paymentMethods: 0, branches: 2 }).kind, "today");
+  assert.equal(missingStep(f, { closed: false, paymentMethods: 0, branches: 2 }).kind, "pickup_branch");
+});
+
+test("estados: lista cuando pasa al equipo, tomada cuando escribe un operador; ninguno de los dos pasos es un cambio importante", () => {
+  const f = fresh();
+  addItem(f, { product: "jarabe inventado", quantity: "1", presentation: null, concentration: null }, null, by("m1"));
+  markReady(f, { at: T0 + 60_000, messageId: "a1", by: "agente" });
+  assert.deepEqual([f.status, f.readyAt, f.taken], ["lista", T0 + 60_000, false]);
+  markTaken(f, { at: T0 + 120_000, messageId: "o1", by: "operador" });
+  assert.deepEqual([f.status, f.taken, f.readyAt], ["tomada", true, T0 + 60_000]);
+  assert.equal(f.events.some((e) => e.important), false);
+  // Tomada en pleno armado: ya no es del agente, y no hay pregunta pendiente.
+  const g = fresh();
+  g.started = true;
+  g.asked = { kind: "mode", itemId: null, detail: null, messageId: "a1" };
+  markTaken(g, { at: T0, messageId: "o1", by: "operador" });
+  assert.deepEqual([g.status, g.asked], ["tomada", null]);
+});
+
+test("una ficha que vuelve de afuera se acepta solo con la forma exacta de una ficha", () => {
+  const f = fresh();
+  addItem(f, { product: "analgesico inventado 400", quantity: "1", presentation: null, concentration: null }, CLAR, by("m1"));
+  setField(f, "mode", "delivery", "cliente", by("m2"));
+  assert.deepEqual(parseOrderForm(JSON.parse(JSON.stringify(f))), f);
+  assert.equal(parseOrderForm({ ...f, status: "pagada" }), null);
+  assert.equal(parseOrderForm({ ...f, receipts: [{ type: "factura", number: "1", date: "2026-12-15", status: "emitida" }] }), null);
+  assert.equal(parseOrderForm({ ...f, items: [{ ...f.items[0], product: 7 }] }), null);
+  assert.equal(parseOrderForm(null), null);
 });
 
 test("quitar un ítem y cambiar una cantidad después de lista son cambios importantes, con su antes y después", () => {
