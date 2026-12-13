@@ -56,7 +56,9 @@ test("un importe, una dosis, una indicación, una promesa de entrega o de cobert
 });
 
 test("el modelo no dice nada de una obra social, ni que no se trabaja", () => {
-  for (const t of ["No trabajamos con esa mutual.", "Esa obra social no se trabaja.", "Con tu prepaga no hay problema.", "No la aceptamos en esta sucursal."]) {
+  for (const t of ["No trabajamos con esa mutual.", "Esa obra social no se trabaja.", "Con tu prepaga no hay problema.", "No la aceptamos en esta sucursal.",
+    // En singular y sola, sin otra frase que la delate.
+    "Eso depende de la obra social.", "Con tu obra social tenés atención.", "Las obras sociales se validan en el mostrador."]) {
     assert.equal(check(t), "INSURER_CLAIM", t);
   }
   assert.equal(check("Ingerí una cápsula."), "INDICATION");
