@@ -30,7 +30,7 @@ export default async function CallCenterMetricsConfigPage() {
 
   return (
     <main className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
-      <Link href="/call-center" className="text-xs text-gray-500 hover:text-gray-800">← Volver a conversaciones</Link>
+      <Link href="/call-center/metricas" className="text-xs text-gray-500 hover:text-gray-800">← Volver a métricas</Link>
       <h1 className="mt-3 text-xl font-bold text-gray-900">Configuración de las métricas</h1>
       <p className="mt-1 text-sm text-gray-500">
         Horarios, meta de primera respuesta, cuentas de Emozion y vendedores de SIAF del Call Center. Cada vez que

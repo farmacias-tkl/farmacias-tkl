@@ -1,4 +1,3 @@
-import Link from "next/link";
 import { redirect } from "next/navigation";
 import { auth } from "@/lib/auth";
 import { loginRedirectFor } from "@/lib/callback-url";
@@ -35,9 +34,8 @@ export default async function AgentKnowledgePage() {
   const content = current ? contentOf(current.document) : null;
 
   return (
-    <main className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
-      <Link href="/call-center" className="text-xs text-gray-500 hover:text-gray-800">← Volver a conversaciones</Link>
-      <h1 className="mt-3 text-xl font-bold text-gray-900">Conocimiento del agente</h1>
+    <main className="mx-auto max-w-5xl px-4 pb-8 pt-6 sm:px-6">
+      <h1 className="text-xl font-bold text-gray-900">Conocimiento del agente</h1>
       <p className="mt-1 text-sm text-gray-500">
         Lo que el agente puede usar para responder: direcciones, horarios, obras sociales, envíos, promociones. Se carga
         con una planilla. Cada carga confirmada crea una versión nueva; las anteriores no se modifican ni se borran.
