@@ -34,15 +34,16 @@ const ACCOUNTS = [
 ] as const;
 
 const SPECS: Record<string, Spec> = {
-  // Espera hace 300 min: la que más espera.
-  viejaEspera: { name: "Ana Prueba", phone: "+5491100000001", status: "ASIGNADA", assignee: "9001", assigneeType: "USER", updatedMin: 300,
+  // Espera hace 300 min: la que más espera. La fila de la conversación no se actualiza desde
+  // hace 600 min, pero su último mensaje es de hace 100: esa es su última actividad.
+  viejaEspera: { name: "Ana Prueba", phone: "+5491100000001", status: "ASIGNADA", assignee: "9001", assigneeType: "USER", updatedMin: 600,
     msgs: [{ author: "OPERATOR", min: 400, body: "respuesta inventada" }, { author: "CUSTOMER", min: 300, body: "primera sin responder" }, { author: "CUSTOMER", min: 100, body: "segunda sin responder" }] },
   // Espera hace 50 min, sin respuesta humana; el bot contestó después y eso no corta la espera.
   nuevaEspera: { name: "Bruno Ejemplo", phone: "+5491100000002", status: "SIN_ASIGNAR", assignee: "9009", assigneeType: "USER", updatedMin: 5, botExitMin: 45,
     msgs: [{ author: "CUSTOMER", min: 50, body: "quiero consultar" }, { author: "BOT", min: 49, body: "menú inventado" }] },
   // Respondida: no espera. La nota interna posterior no cuenta como último mensaje.
   respondida: { name: "Darío Ñandú", phone: "+5491100000003", status: "ASIGNADA", assignee: "9002", updatedMin: 20,
-    msgs: [{ author: "CUSTOMER", min: 60, body: "hola" }, { author: "OPERATOR", min: 30, body: "respuesta pública inventada" }, { author: "OPERATOR", min: 10, body: "nota interna inventada", isPrivate: true }] },
+    msgs: [{ author: "CUSTOMER", min: 60, body: "hola" }, { author: "OPERATOR", min: 30, body: "respuesta pública inventada" }, { author: "OPERATOR", min: 12, body: "nota interna inventada", isPrivate: true }] },
   // Resuelta con el cliente escribiendo último: no espera (está cerrada).
   resuelta: { name: "Ana Otra", phone: "+5491100000004", status: "RESUELTA", assignee: "9001", assigneeType: "USER", updatedMin: 10,
     msgs: [{ author: "OPERATOR", min: 200, body: "listo" }, { author: "CUSTOMER", min: 190, body: "gracias" }] },
@@ -73,7 +74,7 @@ async function seed(prisma: PrismaClient): Promise<Record<string, string>> {
       await prisma.conversationStateHistory.create({ data: { conversationId: c.id, fromStatus: "PENDIENTE", toStatus: "SIN_ASIGNAR", changedAt: minAgo(s.botExitMin) } });
     }
     // updatedAt es automático: se fija a mano al final para controlar el orden.
-    await prisma.$executeRaw`UPDATE "Conversation" SET "updatedAt" = ${minAgo(s.updatedMin)} WHERE id = ${c.id}`;
+    await prisma.conversation.update({ where: { id: c.id }, data: { updatedAt: minAgo(s.updatedMin) } });
     ids[key] = c.id;
   }
   return ids;
@@ -81,7 +82,7 @@ async function seed(prisma: PrismaClient): Promise<Record<string, string>> {
 
 async function main() {
   await withEphemeralDb("tkl_smoke_inbox_list", async (prisma) => {
-    const { countInbox, loadInboxPageIds, loadInboxRowDetails } = await import("./inbox-list");
+    const { countInbox, lastActivity, loadInboxPageIds, loadInboxRowDetails } = await import("./inbox-list");
     const { operatorWhere } = await import("./operator-display");
     const ids = await seed(prisma);
     const keyOf = (id: string) => Object.entries(ids).find(([, v]) => v === id)?.[0] ?? id;
@@ -90,8 +91,9 @@ async function main() {
     const list = async (f: Partial<InboxFilters>, sort: "recent" | "wait" = "recent", page = all) =>
       (await loadInboxPageIds({ ...none, ...f }, ACCOUNTS, sort, page)).map(keyOf);
 
-    await check("sin filtros: todas, por última actualización", async () => {
+    await check("sin filtros: todas, por última actividad (un mensaje nuevo cuenta aunque la conversación no se haya actualizado)", async () => {
       assert.equal(await countInbox(none, ACCOUNTS), 6);
+      // `viejaEspera` se actualizó hace 600 min y `vacia` hace 500, pero la primera tiene un mensaje de hace 100.
       assert.deepEqual(await list({}), ["bot", "nuevaEspera", "resuelta", "respondida", "viejaEspera", "vacia"]);
     });
 
@@ -179,7 +181,31 @@ async function main() {
       assert.deepEqual(of("resuelta").last, { author: "CUSTOMER", body: "gracias" });
       // Mensaje sin texto y conversación sin mensajes.
       assert.deepEqual(of("bot").last, { author: "CUSTOMER", body: null });
-      assert.deepEqual(of("vacia"), { last: null, waitStart: null, lastCustomerAt: null, hasHumanResponse: false, botExitAt: null });
+      assert.deepEqual(of("vacia"), { last: null, waitStart: null, lastCustomerAt: null, hasHumanResponse: false, botExitAt: null, lastMessageAt: null });
+      // Última actividad: el último mensaje, sea cual sea (también la nota interna), si es más nuevo.
+      assert.equal(of("viejaEspera").lastMessageAt?.getTime(), minAgo(100).getTime());
+      assert.equal(of("respondida").lastMessageAt?.getTime(), minAgo(12).getTime());
+      assert.equal(lastActivity(minAgo(600), of("viejaEspera").lastMessageAt).getTime(), minAgo(100).getTime());
+      assert.equal(lastActivity(minAgo(5), of("nuevaEspera").lastMessageAt).getTime(), minAgo(5).getTime());
+      assert.equal(lastActivity(minAgo(500), null).getTime(), minAgo(500).getTime());
+    });
+
+    await check("un mensaje sin hora (guardado con la hora cero) no cuenta para la espera", async () => {
+      const customer = await prisma.customer.create({ data: { phone: "+5491100000098" } });
+      const c = await prisma.conversation.create({ data: { customerId: customer.id, status: "PENDIENTE", externalConversationId: "inbox-sin-hora" } });
+      await prisma.conversationMessage.create({ data: { conversationId: c.id, author: "CUSTOMER", body: "sin hora", sentAt: new Date(0), externalMessageId: "inbox-sin-hora-1" } });
+      await prisma.conversation.update({ where: { id: c.id }, data: { updatedAt: minAgo(700) } });
+      // No encabeza "Mayor espera" con décadas de espera: va con las que no esperan, al final.
+      const wait = await loadInboxPageIds(none, ACCOUNTS, "wait", all);
+      assert.equal(keyOf(wait[0]), "viejaEspera");
+      assert.equal(wait[wait.length - 1], c.id);
+      const d = (await loadInboxRowDetails([c.id])).get(c.id)!;
+      assert.equal(d.waitStart, null);
+      assert.equal(d.lastCustomerAt, null);
+      // Con un mensaje con hora después, espera desde ese.
+      await prisma.conversationMessage.create({ data: { conversationId: c.id, author: "CUSTOMER", body: "con hora", sentAt: minAgo(30), externalMessageId: "inbox-sin-hora-2" } });
+      assert.equal((await loadInboxRowDetails([c.id])).get(c.id)?.waitStart?.getTime(), minAgo(30).getTime());
+      await prisma.conversation.delete({ where: { id: c.id } });
     });
 
     await check("el texto del último mensaje sale de la base ya cortado", async () => {

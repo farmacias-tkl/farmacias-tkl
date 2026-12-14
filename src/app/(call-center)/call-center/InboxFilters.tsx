@@ -28,24 +28,46 @@ export default function InboxFilters({ status, operator, q, sort, statuses, oper
   const [pending, startTransition] = useTransition();
   const [text, setText] = useState(q ?? "");
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Lo que este cuadro mandó a buscar: lo último, y lo anterior que todavía puede estar cargando.
+  const latest = useRef<string | null>(q);
+  const sent = useRef(new Set<string | null>());
 
-  // Si la URL cambia por otro lado (atrás, un enlace), el cuadro muestra lo que se está
-  // buscando. Mientras se escribe no se toca: lo escrito ya equivale a lo buscado.
-  useEffect(() => { setText((t) => (parseQuery(t) === q ? t : q ?? "")); }, [q]);
+  // El cuadro tiene un borrador (lo que se escribe) y la URL tiene lo buscado. Cuando llega
+  // una búsqueda que mandó este mismo cuadro, el borrador NO se toca: si era una anterior y
+  // la persona siguió escribiendo, pisarlo le borraría letras. Solo cuando la URL cambia por
+  // otro lado (atrás, adelante, un enlace) el cuadro pasa a mostrar lo que se está buscando.
+  useEffect(() => {
+    if (q === latest.current) { sent.current.clear(); return; }
+    if (sent.current.delete(q)) return;
+    sent.current.clear();
+    latest.current = q;
+    if (timer.current) clearTimeout(timer.current);
+    setText(q ?? "");
+  }, [q]);
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
 
+  // Todo enlace y todo cambio de filtro lleva el texto que está escrito en el cuadro, aunque
+  // todavía no se haya buscado: así elegir un estado mientras se escribe no pierde ninguno de
+  // los dos.
+  const draft = parseQuery(text);
   const href = (next: { status?: string | null; operator?: string | null; q?: string | null; sort?: InboxSort }) =>
     inboxHref(
       next.status !== undefined ? next.status : status, 1,
       next.operator !== undefined ? next.operator : operator,
-      { q: next.q !== undefined ? next.q : q, sort: next.sort ?? sort },
+      { q: next.q !== undefined ? next.q : draft, sort: next.sort ?? sort },
     );
-  const go = (url: string, replace = false) => startTransition(() => (replace ? router.replace(url) : router.push(url)));
+  /** Navega llevando `nextQ` como búsqueda y cancela la búsqueda automática pendiente: hay una sola navegación. */
+  const go = (url: string, nextQ: string | null, replace = false) => {
+    if (timer.current) clearTimeout(timer.current);
+    sent.current.add(latest.current);
+    latest.current = nextQ;
+    startTransition(() => (replace ? router.replace(url) : router.push(url)));
+  };
 
   const search = (value: string, replace: boolean) => {
     if (timer.current) clearTimeout(timer.current);
     const next = parseQuery(value);
-    if (next !== q) go(href({ q: next }), replace);
+    if (next !== latest.current) go(href({ q: next }), next, replace);
   };
   const onType = (value: string) => {
     setText(value);
@@ -97,6 +119,12 @@ export default function InboxFilters({ status, operator, q, sort, statuses, oper
             <Link
               key={s.value || "todas"}
               href={href({ status: s.value || null })}
+              onClick={(e) => {
+                // Con una tecla de abrir en otra pestaña se deja al navegador.
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                e.preventDefault();
+                go(href({ status: s.value || null }), draft);
+              }}
               aria-current={active ? "true" : undefined}
               className={`inline-flex h-9 items-center rounded-full border px-3.5 text-[13px] font-medium no-underline ${
                 active ? "border-gray-900 bg-gray-900 text-white" : "border-gray-200 bg-white text-gray-700 hover:border-gray-400"
@@ -113,7 +141,7 @@ export default function InboxFilters({ status, operator, q, sort, statuses, oper
         <select
           name="operator"
           value={operator ?? ""}
-          onChange={(e) => go(href({ operator: e.target.value || null }))}
+          onChange={(e) => go(href({ operator: e.target.value || null }), draft)}
           className={`${control} max-w-[14rem] px-2 font-normal`}
         >
           <option value="">Todos</option>
@@ -126,7 +154,7 @@ export default function InboxFilters({ status, operator, q, sort, statuses, oper
         <select
           name="sort"
           value={sort === "wait" ? "espera" : ""}
-          onChange={(e) => go(href({ sort: e.target.value === "espera" ? "wait" : "recent" }))}
+          onChange={(e) => go(href({ sort: e.target.value === "espera" ? "wait" : "recent" }), draft)}
           className={`${control} px-2 font-normal`}
         >
           <option value="">Actividad reciente</option>

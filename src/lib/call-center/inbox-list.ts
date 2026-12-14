@@ -75,6 +75,24 @@ export function inboxWhereSql(f: InboxFilters, accounts: readonly LabelAccount[]
 
 const FROM = Prisma.sql`FROM "Conversation" c JOIN "Customer" cu ON cu.id = c."customerId"`;
 
+/**
+ * Última actividad de cada conversación: lo más nuevo entre su última actualización y su
+ * último mensaje. Hace falta mirar los mensajes porque un mensaje nuevo en una conversación
+ * que ya existe NO actualiza la fila de la conversación (processor.ts): solo con updatedAt, un
+ * cliente que acaba de escribir podía quedar varias páginas atrás con una fecha vieja.
+ * `greatest` ignora los nulos (conversación sin mensajes).
+ */
+const LAST_MESSAGE_JOIN = Prisma.sql`LEFT JOIN (
+    SELECT m."conversationId" AS cid, max(m."sentAt") AS last_msg FROM "ConversationMessage" m GROUP BY 1
+  ) lm ON lm.cid = c.id`;
+const ACTIVITY = Prisma.sql`greatest(c."updatedAt", lm.last_msg)`;
+
+/**
+ * Un mensaje sin hora de Emozion se guarda con la hora cero (emozion-mappers.ts). No es un
+ * mensaje de 1970: para la espera se lo trata como "sin hora" y no cuenta.
+ */
+const KNOWN_TIME = Prisma.sql`TIMESTAMP '1971-01-01'`;
+
 /** Cuántas conversaciones pasan el filtro. */
 export async function countInbox(f: InboxFilters, accounts: readonly LabelAccount[]): Promise<number> {
   const rows = await prisma.$queryRaw<Array<{ n: number }>>(Prisma.sql`SELECT count(*)::int AS n ${FROM} WHERE ${inboxWhereSql(f, accounts)}`);
@@ -83,10 +101,10 @@ export async function countInbox(f: InboxFilters, accounts: readonly LabelAccoun
 
 /**
  * Ids de una página, en orden.
- *  - "recent": por última actualización, la más reciente primero (el orden de siempre).
+ *  - "recent": por última actividad (ACTIVITY), la más reciente primero.
  *  - "wait": primero las que esperan (abiertas, con un mensaje del cliente sin respuesta
  *    pública de un operador después), de la que más espera a la que menos; después el resto,
- *    por última actualización.
+ *    por última actividad.
  * El id desempata: sin él, dos filas iguales podrían repetirse o saltearse entre páginas.
  *
  * Los tres pasos de "wait" van MATERIALIZED a propósito. Sin eso, con una búsqueda por nombre
@@ -101,7 +119,7 @@ export async function loadInboxPageIds(
   const rows = sort === "wait"
     ? await prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
         WITH f AS MATERIALIZED (
-          SELECT c.id, c.status, c."updatedAt" ${FROM} WHERE ${where}
+          SELECT c.id, c.status, ${ACTIVITY} AS activity ${FROM} ${LAST_MESSAGE_JOIN} WHERE ${where}
         ), o AS MATERIALIZED (
           SELECT f.id,
             (SELECT max(m."sentAt") FROM "ConversationMessage" m
@@ -110,15 +128,16 @@ export async function loadInboxPageIds(
         ), w AS MATERIALIZED (
           SELECT o.id,
             (SELECT min(m."sentAt") FROM "ConversationMessage" m
-              WHERE m."conversationId" = o.id AND m.author = 'CUSTOMER' AND (o.last_op IS NULL OR m."sentAt" > o.last_op)) AS wait_start
+              WHERE m."conversationId" = o.id AND m.author = 'CUSTOMER' AND m."sentAt" > ${KNOWN_TIME}
+                AND (o.last_op IS NULL OR m."sentAt" > o.last_op)) AS wait_start
           FROM o
         )
         SELECT f.id FROM f LEFT JOIN w ON w.id = f.id
-        ORDER BY w.wait_start ASC NULLS LAST, f."updatedAt" DESC, f.id DESC
+        ORDER BY w.wait_start ASC NULLS LAST, f.activity DESC, f.id DESC
         LIMIT ${page.take} OFFSET ${page.skip}`)
     : await prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
-        SELECT c.id ${FROM} WHERE ${where}
-        ORDER BY c."updatedAt" DESC, c.id DESC
+        SELECT c.id ${FROM} ${LAST_MESSAGE_JOIN} WHERE ${where}
+        ORDER BY ${ACTIVITY} DESC, c.id DESC
         LIMIT ${page.take} OFFSET ${page.skip}`);
   return rows.map((r) => r.id);
 }
@@ -132,6 +151,13 @@ export interface InboxRowDetail {
   lastCustomerAt: Date | null;
   hasHumanResponse: boolean;
   botExitAt: Date | null;
+  /** Último mensaje de cualquier tipo; null si no hay. Con la última actualización da la última actividad. */
+  lastMessageAt: Date | null;
+}
+
+/** Última actividad de una fila: lo más nuevo entre la actualización de la conversación y su último mensaje. */
+export function lastActivity(updatedAt: Date, lastMessageAt: Date | null | undefined): Date {
+  return lastMessageAt && lastMessageAt.getTime() > updatedAt.getTime() ? lastMessageAt : updatedAt;
 }
 
 /** Caracteres del último mensaje que salen de la base: algo más que la vista previa, nunca el mensaje entero. */
@@ -147,15 +173,17 @@ export async function loadInboxRowDetails(conversationIds: readonly string[]): P
   try {
     const rows = await prisma.$queryRaw<Array<{
       id: string; lastAuthor: string | null; lastBody: string | null; hasLast: boolean;
-      waitStart: Date | null; lastCustomerAt: Date | null; hasHuman: boolean; botExitAt: Date | null;
+      waitStart: Date | null; lastCustomerAt: Date | null; hasHuman: boolean; botExitAt: Date | null; lastMessageAt: Date | null;
     }>>(Prisma.sql`
       SELECT c.id,
         lp.author AS "lastAuthor", lp.body AS "lastBody", (lp.author IS NOT NULL) AS "hasLast",
         CASE WHEN c.status <> 'RESUELTA' THEN
           (SELECT min(m."sentAt") FROM "ConversationMessage" m
-            WHERE m."conversationId" = c.id AND m.author = 'CUSTOMER' AND (a.last_op IS NULL OR m."sentAt" > a.last_op))
+            WHERE m."conversationId" = c.id AND m.author = 'CUSTOMER' AND m."sentAt" > ${KNOWN_TIME}
+              AND (a.last_op IS NULL OR m."sentAt" > a.last_op))
         END AS "waitStart",
         a.last_cust AS "lastCustomerAt",
+        a.last_msg AS "lastMessageAt",
         (a.last_op IS NOT NULL) AS "hasHuman",
         (SELECT min(h."changedAt") FROM "ConversationStateHistory" h
           WHERE h."conversationId" = c.id AND h."fromStatus" = 'PENDIENTE'
@@ -169,7 +197,8 @@ export async function loadInboxRowDetails(conversationIds: readonly string[]): P
       ) lp ON TRUE
       LEFT JOIN LATERAL (
         SELECT max(m."sentAt") FILTER (WHERE m.author = 'OPERATOR' AND NOT m."isPrivate") AS last_op,
-               max(m."sentAt") FILTER (WHERE m.author = 'CUSTOMER') AS last_cust
+               max(m."sentAt") FILTER (WHERE m.author = 'CUSTOMER' AND m."sentAt" > ${KNOWN_TIME}) AS last_cust,
+               max(m."sentAt") AS last_msg
         FROM "ConversationMessage" m WHERE m."conversationId" = c.id
       ) a ON TRUE
       WHERE c.id IN (${Prisma.join(conversationIds)})`);
@@ -177,6 +206,7 @@ export async function loadInboxRowDetails(conversationIds: readonly string[]): P
       out.set(r.id, {
         last: r.hasLast && r.lastAuthor ? { author: r.lastAuthor, body: r.lastBody } : null,
         waitStart: r.waitStart, lastCustomerAt: r.lastCustomerAt, hasHumanResponse: r.hasHuman, botExitAt: r.botExitAt,
+        lastMessageAt: r.lastMessageAt,
       });
     }
   } catch {

@@ -3,10 +3,10 @@ import { prisma } from "@/lib/prisma";
 import { STATUS_META, STATUS_ORDER, parseStatus } from "@/lib/call-center/status-display";
 import { formatDateTimeAR } from "@/lib/dates/format";
 import { INBOX_PAGE_SIZE, inboxHref, inboxPageInfo, parsePage, parseQuery, parseSort } from "@/lib/call-center/inbox-pagination";
-import { countInbox, loadInboxConfig, loadInboxPageIds, loadInboxRowDetails } from "@/lib/call-center/inbox-list";
+import { countInbox, lastActivity, loadInboxConfig, loadInboxPageIds, loadInboxRowDetails } from "@/lib/call-center/inbox-list";
 import { WAIT_META, previewText, rowWait, type RowWait } from "@/lib/call-center/inbox-row";
 import { loadLastResponders } from "@/lib/call-center/operator-directory";
-import { operatorFilterValue, operatorInfo, operatorOptions, parseOperatorFilter } from "@/lib/call-center/operator-display";
+import { operatorFilterValue, operatorInfo, operatorOptions, operatorWhere, parseOperatorFilter } from "@/lib/call-center/operator-display";
 import { assigneeAccount } from "@/lib/call-center/metrics/account-label";
 import { formatMinutes } from "@/lib/call-center/metrics/format";
 import { purgeOnVisit } from "@/lib/agent/leak-test/purge";
@@ -61,8 +61,11 @@ export default async function CallCenterPage({
   const pageInfo = inboxPageInfo(total, parsePage(searchParams.page));
   const ids = await loadInboxPageIds(filters, accounts, sort, { skip: pageInfo.skip, take: INBOX_PAGE_SIZE });
 
+  // Los ids y las columnas se leen en dos consultas. Si entre una y otra un evento resuelve o
+  // reasigna una conversación, acá se vuelve a exigir el estado y el operador elegidos: esa
+  // fila sale de esta página en vez de mostrarse con un estado que contradice el filtro.
   const found = await prisma.conversation.findMany({
-    where: { id: { in: ids } },
+    where: { id: { in: ids }, ...(status ? { status } : {}), ...operatorWhere(operator, accounts) },
     select: {
       id: true,
       status: true,
@@ -149,7 +152,7 @@ export default async function CallCenterPage({
                       <WaitCell waiting={waiting} />
                     </div>
                     <div className="mt-1.5 flex gap-2 text-xs text-gray-400 lg:mt-0 lg:block lg:text-right">
-                      <div className="whitespace-nowrap text-gray-500">{formatDateTimeAR(c.updatedAt)}</div>
+                      <div className="whitespace-nowrap text-gray-500">{formatDateTimeAR(lastActivity(c.updatedAt, detail?.lastMessageAt))}</div>
                       <div className="whitespace-nowrap">{c._count.messages} mensaje{c._count.messages === 1 ? "" : "s"}</div>
                     </div>
                   </Link>
