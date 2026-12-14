@@ -987,6 +987,10 @@ export const CASES: readonly SimCase[] = [
     messages: [...WAITING_PICKUP, c(9, "gracias")], expect: { action: "reply", reason: "WAIT_NOTICE", priority: false, textIncludes: [WAIT_TEXT], modelCalls: 1 } },
   { name: "espera-insistencia-con-un-pago-no-se-tapa-con-el-aviso", group: "espera al operador", state: { ...DELIVERY, nowMinute: 16 }, script: { extract: reads, classify: classify(null, "insistencia") },
     messages: [...menuDelivery("1 jarabe inventado"), c(3, "¿me atienden?"), c(15, "ya pagué, ¿me atienden?")], expect: { action: "derive", reason: "INSISTING", needsHuman: true, priority: true, noText: true } },
+  { name: "espera-hay-alguien-es-insistencia-repite-el-aviso-con-prioridad", group: "espera al operador", state: DELIVERY, script: { extract: reads, classify: classify(null, "otro") },
+    messages: [...menuDelivery("1 jarabe inventado"), c(3, "¿Hay alguien?")], expect: { action: "reply", reason: "WAIT_NOTICE", needsHuman: true, priority: true, textIncludes: [WAIT_TEXT] } },
+  { name: "espera-urgencia-de-verdad-se-deriva-sin-texto", group: "espera al operador", state: DELIVERY, script: { extract: reads },
+    messages: [...menuDelivery("1 jarabe inventado"), c(3, "lo necesito ya")], expect: { action: "derive", reason: "URGENT", gate: 10, priority: true, noText: true } },
   { name: "espera-ventana-de-24-horas-cerrada-no-avisa", group: "espera al operador", state: { ...DELIVERY, nowMinute: 25 * 60 }, script: TAKE,
     messages: menuDelivery("1 jarabe inventado"), expect: { action: "silent", reason: "ORDER_FLOW_CLOSED", noText: true } },
 ];

@@ -17,7 +17,7 @@ import { TOKEN_REMINDER_TEXT } from "./pii-filter";
 import { hasOrder, missingStep, type OrderForm } from "./order-form";
 import {
   ASK_ADDRESS_TEXT, ASK_COVERAGE_TEXT, ASK_ITEMS_TEXT, ASK_MODE_PRESCRIPTION_TEXT, ASK_MODE_TEXT, ASK_TODAY_TEXT, ORDER_TAKEN_TEXT, ORDER_UPDATED_TEXT, askPaymentText,
-  askPickupBranchText, clarificationText, openTodayText, optionPromotionText, outOfHoursLead, WAIT_CLOSED_TEXT, WAIT_TEXT,
+  askPickupBranchText, clarificationText, openTodayText, optionPromotionText, outOfHoursLead, WAIT_CLOSED_TEXT, WAIT_CLOSED_UNKNOWN_TEXT, WAIT_TEXT,
 } from "./order-texts";
 
 /** Los motivos de una decisión de la toma de pedido que le escribe al cliente. */
@@ -39,8 +39,8 @@ export function waitNoticeText(form: OrderForm, knowledge: KnowledgeSource, now:
   const today = callCenter?.days.find((day) => day.offset === 0) ?? null;
   const closed = callCenter !== null && today !== null && today.ranges !== null && !isOpenAt(today.ranges, callCenter.time);
   const resumes = closed && callCenter !== null ? resumesText(callCenter.days, callCenter.time) : null;
-  // Cerrado y sin saber cuándo se retoma: no se dice "en proceso", y tampoco una hora.
-  const text = resumes !== null ? `${WAIT_CLOSED_TEXT} ${outOfHoursLead(resumes)}` : closed ? WAIT_CLOSED_TEXT : WAIT_TEXT;
+  // Cerrado y sin saber cuándo se retoma: no se dice que se está preparando, y tampoco una hora.
+  const text = resumes !== null ? `${WAIT_CLOSED_TEXT} ${outOfHoursLead(resumes)}` : closed ? WAIT_CLOSED_UNKNOWN_TEXT : WAIT_TEXT;
   const token = form.coverage.value === "obra_social" && !form.askedKinds.includes("token") && form.insurerIds.some((id) => knowledge.insurerAsksToken?.(id) === true);
   return token ? `${text} ${TOKEN_REMINDER_TEXT}` : text;
 }

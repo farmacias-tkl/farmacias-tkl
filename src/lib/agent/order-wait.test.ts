@@ -9,6 +9,7 @@ import type { Decision } from "./core/decide";
 import { DEFAULT_PRESCRIPTION_DOMAINS, HOME_DELIVERY_OPTION, MENU_CLOSING_PREFIX, MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION } from "./core/gate-patterns";
 import type { ExtractInput } from "./core/model";
 import { decideWithOrder, withOrderForm, type OrderOutcome } from "./core/order-agent";
+import { waitNoticeText } from "./core/order-flow";
 import type { OrderForm } from "./core/order-form";
 import { ORDER_TAKEN_TEXT, TOKEN_REMINDER_TEXT, WAIT_CLOSED_TEXT, WAIT_TEXT, clarificationText } from "./core/order-texts";
 import { readSafeText } from "./core/pii-filter";
@@ -123,7 +124,9 @@ test("pasan 15 minutos sin operador: un solo aviso de que el pedido está recibi
   assert.deepEqual([r.decision.action, r.decision.text], ["silent", null]);
   r = await t.wait(5);
   assert.deepEqual([short(r.decision), r.decision.text, r.decision.template, r.decision.needsHuman, r.decision.priority], ["reply:WAIT_NOTICE", WAIT_TEXT, "WAIT_NOTICE", true, false]);
-  assert.equal(/minuto|hora|enseguida|en breve|ya mismo/i.test(WAIT_TEXT), false);
+  // El texto aprobado (Dirección/Supervisión, 14/12). Sin una cantidad de tiempo.
+  assert.equal(WAIT_TEXT, "Ya recibimos tu pedido y lo estamos preparando. En breve te escribe alguien del equipo por acá.");
+  assert.equal(/minuto|hora/i.test(WAIT_TEXT), false);
   // No hay otro aviso automático, pase el tiempo que pase.
   r = await t.wait(30);
   assert.deepEqual([r.decision.action, r.decision.text], ["silent", null]);
@@ -170,13 +173,16 @@ test("el cliente vuelve a escribir o insiste mientras espera: el mismo aviso, y 
 
 test("pregunta algo que el agente sabe mientras espera: se le responde con las reglas de siempre", async () => {
   const t = await takenByChat({}, "particular");
+  const answer = "Hoy TKL Inventada B abre de 08:00 a 20:00.";
   const script: Script = {
     classify: () => ({ topic: "horarios", intent: "consulta", clear: true }),
+    draft: { value: { text: answer, citations: ["e1"] } },
+    verify: { value: { supported: true } },
   };
   const model = scriptedModel({ extract, ...script });
   t.add("customer", "¿hasta qué hora abre la Inventada B?");
   const { decision } = await decideWithOrder(t.snap(), { model, knowledge: KNOWLEDGE, branchNames: NAMES }, t.form());
-  assert.notEqual(decision.reason, "WAIT_NOTICE");
+  assert.deepEqual([decision.action, decision.text, decision.priority], ["reply", answer, false], `${decision.action}:${decision.reason}`);
   assert.ok(model.calls.some((c) => c.task === "classify"));
 });
 
@@ -210,7 +216,30 @@ test("fuera del horario del chat: el aviso dice que el pedido está recibido y c
   const r = await t.wait(15);
   assert.equal(short(r.decision), "reply:WAIT_NOTICE");
   assert.ok(r.decision.text?.startsWith(`${WAIT_CLOSED_TEXT} En este momento no estamos atendiendo por este chat. Retomamos mañana a las 8`), String(r.decision.text));
-  assert.equal(r.decision.text?.includes("en proceso"), false);
+  assert.equal(r.decision.text?.includes("preparando"), false);
+  // Cerrado y sin el dato de cuándo se retoma: no se dice una hora.
+  const day = (offset: number, ranges: { from: string; to: string }[] | null) => ({ offset, date: `2026-12-${15 + offset}`, dayName: "día", ranges });
+  const unknown = { ...KNOWLEDGE, callCenter: () => ({ time: "20:00", days: [day(0, [{ from: "08:00", to: "18:00" }]), day(1, null)] }) } as unknown as typeof KNOWLEDGE;
+  assert.equal(waitNoticeText(t.form(), unknown, new Date(T0)), "Ya recibimos tu pedido. Te escribimos apenas retomemos la atención.");
+});
+
+test("'¿hay alguien?' es una insistencia, no una urgencia: el aviso y prioridad. Una urgencia de verdad se deriva sin texto", async () => {
+  for (const text of ["¿Hay alguien?", "hay alguien ahí?", "¿me atienden?"]) {
+    const t = closedByMenu("Particular", {}, reads("otro"));
+    await t.decideNow();
+    const r = await t.say(text);
+    assert.deepEqual([short(r.decision), r.decision.text, r.decision.priority, r.decision.needsHuman], ["reply:WAIT_NOTICE", WAIT_TEXT, true, true], text);
+  }
+  for (const text of ["es urgente", "lo necesito ya", "Es urgente, ¿hay alguien?", "si no me llaman voy a otra farmacia"]) {
+    const t = closedByMenu();
+    await t.decideNow();
+    const r = await t.say(text);
+    assert.deepEqual([short(r.decision), r.decision.text, r.decision.priority], ["derive:URGENT", null, true], text);
+  }
+  // Sin un pedido esperando, "¿hay alguien?" pasa a una persona con prioridad, como toda insistencia.
+  const u = conversation({}, reads("otro"));
+  const r = await u.say("¿hay alguien?");
+  assert.deepEqual([r.decision.action, r.decision.text, r.decision.priority, r.decision.reason === "URGENT"], ["derive", null, true, false]);
 });
 
 test("sin permiso para responder (solo sugerir, o sin el tema de pedidos): no hay aviso automático, y la insistencia se deriva con prioridad", async () => {

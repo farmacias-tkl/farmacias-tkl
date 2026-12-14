@@ -44,7 +44,7 @@ export const REASON_LABELS: Readonly<Record<DecisionReason, string>> = {
   ORDER_QUESTION: "Toma de pedido: pregunta lo que falta",
   ORDER_TAKEN: "Toma de pedido: el pedido pasó al equipo",
   ORDER_UPDATED: "Toma de pedido: anotó lo nuevo en un pedido ya pasado",
-  WAIT_NOTICE: "Espera al operador: el pedido está recibido y en proceso",
+  WAIT_NOTICE: "Espera al operador: el pedido está recibido y lo toma una persona",
   ORDER_HANDED: "El pedido ya está en manos del equipo: no hace falta responder",
   CUSTOMER_INSISTS: "Pregunta por su pedido o pide que lo atiendan: pasa a una persona, con prioridad",
   CLINICAL_QUESTION: "Hace una consulta clínica (qué tomar, cuánto, con qué): pasa a una persona",

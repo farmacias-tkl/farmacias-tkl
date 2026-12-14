@@ -794,7 +794,8 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     return { ...base, ...about, action: allowed, reason: rule.reason, needsHuman: true, template: rule.template, text: withIdentity(rule.text) };
   }
   // "¿Y mi pedido?", "¿me atienden?": no es una consulta nueva. Pasa a una persona, con prioridad.
-  if (intent === "insistencia") return derive("CUSTOMER_INSISTS", { intent, modelUsage: usage, priority: true });
+  // También si lo dice con palabras y el modelo no le encontró un tema ("¿hay alguien?", 14/12).
+  if (intent === "insistencia" || (classifiedTopic === null && intent !== "pedido" && unansweredSays(insistsInText))) return derive("CUSTOMER_INSISTS", { intent, modelUsage: usage, priority: true });
   // "Quiero hacer un pedido": es un pedido aunque no tenga un tema del conocimiento. Lo toma una persona.
   if (intent === "pedido") {
     const about = { intent, modelUsage: usage, topic: classifiedTopic, topicEnabled: classifiedTopic === null ? null : enabledTopics.includes(classifiedTopic) };

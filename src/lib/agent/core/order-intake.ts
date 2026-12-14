@@ -31,7 +31,7 @@ import {
   refreshClarifications, removeItem, setDetail, setField, setInsurers, setItemField, settleCommitments, settleModified, tickCommitments, type FormEvent, type FormItem, type Meta, type OrderForm,
 } from "./order-form";
 import { checkItems, MAX_MESSAGES, summarizeOrder, wellFormed, type OrderSummaryResult } from "./order-summary";
-import { NONE_OPEN_TODAY_TEXT, OPEN_TODAY_START, ORDER_TAKEN_TEXT, TOKEN_REMINDER_TEXT, WAIT_START, askedIn, optionPromotionText } from "./order-texts";
+import { NONE_OPEN_TODAY_TEXT, OPEN_TODAY_START, ORDER_TAKEN_TEXT, TOKEN_REMINDER_TEXT, askedIn, isWaitNotice, optionPromotionText } from "./order-texts";
 import { DEFAULT_PII_FILTER_CONFIG, PLACEHOLDER_LABELS, filterConversation, readSafeText, type FilteredMessage, type PiiCounts, type PiiFilterConfig } from "./pii-filter";
 import { asksForProduct, compiled, isMenuClosing } from "./text-rules";
 import type { ConversationSnapshot, OrderMode, SnapshotMessage } from "./types";
@@ -486,7 +486,7 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
     if (m.author === "agent" && m.text !== null) {
       const asked = askedIn(m.text, form);
       // El aviso de la espera no es una pregunta nueva: la que estaba pendiente sigue pendiente.
-      if (asked === null && form.asked !== null && m.text.includes(WAIT_START)) form.asked = { ...form.asked, messageId: m.id };
+      if (asked === null && form.asked !== null && isWaitNotice(m.text)) form.asked = { ...form.asked, messageId: m.id };
       else form.asked = asked === null ? null : { ...asked, messageId: m.id };
       if (asked !== null) {
         const kind = asked.kind === "clarification" ? detailKey(asked.itemId as number, asked.detail as number) : asked.kind;
@@ -504,7 +504,7 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
       if ((m.text.includes(OPEN_TODAY_START) || m.text.includes(NONE_OPEN_TODAY_TEXT)) && !form.askedKinds.includes("open_today")) form.askedKinds.push("open_today");
       if (m.text.includes(ORDER_TAKEN_TEXT) && hasOrder(form)) markReady(form, meta);
       // El aviso de la espera y el recordatorio del token: lo que vale es que el cliente los recibió.
-      if (m.text.includes(WAIT_START) && !form.askedKinds.includes("wait_notice")) form.askedKinds.push("wait_notice");
+      if (isWaitNotice(m.text) && !form.askedKinds.includes("wait_notice")) form.askedKinds.push("wait_notice");
       if (m.text.includes(TOKEN_REMINDER_TEXT) && !form.askedKinds.includes("token")) form.askedKinds.push("token");
     } else if (m.author === "operator") {
       markTaken(form, meta);
