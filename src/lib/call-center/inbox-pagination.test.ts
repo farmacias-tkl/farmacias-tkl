@@ -4,7 +4,7 @@
  *   npx tsx src/lib/call-center/inbox-pagination.test.ts
  */
 import assert from "node:assert/strict";
-import { INBOX_PAGE_SIZE, INBOX_QUERY_MAX, inboxHref, inboxPageInfo, parsePage, parseQuery, parseSort, queryDigits } from "./inbox-pagination";
+import { INBOX_PAGE_SIZE, INBOX_QUERY_MAX, inboxHref, inboxPageInfo, parsePage, parseQuery, parseSort, parseStuck, queryDigits } from "./inbox-pagination";
 
 let passed = 0;
 const failures: string[] = [];
@@ -78,6 +78,14 @@ test("enlace: conserva lo buscado y el orden; el orden de siempre no va en la UR
   assert.equal(inboxHref("PENDIENTE", 2, "9001", { q: "ana", sort: "wait" }), "/call-center?status=PENDIENTE&operator=9001&q=ana&sort=espera&page=2");
   assert.equal(inboxHref(null, 1, null, { sort: "recent" }), "/call-center");
   assert.equal(inboxHref(null, 1, null, { q: null, sort: "wait" }), "/call-center?sort=espera");
+});
+
+test("trabados en el bot: solo \"1\" activa el filtro, y el enlace lo conserva", () => {
+  assert.equal(parseStuck("1"), true);
+  for (const otro of [undefined, "", "0", "true", "si", "1; DROP"]) assert.equal(parseStuck(otro), false, String(otro));
+  assert.equal(inboxHref(null, 1, null, { stuck: true }), "/call-center?trabados=1");
+  assert.equal(inboxHref(null, 1, null, { stuck: false }), "/call-center");
+  assert.equal(inboxHref("PENDIENTE", 2, "9001", { q: "ana", sort: "wait", stuck: true }), "/call-center?status=PENDIENTE&operator=9001&trabados=1&q=ana&sort=espera&page=2");
 });
 
 console.log(`\ninbox-pagination: ${passed} ok, ${failures.length} fail`);

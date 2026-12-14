@@ -6,7 +6,7 @@
  * Horario de prueba: público lunes a viernes 09–19; operadores lunes a viernes 08–20.
  */
 import assert from "node:assert/strict";
-import { classifyWait, scheduleState, waitClockStart, waitLevel, type WaitContext } from "./wait-level";
+import { classifyWait, realWaitMinutes, scheduleState, waitClockStart, waitLevel, type WaitContext } from "./wait-level";
 import { isoWeekdayOf, type DayRanges } from "./business-time";
 import { criticalWaitMinutesOf } from "./config-schema";
 
@@ -55,6 +55,17 @@ test("sin primera respuesta el reloj corre desde la salida del bot; sin registro
   assert.equal(waitClockStart(never("2026-03-10T10:00", "2026-03-10T10:30")).getTime(), at("2026-03-10T10:30").getTime());
   assert.equal(waitClockStart(never("2026-03-10T10:00", null)).getTime(), at("2026-03-10T10:00").getTime());
   assert.equal(classifyWait(never("2026-03-10T10:00", "2026-03-10T11:50"), at("2026-03-10T12:00"), ctx).level, "EN_PLAZO");
+});
+
+test("minutos reales: desde el mismo inicio que el semáforo, sin pausa por horario", () => {
+  const now = at("2026-03-10T12:00");
+  // 26 minutos con el bot y 12 esperando a un operador.
+  assert.equal(realWaitMinutes(never("2026-03-10T11:22", "2026-03-10T11:48"), now), 12);
+  assert.equal(realWaitMinutes(never("2026-03-10T11:22", null), now), 38);
+  assert.equal(realWaitMinutes(next("2026-03-10T11:50"), now), 10);
+  // Son de reloj: de noche siguen corriendo aunque el reloj hábil esté en pausa.
+  assert.equal(realWaitMinutes(never("2026-03-10T21:00"), at("2026-03-10T22:00")), 60);
+  assert.equal(realWaitMinutes(never("2026-03-10T12:30"), now), 0);
 });
 
 test("esperando nueva respuesta: desde el inicio del bloque sin responder, no desde la salida del bot", () => {

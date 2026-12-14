@@ -66,7 +66,25 @@ test("sin primera respuesta el reloj corre desde la salida del bot", () => {
   // Escribió hace 90 min y el bot lo derivó hace 10: en plazo, aunque espera hace 90.
   const r = waiting(90, { hasHumanResponse: false, botExitAt: minAgo(10) });
   assert.equal(r?.level, "EN_PLAZO");
-  assert.equal(r?.minutes, 90);
+  // El número sale del mismo inicio que el color: 10 minutos, no 90.
+  assert.equal(r?.minutes, 10);
+});
+
+test("26 min con el bot y 12 esperando a un operador: dice 12 min, en plazo", () => {
+  // Escribió hace 38 min, estuvo 26 con el bot y salió hace 12. Antes mostraba el total con el color de los 12.
+  const r = waiting(38, { hasHumanResponse: false, botExitAt: minAgo(12) });
+  assert.deepEqual(r, { minutes: 12, level: "EN_PLAZO", paused: false, windowClosed: false });
+  // El número y el color cambian juntos: a los 16 minutos de la salida del bot, demora.
+  assert.deepEqual(waiting(42, { hasHumanResponse: false, botExitAt: minAgo(16) }), { minutes: 16, level: "DEMORADO", paused: false, windowClosed: false });
+});
+
+test("todavía en el bot (sin salida registrada): número y color desde el primer mensaje", () => {
+  assert.deepEqual(waiting(26, { hasHumanResponse: false, botExitAt: null }), { minutes: 26, level: "DEMORADO", paused: false, windowClosed: false });
+});
+
+test("esperando una nueva respuesta: desde el primer mensaje sin responder, no desde la salida del bot", () => {
+  const r = waiting(20, { hasHumanResponse: true, botExitAt: minAgo(500) });
+  assert.deepEqual([r?.minutes, r?.level], [20, "DEMORADO"]);
 });
 
 test("fuera de horario el reloj no corre y se avisa", () => {

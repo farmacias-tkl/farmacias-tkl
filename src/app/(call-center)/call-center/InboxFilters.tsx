@@ -10,6 +10,8 @@ interface Props {
   operator: string | null;
   q: string | null;
   sort: InboxSort;
+  /** Filtro "Trabados en el bot" activo. */
+  stuck: boolean;
   statuses: Array<{ value: string; label: string }>;
   operators: Array<{ value: string; label: string }>;
 }
@@ -19,11 +21,11 @@ const SEARCH_DELAY_MS = 500;
 
 const control = "h-9 rounded-lg border border-gray-300 bg-white text-[13px] text-gray-800 focus:border-[#1E2D5A] focus:outline-none focus:ring-1 focus:ring-[#1E2D5A]";
 
-// Filtros de la bandeja en una línea: buscador, estado, operador y orden. Se aplican al
+// Filtros de la bandeja en una línea: buscador, estado, trabados en el bot, operador y orden. Se aplican al
 // elegirlos y quedan en la URL (el enlace se puede guardar o compartir y "atrás" vuelve al
 // filtro anterior). Cualquier cambio vuelve a la página 1. Sin JavaScript es un formulario
 // GET común, con su botón.
-export default function InboxFilters({ status, operator, q, sort, statuses, operators }: Props) {
+export default function InboxFilters({ status, operator, q, sort, stuck, statuses, operators }: Props) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [text, setText] = useState(q ?? "");
@@ -50,11 +52,11 @@ export default function InboxFilters({ status, operator, q, sort, statuses, oper
   // todavía no se haya buscado: así elegir un estado mientras se escribe no pierde ninguno de
   // los dos.
   const draft = parseQuery(text);
-  const href = (next: { status?: string | null; operator?: string | null; q?: string | null; sort?: InboxSort }) =>
+  const href = (next: { status?: string | null; operator?: string | null; q?: string | null; sort?: InboxSort; stuck?: boolean }) =>
     inboxHref(
       next.status !== undefined ? next.status : status, 1,
       next.operator !== undefined ? next.operator : operator,
-      { q: next.q !== undefined ? next.q : draft, sort: next.sort ?? sort },
+      { q: next.q !== undefined ? next.q : draft, sort: next.sort ?? sort, stuck: next.stuck ?? stuck },
     );
   /** Navega llevando `nextQ` como búsqueda y cancela la búsqueda automática pendiente: hay una sola navegación. */
   const go = (url: string, nextQ: string | null, replace = false) => {
@@ -86,6 +88,7 @@ export default function InboxFilters({ status, operator, q, sort, statuses, oper
       className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2"
     >
       {status && <input type="hidden" name="status" value={status} />}
+      {stuck && <input type="hidden" name="trabados" value="1" />}
 
       <div className="relative w-full sm:w-72">
         <Search aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
@@ -135,6 +138,24 @@ export default function InboxFilters({ status, operator, q, sort, statuses, oper
           );
         })}
       </div>
+
+      {/* Se prende y se apaga; se combina con el estado, el operador y la búsqueda. */}
+      <Link
+        href={href({ stuck: !stuck })}
+        onClick={(e) => {
+          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+          e.preventDefault();
+          go(href({ stuck: !stuck }), draft);
+        }}
+        role="switch"
+        aria-checked={stuck}
+        title="Sin respuesta de un operador y con el mensaje de opción inválida del bot repetido"
+        className={`inline-flex h-9 items-center rounded-full border px-3.5 text-[13px] font-medium no-underline ${
+          stuck ? "border-[#9A3412] bg-[#FFEDD5] text-[#9A3412]" : "border-gray-200 bg-white text-gray-700 hover:border-gray-400"
+        }`}
+      >
+        Trabados en el bot
+      </Link>
 
       <label className="flex items-center gap-1.5 text-[13px] font-semibold text-gray-700">
         Operador

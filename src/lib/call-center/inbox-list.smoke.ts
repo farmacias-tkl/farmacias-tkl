@@ -181,7 +181,10 @@ async function main() {
       assert.deepEqual(of("resuelta").last, { author: "CUSTOMER", body: "gracias" });
       // Mensaje sin texto y conversación sin mensajes.
       assert.deepEqual(of("bot").last, { author: "CUSTOMER", body: null });
-      assert.deepEqual(of("vacia"), { last: null, waitStart: null, lastCustomerAt: null, hasHumanResponse: false, botExitAt: null, lastMessageAt: null });
+      assert.deepEqual(of("vacia"), { last: null, waitStart: null, lastCustomerAt: null, hasHumanResponse: false, botExitAt: null, lastMessageAt: null, firstCustomerAt: null, invalidOptionCount: 0 });
+      // Primer mensaje del cliente, y ninguna tiene mensajes de opción inválida del bot.
+      assert.equal(of("viejaEspera").firstCustomerAt?.getTime(), minAgo(300).getTime());
+      assert.equal(of("nuevaEspera").invalidOptionCount, 0);
       // Última actividad: el último mensaje, sea cual sea (también la nota interna), si es más nuevo.
       assert.equal(of("viejaEspera").lastMessageAt?.getTime(), minAgo(100).getTime());
       assert.equal(of("respondida").lastMessageAt?.getTime(), minAgo(12).getTime());
@@ -206,6 +209,113 @@ async function main() {
       await prisma.conversationMessage.create({ data: { conversationId: c.id, author: "CUSTOMER", body: "con hora", sentAt: minAgo(30), externalMessageId: "inbox-sin-hora-2" } });
       assert.equal((await loadInboxRowDetails([c.id])).get(c.id)?.waitStart?.getTime(), minAgo(30).getTime());
       await prisma.conversation.delete({ where: { id: c.id } });
+    });
+
+    await check("trabados en el bot: filtro, primero en \"Mayor espera\" y datos de la fila; la consulta y bot-stuck.ts coinciden", async () => {
+      const { botStuck, isInvalidOptionMessage } = await import("./bot-stuck");
+      const INVALIDA = "🙋🏻‍♂️ Por favor ingresa nuevamente la opción 🤗";
+      const SIN_EMOJI = "Por favor ingresa nuevamente la opción";
+      type M = { author: ConversationMessageAuthor; min: number; body: string; isPrivate?: boolean };
+      const cases: Record<string, { status: ConversationStatus; msgs: M[] }> = {
+        // 1 repetición: no marca.
+        unaVez: { status: "PENDIENTE", msgs: [{ author: "CUSTOMER", min: 9, body: "texto inventado" }, { author: "BOT", min: 8, body: INVALIDA }] },
+        // 2 repeticiones (una sin emoji): marca. Espera hace 6 min, menos que todas las demás.
+        dosVeces: { status: "PENDIENTE", msgs: [{ author: "CUSTOMER", min: 6, body: "texto inventado" }, { author: "BOT", min: 5, body: INVALIDA }, { author: "CUSTOMER", min: 4, body: "otro texto inventado" }, { author: "BOT", min: 3, body: SIN_EMOJI }] },
+        // 2 repeticiones y ya respondió un operador: no marca.
+        dosVecesRespondida: { status: "ASIGNADA", msgs: [{ author: "CUSTOMER", min: 40, body: "texto inventado" }, { author: "BOT", min: 39, body: INVALIDA }, { author: "BOT", min: 38, body: INVALIDA }, { author: "OPERATOR", min: 20, body: "respuesta inventada" }] },
+        // 3 repeticiones y solo una nota interna de un operador: la nota no es una respuesta, marca.
+        tresVecesConNota: { status: "SIN_ASIGNAR", msgs: [{ author: "CUSTOMER", min: 15, body: "texto inventado" }, { author: "BOT", min: 14, body: INVALIDA }, { author: "BOT", min: 13, body: INVALIDA }, { author: "BOT", min: 12, body: INVALIDA }, { author: "OPERATOR", min: 11, body: "nota inventada", isPrivate: true }] },
+        // 2 repeticiones y resuelta: no marca.
+        dosVecesResuelta: { status: "RESUELTA", msgs: [{ author: "CUSTOMER", min: 70, body: "texto inventado" }, { author: "BOT", min: 69, body: INVALIDA }, { author: "BOT", min: 68, body: INVALIDA }] },
+        // El cliente escribe el mismo texto dos veces: solo cuentan los mensajes del bot.
+        clienteLoEscribe: { status: "PENDIENTE", msgs: [{ author: "CUSTOMER", min: 30, body: SIN_EMOJI }, { author: "CUSTOMER", min: 29, body: SIN_EMOJI }, { author: "BOT", min: 28, body: "menú inventado" }] },
+      };
+      const made: string[] = [];
+      let k = 0;
+      for (const [key, s] of Object.entries(cases)) {
+        const customer = await prisma.customer.create({ data: { phone: `+54911000001${String(++k).padStart(2, "0")}` } });
+        const c = await prisma.conversation.create({ data: { customerId: customer.id, status: s.status, externalConversationId: `inbox-trabado-${key}` } });
+        let n = 0;
+        for (const m of s.msgs) {
+          await prisma.conversationMessage.create({ data: { conversationId: c.id, author: m.author, body: m.body, isPrivate: !!m.isPrivate, sentAt: minAgo(m.min), externalMessageId: `inbox-trabado-${key}-${++n}` } });
+        }
+        ids[key] = c.id;
+        made.push(c.id);
+      }
+      try {
+        // Filtro: solo las dos trabadas, solo o combinado.
+        assert.equal(await countInbox({ ...none, stuck: true }, ACCOUNTS), 2);
+        assert.deepEqual((await list({ stuck: true })).sort(), ["dosVeces", "tresVecesConNota"]);
+        assert.deepEqual(await list({ stuck: true, status: "PENDIENTE" }), ["dosVeces"]);
+        assert.deepEqual(await list({ stuck: true, status: "RESUELTA" }), []);
+        // "Mayor espera": las trabadas primero (entre ellas, la que más espera), aunque otras esperen mucho más.
+        const wait = await list({}, "wait");
+        assert.deepEqual(wait.slice(0, 4), ["tresVecesConNota", "dosVeces", "viejaEspera", "nuevaEspera"]);
+        assert.deepEqual(await list({ stuck: true }, "wait"), ["tresVecesConNota", "dosVeces"]);
+        // Sin el filtro siguen estando todas.
+        assert.equal(await countInbox(none, ACCOUNTS), 12);
+        // Datos de la fila, y la misma regla calculada sobre ellos.
+        const d = await loadInboxRowDetails(made);
+        const of = (key: string) => d.get(ids[key])!;
+        const counts = Object.fromEntries(Object.keys(cases).map((key) => [key, of(key).invalidOptionCount]));
+        assert.deepEqual(counts, { unaVez: 1, dosVeces: 2, dosVecesRespondida: 2, tresVecesConNota: 3, dosVecesResuelta: 2, clienteLoEscribe: 0 });
+        for (const [key, s] of Object.entries(cases)) {
+          assert.equal(of(key).invalidOptionCount, s.msgs.filter((m) => m.author === "BOT" && isInvalidOptionMessage(m.body)).length, key);
+        }
+        const marked = Object.keys(cases).filter((key) => botStuck({ ...of(key), resolved: cases[key].status === "RESUELTA" }, NOW) !== null);
+        assert.deepEqual(marked.sort(), ["dosVeces", "tresVecesConNota"]);
+        assert.deepEqual(botStuck({ ...of("dosVeces"), resolved: false }, NOW), { minutes: 6, repeats: 2 });
+        assert.equal(of("dosVeces").firstCustomerAt?.getTime(), minAgo(6).getTime());
+      } finally {
+        await prisma.conversation.deleteMany({ where: { id: { in: made } } });
+        for (const key of Object.keys(cases)) delete ids[key];
+      }
+    });
+
+    await check("\"Mayor espera\" ordena por el mismo inicio que el número: 20 min va arriba de 12 min", async () => {
+      const { realWaitMinutes } = await import("./metrics/wait-level");
+      type M = { author: ConversationMessageAuthor; min: number };
+      const cases: Record<string, { msgs: M[]; botExitMin?: number }> = {
+        // 26 min con el bot y 12 esperando a un operador: muestra 12 min. Su primer mensaje (hace 38) es el más viejo de las tres.
+        salioDelBot: { msgs: [{ author: "CUSTOMER", min: 38 }, { author: "BOT", min: 37 }], botExitMin: 12 },
+        // Sin salida del bot registrada: 20 min desde su primer mensaje.
+        directa: { msgs: [{ author: "CUSTOMER", min: 20 }] },
+        // Ya respondió un operador: 15 min desde el primer mensaje sin responder; la salida del bot ya no cuenta.
+        nuevaRespuesta: { msgs: [{ author: "CUSTOMER", min: 220 }, { author: "OPERATOR", min: 100 }, { author: "CUSTOMER", min: 15 }], botExitMin: 200 },
+      };
+      const made: string[] = [];
+      let k = 0;
+      for (const [key, s] of Object.entries(cases)) {
+        const customer = await prisma.customer.create({ data: { phone: `+54911000002${String(++k).padStart(2, "0")}` } });
+        const c = await prisma.conversation.create({ data: { customerId: customer.id, status: "SIN_ASIGNAR", externalConversationId: `inbox-orden-${key}` } });
+        let n = 0;
+        for (const m of s.msgs) {
+          await prisma.conversationMessage.create({ data: { conversationId: c.id, author: m.author, body: "texto inventado", sentAt: minAgo(m.min), externalMessageId: `inbox-orden-${key}-${++n}` } });
+        }
+        if (s.botExitMin !== undefined) {
+          await prisma.conversationStateHistory.create({ data: { conversationId: c.id, fromStatus: "PENDIENTE", toStatus: "SIN_ASIGNAR", changedAt: minAgo(s.botExitMin) } });
+        }
+        ids[key] = c.id;
+        made.push(c.id);
+      }
+      try {
+        // Antes salía salioDelBot (12 min) arriba de directa (20 min), por su primer mensaje.
+        const wait = await list({}, "wait");
+        assert.deepEqual(wait.slice(0, 5), ["viejaEspera", "nuevaEspera", "directa", "nuevaRespuesta", "salioDelBot"]);
+        // Los minutos que muestra cada fila, en ese orden, nunca suben.
+        const d = await loadInboxRowDetails(wait.slice(0, 5).map((key) => ids[key]));
+        const minutes = wait.slice(0, 5).map((key) => {
+          const r = d.get(ids[key])!;
+          return realWaitMinutes({ hasHumanResponse: r.hasHumanResponse, botExitAt: r.botExitAt, waitStart: r.waitStart! }, NOW);
+        });
+        assert.deepEqual(minutes, [300, 45, 20, 15, 12]);
+        // Entre páginas tampoco se repite ni se saltea.
+        assert.deepEqual([...await list({}, "wait", { skip: 0, take: 3 }), ...await list({}, "wait", { skip: 3, take: 20 })], wait);
+      } finally {
+        await prisma.conversationStateHistory.deleteMany({ where: { conversationId: { in: made } } });
+        await prisma.conversation.deleteMany({ where: { id: { in: made } } });
+        for (const key of Object.keys(cases)) delete ids[key];
+      }
     });
 
     await check("el texto del último mensaje sale de la base ya cortado", async () => {
