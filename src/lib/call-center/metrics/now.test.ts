@@ -30,11 +30,12 @@ const payload = (rows: WaitingRow[], extras: NowExtras = NONE, maxRows?: number)
   toNowPayload(buildQueueSnapshot(rows, NOW, SINCE), extras, FRESH, 72, maxRows);
 
 test("clientes esperando: recientes hasta 72 horas; las más viejas son posibles pendientes antiguos y las cerradas van aparte", () => {
+  // Sin salida del bot registrada: la espera corre, y la lista se ordena, desde el primer mensaje sin responder.
   const p = payload([
-    open("reciente", { waitStart: hoursAgo(2) }),
+    open("reciente", { waitStart: hoursAgo(2), botExitAt: null }),
     open("otra", { waitStart: hoursAgo(50), hasHumanResponse: true }),
-    open("vieja", { waitStart: hoursAgo(24 * 40) }),
-    open("mas-vieja", { waitStart: hoursAgo(24 * 90) }),
+    open("vieja", { waitStart: hoursAgo(24 * 40), botExitAt: null }),
+    open("mas-vieja", { waitStart: hoursAgo(24 * 90), botExitAt: null }),
     row("cerrada", { waitStart: hoursAgo(10) }),
   ]);
   // En estas filas el cliente volvió a escribir hace 5 horas: las antiguas son de atención actual.
@@ -131,7 +132,7 @@ test("tope de filas: quedan las esperas más viejas y se informa el total sin re
 
 test("cada caso: espera, hora de entrada, estado y marcas", () => {
   const p = payload([
-    open("a", { status: "ASIGNADA", createdAt: hoursAgo(8), waitStart: hoursAgo(1.5), botOrderComplete: true }),
+    open("a", { status: "ASIGNADA", createdAt: hoursAgo(8), waitStart: hoursAgo(1.5), botExitAt: null, botOrderComplete: true }),
     open("b", { waitStart: hoursAgo(2), previousResolvedRecently: true, customerChars: 6 }),
     open("c", { waitStart: hoursAgo(3), hasHumanResponse: true }),
   ]);
@@ -140,6 +141,35 @@ test("cada caso: espera, hora de entrada, estado y marcas", () => {
   assert.deepEqual([by.a.botOrderComplete, by.a.thanksCandidate], [true, false]);
   assert.equal(by.b.thanksCandidate, true);
   assert.equal(by.c.hasHumanResponse, true);
+});
+
+test("la espera se cuenta desde el mismo inicio que el semáforo, igual que en la bandeja", () => {
+  const wait = { pub: () => [{ from: 0, to: 1440 }], ops: () => [{ from: 0, to: 1440 }], goalMinutes: 15, criticalMinutes: 60 };
+  const min = (m: number) => new Date(NOW.getTime() - m * 60_000);
+  const p = payload([
+    // 26 minutos con el bot y 12 esperando a un operador: 12 min, en plazo.
+    open("bot", { waitStart: min(38), lastCustomerAt: min(38), botExitAt: min(12) }),
+    // Todavía en el bot: desde su primer mensaje.
+    open("enBot", { waitStart: min(26), lastCustomerAt: min(26), botExitAt: null }),
+    // Esperando una nueva respuesta: desde el primer mensaje sin responder.
+    open("nueva", { waitStart: min(20), lastCustomerAt: min(20), botExitAt: min(500), hasHumanResponse: true }),
+  ], { ...NONE, wait });
+  const by = Object.fromEntries(p.list.map((i) => [i.conversationId, i]));
+  assert.deepEqual([by.bot.waitMinutes, by.bot.businessMinutes, by.bot.level], [12, 12, "EN_PLAZO"]);
+  assert.deepEqual([by.bot.clockStart, by.bot.waitStart], [min(12).toISOString(), min(38).toISOString()]);
+  assert.deepEqual([by.enBot.waitMinutes, by.enBot.level, by.enBot.clockStart], [26, "DEMORADO", min(26).toISOString()]);
+  assert.deepEqual([by.nueva.waitMinutes, by.nueva.level, by.nueva.clockStart], [20, "DEMORADO", min(20).toISOString()]);
+});
+
+test("el orden sigue al número que se muestra: 20 min va arriba de 12 min, aunque el de 12 haya escrito antes", () => {
+  const min = (m: number) => new Date(NOW.getTime() - m * 60_000);
+  const p = payload([
+    // snapshot.items llega por primer mensaje sin responder: el de 38 minutos primero.
+    open("bot", { waitStart: min(38), lastCustomerAt: min(38), botExitAt: min(12) }),
+    open("directa", { waitStart: min(20), lastCustomerAt: min(20), botExitAt: null }),
+    open("nueva", { waitStart: min(15), lastCustomerAt: min(15), botExitAt: min(500), hasHumanResponse: true }),
+  ]);
+  assert.deepEqual(p.list.map((i) => [i.conversationId, i.waitMinutes]), [["directa", 20], ["nueva", 15], ["bot", 12]]);
 });
 
 test("casos antiguos: probable cierre o pendiente; ninguno desaparece del total", () => {

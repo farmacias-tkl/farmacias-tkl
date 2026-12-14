@@ -12,11 +12,14 @@
  *    que el reloj está en pausa;
  *  - con la ventana de WhatsApp cerrada (24 horas desde el último mensaje del cliente) el
  *    caso es crítico, sume lo que sume el reloj hábil.
- * El tiempo que se muestra es el real desde que el cliente espera.
+ * El tiempo que se muestra es el real (de reloj, no hábil) y corre desde el MISMO inicio que
+ * el color: la salida del bot si todavía no respondió ningún operador, o el primer mensaje
+ * sin responder. Antes contaba desde el primer mensaje del cliente y podía decir "26 min · En
+ * plazo" cuando 14 de esos minutos habían sido con el bot.
  */
 import { isWithinHours } from "./metrics/business-time";
 import type { WaitLevel } from "./metrics/now-types";
-import { classifyWait, type WaitContext } from "./metrics/wait-level";
+import { classifyWait, realWaitMinutes, type WaitContext } from "./metrics/wait-level";
 import { windowState } from "./metrics/whatsapp-window";
 
 /** Largo de la vista previa. La consulta ya trae el texto cortado cerca de este largo. */
@@ -48,7 +51,7 @@ export interface RowWaitInput {
 }
 
 export interface RowWait {
-  /** Minutos reales desde que el cliente espera. */
+  /** Minutos reales de espera, desde el mismo inicio que el semáforo (wait-level.ts). */
   minutes: number;
   /** Semáforo; null si no hay configuración de métricas vigente y la ventana sigue abierta. */
   level: WaitLevel | null;
@@ -61,9 +64,10 @@ export interface RowWait {
 /** Espera de una fila al momento `now`; null si no espera. `ctx` null = sin configuración vigente. */
 export function rowWait(d: RowWaitInput, now: Date, ctx: WaitContext | null): RowWait | null {
   if (!d.waitStart) return null;
-  const minutes = Math.max(0, Math.round((now.getTime() - d.waitStart.getTime()) / 60_000));
+  const clock = { hasHumanResponse: d.hasHumanResponse, botExitAt: d.botExitAt, waitStart: d.waitStart };
+  const minutes = realWaitMinutes(clock, now);
   const windowClosed = windowState(d.lastCustomerAt ?? d.waitStart, now, 0) === "CERRADA";
-  const byClock = ctx ? classifyWait({ hasHumanResponse: d.hasHumanResponse, botExitAt: d.botExitAt, waitStart: d.waitStart }, now, ctx).level : null;
+  const byClock = ctx ? classifyWait(clock, now, ctx).level : null;
   return {
     minutes,
     level: windowClosed ? "CRITICO" : byClock,
