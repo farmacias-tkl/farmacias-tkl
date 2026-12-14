@@ -5,7 +5,12 @@
  */
 import assert from "node:assert/strict";
 import { inboxHref } from "./inbox-pagination";
-import { inboxReturnFromStored, inboxReturnHref } from "./inbox-return";
+import { inboxReturnFor, inboxReturnHref, inboxReturnToStore, storedIsFromAnotherUser } from "./inbox-return";
+
+const YO = { userId: "u1", conversationId: "abc" };
+/** Guardar desde la lista y leer desde la conversación, con el mismo usuario y conversación. */
+const inboxReturnFromStored = (inbox: string | null | undefined) =>
+  inboxReturnFor(typeof inbox === "string" ? inboxReturnToStore(YO, inbox) : inbox, YO);
 
 let passed = 0;
 const failures: string[] = [];
@@ -31,6 +36,23 @@ test("lo guardado que no es un enlace de la bandeja se descarta", () => {
     assert.equal(inboxReturnFromStored(raro), "/call-center", String(raro).slice(0, 60));
   }
   assert.equal(inboxReturnFromStored("/call-center?status=INVENTADO&page=2&otro=1"), "/call-center?page=2");
+});
+
+test("lo guardado vale solo para la conversación abierta desde la lista y para quien la abrió", () => {
+  const stored = inboxReturnToStore(YO, "/call-center?status=ASIGNADA&q=ana");
+  assert.equal(inboxReturnFor(stored, YO), "/call-center?status=ASIGNADA&q=ana");
+  // Otra conversación (abierta desde Métricas o por un enlace): bandeja sin filtros.
+  assert.equal(inboxReturnFor(stored, { userId: "u1", conversationId: "otra" }), "/call-center");
+  // Otro usuario en la misma pestaña: no ve lo que buscó el anterior, y se borra.
+  assert.equal(inboxReturnFor(stored, { userId: "u2", conversationId: "abc" }), "/call-center");
+  assert.equal(storedIsFromAnotherUser(stored, "u2"), true);
+  assert.equal(storedIsFromAnotherUser(stored, "u1"), false);
+  assert.equal(storedIsFromAnotherUser(null, "u1"), false);
+  // Lo que no se puede leer se trata como ajeno: se borra y no se usa.
+  for (const roto of ["", "no es json", "[]", "null", '{"u":"u1"}', '{"u":1,"c":"abc","h":"/call-center?page=2"}', "/call-center?page=2"]) {
+    assert.equal(inboxReturnFor(roto, YO), "/call-center", roto);
+    assert.equal(storedIsFromAnotherUser(roto, "u1"), true, roto);
+  }
 });
 
 test("entrada directa, sin parámetros: vuelve a /call-center", () => {

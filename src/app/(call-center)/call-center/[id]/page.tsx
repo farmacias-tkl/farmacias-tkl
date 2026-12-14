@@ -1,4 +1,5 @@
 import { notFound } from "next/navigation";
+import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { STATUS_META } from "@/lib/call-center/status-display";
 import { formatDateTimeAR } from "@/lib/dates/format";
@@ -40,6 +41,7 @@ export default async function ConversationDetailPage({
   });
 
   if (!conv) notFound();
+  const session = await auth();
 
   // B5: metadata de adjuntos a NIVEL CONVERSACIÓN (no anidada bajo messages), para poder
   // detectar huérfanos (messageId null por SetNull, o que no matchea ningún mensaje) y NO
@@ -71,9 +73,9 @@ export default async function ConversationDetailPage({
 
   return (
     <main style={{ maxWidth: 820, margin: "0 auto", padding: "20px 24px 32px" }}>
-      {/* Vuelve a la bandeja como estaba (la bandeja lo deja guardado en la pestaña); entrando
-          directo, a la bandeja sin filtros. */}
-      <BackToInbox />
+      {/* Vuelve a la bandeja como estaba al abrir esta conversación desde la lista (queda
+          guardado en la pestaña); entrando de otra forma, a la bandeja sin filtros. */}
+      <BackToInbox userId={session?.user?.id ?? ""} conversationId={conv.id} />
       <div style={{ display: "flex", alignItems: "center", gap: 12, marginTop: 4 }}>
         <h1 style={{ fontSize: 20, fontWeight: 700, color: "#111827" }}>
           {conv.customer.displayName ?? conv.customerPhoneSnapshot ?? conv.customer.phone}
