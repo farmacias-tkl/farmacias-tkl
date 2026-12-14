@@ -1,0 +1,57 @@
+/**
+ * Adónde volver después de iniciar sesión. PURO: lo usan el middleware, la pantalla de login
+ * y las páginas que mandan al login.
+ *
+ * `callbackUrl` viaja en la URL y lo puede escribir cualquiera: solo se acepta una ruta de
+ * esta misma aplicación. Cualquier otra cosa (otro sitio, "//otro.sitio", una ruta de la API,
+ * el propio login) se descarta y el destino es el de siempre.
+ */
+
+const BASE = "http://interno.invalid";
+const MAX_LENGTH = 2048;
+/** Rutas a las que no tiene sentido volver: son del inicio de sesión o no son una pantalla. */
+const NOT_A_DESTINATION = ["/login", "/cambiar-password", "/sin-acceso", "/api", "/_next"];
+
+/** `callbackUrl` → ruta interna (con su consulta) o null si no es una ruta interna válida. */
+export function internalCallbackUrl(value: string | null | undefined): string | null {
+  if (!value || value.length > MAX_LENGTH) return null;
+  // Una sola barra al principio; sin barras invertidas ni caracteres de control, que algunos
+  // navegadores leen como "//" o cortan.
+  if (!value.startsWith("/") || value.startsWith("//")) return null;
+  if (/[\\\u0000-\u001f\u007f]/.test(value)) return null;
+  let url: URL;
+  try { url = new URL(value, BASE); } catch { return null; }
+  if (url.origin !== BASE) return null;
+  if (NOT_A_DESTINATION.some((p) => url.pathname === p || url.pathname.startsWith(`${p}/`))) return null;
+  // Lo que se devuelve es la ruta YA normalizada, y quien la recibe la vuelve a resolver contra
+  // su propia URL. Al normalizar, "/.//otro.sitio" queda en "//otro.sitio", que resuelto de
+  // nuevo es otro sitio: la ruta normalizada tiene que seguir siendo interna.
+  const path = `${url.pathname}${url.search}`;
+  if (path.startsWith("//")) return null;
+  try { if (new URL(path, BASE).origin !== BASE) return null; } catch { return null; }
+  return path;
+}
+
+/** Enlace al login que vuelve a `path` después de entrar. */
+export function loginHref(path: string): string {
+  return `/login?${new URLSearchParams({ callbackUrl: path }).toString()}`;
+}
+
+/**
+ * Destino después de entrar. Con una ruta interna pedida, esa. Sin ella, el de siempre:
+ * Dirección al dashboard ejecutivo y el resto a la plataforma.
+ */
+export function afterLoginTarget(callbackUrl: string | null | undefined, isOwner: boolean): string {
+  return internalCallbackUrl(callbackUrl) ?? (isOwner ? "/executive" : "/dashboard");
+}
+
+/**
+ * Adónde manda una página cuando la base dice que el usuario no puede seguir (401).
+ *
+ * Sin sesión, al login con vuelta a la página. Con sesión (el usuario fue dado de baja o ya
+ * no existe, y su sesión sigue abierta) NO se pide la vuelta: el login lo devolvería a esta
+ * misma página, que lo volvería a rechazar, sin fin.
+ */
+export function loginRedirectFor(path: string, hasSession: boolean): string {
+  return hasSession ? "/login" : loginHref(path);
+}

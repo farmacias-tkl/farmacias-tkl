@@ -1,0 +1,74 @@
+/**
+ * Vuelta después del login. PURO.
+ *
+ *   npx tsx src/lib/callback-url.test.ts
+ */
+import assert from "node:assert/strict";
+import { afterLoginTarget, internalCallbackUrl, loginHref, loginRedirectFor } from "./callback-url";
+
+let passed = 0;
+const failures: string[] = [];
+function test(name: string, fn: () => void) {
+  try { fn(); passed++; console.log(`  ✓ ${name}`); }
+  catch (e) { failures.push(name); console.error(`  ✗ ${name}: ${e instanceof Error ? e.message : String(e)}`); }
+}
+
+test("rutas internas: se aceptan con su consulta", () => {
+  assert.equal(internalCallbackUrl("/call-center/agente/conocimiento"), "/call-center/agente/conocimiento");
+  assert.equal(internalCallbackUrl("/call-center?status=PENDIENTE&page=2"), "/call-center?status=PENDIENTE&page=2");
+  assert.equal(internalCallbackUrl("/"), "/");
+  assert.equal(internalCallbackUrl("/executive"), "/executive");
+});
+
+test("lo que no es una ruta interna se descarta", () => {
+  const malos = [
+    null, undefined, "", "dashboard", "https://otro.sitio/x", "//otro.sitio/x", "/\\otro.sitio", "\\\\otro.sitio",
+    "javascript:alert(1)", "/call-center\n/x", "/\t/otro.sitio", "http://interno.invalid/x", `/${"a".repeat(3000)}`,
+  ];
+  for (const m of malos) assert.equal(internalCallbackUrl(m), null, String(m));
+});
+
+test("una ruta que al normalizarse apunta a otro sitio se descarta", () => {
+  for (const m of ["/.//otro.sitio", "/x/..//otro.sitio/y", "/././/otro.sitio", "/%2e//otro.sitio", "/x/%2e%2e//otro.sitio"]) {
+    const r = internalCallbackUrl(m);
+    assert.equal(r, null, m);
+  }
+  // Lo que se acepta, resuelto otra vez contra cualquier URL de la aplicación, sigue adentro.
+  for (const ok of ["/call-center/./agente/../metricas", "/a//b", "/call-center?next=//otro.sitio"]) {
+    const r = internalCallbackUrl(ok);
+    assert.ok(r, ok);
+    assert.equal(new URL(r!, "https://app.ejemplo.invalid/login").origin, "https://app.ejemplo.invalid", ok);
+  }
+});
+
+test("no se vuelve al login, a sus pantallas ni a la API", () => {
+  for (const m of ["/login", "/login?callbackUrl=/login", "/cambiar-password", "/sin-acceso", "/api/me", "/api", "/_next/static/x.js"]) {
+    assert.equal(internalCallbackUrl(m), null, m);
+  }
+  // Empieza igual pero es otra ruta.
+  assert.equal(internalCallbackUrl("/apis"), "/apis");
+});
+
+test("destino después de entrar", () => {
+  assert.equal(afterLoginTarget("/call-center/agente/conocimiento", false), "/call-center/agente/conocimiento");
+  assert.equal(afterLoginTarget("/call-center/agente/conocimiento", true), "/call-center/agente/conocimiento");
+  assert.equal(afterLoginTarget(null, true), "/executive");
+  assert.equal(afterLoginTarget(null, false), "/dashboard");
+  assert.equal(afterLoginTarget("https://otro.sitio", true), "/executive");
+  assert.equal(afterLoginTarget("//otro.sitio", false), "/dashboard");
+});
+
+test("enlace al login: la ruta viaja codificada y vuelve igual", () => {
+  const href = loginHref("/call-center?status=PENDIENTE&q=ana maria");
+  assert.ok(href.startsWith("/login?callbackUrl="));
+  const back = new URL(href, "http://x").searchParams.get("callbackUrl");
+  assert.equal(internalCallbackUrl(back), "/call-center?status=PENDIENTE&q=ana%20maria");
+});
+
+test("401 de una página: con sesión abierta no se pide la vuelta", () => {
+  assert.equal(loginRedirectFor("/call-center/agente/probar", true), "/login");
+  assert.equal(loginRedirectFor("/call-center/agente/probar", false), "/login?callbackUrl=%2Fcall-center%2Fagente%2Fprobar");
+});
+
+console.log(`\n${passed} pasaron, ${failures.length} fallaron`);
+if (failures.length) process.exit(1);

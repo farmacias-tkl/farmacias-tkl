@@ -1,5 +1,6 @@
 import { auth } from "@/lib/auth";
 import { canViewExecutive, canViewCallCenter, routeDecision } from "@/lib/permissions";
+import { afterLoginTarget } from "@/lib/callback-url";
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 
@@ -27,9 +28,12 @@ export default auth((req: NextRequest & { auth: any }) => {
       pathname.startsWith("/api/call-center/emozion/webhook/") ||
       pathname === "/login" || pathname === "/cambiar-password" || pathname === "/sin-acceso") {
     if (pathname === "/login" && session?.user) {
+      // Con la sesión viva no se muestra el login. Si traía adónde volver (una ruta interna),
+      // va ahí: es el caso del enlace directo que rebotó por inactividad. Sin eso, el destino
+      // de siempre. En el host ejecutivo todo lo que no es /executive vuelve a /executive.
       const isOwner = session.user.role === "OWNER";
       return NextResponse.redirect(new URL(
-        (isDashboardHost || isOwner) ? "/executive" : "/dashboard",
+        isDashboardHost ? "/executive" : afterLoginTarget(req.nextUrl.searchParams.get("callbackUrl"), isOwner),
         req.url,
       ));
     }
@@ -38,7 +42,7 @@ export default auth((req: NextRequest & { auth: any }) => {
 
   if (!session?.user) {
     const url = new URL("/login", req.url);
-    url.searchParams.set("callbackUrl", pathname);
+    url.searchParams.set("callbackUrl", pathname + req.nextUrl.search);
     return NextResponse.redirect(url);
   }
 
@@ -50,7 +54,7 @@ export default auth((req: NextRequest & { auth: any }) => {
     const ageSec = Math.floor(Date.now() / 1000) - iat;
     if (ageSec > NON_OWNER_MAX_AGE_SEC) {
       const url = new URL("/login", req.url);
-      url.searchParams.set("callbackUrl", pathname);
+      url.searchParams.set("callbackUrl", pathname + req.nextUrl.search);
       url.searchParams.set("expired", "1");
       return NextResponse.redirect(url);
     }

@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { auth } from "@/lib/auth";
+import { loginRedirectFor } from "@/lib/callback-url";
 import { prisma } from "@/lib/prisma";
 import { formatDateTimeAR } from "@/lib/dates/format";
 import { leakTestAccess, leakTestWritesAllowed } from "@/lib/agent/leak-test/access";
@@ -34,7 +35,7 @@ function gateText(gate: Exclude<LeakTestGate, { ok: true }>): string {
 export default async function LeakTestPage() {
   const session = await auth();
   const access = await leakTestAccess(prisma, session?.user?.id);
-  if (access.status === 401) redirect("/login");
+  if (access.status === 401) redirect(loginRedirectFor("/call-center/agente/prueba-de-fuga", !!session?.user));
   if (access.status === 403) redirect("/sin-acceso");
 
   const env = { VERCEL_ENV: process.env.VERCEL_ENV, DATABASE_URL: process.env.DATABASE_URL };
@@ -55,9 +56,8 @@ export default async function LeakTestPage() {
     : null;
 
   return (
-    <main className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
-      <Link href="/call-center" className="text-xs text-gray-500 hover:text-gray-800">← Volver a conversaciones</Link>
-      <h1 className="mt-3 text-xl font-bold text-gray-900">Prueba de fuga</h1>
+    <main className="mx-auto max-w-5xl px-4 pb-8 pt-6 sm:px-6">
+      <h1 className="text-xl font-bold text-gray-900">Prueba de fuga</h1>
       <p className="mt-1 text-sm text-gray-500">
         Antes de que el agente le mande una conversación real a un modelo hay que comprobar que el filtro saca los datos
         personales. Cada corrida toma conversaciones de los últimos {SAMPLE_WINDOW_DAYS} días ({SAMPLE_SIZE} de muestra general, o hasta {SMALL_SAMPLE_SIZE} del grupo «Pedido de datos»), las pasa por el

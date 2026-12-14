@@ -1,27 +1,36 @@
 import Link from "next/link";
-import { BarChart3, BookOpen, Coins, MessageCircle, ShieldCheck } from "lucide-react";
-import { auth } from "@/lib/auth";
-import { canManageAgentKnowledge, canReviewAgentLeakTest, canTryAgent, canViewAgentUsage, canViewCallCenterMetrics } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { STATUS_META, STATUS_ORDER, parseStatus } from "@/lib/call-center/status-display";
 import { formatDateTimeAR } from "@/lib/dates/format";
-import { INBOX_PAGE_SIZE, inboxHref, inboxPageInfo, parsePage } from "@/lib/call-center/inbox-pagination";
-import { loadLastResponders, loadOperatorDirectory } from "@/lib/call-center/operator-directory";
+import { INBOX_PAGE_SIZE, inboxHref, inboxPageInfo, parsePage, parseQuery, parseSort } from "@/lib/call-center/inbox-pagination";
+import { countInbox, lastActivity, loadInboxConfig, loadInboxPageIds, loadInboxRowDetails } from "@/lib/call-center/inbox-list";
+import { WAIT_META, previewText, rowWait, type RowWait } from "@/lib/call-center/inbox-row";
+import { loadLastResponders } from "@/lib/call-center/operator-directory";
 import { operatorFilterValue, operatorInfo, operatorOptions, operatorWhere, parseOperatorFilter } from "@/lib/call-center/operator-display";
 import { assigneeAccount } from "@/lib/call-center/metrics/account-label";
+import { formatMinutes } from "@/lib/call-center/metrics/format";
 import { purgeOnVisit } from "@/lib/agent/leak-test/purge";
+import InboxFilters from "./InboxFilters";
 
 export const metadata = { title: "Call Center — Conversaciones" };
 
-// Bandeja: conversaciones de la más reciente a la más antigua, con filtro por estado y por operador.
+// Bandeja: conversaciones con filtro por estado y por operador, búsqueda por nombre o teléfono
+// y dos órdenes (actividad reciente, mayor espera). Todo queda en la URL.
 // "Operador" es la cuenta de Emozion asignada; el nombre sale de la configuración de métricas.
-// Paginada: trae INBOX_PAGE_SIZE filas por página y solo las columnas que muestra. Antes
-// traía y dibujaba todas las conversaciones (más de 22.000) y la página pesaba decenas de MB.
+// Paginada: trae INBOX_PAGE_SIZE filas por página y solo las columnas que muestra.
+//
+// DISTRIBUCIÓN. La lista ocupa el ancho disponible (hasta 1.600 px). Es la primera columna de
+// la bandeja: cuando se sumen la conversación y el Asistente IA al lado, van como columnas
+// nuevas de la grilla `inbox-columns` de abajo, sin tocar la barra ni el layout.
+
+// Columnas de la fila en pantallas anchas: cliente y vista previa · estado · operador ·
+// espera · fecha. Las mismas en el encabezado y en cada fila, para que queden alineadas.
+const ROW_GRID = "lg:grid lg:grid-cols-[minmax(0,1fr)_7.5rem_13rem_11.5rem_8.5rem] lg:items-start lg:gap-x-4";
 
 function StatusBadge({ status }: { status: keyof typeof STATUS_META }) {
   const m = STATUS_META[status];
   return (
-    <span style={{ display: "inline-block", padding: "2px 10px", borderRadius: 999, fontSize: 12, fontWeight: 600, background: m.bg, color: m.fg }}>
+    <span style={{ display: "inline-block", padding: "1px 10px", borderRadius: 999, fontSize: 12, fontWeight: 600, whiteSpace: "nowrap", background: m.bg, color: m.fg, border: `1px solid ${m.border}` }}>
       {m.label}
     </span>
   );
@@ -30,38 +39,36 @@ function StatusBadge({ status }: { status: keyof typeof STATUS_META }) {
 export default async function CallCenterPage({
   searchParams,
 }: {
-  searchParams: { status?: string; page?: string; operator?: string };
+  searchParams: { status?: string; page?: string; operator?: string; q?: string; sort?: string };
 }) {
-  // El layout ya exige sesión y acceso al Call Center; acá solo se decide si se ofrece el
-  // acceso a las métricas. La pantalla de métricas vuelve a comprobar el permiso por su cuenta.
-  const session = await auth();
-  const showMetricsLink = !!session?.user && canViewCallCenterMetrics(session.user);
-  // Solo decide si se muestra el enlace: la página vuelve a leer al usuario de la base.
-  const showKnowledgeLink = !!session?.user && canManageAgentKnowledge(session.user);
-  const showLeakTestLink = !!session?.user && canReviewAgentLeakTest(session.user);
-  const showUsageLink = !!session?.user && canViewAgentUsage(session.user);
-  const showTryLink = !!session?.user && canTryAgent(session.user);
   // El texto filtrado de la prueba de fuga se borra a los 30 días de cerrada la revisión. No hay
   // una tarea programada de la que colgarlo: corre cada vez que alguien entra a la bandeja,
   // sea quien sea (no muestra ni devuelve nada: solo vacía lo vencido). Solo desde producción,
   // y si falla la bandeja sigue (purge.ts).
   await purgeOnVisit(prisma, new Date(), { VERCEL_ENV: process.env.VERCEL_ENV, DATABASE_URL: process.env.DATABASE_URL });
 
+  const now = new Date();
   const status = parseStatus(searchParams.status);
-  const { accounts } = await loadOperatorDirectory();
   const operator = parseOperatorFilter(searchParams.operator);
   const operatorValue = operatorFilterValue(operator);
-  const where = { ...(status ? { status } : {}), ...operatorWhere(operator, accounts) };
+  const q = parseQuery(searchParams.q);
+  const sort = parseSort(searchParams.sort);
+  const { accounts, wait } = await loadInboxConfig(now);
+  const filters = { status, operator, q };
+  const href = (page: number) => inboxHref(status, page, operatorValue, { q, sort });
 
-  const total = await prisma.conversation.count({ where });
+  const total = await countInbox(filters, accounts);
   const pageInfo = inboxPageInfo(total, parsePage(searchParams.page));
+  const ids = await loadInboxPageIds(filters, accounts, sort, { skip: pageInfo.skip, take: INBOX_PAGE_SIZE });
 
-  const conversations = await prisma.conversation.findMany({
-    where,
+  // Los ids y las columnas se leen en dos consultas. Si entre una y otra un evento resuelve o
+  // reasigna una conversación, acá se vuelve a exigir el estado y el operador elegidos: esa
+  // fila sale de esta página en vez de mostrarse con un estado que contradice el filtro.
+  const found = await prisma.conversation.findMany({
+    where: { id: { in: ids }, ...(status ? { status } : {}), ...operatorWhere(operator, accounts) },
     select: {
       id: true,
       status: true,
-      source: true,
       updatedAt: true,
       customerPhoneSnapshot: true,
       customer: { select: { displayName: true, phone: true } },
@@ -70,211 +77,149 @@ export default async function CallCenterPage({
       externalAssigneeType: true,
       _count: { select: { messages: true } },
     },
-    // id como desempate: sin él, dos conversaciones con el mismo updatedAt podrían repetirse
-    // o saltearse entre una página y la siguiente.
-    orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
-    take: INBOX_PAGE_SIZE,
-    skip: pageInfo.skip,
   });
+  // La consulta de ids ya trae el orden; acá se respeta.
+  const byId = new Map(found.map((c) => [c.id, c]));
+  const conversations = ids.flatMap((id) => byId.get(id) ?? []);
 
-  // Último operador que respondió (dato detectado), para las filas de esta página.
-  const lastResponders = await loadLastResponders(conversations.map((c) => c.id));
-  const options = operatorOptions(accounts, operator);
+  // Por fila: último operador que respondió (dato detectado), vista previa y espera.
+  const [lastResponders, details] = await Promise.all([loadLastResponders(ids), loadInboxRowDetails(ids)]);
 
   return (
-    <main style={{ maxWidth: 960, margin: "0 auto", padding: "40px 24px" }}>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
-        <h1 style={{ fontSize: 22, fontWeight: 700, color: "#111827" }}>Conversaciones</h1>
-        {showMetricsLink && (
-          <Link
-            href="/call-center/metricas"
-            className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-md border border-[#1E2D5A] px-3 text-xs font-semibold text-[#1E2D5A] hover:bg-[#1E2D5A] hover:text-white transition-colors"
-          >
-            <BarChart3 className="w-3.5 h-3.5 shrink-0" />
-            <span>Métricas</span>
-          </Link>
-        )}
-        {showKnowledgeLink && (
-          <Link
-            href="/call-center/agente/conocimiento"
-            className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-md border border-[#1E2D5A] px-3 text-xs font-semibold text-[#1E2D5A] hover:bg-[#1E2D5A] hover:text-white transition-colors"
-          >
-            <BookOpen className="w-3.5 h-3.5 shrink-0" />
-            <span>Conocimiento del agente</span>
-          </Link>
-        )}
-        {showLeakTestLink && (
-          <Link
-            href="/call-center/agente/prueba-de-fuga"
-            className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-md border border-[#1E2D5A] px-3 text-xs font-semibold text-[#1E2D5A] hover:bg-[#1E2D5A] hover:text-white transition-colors"
-          >
-            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-            <span>Prueba de fuga</span>
-          </Link>
-        )}
-        {showTryLink && (
-          <Link
-            href="/call-center/agente/probar"
-            className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-md border border-[#1E2D5A] px-3 text-xs font-semibold text-[#1E2D5A] hover:bg-[#1E2D5A] hover:text-white transition-colors"
-          >
-            <MessageCircle className="w-3.5 h-3.5 shrink-0" />
-            <span>Probar el agente</span>
-          </Link>
-        )}
-        {showUsageLink && (
-          <Link
-            href="/call-center/agente/consumo"
-            className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-md border border-[#1E2D5A] px-3 text-xs font-semibold text-[#1E2D5A] hover:bg-[#1E2D5A] hover:text-white transition-colors"
-          >
-            <Coins className="w-3.5 h-3.5 shrink-0" />
-            <span>Consumo del modelo</span>
-          </Link>
-        )}
-      </div>
-      <p style={{ marginTop: 6, marginBottom: 20, color: "#6b7280", fontSize: 13 }}>
-        Conversaciones de WhatsApp que llegan por Emozion, de la más reciente a la más antigua. Para responderle al cliente, usá Emozion.
+    <main className="mx-auto w-full max-w-[1600px] px-4 py-6 sm:px-6">
+      <h1 className="text-[22px] font-bold text-gray-900">Conversaciones</h1>
+      <p className="mb-4 mt-1 text-[13px] text-gray-500">
+        Conversaciones de WhatsApp que llegan por Emozion. Para responderle al cliente, usá Emozion.
       </p>
 
-      {/* Filtro por estado */}
-      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
-        <FilterChip label="Todas" href={inboxHref(null, 1, operatorValue)} active={!status} />
-        {STATUS_ORDER.map((s) => (
-          <FilterChip key={s} label={STATUS_META[s].label} href={inboxHref(s, 1, operatorValue)} active={status === s} />
-        ))}
+      <InboxFilters
+        status={status}
+        operator={operatorValue}
+        q={q}
+        sort={sort}
+        statuses={STATUS_ORDER.map((s) => ({ value: s, label: STATUS_META[s].label }))}
+        operators={operatorOptions(accounts, operator)}
+      />
+
+      <div data-layout="inbox-columns" className="grid grid-cols-1 gap-4">
+        <section aria-label="Lista de conversaciones" className="min-w-0">
+          {conversations.length === 0 ? (
+            <p className="py-8 text-center text-sm text-gray-400">
+              No hay conversaciones{status ? ` en estado "${STATUS_META[status].label}"` : ""}{operator ? " para ese operador" : ""}{q ? ` que coincidan con "${q}"` : ""}.
+            </p>
+          ) : (
+            <div className="overflow-hidden rounded-xl border border-gray-200 bg-white">
+              <div aria-hidden className={`hidden border-b border-gray-200 bg-gray-50 px-4 py-2 text-[11px] font-semibold uppercase tracking-wide text-gray-500 ${ROW_GRID}`}>
+                <span>Cliente y último mensaje</span>
+                <span>Estado</span>
+                <span>Operador</span>
+                <span>Espera</span>
+                <span className="text-right">Última actividad</span>
+              </div>
+              {conversations.map((c, i) => {
+                const last = lastResponders.get(c.id);
+                const op = operatorInfo(assigneeAccount(c.externalAssigneeId, c.externalAssigneeType), last?.account ?? null, accounts);
+                const detail = details.get(c.id);
+                const preview = previewText(detail?.last ?? null);
+                const waiting = detail ? rowWait(detail, now, wait) : null;
+                return (
+                  <Link
+                    key={c.id}
+                    href={`/call-center/${c.id}`}
+                    className={`block px-4 py-3 text-inherit no-underline hover:bg-gray-50 ${i === 0 ? "" : "border-t border-gray-100"} ${ROW_GRID}`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="truncate text-sm font-semibold text-gray-900">
+                          {c.customer.displayName ?? c.customerPhoneSnapshot ?? c.customer.phone}
+                        </span>
+                        {/* En el celular el estado va junto al nombre; en pantallas anchas, en su columna. */}
+                        <span className="shrink-0 lg:hidden"><StatusBadge status={c.status} /></span>
+                      </div>
+                      <div className="mt-0.5 truncate text-[12.5px] text-gray-500">
+                        {preview ? (
+                          <><span className={preview.who === "Bot" ? "font-medium text-violet-700" : "font-medium text-gray-600"}>{preview.who}:</span> {preview.text}</>
+                        ) : (
+                          <span className="text-gray-400">{detail ? "Sin mensajes" : " "}</span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="hidden lg:block"><StatusBadge status={c.status} /></div>
+                    <div className="mt-1.5 min-w-0 text-[12.5px] lg:mt-0">
+                      <OperatorCell op={op} takenBy={c.assignedTo?.name ?? null} />
+                    </div>
+                    <div className="mt-1.5 min-w-0 text-[12.5px] lg:mt-0">
+                      <WaitCell waiting={waiting} />
+                    </div>
+                    <div className="mt-1.5 flex gap-2 text-xs text-gray-400 lg:mt-0 lg:block lg:text-right">
+                      <div className="whitespace-nowrap text-gray-500">{formatDateTimeAR(lastActivity(c.updatedAt, detail?.lastMessageAt))}</div>
+                      <div className="whitespace-nowrap">{c._count.messages} mensaje{c._count.messages === 1 ? "" : "s"}</div>
+                    </div>
+                  </Link>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Paginación */}
+          {total > 0 && (
+            <nav aria-label="Paginación" className="mt-4 flex flex-wrap items-center justify-between gap-3 text-[13px] text-gray-500">
+              <span>
+                Mostrando {pageInfo.from.toLocaleString("es-AR")} a {pageInfo.to.toLocaleString("es-AR")} de {total.toLocaleString("es-AR")}
+              </span>
+              <span className="flex gap-2">
+                <PageLink label="← Anterior" href={href(pageInfo.page - 1)} enabled={pageInfo.hasPrev} />
+                <PageLink label="Siguiente →" href={href(pageInfo.page + 1)} enabled={pageInfo.hasNext} />
+              </span>
+            </nav>
+          )}
+        </section>
       </div>
-
-      {/* Filtro por operador: formulario GET, funciona sin JavaScript y vuelve a la página 1. */}
-      <form method="get" action="/call-center" style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 20, fontSize: 13, color: "#374151" }}>
-        {status && <input type="hidden" name="status" value={status} />}
-        <label htmlFor="operator-filter" style={{ fontWeight: 600 }}>Operador</label>
-        <select id="operator-filter" name="operator" defaultValue={operatorValue ?? ""}
-          style={{ height: 36, padding: "0 8px", borderRadius: 8, border: "1px solid #d1d5db", background: "#fff", fontSize: 13, maxWidth: "100%" }}>
-          <option value="">Todos</option>
-          {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-        </select>
-        <button type="submit" style={{ height: 36, padding: "0 14px", borderRadius: 8, border: "1px solid #111827", background: "#111827", color: "#fff", fontSize: 13, fontWeight: 500 }}>
-          Filtrar
-        </button>
-        {operator && (
-          <Link href={inboxHref(status, 1)} style={{ color: "#1E2D5A", textDecoration: "underline" }}>Quitar filtro</Link>
-        )}
-      </form>
-
-      {conversations.length === 0 ? (
-        <p style={{ color: "#9ca3af", fontSize: 14, padding: "32px 0", textAlign: "center" }}>
-          No hay conversaciones {status ? `en estado "${STATUS_META[status].label}"` : ""}{operator ? " para ese operador" : ""}.
-        </p>
-      ) : (
-        <div style={{ border: "1px solid #e5e7eb", borderRadius: 12, overflow: "hidden", background: "#fff" }}>
-          {conversations.map((c, i) => {
-            const last = lastResponders.get(c.id);
-            const op = operatorInfo(assigneeAccount(c.externalAssigneeId, c.externalAssigneeType), last?.account ?? null, accounts);
-            return (
-            <Link
-              key={c.id}
-              href={`/call-center/${c.id}`}
-              className="grid grid-cols-[1fr_auto] sm:grid-cols-[1fr_200px_auto]"
-              style={{
-                gap: 12,
-                padding: "14px 16px",
-                borderTop: i === 0 ? "none" : "1px solid #f3f4f6",
-                textDecoration: "none",
-                color: "inherit",
-              }}
-            >
-              <div style={{ minWidth: 0 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                  <span style={{ fontWeight: 600, color: "#111827", fontSize: 14 }}>
-                    {c.customer.displayName ?? c.customerPhoneSnapshot ?? c.customer.phone}
-                  </span>
-                  <StatusBadge status={c.status} />
-                </div>
-                <div style={{ marginTop: 4, color: "#6b7280", fontSize: 12.5 }}>
-                  {c._count.messages} mensaje{c._count.messages === 1 ? "" : "s"}
-                  {c.source ? ` · ${c.source}` : ""}
-                  {c.assignedTo?.name ? ` · tomada en esta plataforma por ${c.assignedTo.name}` : ""}
-                </div>
-                {/* En el celular el operador va debajo; en pantallas anchas, en su columna. */}
-                <div className="sm:hidden" style={{ marginTop: 4, fontSize: 12.5 }}>
-                  <OperatorCell op={op} inline />
-                </div>
-              </div>
-              <div className="hidden sm:block" style={{ minWidth: 0, fontSize: 12.5 }}>
-                <OperatorCell op={op} />
-              </div>
-              <div style={{ textAlign: "right", color: "#9ca3af", fontSize: 12, whiteSpace: "nowrap" }}>
-                {formatDateTimeAR(c.updatedAt)}
-              </div>
-            </Link>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Paginación */}
-      {total > 0 && (
-        <nav aria-label="Paginación" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap", marginTop: 16, fontSize: 13, color: "#6b7280" }}>
-          <span>
-            Mostrando {pageInfo.from.toLocaleString("es-AR")} a {pageInfo.to.toLocaleString("es-AR")} de {total.toLocaleString("es-AR")}
-          </span>
-          <span style={{ display: "flex", gap: 8 }}>
-            <PageLink label="← Anterior" href={inboxHref(status, pageInfo.page - 1, operatorValue)} enabled={pageInfo.hasPrev} />
-            <PageLink label="Siguiente →" href={inboxHref(status, pageInfo.page + 1, operatorValue)} enabled={pageInfo.hasNext} />
-          </span>
-        </nav>
-      )}
     </main>
   );
 }
 
 // Operador de la fila: el asignado (medido) y, si falta o es otra cuenta, el último en responder (detectado).
-function OperatorCell({ op, inline }: { op: { attendedBy: string; hasAssignee: boolean; lastResponder: string | null }; inline?: boolean }) {
+function OperatorCell({ op, takenBy }: { op: { attendedBy: string; hasAssignee: boolean; lastResponder: string | null }; takenBy: string | null }) {
   return (
     <>
-      <div style={{ color: op.hasAssignee ? "#111827" : "#6b7280", fontWeight: op.hasAssignee ? 600 : 400 }}>
-        {inline ? "Operador: " : ""}{op.attendedBy}
+      <div className={`truncate ${op.hasAssignee ? "font-semibold text-gray-900" : "text-gray-500"}`}>
+        <span className="font-normal text-gray-500 lg:hidden">Operador: </span>{op.attendedBy}
       </div>
       {op.lastResponder && (
-        <div style={{ color: "#6b7280", marginTop: 2 }}>
-          <span style={{ border: "1px solid #d1d5db", borderRadius: 4, padding: "0 4px", fontSize: 11, fontWeight: 600, marginRight: 4 }}>Detectado</span>
+        <div className="mt-0.5 truncate text-gray-500">
+          <span className="mr-1 rounded border border-gray-300 px-1 text-[11px] font-semibold">Detectado</span>
           último en responder: {op.lastResponder}
         </div>
       )}
+      {takenBy && <div className="mt-0.5 truncate text-gray-500">Tomada en esta plataforma por {takenBy}</div>}
+    </>
+  );
+}
+
+// Espera del cliente: el color siempre va con su texto. Sin espera, una raya en pantallas
+// anchas (para que la columna no quede en blanco) y nada en el celular.
+function WaitCell({ waiting }: { waiting: RowWait | null }) {
+  if (!waiting) return <span aria-hidden className="hidden text-gray-300 lg:inline">—</span>;
+  const m = WAIT_META[waiting.level ?? "SIN_DATO"];
+  const note = waiting.windowClosed ? "Ventana de WhatsApp cerrada" : waiting.paused ? "Fuera de horario: el reloj no corre" : null;
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+        <span style={{ padding: "1px 8px", borderRadius: 999, fontSize: 12, fontWeight: 600, whiteSpace: "nowrap", background: m.bg, color: m.fg, border: `1px solid ${m.border}` }}>
+          {m.label}
+        </span>
+        <span className="whitespace-nowrap font-medium text-gray-800">
+          <span className="font-normal text-gray-500 lg:hidden">espera </span>{formatMinutes(waiting.minutes)}
+        </span>
+      </div>
+      {note && <div className="mt-0.5 text-[11.5px] text-gray-500">{note}</div>}
     </>
   );
 }
 
 function PageLink({ label, href, enabled }: { label: string; href: string; enabled: boolean }) {
-  const style = {
-    padding: "5px 14px",
-    borderRadius: 999,
-    fontSize: 13,
-    fontWeight: 500,
-    textDecoration: "none",
-    border: "1px solid #e5e7eb",
-    background: "#fff",
-    color: enabled ? "#374151" : "#d1d5db",
-  } as const;
+  const cls = `rounded-full border border-gray-200 bg-white px-3.5 py-1 text-[13px] font-medium no-underline ${enabled ? "text-gray-700 hover:border-gray-400" : "text-gray-300"}`;
   // Deshabilitado: texto sin enlace, para no ofrecer una página que no existe.
-  return enabled ? <Link href={href} style={style}>{label}</Link> : <span aria-disabled="true" style={style}>{label}</span>;
-}
-
-function FilterChip({ label, href, active }: { label: string; href: string; active: boolean }) {
-  return (
-    <Link
-      href={href}
-      style={{
-        padding: "5px 14px",
-        borderRadius: 999,
-        fontSize: 13,
-        fontWeight: 500,
-        textDecoration: "none",
-        border: active ? "1px solid #111827" : "1px solid #e5e7eb",
-        background: active ? "#111827" : "#fff",
-        color: active ? "#fff" : "#374151",
-      }}
-    >
-      {label}
-    </Link>
-  );
+  return enabled ? <Link href={href} className={cls}>{label}</Link> : <span aria-disabled="true" className={cls}>{label}</span>;
 }

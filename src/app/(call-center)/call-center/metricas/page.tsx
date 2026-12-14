@@ -44,12 +44,11 @@ export default async function CallCenterMetricsPage({ searchParams }: { searchPa
   return (
     <main className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <Link href="/call-center" className="text-xs text-gray-600 hover:text-gray-800">← Volver a conversaciones</Link>
+        <h1 className="text-xl font-bold text-gray-900">Métricas del Call Center</h1>
         {canConfigureCallCenterMetrics(session.user) && (
           <Link href="/call-center/metricas/configuracion" className="text-xs font-medium text-[#1E2D5A] hover:underline">Configuración</Link>
         )}
       </div>
-      <h1 className="mt-3 text-xl font-bold text-gray-900">Métricas del Call Center</h1>
 
       <nav aria-label="Bloques de métricas" className="mt-4 flex flex-wrap gap-1 border-b border-gray-200">
         {blocks.map((b) => {

@@ -1,4 +1,3 @@
-import Link from "next/link";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { ConversationMessageAuthor } from "@prisma/client";
@@ -77,15 +76,11 @@ export default async function ConversationDetailPage({
 
   return (
     <main style={{ maxWidth: 820, margin: "0 auto", padding: "32px 24px" }}>
-      <Link href="/call-center" style={{ color: "#6b7280", fontSize: 13, textDecoration: "none" }}>
-        ← Volver a conversaciones
-      </Link>
-
-      <div style={{ display: "flex", alignItems: "center", gap: 12, marginTop: 16 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
         <h1 style={{ fontSize: 20, fontWeight: 700, color: "#111827" }}>
           {conv.customer.displayName ?? conv.customerPhoneSnapshot ?? conv.customer.phone}
         </h1>
-        <span style={{ display: "inline-block", padding: "2px 10px", borderRadius: 999, fontSize: 12, fontWeight: 600, background: m.bg, color: m.fg }}>
+        <span style={{ display: "inline-block", padding: "2px 10px", borderRadius: 999, fontSize: 12, fontWeight: 600, background: m.bg, color: m.fg, border: `1px solid ${m.border}` }}>
           {m.label}
         </span>
       </div>

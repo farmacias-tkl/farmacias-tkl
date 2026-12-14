@@ -1,6 +1,6 @@
-import Link from "next/link";
 import { redirect } from "next/navigation";
 import { auth } from "@/lib/auth";
+import { loginRedirectFor } from "@/lib/callback-url";
 import { prisma } from "@/lib/prisma";
 import { usageAccess } from "@/lib/agent/usage/access";
 import { MODEL_PRICES, PRICES_AS_OF } from "@/lib/agent/usage/pricing";
@@ -98,7 +98,7 @@ function Month({ title, summary, tryUsage }: { title: string; summary: UsageSumm
 export default async function AgentUsagePage() {
   const session = await auth();
   const access = await usageAccess(prisma, session?.user?.id);
-  if (access.status === 401) redirect("/login");
+  if (access.status === 401) redirect(loginRedirectFor("/call-center/agente/consumo", !!session?.user));
   if (access.status === 403) redirect("/sin-acceso");
 
   const { from, to, previousFrom } = monthRange(new Date());
@@ -119,9 +119,8 @@ export default async function AgentUsagePage() {
   } catch { /* sin el dato */ }
 
   return (
-    <main className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
-      <Link href="/call-center" className="text-xs text-gray-500 hover:text-gray-800">← Volver a conversaciones</Link>
-      <h1 className="mt-3 text-xl font-bold text-gray-900">Consumo del modelo</h1>
+    <main className="mx-auto max-w-5xl px-4 pb-8 pt-6 sm:px-6">
+      <h1 className="text-xl font-bold text-gray-900">Consumo del modelo</h1>
       <p className="mt-1 text-sm text-gray-500">
         Cada llamada del agente a un modelo de lenguaje queda registrada: qué modelo, cuántos tokens, para qué y por qué
         conversación. No se guarda ningún texto. El costo es una estimación con los precios del {day(PRICES_AS_OF)}; lo que

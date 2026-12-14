@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { auth } from "@/lib/auth";
+import { loginRedirectFor } from "@/lib/callback-url";
 import { prisma } from "@/lib/prisma";
 import { formatDateTimeAR } from "@/lib/dates/format";
 import { leakTestAccess, leakTestWritesAllowed } from "@/lib/agent/leak-test/access";
@@ -24,7 +25,7 @@ const ID = /^[a-z0-9]{10,40}$/;
 export default async function LeakTestItemPage({ params }: { params: { runId: string; position: string } }) {
   const session = await auth();
   const access = await leakTestAccess(prisma, session?.user?.id);
-  if (access.status === 401) redirect("/login");
+  if (access.status === 401) redirect(loginRedirectFor(`/call-center/agente/prueba-de-fuga/${params.runId}/${params.position}`, !!session?.user));
   if (access.status === 403) redirect("/sin-acceso");
   const position = parsePosition(params.position);
   if (!ID.test(params.runId) || position === null) notFound();
