@@ -20,9 +20,9 @@ import { tryPost, type TryPostDeps } from "./handler";
 import { tryAccess } from "./access";
 import { TRY_DAILY_CAP_MICRO_USD, arDayStart, loadTrySpend, tryBudget, worstCallMicroUsd, worstSingleCallMicroUsd, worstTurnMicroUsd, type TrySpend } from "./budget";
 import { REASON_LABELS } from "./display";
-import { ASK_COVERAGE_TEXT, ASK_ITEMS_TEXT, ASK_MODE_PRESCRIPTION_TEXT, ASK_MODE_TEXT, ORDER_TAKEN_TEXT, ORDER_UPDATED_TEXT } from "../core/order-texts";
+import { ASK_COVERAGE_TEXT, ASK_ITEMS_TEXT, ASK_MODE_PRESCRIPTION_TEXT, ASK_MODE_TEXT, ORDER_TAKEN_TEXT, ORDER_UPDATED_TEXT, TOKEN_REMINDER_TEXT, WAIT_TEXT } from "../core/order-texts";
 import { emptyForm } from "../core/order-form";
-import { MAX_CHAT_MESSAGES, MAX_MESSAGE_CHARS, MAX_SESSION_MS, MENU_TEXTS, chatPayload, parseTryRequest, presetMessages, type TryOptions, type TryScenario } from "./scenario";
+import { CLOCK_STEP_MS, MAX_CHAT_MESSAGES, MAX_MESSAGE_CHARS, MAX_SESSION_MS, MENU_TEXTS, chatPayload, parseTryRequest, presetMessages, type TryOptions, type TryScenario } from "./scenario";
 import { TRY_CALL_MAX_MS, TRY_TURN_BUDGET_MS, runTryTurn, tryOptionsOf, type TryDeps, type TryResult } from "./service";
 import { MODEL_CALL_TIMEOUT_MS } from "../model/client";
 
@@ -764,6 +764,73 @@ test("revisión 13/12 (M8): el mensaje tiene un plazo total; una llamada que no 
   const ok = await runTryTurn(request(NEW, [msg("¿A qué hora cierran hoy?")]), { ...calm.deps, clock: () => new Date(NOW.getTime() + 1000) });
   assert.ok(ok.ok);
   assert.deepEqual([ok.turn.outOfTime, ok.turn.action], [[], "reply"]);
+});
+
+// ── Rama 4: espera al operador ───────────────────────────────────────────────────────
+
+const WAIT_ENVIO = { kind: "envio", branchId: null, coverage: { type: "particular" }, order: "una crema hidratante" };
+
+test("espera · adelantar el reloj 15 minutos: sin mensaje nuevo, el agente manda el aviso de que el pedido está recibido, una sola vez", async () => {
+  const { deps, transport } = setup();
+  // Al cierre del menú no dice nada.
+  const first = turnOf(await runTryTurn(request(WAIT_ENVIO, []), deps));
+  assert.deepEqual([first.reply, first.reason], [null, "ORDER_FLOW_CLOSED"]);
+  const calls = transport.requests.length;
+  // Se adelanta el reloj 15 minutos: no hay mensaje nuevo, y sale el aviso sin llamar al modelo.
+  const tick = turnOf(await runTryTurn({ ...request(WAIT_ENVIO, []), form: first.form, advancedMs: CLOCK_STEP_MS, tick: true }, deps));
+  assert.deepEqual([tick.reason, tick.reply, tick.writtenBy, tick.needsHuman, tick.priority, tick.expired, transport.requests.length], ["WAIT_NOTICE", WAIT_TEXT, "codigo", true, false, null, calls]);
+  // Otros 15 minutos, con el aviso ya en la conversación: no hay otro.
+  const agent = { from: "agente", text: WAIT_TEXT, attachment: null, at: STARTED + CLOCK_STEP_MS + 30_000 };
+  const again = turnOf(await runTryTurn({ ...request(WAIT_ENVIO, [agent]), form: tick.form, advancedMs: 2 * CLOCK_STEP_MS, tick: true }, deps));
+  assert.deepEqual([again.reply, again.action], [null, "silent"]);
+});
+
+test("espera · situación de partida 'esperando operador': el menú cerró hace más de 15 minutos y el aviso sale al empezar, con el token si la obra social lo pide", async () => {
+  const withToken = sampleContent();
+  withToken.obrasSociales = withToken.obrasSociales.map((o) => (o.id === "os-alfa" ? { ...o, pideToken: true as const } : o));
+  const { deps } = setup();
+  const k = { ...knowledge, source: knowledgeSource(withToken, 9) };
+  const scenario = { ...WAIT_ENVIO, coverage: { type: "obra_social", insurerId: "os-alfa" }, waiting: true };
+  const turn = turnOf(await runTryTurn(request(scenario, []), { ...deps, knowledge: k }));
+  assert.deepEqual([turn.reason, turn.reply], ["WAIT_NOTICE", `${WAIT_TEXT} ${TOKEN_REMINDER_TEXT}`]);
+  // El recorrido del menú queda 15 minutos antes.
+  const parsed = parseTryRequest(request(scenario, []), OPTIONS, NOW);
+  assert.ok(parsed.ok);
+  const preset = presetMessages(parsed.request.scenario, OPTIONS);
+  assert.ok(preset[preset.length - 1].minute <= -15);
+  // "Esperando operador" es de un pedido que cerró el menú: en una conversación nueva no va.
+  assert.equal(parseTryRequest(request({ ...NEW, waiting: true }, [msg("Hola")]), OPTIONS, NOW).ok, false);
+  assert.equal(parseTryRequest(request({ ...WAIT_ENVIO, waiting: "si" }, []), OPTIONS, NOW).ok, false);
+});
+
+test("espera · el cliente insiste mientras espera: el mismo aviso y prioridad para el operador", async () => {
+  const { deps } = setup((q) => (q.task === "classify" ? { output: { topic: null, intent: "insistencia", clear: true, matter: null } } : goodReply(q)));
+  const first = turnOf(await runTryTurn(request(WAIT_ENVIO, []), deps));
+  const turn = turnOf(await runTryTurn({ ...request(WAIT_ENVIO, [msg("¿me pueden atender?")]), form: first.form }, deps));
+  assert.deepEqual([turn.reason, turn.reply, turn.priority, turn.needsHuman], ["WAIT_NOTICE", WAIT_TEXT, true, true]);
+});
+
+test("espera · el reloj adelantado: los mensajes pueden llevar esa hora, y sin adelantarlo no; el adelanto tiene tope y la decisión sin mensaje nuevo se pide aparte", () => {
+  const future = msg("Hola", { at: NOW.getTime() + CLOCK_STEP_MS });
+  assert.equal(parseTryRequest(request(NEW, [future]), OPTIONS, NOW).ok, false);
+  const ok = parseTryRequest({ ...request(NEW, [future]), advancedMs: CLOCK_STEP_MS }, OPTIONS, NOW);
+  assert.ok(ok.ok);
+  assert.deepEqual([ok.request.advancedMs, ok.request.tick, ok.request.messages[0].at], [CLOCK_STEP_MS, false, NOW.getTime() + CLOCK_STEP_MS]);
+  for (const advancedMs of [-1, 1.5, "15", MAX_SESSION_MS + 1, null]) assert.equal(parseTryRequest({ ...request(NEW, [msg("Hola")]), advancedMs }, OPTIONS, NOW).ok, false, String(advancedMs));
+  assert.equal(parseTryRequest({ ...request(NEW, [msg("Hola")]), tick: "si" }, OPTIONS, NOW).ok, false);
+  // Sin mensaje nuevo se decide solo si se pidió así (pasó el tiempo), y tiene que haber una conversación.
+  const agent = { from: "agente", text: "¿Lo retirás o te lo enviamos?", attachment: null, at: STARTED + 40_000 };
+  assert.equal(parseTryRequest(request(NEW, [msg("Hola"), agent]), OPTIONS, NOW).ok, false);
+  assert.equal(parseTryRequest({ ...request(NEW, [msg("Hola"), agent]), tick: true }, OPTIONS, NOW).ok, true);
+  assert.equal(parseTryRequest({ ...request(NEW, []), tick: true }, OPTIONS, NOW).ok, false);
+});
+
+test("espera · lo que manda la pantalla lleva el adelanto del reloj y si es una decisión sin mensaje nuevo", () => {
+  const scenario = WAIT_ENVIO as TryScenario;
+  const payload = chatPayload(STARTED, scenario, [{ type: "cliente", text: "Hola", file: null, at: STARTED + 1 }, { type: "reloj", minutes: 15 }], CLOCK_STEP_MS, true);
+  assert.deepEqual([payload.advancedMs, payload.tick, payload.messages.length], [CLOCK_STEP_MS, true, 1]);
+  assert.deepEqual([chatPayload(STARTED, scenario, []).advancedMs, chatPayload(STARTED, scenario, []).tick], [0, false]);
+  assert.equal(CLOCK_STEP_MS, 15 * 60_000);
 });
 
 chain.then(() => {

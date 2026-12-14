@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { TryBudget } from "@/lib/agent/try/budget";
 import { TASK_LABELS } from "@/lib/agent/try/display";
 import {
-  MAX_CHAT_MESSAGES, MAX_MESSAGE_CHARS, TRY_KINDS, TRY_KIND_LABELS, chatPayload, presetMessages,
+  CLOCK_STEP_MS, MAX_CHAT_MESSAGES, MAX_MESSAGE_CHARS, MAX_SESSION_MS, TRY_KINDS, TRY_KIND_LABELS, chatPayload, presetMessages,
   type ChatEntry, type LocalFile, type TryCoverage, type TryKind, type TryOptions, type TryScenario,
 } from "@/lib/agent/try/scenario";
 import type { TryTurn } from "@/lib/agent/try/service";
@@ -31,7 +31,8 @@ function usd(microUsd: number): string {
   return `USD ${value.toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: value !== 0 && value < 1 ? 4 : 2 })}`;
 }
 
-type Entry = ChatEntry | { type: "turno"; turn: TryTurn };
+/** `reloj`: se adelantó el reloj de la prueba; `minutes` es el total adelantado hasta ahí. */
+type Entry = ChatEntry | { type: "turno"; turn: TryTurn } | { type: "reloj"; minutes: number };
 
 function Detail({ turn }: { turn: TryTurn }) {
   const cost = turn.modelCalls.reduce((sum, c) => sum + (c.costMicroUsd ?? 0), 0);
@@ -115,12 +116,16 @@ export default function TryChat({ options, initialBudget, blockedBy, serverNow }
 }) {
   // La hora es la del servidor: el reloj de esta computadora puede estar corrido.
   const clockOffset = useRef(serverNow - Date.now());
-  const now = () => Date.now() + clockOffset.current;
+  // El reloj de la prueba se puede adelantar: no hay que esperar 15 minutos de verdad.
+  const [advanced, setAdvanced] = useState(0);
+  const advancedRef = useRef(0);
+  const now = () => Date.now() + clockOffset.current + advancedRef.current;
 
   const [kind, setKind] = useState<TryKind>("nueva");
   const [branchId, setBranchId] = useState("");
   const [coverage, setCoverage] = useState("sin_contestar");
   const [order, setOrder] = useState("");
+  const [waiting, setWaiting] = useState(false);
 
   const [session, setSession] = useState<{ startedAt: number; scenario: TryScenario } | null>(null);
   const [entries, setEntries] = useState<Entry[]>([]);
@@ -138,21 +143,21 @@ export default function TryChat({ options, initialBudget, blockedBy, serverNow }
     const cov: TryCoverage = coverage === "sin_contestar" || kind === "nueva" ? { type: "sin_contestar" } : coverage === "particular" ? { type: "particular" } : { type: "obra_social", insurerId: coverage };
     if (kind === "nueva") return { kind, branchId: branchId || null, coverage: cov, order: null };
     if (order.trim() === "") return null;
-    if (kind === "retiro") return branchId ? { kind, branchId, coverage: cov, order } : null;
-    return { kind, branchId: null, coverage: cov, order };
-  }, [kind, branchId, coverage, order]);
+    if (kind === "retiro") return branchId ? { kind, branchId, coverage: cov, order, waiting } : null;
+    return { kind, branchId: null, coverage: cov, order, waiting };
+  }, [kind, branchId, coverage, order, waiting]);
 
-  const chatCount = entries.filter((e) => e.type !== "turno").length;
+  const chatCount = entries.filter((e) => e.type === "cliente" || e.type === "agente").length;
 
   /** Manda la conversación entera y agrega lo que decidió el agente. Devuelve si salió bien. */
-  async function send(current: { startedAt: number; scenario: TryScenario }, list: Entry[]): Promise<boolean> {
+  async function send(current: { startedAt: number; scenario: TryScenario }, list: Entry[], tick = false): Promise<boolean> {
     setBusy(true); setError(null);
     try {
       const res = await fetch("/api/call-center/agent/try", {
         method: "POST", headers: { "Content-Type": "application/json" },
         // De un archivo viaja solo el tipo (chatPayload). Y no se siguen redirecciones: si la
         // sesión venció, lo escrito no se reenvía a la página de ingreso.
-        body: JSON.stringify(chatPayload(current.startedAt, current.scenario, list)),
+        body: JSON.stringify(chatPayload(current.startedAt, current.scenario, list, advancedRef.current, tick)),
         redirect: "manual",
       });
       if (res.type === "opaqueredirect" || res.status === 401) {
@@ -178,6 +183,7 @@ export default function TryChat({ options, initialBudget, blockedBy, serverNow }
   async function start() {
     if (!scenario) return;
     const current = { startedAt: now(), scenario };
+    advancedRef.current = 0; setAdvanced(0);
     setSession(current); setEntries([]); setDraft(""); setError(null);
     // Si hubo menú, el agente decide al cierre del menú, antes de que el cliente escriba nada más.
     // Si esa decisión no salió, la prueba no queda abierta a medias: se vuelve a la situación de partida.
@@ -197,6 +203,7 @@ export default function TryChat({ options, initialBudget, blockedBy, serverNow }
   function reset() {
     for (const url of urls.current) URL.revokeObjectURL(url);
     urls.current = [];
+    advancedRef.current = 0; setAdvanced(0); setWaiting(false);
     setSession(null); setEntries([]); setDraft(""); setError(null); setFile(null);
     if (fileInput.current) fileInput.current.value = "";
     // También la situación de partida: el pedido escrito en el menú es parte de la prueba.
@@ -225,7 +232,21 @@ export default function TryChat({ options, initialBudget, blockedBy, serverNow }
     if (!ok) { setEntries(before); setDraft(text ?? ""); setFile(mine.file); }
   }
 
+  /** Adelanta el reloj 15 minutos y le pide al agente que decida, sin mensaje nuevo: es lo que pasa cuando el cliente espera. */
+  async function advanceClock() {
+    if (!session || busy) return;
+    const before = entries;
+    const previous = advancedRef.current;
+    advancedRef.current = previous + CLOCK_STEP_MS; setAdvanced(advancedRef.current);
+    const mark: Entry = { type: "reloj", minutes: advancedRef.current / 60_000 };
+    setEntries([...before, mark]);
+    const ok = await send(session, [...before, mark], true);
+    if (!ok) { advancedRef.current = previous; setAdvanced(previous); setEntries(before); }
+  }
+
   const disabled = blockedBy !== null || (budget !== null && !budget.canRun);
+  // Para decidir sin mensaje nuevo tiene que haber una conversación.
+  const canAdvance = session !== null && (session.scenario.kind !== "nueva" || chatCount > 0) && advanced + CLOCK_STEP_MS <= MAX_SESSION_MS;
   const select = "mt-1 w-full rounded-md border border-gray-300 bg-white px-2 py-1.5 text-sm text-gray-900";
 
   return (
@@ -268,6 +289,12 @@ export default function TryChat({ options, initialBudget, blockedBy, serverNow }
               <textarea className={`${select} h-20`} maxLength={MAX_MESSAGE_CHARS} value={order} onChange={(e) => setOrder(e.target.value)} placeholder="Por ejemplo: dos ibuprofeno 600 y una crema hidratante" />
             </label>
           )}
+          {kind !== "nueva" && (
+            <label className="mt-3 flex items-start gap-2 text-xs text-gray-700">
+              <input type="checkbox" className="mt-0.5" checked={waiting} onChange={(e) => setWaiting(e.target.checked)} />
+              <span><span className="font-medium">Esperando operador:</span> el menú cerró hace más de 15 minutos y nadie tomó el pedido.</span>
+            </label>
+          )}
           {kind === "nueva" && <p className="mt-3 text-xs text-gray-500">Sin sucursal, el agente pregunta una vez de qué sucursal se trata cuando la consulta depende de eso (horarios, por ejemplo), igual que en una conversación real.</p>}
           {kind !== "nueva" && <p className="mt-3 text-xs text-gray-500">Se arma el recorrido del menú hasta su cierre, con las frases que el agente reconoce. Los textos del menú son aproximados.</p>}
           <button type="button" disabled={disabled || scenario === null || busy} onClick={start} className="mt-4 rounded-md bg-[#1E2D5A] px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50">
@@ -279,7 +306,7 @@ export default function TryChat({ options, initialBudget, blockedBy, serverNow }
       ) : (
         <section className="mt-4 rounded-lg border border-gray-200 bg-white p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-gray-800">{TRY_KIND_LABELS[session.scenario.kind]}</h2>
+            <h2 className="text-sm font-semibold text-gray-800">{TRY_KIND_LABELS[session.scenario.kind]}{session.scenario.waiting ? " · esperando operador" : ""}</h2>
             <button type="button" onClick={reset} disabled={busy} className="rounded-md border border-red-300 px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50">
               Borrar la prueba
             </button>
@@ -295,7 +322,9 @@ export default function TryChat({ options, initialBudget, blockedBy, serverNow }
                 {m.text}
               </li>
             ))}
-            {entries.map((e, i) => e.type === "turno" ? (
+            {entries.map((e, i) => e.type === "reloj" ? (
+              <li key={i} className="text-center text-xs text-gray-500">Pasaron 15 minutos sin que nadie escriba (reloj adelantado: {e.minutes} min).</li>
+            ) : e.type === "turno" ? (
               <li key={i}>
                 {e.turn.reply === null && <p className="text-xs italic text-gray-500">El agente no le escribe al cliente.</p>}
                 <Detail turn={e.turn} />
@@ -317,6 +346,15 @@ export default function TryChat({ options, initialBudget, blockedBy, serverNow }
 
           <p role="status" className="mt-3 text-xs text-gray-500">{busy ? "El agente está decidiendo…" : ""}</p>
           {error && <p role="alert" className="mt-1 text-sm text-red-700">{error}</p>}
+
+          <div className="mt-3 flex flex-wrap items-center gap-3 rounded-md border border-gray-200 bg-gray-50 px-3 py-2">
+            <button type="button" disabled={busy || disabled || !canAdvance} onClick={() => void advanceClock()} className="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50">
+              Adelantar el reloj 15 minutos
+            </button>
+            <span className="text-xs text-gray-600">
+              Simula que el cliente espera sin que nadie escriba: el agente decide de nuevo con esa hora.{advanced > 0 ? ` Reloj adelantado: ${advanced / 60_000} min.` : ""}
+            </span>
+          </div>
 
           {chatCount >= MAX_CHAT_MESSAGES ? (
             <p className="mt-4 text-sm text-amber-800">Esta prueba llegó al máximo de mensajes. Borrala y empezá otra.</p>
