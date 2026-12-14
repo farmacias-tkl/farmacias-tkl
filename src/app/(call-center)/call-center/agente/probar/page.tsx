@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { auth } from "@/lib/auth";
+import { loginRedirectFor } from "@/lib/callback-url";
 import { prisma } from "@/lib/prisma";
 import { buildAgentClient } from "@/lib/agent/model/client";
 import { tryAccess } from "@/lib/agent/try/access";
@@ -20,7 +21,7 @@ export const dynamic = "force-dynamic";
 export default async function TryAgentPage() {
   const session = await auth();
   const access = await tryAccess(prisma, session?.user?.id);
-  if (access.status === 401) redirect("/login");
+  if (access.status === 401) redirect(loginRedirectFor("/call-center/agente/probar", !!session?.user));
   if (access.status === 403) redirect("/sin-acceso");
 
   const now = new Date();

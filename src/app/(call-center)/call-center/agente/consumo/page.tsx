@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { auth } from "@/lib/auth";
+import { loginRedirectFor } from "@/lib/callback-url";
 import { prisma } from "@/lib/prisma";
 import { usageAccess } from "@/lib/agent/usage/access";
 import { MODEL_PRICES, PRICES_AS_OF } from "@/lib/agent/usage/pricing";
@@ -98,7 +99,7 @@ function Month({ title, summary, tryUsage }: { title: string; summary: UsageSumm
 export default async function AgentUsagePage() {
   const session = await auth();
   const access = await usageAccess(prisma, session?.user?.id);
-  if (access.status === 401) redirect("/login");
+  if (access.status === 401) redirect(loginRedirectFor("/call-center/agente/consumo", !!session?.user));
   if (access.status === 403) redirect("/sin-acceso");
 
   const { from, to, previousFrom } = monthRange(new Date());

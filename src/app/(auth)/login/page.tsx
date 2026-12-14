@@ -8,6 +8,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { Eye, EyeOff, AlertCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { afterLoginTarget } from "@/lib/callback-url";
 
 const schema = z.object({
   email:    emailField("Email inválido"),
@@ -18,7 +19,7 @@ type F = z.infer<typeof schema>;
 function LoginForm() {
   const router       = useRouter();
   const searchParams = useSearchParams();
-  const callbackUrl  = searchParams.get("callbackUrl") || "/dashboard";
+  const callbackUrl  = searchParams.get("callbackUrl");
   const [showPwd,   setShowPwd]   = useState(false);
   const [serverErr, setServerErr] = useState<string | null>(null);
 
@@ -38,11 +39,10 @@ function LoginForm() {
       return;
     }
 
-    // OWNER siempre a /executive (ignorando callbackUrl — por spec).
-    // Otros roles respetan callbackUrl.
+    // Si venía de un enlace a una ruta interna, vuelve ahí (cualquier rol). Sin eso, Dirección
+    // va a /executive y el resto a /dashboard. Un callbackUrl que no es una ruta interna se ignora.
     const sess = await getSession();
-    const target = sess?.user?.role === "OWNER" ? "/executive" : callbackUrl;
-    router.push(target);
+    router.push(afterLoginTarget(callbackUrl, sess?.user?.role === "OWNER"));
     router.refresh();
   }
 

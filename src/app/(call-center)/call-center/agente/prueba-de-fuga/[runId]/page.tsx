@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { auth } from "@/lib/auth";
+import { loginRedirectFor } from "@/lib/callback-url";
 import { prisma } from "@/lib/prisma";
 import { formatDateTimeAR } from "@/lib/dates/format";
 import { leakTestAccess, leakTestWritesAllowed } from "@/lib/agent/leak-test/access";
@@ -32,7 +33,7 @@ const stratumLabel = (value: string) => ((STRATA as readonly string[]).includes(
 export default async function LeakTestRunPage({ params, searchParams }: { params: { runId: string }; searchParams: { ver?: string } }) {
   const session = await auth();
   const access = await leakTestAccess(prisma, session?.user?.id);
-  if (access.status === 401) redirect("/login");
+  if (access.status === 401) redirect(loginRedirectFor(`/call-center/agente/prueba-de-fuga/${params.runId}`, !!session?.user));
   if (access.status === 403) redirect("/sin-acceso");
   if (!ID.test(params.runId)) notFound();
 

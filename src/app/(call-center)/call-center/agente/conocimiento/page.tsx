@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { auth } from "@/lib/auth";
+import { loginRedirectFor } from "@/lib/callback-url";
 import { prisma } from "@/lib/prisma";
 import { knowledgeAccess, knowledgeWritesAllowed } from "@/lib/agent/knowledge/access";
 import { promotionOfferText } from "@/lib/agent/knowledge/offer-text";
@@ -17,7 +18,7 @@ export const dynamic = "force-dynamic";
 export default async function AgentKnowledgePage() {
   const session = await auth();
   const access = await knowledgeAccess(prisma, session?.user?.id);
-  if (access.status === 401) redirect("/login");
+  if (access.status === 401) redirect(loginRedirectFor("/call-center/agente/conocimiento", !!session?.user));
   if (access.status === 403) redirect("/sin-acceso");
 
   const now = new Date();
