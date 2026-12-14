@@ -19,7 +19,8 @@ const keys = (role: UserRole, callCenterAccess = false) => callCenterSections({ 
 test("Dirección, Administrador y Supervisión ven las tres secciones", () => {
   for (const role of ["OWNER", "ADMIN", "SUPERVISOR"] as const) {
     assert.deepEqual(keys(role), ["bandeja", "metricas", "agente"], role);
-    assert.deepEqual(agentTabsFor({ role }).map((t) => t.key), ["conocimiento", "probar", "prueba-de-fuga", "consumo"], role);
+    assert.deepEqual(agentTabsFor({ role }).map((t) => t.key), ["conocimiento", "probar", "evaluacion", "prueba-de-fuga", "consumo"], role);
+    assert.equal(agentTabsFor({ role }).find((t) => t.key === "evaluacion")?.href, "/call-center/agente/evaluacion", role);
   }
 });
 
@@ -65,6 +66,8 @@ test("subpestaña del agente de cada ruta", () => {
   assert.equal(activeAgentTab("/call-center/agente/prueba-de-fuga/abc123/4"), "prueba-de-fuga");
   assert.equal(activeAgentTab("/call-center/agente/probar"), "probar");
   assert.equal(activeAgentTab("/call-center/agente/consumo"), "consumo");
+  assert.equal(activeAgentTab("/call-center/agente/evaluacion"), "evaluacion");
+  assert.equal(activeAgentTab("/call-center/agente/evaluacion/abc123/caso-1"), "evaluacion");
   assert.equal(activeAgentTab("/call-center/agente"), null);
   assert.equal(activeAgentTab("/call-center"), null);
 });
