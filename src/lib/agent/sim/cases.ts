@@ -10,7 +10,7 @@
  * qué ítems tiene un pedido), lleva un guion.
  */
 import type { DraftInput, ExtractInput, ExtractedItem } from "../core/model";
-import { ASK_ADDRESS_TEXT, ASK_COVERAGE_TEXT, ASK_ITEMS_TEXT, ASK_MODE_PRESCRIPTION_TEXT, ASK_MODE_TEXT, ASK_TODAY_TEXT, ORDER_TAKEN_TEXT, ORDER_UPDATED_TEXT, askPaymentText, askPickupBranchText, clarificationText } from "../core/order-texts";
+import { ASK_ADDRESS_TEXT, ASK_COVERAGE_TEXT, ASK_ITEMS_TEXT, ASK_MODE_PRESCRIPTION_TEXT, ASK_MODE_TEXT, ASK_TODAY_TEXT, ORDER_TAKEN_TEXT, ORDER_UPDATED_TEXT, TOKEN_REMINDER_TEXT, WAIT_CLOSED_TEXT, WAIT_TEXT, askPaymentText, askPickupBranchText, clarificationText } from "../core/order-texts";
 import { readSafeText } from "../core/pii-filter";
 import { BRANCH_A, BRANCH_B, BRANCH_DEPOSITO, sampleContent } from "../knowledge/fixture";
 import type { KnowledgeContent } from "../knowledge/schema";
@@ -87,6 +87,8 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
     withClarifications(content);
     content.atencionCallCenter = [1, 2, 3, 4, 5].map((dia) => ({ dia, franjas: [{ from: "09:00", to: "19:00" }] }));
   }),
+  /** La obra social de prueba pide el token de la credencial. */
+  pide_token: () => variant((content) => { content.obrasSociales = content.obrasSociales.map((o) => (o.id === "os-alfa" ? { ...o, pideToken: true as const } : o)); }),
   /** La sucursal B está en otra localidad. */
   dos_localidades: () => variant((content) => { content.sucursales = content.sucursales.map((s) => (s.branchId === BRANCH_B ? { ...s, localidad: "Villa Ficticia" } : s)); }),
   /** La sucursal A tiene un sistema de puntos, cargado como servicio. */
@@ -151,8 +153,12 @@ const menuDelivery = (order: string): SimMessage[] => [
   c(-8, "Pedir medicamentos"), menu(-7, "¿Qué necesitás?"), c(-6, order), menu(-5, COVERAGE_QUESTION), c(-4, "Particular"),
   menu(-3, "¿Cómo lo recibís?"), c(-2, "Envío a domicilio"), menu(-1, CLOSING),
 ];
+const menuDeliveryWith = (order: string, coverage: string): SimMessage[] => menuDelivery(order).map((m) => (m.text === "Particular" ? { ...m, text: coverage } : m));
 const DELIVERY = { branchId: null, orderMode: "delivery" as const };
 const RETIRO_JARABE = [c(0, "Quiero un jarabe inventado"), agente(1, ASK_MODE_TEXT), c(2, "lo retiro"), agente(3, ASK_PICKUP_AB), c(4, "en la Inventada B"), agente(5, ASK_COVERAGE_TEXT), c(6, "particular")];
+
+/** Un pedido tomado por chat, con retiro, ya pasado al equipo en el minuto 7. */
+const WAITING_PICKUP = [...RETIRO_JARABE, agente(7, ORDER_TAKEN_TEXT)];
 
 const HOURS_QUESTION = "Hola, ¿a qué hora cierran hoy?";
 /** La pregunta por la sucursal, entera: con las dos que atienden público. El depósito no figura. */
@@ -666,7 +672,7 @@ export const CASES: readonly SimCase[] = [
   { name: "pedido-que-termina-despues-de-un-reclamo", group: "pedidos", state: A,
     messages: orderFlow(c(2, ORDER_TEXT), c(3, "y quiero hacer un reclamo, la otra vez me cobraron de más")),
     expect: { action: "derive", reason: "CLAIM", gate: 9, noText: true, modelCalls: 0, summary: "none" } },
-  { name: "pedido-segundo-por-el-menu-mas-de-diez-minutos-despues", group: "pedidos", state: A,
+  { name: "pedido-segundo-por-el-menu-mas-de-diez-minutos-despues", group: "pedidos", state: { ...A, nowMinute: 22 },
     messages: [c(-40, "Pedir medicamentos"), c(-39, "un jarabe"), menu(-38, CLOSING), c(0, "Volver al menú"), c(1, "Pedir medicamentos"), menu(2, "¿Qué necesitás?"), c(20, "una crema hidratante"), menu(21, CLOSING)],
     script: { extract: extract(CREMA) },
     expect: { action: "silent", reason: "ORDER_FLOW_CLOSED", gate: 11, forbidden: ["jarabe"], summary: { items: ["crema hidratante | una"] } } },
@@ -895,9 +901,9 @@ export const CASES: readonly SimCase[] = [
     messages: [...menuDelivery("1 analgesico inventado 400 1 venda inventada"), agente(0, ASK_ANALGESIC), c(1, "el de 20"), agente(2, ASK_BANDAGE_TYPE), c(3, "elástica")], expect: { action: "reply", reason: "ORDER_QUESTION", needsHuman: true, textIncludes: [ASK_BANDAGE_WIDTH], order: { noteIncludes: ["tipo: elástica · ancho: a confirmar"] } } },
   { name: "aclaracion-respuesta-fuera-de-las-opciones-queda-para-el-operador", group: "aclaraciones", knowledge: "con_aclaraciones", state: DELIVERY, script: TAKE,
     messages: [...menuDelivery("1 analgesico inventado 400 1 venda inventada"), agente(0, ASK_ANALGESIC), c(1, "el de 20"), agente(2, ASK_BANDAGE_TYPE), c(3, "elástica"), agente(4, ASK_BANDAGE_WIDTH), c(5, "la más ancha que tengan")], expect: { action: "reply", reason: "ORDER_UPDATED", needsHuman: true, textIncludes: [ORDER_UPDATED_TEXT], order: { status: "lista", noteIncludes: ['ancho: "la más ancha que tengan" (a confirmar por el operador)'] } } },
-  { name: "aclaracion-producto-que-no-esta-en-la-hoja-no-pregunta", group: "aclaraciones", knowledge: "con_aclaraciones", state: DELIVERY, script: TAKE,
+  { name: "aclaracion-producto-que-no-esta-en-la-hoja-no-pregunta", group: "aclaraciones", knowledge: "con_aclaraciones", state: { ...DELIVERY, nowMinute: 1 }, script: TAKE,
     messages: menuDelivery("1 jarabe inventado"), expect: { action: "silent", reason: "ORDER_FLOW_CLOSED", gate: 11, noText: true, order: { status: "lista", items: ["jarabe inventado | ?"], noteIncludes: ["presentación: falta confirmar"] } } },
-  { name: "aclaracion-hoja-vacia-no-pregunta", group: "aclaraciones", state: DELIVERY, script: TAKE,
+  { name: "aclaracion-hoja-vacia-no-pregunta", group: "aclaraciones", state: { ...DELIVERY, nowMinute: 1 }, script: TAKE,
     messages: menuDelivery("1 analgesico inventado 400 1 venda inventada"), expect: { action: "silent", reason: "ORDER_FLOW_CLOSED", gate: 11, noText: true, order: { status: "lista", items: ["analgesico inventado 400 | ?", "venda inventada | ?"] } } },
   { name: "aclaracion-en-un-pedido-por-conversacion", group: "aclaraciones", knowledge: "con_aclaraciones", state: NO_BRANCH, script: TAKE,
     messages: [c(0, "Quiero un analgesico inventado 400"), agente(1, ASK_MODE_TEXT), c(2, "lo retiro"), agente(3, ASK_PICKUP_AB), c(4, "Inventada A"), agente(5, ASK_COVERAGE_TEXT), c(6, "particular")], expect: { action: "reply", reason: "ORDER_QUESTION", needsHuman: false, textIncludes: [ASK_ANALGESIC], order: { status: "en_armado" } } },
@@ -935,4 +941,48 @@ export const CASES: readonly SimCase[] = [
     messages: [c(0, "¿Están atendiendo hoy?"), agente(1, ASK_AB), c(2, "Inventada B")],
     script: { classify: classify("horarios"), draft: hoursReply((ranges) => `Sí, ${ranges}.`) },
     expect: { action: "reply", reason: "ANSWERED_BY_CODE", textIncludes: ["Hoy TKL Inventada B abre de 9 a 13."] } },
+
+  // ── Espera al operador (12/12) ──────────────────────────────────────────────────────
+  // El pedido ya pasó al equipo y nadie lo tomó. Un aviso a los 15 minutos, una sola vez; si el
+  // cliente vuelve a escribir o insiste, el mismo aviso y prioridad. Con un operador, silencio.
+  { name: "espera-antes-de-los-15-minutos-no-avisa", group: "espera al operador", state: { ...NO_BRANCH, nowMinute: 20 }, script: TAKE,
+    messages: WAITING_PICKUP, expect: { action: "silent", reason: "NO_CUSTOMER_MESSAGE", noText: true, modelCalls: 1, order: { status: "lista" } } },
+  { name: "espera-aviso-a-los-15-minutos", group: "espera al operador", state: { ...NO_BRANCH, nowMinute: 22 }, script: TAKE,
+    messages: WAITING_PICKUP, expect: { action: "reply", reason: "WAIT_NOTICE", needsHuman: true, priority: false, textIncludes: [WAIT_TEXT], textExcludes: ["token", "minutos"], modelCalls: 1, order: { status: "lista", notice: null } } },
+  { name: "espera-el-aviso-sale-una-sola-vez", group: "espera al operador", state: { ...NO_BRANCH, nowMinute: 240 }, script: TAKE,
+    messages: [...WAITING_PICKUP, agente(22, WAIT_TEXT)], expect: { action: "silent", reason: "NO_CUSTOMER_MESSAGE", noText: true } },
+  { name: "espera-despues-del-menu-avisa-a-los-15", group: "espera al operador", state: { ...DELIVERY, nowMinute: 14 }, script: TAKE,
+    messages: menuDelivery("1 jarabe inventado"), expect: { action: "reply", reason: "WAIT_NOTICE", gate: 11, needsHuman: true, textIncludes: [WAIT_TEXT], textExcludes: ["token"], order: { status: "lista" } } },
+  { name: "espera-obra-social-que-pide-token-lo-recuerda", group: "espera al operador", knowledge: "pide_token", state: { ...DELIVERY, nowMinute: 14 }, script: TAKE,
+    messages: menuDeliveryWith("1 jarabe inventado", "Tengo Obra Social Alfa"), expect: { action: "reply", reason: "WAIT_NOTICE", textIncludes: [`${WAIT_TEXT} ${TOKEN_REMINDER_TEXT}`] } },
+  { name: "espera-obra-social-que-no-pide-token-no-lo-nombra", group: "espera al operador", state: { ...DELIVERY, nowMinute: 14 }, script: TAKE,
+    messages: menuDeliveryWith("1 jarabe inventado", "Tengo Obra Social Alfa"), expect: { action: "reply", reason: "WAIT_NOTICE", textIncludes: [WAIT_TEXT], textExcludes: ["token"] } },
+  { name: "espera-el-cliente-saluda-mismo-aviso-y-prioridad", group: "espera al operador", knowledge: "pide_token", state: { ...DELIVERY, nowMinute: 4 }, script: { extract: reads, classify: classify(null, "saludo") },
+    messages: [...menuDeliveryWith("1 jarabe inventado", "Tengo Obra Social Alfa"), c(3, "Hola")], expect: { action: "reply", reason: "WAIT_NOTICE", needsHuman: true, priority: true, textIncludes: [`${WAIT_TEXT} ${TOKEN_REMINDER_TEXT}`] } },
+  { name: "espera-el-cliente-insiste-mismo-aviso-y-prioridad", group: "espera al operador", state: { ...DELIVERY, nowMinute: 4 }, script: { extract: reads, classify: classify(null, "insistencia") },
+    messages: [...menuDelivery("1 jarabe inventado"), c(3, "¿me envían el pedido que hice?")], expect: { action: "reply", reason: "WAIT_NOTICE", needsHuman: true, priority: true, textIncludes: [WAIT_TEXT] } },
+  { name: "espera-insiste-de-nuevo-no-repite-el-token", group: "espera al operador", knowledge: "pide_token", state: { ...DELIVERY, nowMinute: 9 }, script: { extract: reads, classify: classify(null, "insistencia") },
+    messages: [...menuDeliveryWith("1 jarabe inventado", "Tengo Obra Social Alfa"), c(3, "¿me pueden atender?"), agente(4, `${WAIT_TEXT} ${TOKEN_REMINDER_TEXT}`), c(8, "¿me atienden?")],
+    expect: { action: "reply", reason: "WAIT_NOTICE", priority: true, textIncludes: [WAIT_TEXT], textExcludes: ["token"] } },
+  { name: "espera-ya-insistio-no-hay-aviso-automatico", group: "espera al operador", state: { ...DELIVERY, nowMinute: 60 }, script: { extract: reads, classify: classify(null, "insistencia") },
+    messages: [...menuDelivery("1 jarabe inventado"), c(3, "¿me pueden atender?"), agente(4, WAIT_TEXT)], expect: { action: "silent", reason: "NO_CUSTOMER_MESSAGE", noText: true } },
+  { name: "espera-reclamo-deriva-con-prioridad", group: "espera al operador", state: { ...NO_BRANCH, nowMinute: 10 }, script: TAKE,
+    messages: [...WAITING_PICKUP, c(9, "Quiero hacer un reclamo, me cobraron de más")], expect: { action: "derive", reason: "CLAIM", gate: 9, needsHuman: true, priority: true, noText: true } },
+  { name: "espera-urgencia-deriva-con-prioridad", group: "espera al operador", state: { ...NO_BRANCH, nowMinute: 10 }, script: TAKE,
+    messages: [...WAITING_PICKUP, c(9, "es urgente, si no me voy a otra farmacia")], expect: { action: "derive", reason: "URGENT", gate: 10, needsHuman: true, priority: true, noText: true } },
+  { name: "espera-operador-asignado-el-agente-calla", group: "espera al operador", state: { ...NO_BRANCH, nowMinute: 60, assignee: "persona" }, script: TAKE,
+    messages: WAITING_PICKUP, expect: { action: "silent", reason: "HUMAN_ASSIGNED", gate: 7, noText: true, order: { status: "tomada" } } },
+  { name: "espera-operador-escribio-el-agente-calla", group: "espera al operador", state: { ...NO_BRANCH, nowMinute: 60 }, script: TAKE,
+    messages: [...WAITING_PICKUP, operador(9, "Hola, ya lo estoy preparando."), c(12, "¿me pueden atender?")], expect: { action: "silent", reason: "HUMAN_WROTE", gate: 7, noText: true, order: { status: "tomada" } } },
+  { name: "espera-con-operador-la-ficha-se-actualiza-y-avisa-el-cambio", group: "espera al operador", state: { ...NO_BRANCH, nowMinute: 14, assignee: "persona" }, script: TAKE,
+    messages: [...WAITING_PICKUP, operador(9, "Hola, ya lo estoy preparando."), c(12, "agregame una crema inventada")],
+    expect: { action: "silent", reason: "HUMAN_ASSIGNED", noText: true, order: { items: ["jarabe inventado | ?", "crema inventada | ?"], notice: "Cambios en el pedido:\n- ítem agregado: crema inventada" } } },
+  { name: "espera-fuera-de-horario-dice-cuando-retoma", group: "espera al operador", knowledge: "aclaraciones_y_call_center", base: "2026-12-16T00:30:00.000Z", state: { ...NO_BRANCH, nowMinute: 30 }, script: TAKE,
+    messages: WAITING_PICKUP, expect: { action: "reply", reason: "WAIT_NOTICE", textIncludes: [`${WAIT_CLOSED_TEXT} En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9.`], textExcludes: ["en proceso"] } },
+  { name: "espera-solo-sugerir-no-hay-aviso", group: "espera al operador", state: { ...DELIVERY, nowMinute: 30, mode: "suggest" }, script: TAKE,
+    messages: menuDelivery("1 jarabe inventado"), expect: { action: "silent", reason: "ORDER_FLOW_CLOSED", noText: true } },
+  { name: "espera-pedido-cancelado-no-hay-aviso", group: "espera al operador", state: { ...NO_BRANCH, nowMinute: 60 }, script: TAKE,
+    messages: [...WAITING_PICKUP, c(9, "cancelá el pedido")], expect: { action: "derive", reason: "CANCELLATION", noText: true, order: { status: "cancelada" } } },
+  { name: "espera-ventana-de-24-horas-cerrada-no-avisa", group: "espera al operador", state: { ...DELIVERY, nowMinute: 25 * 60 }, script: TAKE,
+    messages: menuDelivery("1 jarabe inventado"), expect: { action: "silent", reason: "ORDER_FLOW_CLOSED", noText: true } },
 ];

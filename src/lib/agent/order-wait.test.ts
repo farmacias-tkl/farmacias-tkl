@@ -1,0 +1,270 @@
+/**
+ * La espera al operador (Dirección/Supervisión, 12/12): el pedido ya pasó al equipo y todavía no
+ * lo tomó nadie. Con el modelo guionado y el conocimiento de prueba. Sin red y sin base. Todo inventado.
+ *
+ *   npx tsx src/lib/agent/order-wait.test.ts
+ */
+import assert from "node:assert/strict";
+import type { Decision } from "./core/decide";
+import { DEFAULT_PRESCRIPTION_DOMAINS, HOME_DELIVERY_OPTION, MENU_CLOSING_PREFIX, MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION } from "./core/gate-patterns";
+import type { ExtractInput } from "./core/model";
+import { decideWithOrder, withOrderForm, type OrderOutcome } from "./core/order-agent";
+import type { OrderForm } from "./core/order-form";
+import { ORDER_TAKEN_TEXT, TOKEN_REMINDER_TEXT, WAIT_CLOSED_TEXT, WAIT_TEXT } from "./core/order-texts";
+import { readSafeText } from "./core/pii-filter";
+import { revalidate } from "./core/revalidate";
+import type { AgentConfig, ConversationSnapshot, MessageAuthor, SnapshotMessage } from "./core/types";
+import { BRANCH_B, BRANCH_A, sampleContent } from "./knowledge/fixture";
+import { knowledgeSource } from "./knowledge/source";
+import { scriptedModel, type Script } from "./model/scripted";
+
+let passed = 0;
+const failures: string[] = [];
+const pending: Promise<void>[] = [];
+function test(name: string, fn: () => Promise<void>) {
+  pending.push(fn().then(
+    () => { passed++; console.log(`  ✓ ${name}`); },
+    (e) => { failures.push(name); console.error(`  ✗ ${name}: ${e instanceof Error ? e.message : String(e)}`); },
+  ));
+}
+
+// Martes 15/12/2026, 12:00 de Argentina.
+const T0 = new Date("2026-12-15T15:00:00.000Z").getTime();
+const SCOPE = { provider: "prueba", accountId: "cuenta-1", inboxId: "inbox-1", channel: "whatsapp" };
+const CONFIG: AgentConfig = { mode: "reply", enabledTopics: ["horarios", "obras_sociales", "pedidos_y_pagos"], scopes: [SCOPE], prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS };
+
+const content = sampleContent();
+// La obra social de prueba pide el token de la credencial.
+content.obrasSociales = content.obrasSociales.map((o) => (o.id === "os-alfa" ? { ...o, pideToken: true as const } : o));
+// El chat atiende de lunes a viernes de 8 a 18.
+content.atencionCallCenter = [1, 2, 3, 4, 5].map((dia) => ({ dia, franjas: [{ from: "08:00", to: "18:00" }] }));
+const KNOWLEDGE = knowledgeSource(content, 7);
+const NAMES = { [BRANCH_A]: "Inventada A", [BRANCH_B]: "Inventada B" };
+
+const PRODUCTS = ["jarabe inventado", "crema inventada"];
+const extract = (input: ExtractInput) => ({
+  items: input.messages.flatMap((m) => PRODUCTS.filter((p) => readSafeText(m.text).includes(p)).map((p) => ({ message: m.n, span: p, product: p, presentation: null, concentration: null, quantity: null, kind: "item" }))),
+});
+
+/** Una conversación que avanza, con reloj: el cliente escribe, pasa el tiempo, y el agente decide con la ficha anterior. */
+function conversation(o: Partial<ConversationSnapshot> = {}, script: Script = {}, startMinute = 0) {
+  const messages: SnapshotMessage[] = [];
+  let minute = startMinute;
+  let form: OrderForm | null = null;
+  const tasks: string[] = [];
+  const add = (author: MessageAuthor, text: string | null, extra: Partial<SnapshotMessage> = {}) => {
+    minute += 1;
+    messages.push({ id: `m${messages.length + 1}`, author, isInternalNote: false, at: new Date(T0 + minute * 60_000), text, attachment: null, ...extra });
+  };
+  const snap = (extra: Partial<ConversationSnapshot> = {}): ConversationSnapshot => ({
+    ref: { ...SCOPE, conversationId: "conv-1" }, status: "open", assignee: { kind: "none" }, labels: [], messages: [...messages], triggerMessageId: messages[messages.length - 1].id,
+    segmentStartAt: new Date(T0 + (startMinute - 600) * 60_000), pending: { unconfirmedAgentSend: false, errorFlagged: false }, masterSwitch: true, config: CONFIG, branchId: null, orderMode: null,
+    ...o, ...extra, now: new Date(T0 + (minute + 0.5) * 60_000),
+  });
+  async function decideNow(extra: Partial<ConversationSnapshot> = {}): Promise<{ decision: Decision; order: OrderOutcome }> {
+    const model = scriptedModel({ extract, ...script });
+    const result = await decideWithOrder(snap(extra), { model, knowledge: KNOWLEDGE, branchNames: NAMES }, form);
+    tasks.push(...model.calls.map((call) => call.task));
+    form = result.order.form;
+    if (result.decision.action === "reply" && result.decision.text !== null) add("agent", result.decision.text);
+    return result;
+  }
+  return {
+    messages, tasks, add, snap, decideNow,
+    form: () => form as OrderForm,
+    /** Pasa el tiempo sin que nadie escriba, y se decide de nuevo. */
+    wait: async (minutes: number, state: Partial<ConversationSnapshot> = {}) => { minute += minutes; return decideNow(state); },
+    say: async (text: string | null, extra: Partial<SnapshotMessage> = {}, state: Partial<ConversationSnapshot> = {}) => { add("customer", text, extra); return decideNow(state); },
+    agentTexts: () => messages.filter((m) => m.author === "agent").map((m) => m.text),
+  };
+}
+const short = (d: Decision) => `${d.action}:${d.reason}`;
+
+/** Un pedido tomado por chat, con retiro y particular: queda pasado al equipo. */
+async function takenByChat(o: Partial<ConversationSnapshot> = {}, coverage = "particular", startMinute = 0) {
+  const t = conversation(o, {}, startMinute);
+  await t.say("quiero un jarabe inventado, lo retiro en la Inventada B");
+  const r = await t.say(coverage);
+  assert.ok(r.decision.text?.startsWith(ORDER_TAKEN_TEXT), `no quedó tomado: ${r.decision.text}`);
+  return t;
+}
+
+/** Un pedido que cerró el menú, con envío. */
+/** El modelo guionado lee un saludo como saludo y lo demás como insistencia. `as`: lo que diga otra cosa. */
+const reads = (as?: string): Script => ({
+  classify: (input) => {
+    const text = readSafeText(input.messages[input.messages.length - 1].text).toLowerCase();
+    return { topic: null, intent: as ?? (text.startsWith("hola") ? "saludo" : "insistencia"), clear: true };
+  },
+});
+
+function closedByMenu(coverage = "Particular", o: Partial<ConversationSnapshot> = {}, script: Script = reads()) {
+  const t = conversation({ orderMode: "delivery", ...o }, script);
+  t.add("customer", MENU_ORDER_OPTION);
+  t.add("bot", "¿Qué necesitás?");
+  t.add("customer", "jarabe inventado");
+  t.add("bot", `¿Tenés ${MENU_ORDER_FLOW_FRAGMENT} particular?`);
+  t.add("customer", coverage);
+  t.add("bot", "¿Cómo lo recibís?");
+  t.add("customer", HOME_DELIVERY_OPTION);
+  t.add("bot", `${MENU_CLOSING_PREFIX} Un asesor va a continuar con tu pedido.`);
+  return t;
+}
+
+test("pasan 15 minutos sin operador: un solo aviso de que el pedido está recibido y en proceso, sin prometer un tiempo", async () => {
+  const t = await takenByChat();
+  let r = await t.wait(10);
+  assert.deepEqual([r.decision.action, r.decision.text], ["silent", null]);
+  r = await t.wait(5);
+  assert.deepEqual([short(r.decision), r.decision.text, r.decision.template, r.decision.needsHuman, r.decision.priority], ["reply:WAIT_NOTICE", WAIT_TEXT, "WAIT_NOTICE", true, false]);
+  assert.equal(/minuto|hora|enseguida|en breve|ya mismo/i.test(WAIT_TEXT), false);
+  // No hay otro aviso automático, pase el tiempo que pase.
+  r = await t.wait(30);
+  assert.deepEqual([r.decision.action, r.decision.text], ["silent", null]);
+  r = await t.wait(120);
+  assert.equal(t.agentTexts().filter((x) => x === WAIT_TEXT).length, 1);
+  // El aviso no llamó al modelo.
+  assert.deepEqual(t.tasks.filter((task) => task !== "extract"), []);
+});
+
+test("después del cierre del menú: el aviso sale a los 15 minutos, y si la obra social pide token, lo recuerda", async () => {
+  const t = closedByMenu("Tengo Obra Social Alfa");
+  let r = await t.decideNow();
+  assert.deepEqual([short(r.decision), r.decision.text], ["silent:ORDER_FLOW_CLOSED", null]);
+  r = await t.wait(14);
+  assert.equal(r.decision.text, null);
+  r = await t.wait(1);
+  assert.deepEqual([short(r.decision), r.decision.text], ["reply:WAIT_NOTICE", `${WAIT_TEXT} ${TOKEN_REMINDER_TEXT}`]);
+  assert.equal(TOKEN_REMINDER_TEXT, "Recordá tener a mano el token de la credencial porque lo vamos a necesitar para validar la orden.");
+  // Particular, o una obra social que no lo pide: sin el recordatorio.
+  const p = closedByMenu();
+  await p.decideNow();
+  assert.equal((await p.wait(15)).decision.text, WAIT_TEXT);
+});
+
+test("el cliente vuelve a escribir o insiste mientras espera: el mismo aviso, y la conversación queda con prioridad", async () => {
+  for (const text of ["Hola", "¿me pueden atender?", "¿me envían el pedido que hice?", "y mi pedido?"]) {
+    const t = closedByMenu("Tengo Obra Social Alfa");
+    await t.decideNow();
+    let r = await t.say(text);
+    assert.deepEqual([short(r.decision), r.decision.text, r.decision.priority, r.decision.needsHuman], ["reply:WAIT_NOTICE", `${WAIT_TEXT} ${TOKEN_REMINDER_TEXT}`, true, true], text);
+    // Insiste de nuevo: el mismo aviso, sin repetir lo del token.
+    r = await t.say("¿me atienden?");
+    assert.deepEqual([short(r.decision), r.decision.text, r.decision.priority], ["reply:WAIT_NOTICE", WAIT_TEXT, true], text);
+    // El aviso ya se dio: a los 15 minutos no sale otro.
+    r = await t.wait(20);
+    assert.deepEqual([r.decision.action, r.decision.text], ["silent", null], `${text}: ${short(r.decision)} compuerta ${r.decision.gate}`);
+  }
+  // Insiste con palabras y el modelo lo leyó como otra cosa: vale lo que escribió.
+  const u = closedByMenu("Particular", {}, reads("otro"));
+  await u.decideNow();
+  const r = await u.say("¿me pueden atender?");
+  assert.deepEqual([short(r.decision), r.decision.text, r.decision.priority], ["reply:WAIT_NOTICE", WAIT_TEXT, true]);
+});
+
+test("pregunta algo que el agente sabe mientras espera: se le responde con las reglas de siempre", async () => {
+  const t = await takenByChat({}, "particular");
+  const script: Script = {
+    classify: () => ({ topic: "horarios", intent: "consulta", clear: true }),
+  };
+  const model = scriptedModel({ extract, ...script });
+  t.add("customer", "¿hasta qué hora abre la Inventada B?");
+  const { decision } = await decideWithOrder(t.snap(), { model, knowledge: KNOWLEDGE, branchNames: NAMES }, t.form());
+  assert.notEqual(decision.reason, "WAIT_NOTICE");
+  assert.ok(model.calls.some((c) => c.task === "classify"));
+});
+
+test("un operador tomó la conversación o escribió: el agente se calla, también cuando pasan los 15 minutos", async () => {
+  const t = await takenByChat();
+  let r = await t.wait(20, { assignee: { kind: "human", id: "op-1" } });
+  assert.deepEqual([short(r.decision), r.decision.text], ["silent:HUMAN_ASSIGNED", null]);
+  const u = await takenByChat();
+  u.add("operator", "Hola, ya lo estoy preparando.");
+  r = await u.wait(20);
+  assert.deepEqual([short(r.decision), r.decision.text], ["silent:HUMAN_WROTE", null]);
+  r = await u.say("¿me pueden atender?");
+  assert.deepEqual([short(r.decision), r.decision.text], ["silent:HUMAN_WROTE", null]);
+});
+
+test("un reclamo o una urgencia en la espera: no se responde el tema, se deriva con prioridad", async () => {
+  const t = await takenByChat();
+  const r = await t.say("quiero hacer un reclamo, me cobraron de más");
+  assert.deepEqual([short(r.decision), r.decision.priority, r.decision.text], ["derive:CLAIM", true, null]);
+  // Con el reclamo en la conversación tampoco sale el aviso automático.
+  const later = await t.wait(20);
+  assert.equal(later.decision.text, null);
+  const u = await takenByChat();
+  const urgent = await u.say("es urgente, si no me voy a otra farmacia");
+  assert.deepEqual([short(urgent.decision), urgent.decision.priority, urgent.decision.text], ["derive:URGENT", true, null]);
+});
+
+test("fuera del horario del chat: el aviso dice que el pedido está recibido y cuándo se retoma", async () => {
+  // Martes 20:00 de Argentina: el chat cerró a las 18.
+  const t = await takenByChat({}, "particular", 480);
+  const r = await t.wait(15);
+  assert.equal(short(r.decision), "reply:WAIT_NOTICE");
+  assert.ok(r.decision.text?.startsWith(`${WAIT_CLOSED_TEXT} En este momento no estamos atendiendo por este chat. Retomamos mañana a las 8`), String(r.decision.text));
+  assert.equal(r.decision.text?.includes("en proceso"), false);
+});
+
+test("sin permiso para responder (solo sugerir, o sin el tema de pedidos): no hay aviso automático, y la insistencia se deriva con prioridad", async () => {
+  const t = closedByMenu("Particular", { config: { ...CONFIG, mode: "suggest" } });
+  await t.decideNow();
+  let r = await t.wait(20);
+  assert.deepEqual([r.decision.action, r.decision.text], ["silent", null]);
+  r = await t.say("¿me pueden atender?");
+  assert.deepEqual([r.decision.action, r.decision.priority, r.decision.needsHuman], ["derive", true, true]);
+});
+
+test("solo cuando el pedido pasó al equipo: mientras se arma, o cancelado, no hay aviso", async () => {
+  const t = conversation();
+  await t.say("quiero un jarabe inventado");
+  let r = await t.wait(30);
+  assert.deepEqual([r.decision.action, r.decision.text], ["silent", null]);
+  const u = await takenByChat();
+  await u.say("cancelá el pedido");
+  r = await u.wait(30);
+  assert.equal(r.decision.text, null);
+  // Sin pedido, pasar el tiempo no hace nada ni llama al modelo.
+  const v = conversation({}, reads("saludo"));
+  await v.say("hola");
+  const calls = v.tasks.length;
+  r = await v.wait(30);
+  assert.deepEqual([r.decision.action, r.decision.text, v.tasks.length], ["silent", null, calls]);
+});
+
+test("antes de enviar el aviso: se mantiene con la misma foto, y se decide de nuevo si escribió el cliente, lo tomó un operador o ya no hay permiso", async () => {
+  const t = await takenByChat();
+  const deps = { model: scriptedModel({ extract }), knowledge: KNOWLEDGE, branchNames: NAMES };
+  const form = t.form();
+  const base = t.snap();
+  const s = { ...base, now: new Date(base.now.getTime() + 16 * 60_000) };
+  const { decision, order } = await decideWithOrder(s, deps, form);
+  assert.equal(short(decision), "reply:WAIT_NOTICE");
+  assert.equal(revalidate(decision, withOrderForm(s, order.form), deps).action, "keep");
+  // Con un operador presente no se manda.
+  assert.notEqual(revalidate(decision, withOrderForm({ ...s, assignee: { kind: "human", id: "op-1" } }, order.form), deps).action, "keep");
+  assert.deepEqual(revalidate(decision, withOrderForm({ ...s, config: { ...CONFIG, enabledTopics: ["horarios"] } }, order.form), deps), { action: "recalculate", reason: "MODE_NO_LONGER_ALLOWS" });
+  t.add("customer", "una consulta");
+  assert.deepEqual(revalidate(decision, withOrderForm({ ...t.snap(), now: s.now }, order.form), deps), { action: "recalculate", reason: "NEW_CUSTOMER_MESSAGE" });
+});
+
+test("con un operador presente la ficha sigue al día: lo que cambia el cliente sale como aviso interno, sin texto para el cliente", async () => {
+  const t = await takenByChat();
+  const human = { assignee: { kind: "human" as const, id: "op-1" } };
+  t.add("operator", "Hola, ahora te averiguo si hay stock.");
+  let r = await t.say("agregame una crema inventada", {}, human);
+  assert.deepEqual([r.decision.action, r.decision.text, r.order.notice], ["silent", null, "Cambios en el pedido:\n- ítem agregado: crema inventada"]);
+  assert.deepEqual(t.form().commitments.map((c) => c.status), ["pendiente"]);
+  // El compromiso del operador vence a los 15 minutos: aviso interno, una vez.
+  r = await t.wait(16, human);
+  assert.deepEqual([r.decision.text, t.form().commitments.map((c) => c.status)], [null, ["pendiente_de_revision"]]);
+  assert.ok(r.order.notice !== null && /revis/i.test(r.order.notice), String(r.order.notice));
+  r = await t.wait(10, human);
+  assert.equal(r.order.notice, null);
+});
+
+Promise.all(pending).then(() => {
+  console.log(`\norder-wait: ${passed} ok, ${failures.length} fail`);
+  if (failures.length > 0) process.exit(1);
+});

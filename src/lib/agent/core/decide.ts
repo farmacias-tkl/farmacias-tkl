@@ -52,7 +52,7 @@ import { asksAddress, asksSeveralBranches, branchAddressText, mentionsBranch, wi
 import { relevantPromotions } from "./promo-relevance";
 import { asksCap, asksCapClearly, asksClinical, COMPOUNDED_TEXT, insistsInText, MATTER_RULES, matterAction, matterInText, PAYMENT_RECEIPT_TEXT, saysCancellation, type MatterReason, type MatterTemplate } from "./operator-matters";
 import { runGates, windowClosed, type DeriveReason, type SilentReason } from "./gates";
-import { nextOrderStep, type OrderReason, type OrderTemplate } from "./order-flow";
+import { isWaiting, nextOrderStep, WAIT_MINUTES, waitNoticeText, type OrderReason, type OrderTemplate } from "./order-flow";
 import { hasOrder, isActive, type OrderForm } from "./order-form";
 import {
   INTENTS, MATTERS, TOPICS, type AgentModel, type Intent, type KnowledgeSource, type Matter, type ModelEntry, type ModelFailure, type ModelMessage, type ModelResult,
@@ -306,6 +306,7 @@ const ANSWERS: readonly DecisionReason[] = ["ANSWERED", "ANSWERED_BY_CODE", "INS
  */
 export async function decideWithForm(s: ConversationSnapshot, deps: DecideDeps, order: OrderTurn | null): Promise<Decision> {
   let d = await decideTurn(s, deps, order);
+  d = waitDecision(d, s, deps, order?.form ?? null) ?? d;
   if (order !== null && deps.knowledge !== null && d.action === "reply" && d.text !== null && ANSWERS.includes(d.reason)
     && order.form.status === "en_armado" && hasOrder(order.form) && matterAction(s.config.mode, s.config.enabledTopics) === "reply") {
     const now = new Date(s.now);
@@ -320,6 +321,54 @@ export async function decideWithForm(s: ConversationSnapshot, deps: DecideDeps, 
   }
   const notice = hoursNoticeFor(d, s, deps);
   return notice === null ? d : { ...d, ...notice };
+}
+
+/** Lo que el cliente escribe mientras espera y no es una consulta ni un asunto: un saludo, o que insiste. */
+const WAIT_REPEAT_REASONS: readonly DecisionReason[] = ["GREETING", "INSISTING", "CUSTOMER_INSISTS"];
+
+/**
+ * La espera al operador (Dirección/Supervisión, 12/12). El pedido ya pasó al equipo y nadie lo
+ * tomó. Dos momentos, con el mismo texto del código:
+ *  - pasaron 15 minutos sin que nadie escriba: un aviso, una sola vez;
+ *  - el cliente vuelve a escribir o insiste: el aviso, y la conversación queda con prioridad.
+ * Una consulta se responde con las reglas de siempre; un reclamo, una urgencia o un asunto para
+ * una persona siguen su camino. Con un operador presente no llega hasta acá (compuerta 7).
+ * El permiso es el de la toma de pedido: sin él no hay aviso, y la insistencia se deriva.
+ */
+function waitDecision(d: Decision, s: ConversationSnapshot, deps: DecideDeps, form: OrderForm | null): Decision | null {
+  if (!isWaiting(form) || deps.knowledge === null || matterAction(s.config.mode, s.config.enabledTopics) !== "reply") return null;
+  // Con la ventana de 24 horas cerrada no se le puede escribir.
+  if (windowClosed(s)) return null;
+  const visible = s.messages.filter((m) => !m.isInternalNote);
+  const last = visible[visible.length - 1];
+  if (!last) return null;
+  const now = new Date(s.now);
+  let priority: boolean;
+  if (last.author === "customer") {
+    if (d.matter !== null || d.claim !== null) return null;
+    // Un saludo o una insistencia, lo haya leído así el modelo o lo diga con palabras.
+    let turn = "";
+    for (let i = visible.length - 1; i >= 0 && visible[i].author === "customer"; i--) turn = `${visible[i].text ?? ""}\n${turn}`;
+    // Una urgencia ("urgente", "me voy a otra farmacia") no se contesta: se deriva con prioridad.
+    // La receta o el envío del propio pedido (compuertas 13 y 14) no cambian eso.
+    const loose = d.action === "derive" && d.reason !== "URGENT" && (d.gate === null || d.gate === 10 || d.gate === 13 || d.gate === 14)
+      && (d.intent === "saludo" || insistsInText(turn) || isGreetingOnly(turn.trim()));
+    if (!WAIT_REPEAT_REASONS.includes(d.reason) && !loose) return null;
+    priority = true;
+  } else {
+    // Nadie escribió: solo si lo que frena es el cierre del menú, la receta o el envío del propio pedido, o nada.
+    const quiet = d.text === null && (d.action === "silent" ? d.gate === null || d.gate >= 11 : d.action === "derive" && (d.gate === 13 || d.gate === 14));
+    if (!quiet) return null;
+    // Sin mensaje nuevo, la receta o el envío del pedido no se derivan otra vez: ya quedó para una persona.
+    const nothing: Decision | null = d.action === "derive" ? { ...d, action: "silent", reason: "NO_CUSTOMER_MESSAGE" } : null;
+    if (form.askedKinds.includes("wait_notice")) return nothing;
+    const since = Math.max(form.readyAt ?? 0, new Date(last.at).getTime());
+    if (now.getTime() - since < WAIT_MINUTES * 60_000) return nothing;
+    priority = false;
+  }
+  const text = waitNoticeText(form, deps.knowledge, now);
+  if (text.length > MAX_REPLY_CHARS || leakCodes(text).length > 0) return null;
+  return { ...d, action: "reply", reason: "WAIT_NOTICE", template: "WAIT_NOTICE", text, needsHuman: true, priority, topic: null, intent: d.intent };
 }
 
 /** ¿Ya se le dijo ese aviso de horario en este mismo cierre? Lo es si desde ese aviso el Call Center todavía no volvió a abrir. */

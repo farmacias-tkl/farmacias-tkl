@@ -40,6 +40,17 @@ export const ORDER_TAKEN_TEXT = "Listo, ya le pasamos tu pedido al equipo.";
 /** Cuando el pedido ya estaba pasado y el cliente contesta una aclaración o le cambia algo. */
 export const ORDER_UPDATED_TEXT = "Listo, ya lo anotamos en tu pedido.";
 
+/**
+ * La espera al operador (12/12): el pedido está recibido y en proceso. No promete un tiempo.
+ * Es el aviso que sale una vez a los 15 minutos y el que se repite si el cliente insiste.
+ */
+export const WAIT_START = "Tu pedido está recibido";
+export const WAIT_TEXT = `${WAIT_START} y en proceso. Apenas lo tome una persona del equipo, te escribe por acá.`;
+/** Con el chat fuera de horario no se dice "en proceso": sigue con cuándo se retoma. */
+export const WAIT_CLOSED_TEXT = `${WAIT_START}.`;
+/** Si la obra social del pedido pide el token (hoja "Obras sociales", columna "pide token"). */
+export const TOKEN_REMINDER_TEXT = "Recordá tener a mano el token de la credencial porque lo vamos a necesitar para validar la orden.";
+
 /** Fuera de horario, antes de una pregunta del pedido: cuándo se retoma, sin el "dejanos tu consulta". */
 export const outOfHoursLead = (resumes: string) => `${OUT_OF_HOURS_PREFIX} Retomamos ${resumes}.`;
 
