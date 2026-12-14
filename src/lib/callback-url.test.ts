@@ -28,6 +28,19 @@ test("lo que no es una ruta interna se descarta", () => {
   for (const m of malos) assert.equal(internalCallbackUrl(m), null, String(m));
 });
 
+test("una ruta que al normalizarse apunta a otro sitio se descarta", () => {
+  for (const m of ["/.//otro.sitio", "/x/..//otro.sitio/y", "/././/otro.sitio", "/%2e//otro.sitio", "/x/%2e%2e//otro.sitio"]) {
+    const r = internalCallbackUrl(m);
+    assert.equal(r, null, m);
+  }
+  // Lo que se acepta, resuelto otra vez contra cualquier URL de la aplicación, sigue adentro.
+  for (const ok of ["/call-center/./agente/../metricas", "/a//b", "/call-center?next=//otro.sitio"]) {
+    const r = internalCallbackUrl(ok);
+    assert.ok(r, ok);
+    assert.equal(new URL(r!, "https://app.ejemplo.invalid/login").origin, "https://app.ejemplo.invalid", ok);
+  }
+});
+
 test("no se vuelve al login, a sus pantallas ni a la API", () => {
   for (const m of ["/login", "/login?callbackUrl=/login", "/cambiar-password", "/sin-acceso", "/api/me", "/api", "/_next/static/x.js"]) {
     assert.equal(internalCallbackUrl(m), null, m);

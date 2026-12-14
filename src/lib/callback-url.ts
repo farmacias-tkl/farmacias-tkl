@@ -23,7 +23,13 @@ export function internalCallbackUrl(value: string | null | undefined): string | 
   try { url = new URL(value, BASE); } catch { return null; }
   if (url.origin !== BASE) return null;
   if (NOT_A_DESTINATION.some((p) => url.pathname === p || url.pathname.startsWith(`${p}/`))) return null;
-  return `${url.pathname}${url.search}`;
+  // Lo que se devuelve es la ruta YA normalizada, y quien la recibe la vuelve a resolver contra
+  // su propia URL. Al normalizar, "/.//otro.sitio" queda en "//otro.sitio", que resuelto de
+  // nuevo es otro sitio: la ruta normalizada tiene que seguir siendo interna.
+  const path = `${url.pathname}${url.search}`;
+  if (path.startsWith("//")) return null;
+  try { if (new URL(path, BASE).origin !== BASE) return null; } catch { return null; }
+  return path;
 }
 
 /** Enlace al login que vuelve a `path` después de entrar. */
