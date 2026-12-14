@@ -90,7 +90,7 @@ const PHRASES = [
   "no llego a tiempo", "A mi domicilio", "a mi domicilio",
   // Urgente.
   "es urgente", "URGENTE por favor", "si no me llaman lo cancelo", "si no llaman me voy", "voy a otro lado", "compro en otra farmacia", "¿puede alguien atenderme?",
-  "¿hay alguien?", "nadie responde", "urgentemente",
+  "¿hay alguien?", "nadie responde", "urgentemente", "lo necesito ya", "las necesito ya mismo", "necesito ya saber",
   // Receta y pago.
   "https://app.receto.com.ar/r/abc", "http://qbitos.com/x", "https://cdn.meducar.com/receta/1", "https://www.misrx.com.ar/r", "https://drapp.la/abc", "https://rcta.me/zz",
   "https://consultoriodigital3.osde.com.ar/rx", "https://consultoriodigital.osde.com.ar/rx", "https://sitio-inventado.example/receto.com.ar", "receto.com.ar",

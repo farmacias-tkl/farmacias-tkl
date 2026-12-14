@@ -36,7 +36,9 @@ test("la regla de reclamo del tablero y la copia del agente son iguales", () => 
 });
 
 test("urgente e insistiendo son los del tablero", () => {
-  assert.equal(URGENT_REGEX, URGENT_CUSTOMER_REGEX);
+  // La del tablero, sin "hay alguien" (para el agente es una insistencia) y con "lo necesito ya" (14/12).
+  assert.equal(URGENT_REGEX, `${URGENT_CUSTOMER_REGEX.replace("|hay alguien", "")}|l[oa]s? necesito ya`);
+  assert.equal(URGENT_CUSTOMER_REGEX.includes("|hay alguien|"), true);
   assert.deepEqual(INSISTING, BOARD_INSISTING);
 });
 

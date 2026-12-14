@@ -31,7 +31,7 @@ import {
   refreshClarifications, removeItem, setDetail, setField, setInsurers, setItemField, settleCommitments, settleModified, tickCommitments, type FormEvent, type FormItem, type Meta, type OrderForm,
 } from "./order-form";
 import { checkItems, MAX_MESSAGES, summarizeOrder, wellFormed, type OrderSummaryResult } from "./order-summary";
-import { NONE_OPEN_TODAY_TEXT, OPEN_TODAY_START, ORDER_TAKEN_TEXT, askedIn, optionPromotionText } from "./order-texts";
+import { NONE_OPEN_TODAY_TEXT, OPEN_TODAY_START, ORDER_TAKEN_TEXT, TOKEN_REMINDER_TEXT, askedIn, isWaitNotice, optionPromotionText } from "./order-texts";
 import { DEFAULT_PII_FILTER_CONFIG, PLACEHOLDER_LABELS, filterConversation, readSafeText, type FilteredMessage, type PiiCounts, type PiiFilterConfig } from "./pii-filter";
 import { asksForProduct, compiled, isMenuClosing } from "./text-rules";
 import type { ConversationSnapshot, OrderMode, SnapshotMessage } from "./types";
@@ -302,7 +302,8 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
 
     // Datos de facturación y de entrega: solo que llegaron. El filtro ya los tapó.
     // Si se lo pidió una persona o el agente, la respuesta entera queda tapada: vale como recibido si trae un número.
-    const asked = previous !== null && previous.text !== null && previous.author !== "bot" ? previous.text : "";
+    // El recordatorio del token nombra la credencial, pero no pide ningún número.
+    const asked = previous !== null && previous.text !== null && previous.author !== "bot" ? previous.text.replace(TOKEN_REMINDER_TEXT, "") : "";
     const gave = !asks && /\d{5,}/.test(raw);
     if (safe.includes(mark("DNI")) || (gave && ASKS_DNI.test(asked))) took(setField(form, "dni", true, "cliente", meta));
     if (safe.includes(mark("AFILIADO")) || (gave && ASKS_AFFILIATE.test(asked))) took(setField(form, "affiliate", true, "cliente", meta));
@@ -484,7 +485,9 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
     form.turnConsumed = false;
     if (m.author === "agent" && m.text !== null) {
       const asked = askedIn(m.text, form);
-      form.asked = asked === null ? null : { ...asked, messageId: m.id };
+      // El aviso de la espera no es una pregunta nueva: la que estaba pendiente sigue pendiente.
+      if (asked === null && form.asked !== null && isWaitNotice(m.text)) form.asked = { ...form.asked, messageId: m.id };
+      else form.asked = asked === null ? null : { ...asked, messageId: m.id };
       if (asked !== null) {
         const kind = asked.kind === "clarification" ? detailKey(asked.itemId as number, asked.detail as number) : asked.kind;
         form.askedKinds.push(kind);
@@ -500,6 +503,9 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
       }
       if ((m.text.includes(OPEN_TODAY_START) || m.text.includes(NONE_OPEN_TODAY_TEXT)) && !form.askedKinds.includes("open_today")) form.askedKinds.push("open_today");
       if (m.text.includes(ORDER_TAKEN_TEXT) && hasOrder(form)) markReady(form, meta);
+      // El aviso de la espera y el recordatorio del token: lo que vale es que el cliente los recibió.
+      if (isWaitNotice(m.text) && !form.askedKinds.includes("wait_notice")) form.askedKinds.push("wait_notice");
+      if (m.text.includes(TOKEN_REMINDER_TEXT) && !form.askedKinds.includes("token")) form.askedKinds.push("token");
     } else if (m.author === "operator") {
       markTaken(form, meta);
       const kind = m.text === null ? null : commitmentKind(m.text);

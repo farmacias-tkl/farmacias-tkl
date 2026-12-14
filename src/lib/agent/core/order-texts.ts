@@ -40,6 +40,20 @@ export const ORDER_TAKEN_TEXT = "Listo, ya le pasamos tu pedido al equipo.";
 /** Cuando el pedido ya estaba pasado y el cliente contesta una aclaración o le cambia algo. */
 export const ORDER_UPDATED_TEXT = "Listo, ya lo anotamos en tu pedido.";
 
+/**
+ * La espera al operador (12/12): el pedido está recibido y en proceso. No promete un tiempo.
+ * Es el aviso que sale una vez a los 15 minutos y el que se repite si el cliente insiste.
+ */
+export const WAIT_TEXT = "Ya recibimos tu pedido y lo estamos preparando. En breve te escribe alguien del equipo por acá.";
+/** Con el chat fuera de horario no se dice que se está preparando: sigue con cuándo se retoma. */
+export const WAIT_CLOSED_TEXT = "Tu pedido está recibido.";
+/** Fuera de horario y sin el dato de cuándo se retoma. */
+export const WAIT_CLOSED_UNKNOWN_TEXT = "Ya recibimos tu pedido. Te escribimos apenas retomemos la atención.";
+/** Un mensaje del agente que es el aviso de la espera, en cualquiera de sus formas. */
+export const isWaitNotice = (text: string): boolean => text.includes("Ya recibimos tu pedido") || text.includes(WAIT_CLOSED_TEXT);
+/** Si la obra social del pedido pide el token (hoja "Obras sociales", columna "pide token"). */
+export { TOKEN_REMINDER_TEXT } from "./pii-filter";
+
 /** Fuera de horario, antes de una pregunta del pedido: cuándo se retoma, sin el "dejanos tu consulta". */
 export const outOfHoursLead = (resumes: string) => `${OUT_OF_HOURS_PREFIX} Retomamos ${resumes}.`;
 

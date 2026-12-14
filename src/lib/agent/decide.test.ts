@@ -1369,7 +1369,7 @@ test("asunto · si además insiste, la conversación queda con prioridad", async
 test("saludo · un saludo junto a un pago o una cancelación sin contestar no recibe el saludo", async () => {
   const greets = { classify: { value: { topic: null, intent: "saludo", clear: false } } };
   // Desde la revisión del 13/12 (A3), la cancelación dicha con palabras deriva con su propia marca aunque el modelo no la haya visto.
-  for (const [first, reason] of [["Ya pagué", "NO_CLEAR_TOPIC"], ["Cancelo el pedido", "CANCELLATION"], ["¿Y mi pedido?", "NO_CLEAR_TOPIC"]] as const) {
+  for (const [first, reason] of [["Ya pagué", "NO_CLEAR_TOPIC"], ["Cancelo el pedido", "CANCELLATION"], ["¿Y mi pedido?", "CUSTOMER_INSISTS"]] as const) {
     const { decision: d } = await run([c(0, first), c(1, "Holaa")], greets);
     assert.deepEqual([short(d), d.text, d.needsHuman], [`derive:${reason}`, null, true], first);
   }

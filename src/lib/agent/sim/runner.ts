@@ -36,6 +36,8 @@ export interface SimState {
   labels?: string[];
   /** Minutos desde la hora base. Por defecto, una hora después. */
   nowMinute?: number;
+  /** Se decide porque pasó el tiempo, no por un mensaje nuevo. */
+  clock?: boolean;
   /** Dónde empieza el tramo, en minutos desde la hora base. `null`: no se sabe. */
   segmentMinute?: number | null;
   branchId?: string | null;
@@ -148,6 +150,7 @@ export function buildSnapshot(messages: readonly SimMessage[], state: SimState, 
     messages: list,
     triggerMessageId: list[list.length - 1]?.id ?? "no-existe",
     now: at(state.nowMinute ?? 60),
+    ...(state.clock === true ? { clock: true } : {}),
     segmentStartAt: segment === null ? null : at(segment),
     pending: { unconfirmedAgentSend: state.unconfirmedAgentSend === true, errorFlagged: state.errorFlagged === true },
     masterSwitch: state.masterSwitch ?? true,

@@ -13,18 +13,41 @@
 import type { KnownBranch } from "./branch-question";
 import { isOpenAt, resumesText } from "./call-center-hours";
 import type { KnowledgeSource } from "./model";
-import { missingStep, type OrderForm } from "./order-form";
+import { TOKEN_REMINDER_TEXT } from "./pii-filter";
+import { hasOrder, missingStep, type OrderForm } from "./order-form";
 import {
   ASK_ADDRESS_TEXT, ASK_COVERAGE_TEXT, ASK_ITEMS_TEXT, ASK_MODE_PRESCRIPTION_TEXT, ASK_MODE_TEXT, ASK_TODAY_TEXT, ORDER_TAKEN_TEXT, ORDER_UPDATED_TEXT, askPaymentText,
-  askPickupBranchText, clarificationText, openTodayText, optionPromotionText, outOfHoursLead,
+  askPickupBranchText, clarificationText, openTodayText, optionPromotionText, outOfHoursLead, WAIT_CLOSED_TEXT, WAIT_CLOSED_UNKNOWN_TEXT, WAIT_TEXT,
 } from "./order-texts";
 
 /** Los motivos de una decisión de la toma de pedido que le escribe al cliente. */
-export const ORDER_TEXT_REASONS: readonly string[] = ["ORDER_QUESTION", "ORDER_TAKEN", "ORDER_UPDATED"];
-export type OrderReason = "ORDER_QUESTION" | "ORDER_TAKEN" | "ORDER_UPDATED" | "ORDER_HANDED";
+export const ORDER_TEXT_REASONS: readonly string[] = ["ORDER_QUESTION", "ORDER_TAKEN", "ORDER_UPDATED", "WAIT_NOTICE"];
+
+/** A los cuántos minutos sin operador sale el aviso de que el pedido está recibido (12/12). */
+export const WAIT_MINUTES = 15;
+
+/** El pedido ya pasó al equipo y todavía no lo tomó nadie: el cliente está esperando a una persona. */
+export const isWaiting = (form: OrderForm | null): form is OrderForm => form !== null && hasOrder(form) && (form.status === "lista" || form.status === "modificada") && !form.taken;
+
+/**
+ * El aviso de la espera: el pedido está recibido y en proceso. Fuera del horario del chat dice
+ * cuándo se retoma, en vez de "en proceso". Si la obra social del pedido pide el token, lo
+ * recuerda, una sola vez.
+ */
+export function waitNoticeText(form: OrderForm, knowledge: KnowledgeSource, now: Date): string {
+  const callCenter = knowledge.callCenter?.(now) ?? null;
+  const today = callCenter?.days.find((day) => day.offset === 0) ?? null;
+  const closed = callCenter !== null && today !== null && today.ranges !== null && !isOpenAt(today.ranges, callCenter.time);
+  const resumes = closed && callCenter !== null ? resumesText(callCenter.days, callCenter.time) : null;
+  // Cerrado y sin saber cuándo se retoma: no se dice que se está preparando, y tampoco una hora.
+  const text = resumes !== null ? `${WAIT_CLOSED_TEXT} ${outOfHoursLead(resumes)}` : closed ? WAIT_CLOSED_UNKNOWN_TEXT : WAIT_TEXT;
+  const token = form.coverage.value === "obra_social" && !form.askedKinds.includes("token") && form.insurerIds.some((id) => knowledge.insurerAsksToken?.(id) === true);
+  return token ? `${text} ${TOKEN_REMINDER_TEXT}` : text;
+}
+export type OrderReason = "ORDER_QUESTION" | "ORDER_TAKEN" | "ORDER_UPDATED" | "ORDER_HANDED" | "WAIT_NOTICE";
 export type OrderTemplate =
   | "ORDER_ASK_ITEMS" | "ORDER_ASK_MODE" | "ORDER_ASK_MODE_PRESCRIPTION" | "ORDER_ASK_BRANCH" | "ORDER_ASK_ADDRESS" | "ORDER_ASK_COVERAGE" | "ORDER_CLARIFICATION"
-  | "ORDER_ASK_TODAY" | "ORDER_ASK_PAYMENT" | "ORDER_TAKEN" | "ORDER_UPDATED";
+  | "ORDER_ASK_TODAY" | "ORDER_ASK_PAYMENT" | "ORDER_TAKEN" | "ORDER_UPDATED" | "WAIT_NOTICE";
 
 export type OrderStep =
   /** No hay nada que decirle. */

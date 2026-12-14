@@ -101,8 +101,12 @@ export const LEGACY_CLAIM_PATTERNS = {
 export type LegacyClaimMotive = keyof typeof LEGACY_CLAIM_PATTERNS;
 export const LEGACY_CLAIM_MOTIVES = Object.keys(LEGACY_CLAIM_PATTERNS) as LegacyClaimMotive[];
 
-/** El cliente pide urgencia o avisa que se va, en un mensaje todavía sin respuesta. */
-export const URGENT_REGEX = "urgente|si no (me )?llaman|a otro lado|otra farmacia|puede alguien|hay alguien|nadie responde";
+/**
+ * El cliente pide urgencia o avisa que se va, en un mensaje todavía sin respuesta. Es la regla
+ * del tablero, con dos diferencias (Dirección/Supervisión, 14/12): "¿hay alguien?" no es una
+ * urgencia sino una insistencia (el agente le repite el aviso de la espera), y "lo necesito ya" sí lo es.
+ */
+export const URGENT_REGEX = "urgente|si no (me )?llaman|a otro lado|otra farmacia|puede alguien|nadie responde|l[oa]s? necesito ya";
 
 /** Insistencia: después del cierre del menú, 2 mensajes o más separados por MÁS de 10 minutos, sin respuesta. */
 export const INSISTING = { minMessages: 2, minMinutesApart: 10 } as const;

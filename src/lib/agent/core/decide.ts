@@ -52,7 +52,7 @@ import { asksAddress, asksSeveralBranches, branchAddressText, mentionsBranch, wi
 import { relevantPromotions } from "./promo-relevance";
 import { asksCap, asksCapClearly, asksClinical, COMPOUNDED_TEXT, insistsInText, MATTER_RULES, matterAction, matterInText, PAYMENT_RECEIPT_TEXT, saysCancellation, type MatterReason, type MatterTemplate } from "./operator-matters";
 import { runGates, windowClosed, type DeriveReason, type SilentReason } from "./gates";
-import { nextOrderStep, type OrderReason, type OrderTemplate } from "./order-flow";
+import { isWaiting, nextOrderStep, WAIT_MINUTES, waitNoticeText, type OrderReason, type OrderTemplate } from "./order-flow";
 import { hasOrder, isActive, type OrderForm } from "./order-form";
 import {
   INTENTS, MATTERS, TOPICS, type AgentModel, type Intent, type KnowledgeSource, type Matter, type ModelEntry, type ModelFailure, type ModelMessage, type ModelResult,
@@ -69,7 +69,7 @@ import { INSURER_UNDER_REVIEW_ORDER_TEXT, INSURER_UNDER_REVIEW_TEXT, STATES_AN_A
 import { checkDraft, INSURER_DENIAL, MAX_REPLY_CHARS, type PostRule } from "./post-rules";
 import { asksForProduct, orderedInSegment, type ClaimSignals } from "./text-rules";
 import { ASSISTANT_IDENTITY_PREFIX, ASSISTANT_IDENTITY_TEXT, asksIdentity, dropClosingQuestion, isIdentityQuestion, statesIdentity } from "./tone-rules";
-import type { AgentMode, ConversationSnapshot, OrderMode } from "./types";
+import type { AgentMode, ConversationSnapshot, OrderMode, SnapshotMessage } from "./types";
 
 export type DecisionAction = "reply" | "suggest" | "derive" | "silent";
 
@@ -305,7 +305,8 @@ const ANSWERS: readonly DecisionReason[] = ["ANSWERED", "ANSWERED_BY_CODE", "INS
  * que seguía va al final de esa respuesta.
  */
 export async function decideWithForm(s: ConversationSnapshot, deps: DecideDeps, order: OrderTurn | null): Promise<Decision> {
-  let d = await decideTurn(s, deps, order);
+  let d = s.clock === true ? await decideOnClock(s, deps, order) : await decideTurn(s, deps, order);
+  d = waitDecision(d, s, deps, order?.form ?? null) ?? d;
   if (order !== null && deps.knowledge !== null && d.action === "reply" && d.text !== null && ANSWERS.includes(d.reason)
     && order.form.status === "en_armado" && hasOrder(order.form) && matterAction(s.config.mode, s.config.enabledTopics) === "reply") {
     const now = new Date(s.now);
@@ -320,6 +321,75 @@ export async function decideWithForm(s: ConversationSnapshot, deps: DecideDeps, 
   }
   const notice = hoursNoticeFor(d, s, deps);
   return notice === null ? d : { ...d, ...notice };
+}
+
+/** Lo que el cliente escribe mientras espera y no es una consulta ni un asunto: un saludo, o que insiste. */
+const WAIT_INSIST_MAX_CHARS = 80;
+
+/**
+ * La espera al operador (Dirección/Supervisión, 12/12). El pedido ya pasó al equipo y nadie lo
+ * tomó. Dos momentos, con el mismo texto del código:
+ *  - pasaron 15 minutos sin que nadie escriba: un aviso, una sola vez;
+ *  - el cliente vuelve a escribir o insiste: el aviso, y la conversación queda con prioridad.
+ * Una consulta se responde con las reglas de siempre; un reclamo, una urgencia o un asunto para
+ * una persona siguen su camino. Con un operador presente no llega hasta acá (compuerta 7).
+ * El permiso es el de la toma de pedido: sin él no hay aviso, y la insistencia se deriva.
+ */
+function waitDecision(d: Decision, s: ConversationSnapshot, deps: DecideDeps, form: OrderForm | null): Decision | null {
+  if (!isWaiting(form) || deps.knowledge === null) return null;
+  // La ficha tiene que ser de esta conversación y de este tramo, y el tramo, conocido: una compra anterior no espera nada.
+  if (segmentMs(s) === null || form.segmentStartAt !== segmentMs(s) || form.conversationKey !== conversationKey(s)) return null;
+  // Con el menú otra vez con la palabra no se le escribe. Tampoco con la ventana de 24 horas cerrada.
+  if (s.status === "pending" || d.reason === "MENU_ACTIVE" || windowClosed(s)) return null;
+  const visible = s.messages.filter((m) => !m.isInternalNote);
+  const last = visible[visible.length - 1];
+  if (!last) return null;
+  const allowed = matterAction(s.config.mode, s.config.enabledTopics) === "reply";
+  const now = new Date(s.now);
+  let priority: boolean;
+  if (last.author === "customer" && s.clock !== true) {
+    if (!allowed || d.matter !== null || d.claim !== null || d.reason === "URGENT") return null;
+    const turn: SnapshotMessage[] = [];
+    for (let i = visible.length - 1; i >= 0 && visible[i].author === "customer"; i--) turn.unshift(visible[i]);
+    // Con un adjunto, o nombrando un asunto para una persona, no es solo un saludo o una insistencia.
+    if (turn.some((m) => m.attachment !== null || (m.text !== null && matterInText(m.text) !== null))) return null;
+    // Cada mensaje del turno es solo eso: un saludo, o una insistencia corta sin otra pregunta.
+    const only = turn.every((m) => m.text !== null && (isGreetingOnly(m.text) || (insistsInText(m.text) && m.text.length <= WAIT_INSIST_MAX_CHARS && (m.text.match(/\?/g) ?? []).length <= 1 && !asksClinical(m.text))));
+    // Lo leyó así el modelo, o lo dice con palabras. La receta o el envío del propio pedido (compuertas 13 y 14) no cambian eso.
+    const byModel = d.reason === "GREETING" || d.reason === "CUSTOMER_INSISTS";
+    const byWords = only && d.action === "derive" && (d.gate === null || d.gate === 10 || d.gate === 13 || d.gate === 14);
+    if (!byModel && !byWords) return null;
+    priority = true;
+  } else {
+    // Nadie escribió: solo si lo que frena es el cierre del menú, la receta o el envío del propio pedido, o nada.
+    const quiet = d.text === null && (d.action === "silent" ? d.gate === null || d.gate >= 11 : d.action === "derive" && (d.gate === 13 || d.gate === 14));
+    if (!quiet) return null;
+    // Sin mensaje nuevo, la receta o el envío del pedido no se derivan otra vez: ya quedó para una persona.
+    const nothing: Decision | null = d.action === "derive" ? { ...d, action: "silent", reason: "NO_CUSTOMER_MESSAGE" } : null;
+    if (!allowed || form.readyAt === null || form.askedKinds.includes("wait_notice")) return nothing;
+    const since = Math.max(form.readyAt, new Date(last.at).getTime());
+    if (now.getTime() - since < WAIT_MINUTES * 60_000) return nothing;
+    priority = false;
+  }
+  const text = waitNoticeText(form, deps.knowledge, now);
+  if (text.length > MAX_REPLY_CHARS || leakCodes(text).length > 0) return null;
+  return { ...d, action: "reply", reason: "WAIT_NOTICE", template: "WAIT_NOTICE", text, needsHuman: true, priority, topic: null, intent: d.intent };
+}
+
+/** Un modelo que no contesta: cuando se decide porque pasó el tiempo, no se llama al modelo. */
+const failed = async () => ({ ok: false as const, failure: "error" as const, usage: null });
+const NO_MODEL: AgentModel = { classify: failed, draft: failed, verify: failed, extract: failed };
+
+/**
+ * Se decide porque pasó el tiempo, no por un mensaje nuevo (`s.clock`): lo que ya se decidió
+ * cuando llegó el último mensaje no se decide otra vez. Quedan los frenos de las compuertas; lo
+ * demás es "nada nuevo", y de ahí puede salir el aviso de la espera.
+ */
+async function decideOnClock(s: ConversationSnapshot, deps: DecideDeps, order: OrderTurn | null): Promise<Decision> {
+  const d = await decideTurn(s, { ...deps, model: NO_MODEL }, order);
+  if (d.action === "silent") return d;
+  if (d.action === "derive" && (d.gate === 9 || d.gate === 10 || d.gate === 12)) return d;
+  return { ...d, action: "silent", reason: "NO_CUSTOMER_MESSAGE", text: null, template: null, usedKeys: [], usedBranchNames: {}, branchSet: null, priority: false, modelUsage: [] };
 }
 
 /** ¿Ya se le dijo ese aviso de horario en este mismo cierre? Lo es si desde ese aviso el Call Center todavía no volvió a abrir. */
@@ -724,7 +794,8 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     return { ...base, ...about, action: allowed, reason: rule.reason, needsHuman: true, template: rule.template, text: withIdentity(rule.text) };
   }
   // "¿Y mi pedido?", "¿me atienden?": no es una consulta nueva. Pasa a una persona, con prioridad.
-  if (intent === "insistencia") return derive("CUSTOMER_INSISTS", { intent, modelUsage: usage, priority: true });
+  // También si lo dice con palabras y el modelo no le encontró un tema ("¿hay alguien?", 14/12).
+  if (intent === "insistencia" || (classifiedTopic === null && intent !== "pedido" && unansweredSays(insistsInText))) return derive("CUSTOMER_INSISTS", { intent, modelUsage: usage, priority: true });
   // "Quiero hacer un pedido": es un pedido aunque no tenga un tema del conocimiento. Lo toma una persona.
   if (intent === "pedido") {
     const about = { intent, modelUsage: usage, topic: classifiedTopic, topicEnabled: classifiedTopic === null ? null : enabledTopics.includes(classifiedTopic) };

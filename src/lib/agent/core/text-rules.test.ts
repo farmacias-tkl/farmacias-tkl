@@ -84,7 +84,9 @@ test("urgente: en un mensaje del cliente posterior a la última respuesta públi
   assert.equal(isUrgent([c(0, "Es urgente por favor")]), true);
   assert.equal(isUrgent([c(0, "Es urgente por favor"), msg("operator", 5, "Ya lo veo")]), false);
   assert.equal(isUrgent([c(0, "Es urgente"), msg("operator", 5, "Ya lo veo"), c(6, "Gracias")]), false);
-  assert.equal(isUrgent([c(0, "Hola"), msg("operator", 5, "Ya lo veo"), c(6, "¿Hay alguien?")]), true);
+  assert.equal(isUrgent([c(0, "Hola"), msg("operator", 5, "Ya lo veo"), c(6, "Lo necesito ya")]), true);
+  // "¿Hay alguien?" es una insistencia, no una urgencia (Dirección/Supervisión, 14/12).
+  assert.equal(isUrgent([c(0, "Hola"), msg("operator", 5, "Ya lo veo"), c(6, "¿Hay alguien?")]), false);
 });
 
 test("urgente: solo corta la respuesta pública de un operador; ni una nota interna ni una respuesta del agente", () => {

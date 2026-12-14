@@ -197,7 +197,7 @@ export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResul
   if (deps.reloadKnowledge) { try { fresh = await deps.reloadKnowledge(); } catch { fresh = null; } }
   const later = buildTryConversation(parsed.request, deps.options, deps.clock?.() ?? deps.now);
   const check = fresh === null ? { action: "discard", reason: "KNOWLEDGE_NOT_LOADED" } as const
-    : revalidate(decision, withOrderForm(buildSnapshot(later.messages, later.state, later.base), order.form), { knowledge: fresh.source, branchNames: fresh.branchNames });
+    : revalidate(decision, withOrderForm(buildSnapshot(later.messages, later.state, later.base), order.form), { knowledge: fresh.source, branchNames: fresh.branchNames }, order.form);
   const expired = check.action === "keep" ? null : check.reason;
   // Una decisión que dejó de valer no deja nota: habría que decidir de nuevo. La nota es una
   // sola, la de la ficha; la del resumen queda para un pedido del menú que no llegó a la ficha.
