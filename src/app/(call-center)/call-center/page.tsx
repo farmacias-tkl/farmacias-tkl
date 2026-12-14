@@ -11,6 +11,8 @@ import { assigneeAccount } from "@/lib/call-center/metrics/account-label";
 import { formatMinutes } from "@/lib/call-center/metrics/format";
 import { purgeOnVisit } from "@/lib/agent/leak-test/purge";
 import InboxFilters from "./InboxFilters";
+import ConversationRowLink from "./ConversationRowLink";
+import { auth } from "@/lib/auth";
 
 export const metadata = { title: "Call Center — Conversaciones" };
 
@@ -47,6 +49,7 @@ export default async function CallCenterPage({
   // y si falla la bandeja sigue (purge.ts).
   await purgeOnVisit(prisma, new Date(), { VERCEL_ENV: process.env.VERCEL_ENV, DATABASE_URL: process.env.DATABASE_URL });
 
+  const userId = (await auth())?.user?.id ?? "";
   const now = new Date();
   const status = parseStatus(searchParams.status);
   const operator = parseOperatorFilter(searchParams.operator);
@@ -123,9 +126,11 @@ export default async function CallCenterPage({
                 const preview = previewText(detail?.last ?? null);
                 const waiting = detail ? rowWait(detail, now, wait) : null;
                 return (
-                  <Link
+                  <ConversationRowLink
                     key={c.id}
-                    href={`/call-center/${c.id}`}
+                    conversationId={c.id}
+                    userId={userId}
+                    inbox={href(pageInfo.page)}
                     className={`block px-4 py-3 text-inherit no-underline hover:bg-gray-50 ${i === 0 ? "" : "border-t border-gray-100"} ${ROW_GRID}`}
                   >
                     <div className="min-w-0">
@@ -155,7 +160,7 @@ export default async function CallCenterPage({
                       <div className="whitespace-nowrap text-gray-500">{formatDateTimeAR(lastActivity(c.updatedAt, detail?.lastMessageAt))}</div>
                       <div className="whitespace-nowrap">{c._count.messages} mensaje{c._count.messages === 1 ? "" : "s"}</div>
                     </div>
-                  </Link>
+                  </ConversationRowLink>
                 );
               })}
             </div>
