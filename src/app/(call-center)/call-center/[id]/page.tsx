@@ -1,6 +1,6 @@
+import Link from "next/link";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
-import { ConversationMessageAuthor } from "@prisma/client";
 import { STATUS_META } from "@/lib/call-center/status-display";
 import { formatDateTimeAR } from "@/lib/dates/format";
 import { formatAttachmentMeta, groupAttachmentsByMessage, STORAGE_DISPLAY_META, type StorageDisplay } from "@/lib/call-center/attachment-display";
@@ -10,6 +10,8 @@ import { loadOperatorDirectory } from "@/lib/call-center/operator-directory";
 import { agoLabel, operatorInfo, shortHistory } from "@/lib/call-center/operator-display";
 import { labelsEverSeen } from "@/lib/call-center/labels-seen";
 import { accountDisplay, accountRef, assigneeAccount } from "@/lib/call-center/metrics/account-label";
+import { inboxReturnHref, type InboxReturnParams } from "@/lib/call-center/inbox-return";
+import { messageLook, messagesTitle } from "@/lib/call-center/message-display";
 
 export const metadata = { title: "Call Center — Conversación" };
 
@@ -17,16 +19,12 @@ export const metadata = { title: "Call Center — Conversación" };
 // timeline de mensajes e historial de estado. SIN acciones de ningún tipo.
 // Timestamps con hora real → formatDateTimeAR (zona America/Argentina/Buenos_Aires).
 
-const AUTHOR_LABEL: Record<ConversationMessageAuthor, string> = {
-  CUSTOMER: "Cliente",
-  BOT: "Bot",
-  OPERATOR: "Operador",
-};
-
 export default async function ConversationDetailPage({
   params,
+  searchParams,
 }: {
   params: { id: string };
+  searchParams: InboxReturnParams;
 }) {
   const conv = await prisma.conversation.findUnique({
     where: { id: params.id },
@@ -75,8 +73,13 @@ export default async function ConversationDetailPage({
   const { byMessage: attachmentsByMessage, orphans: orphanAttachments } = groupAttachmentsByMessage(attachments, messageIds);
 
   return (
-    <main style={{ maxWidth: 820, margin: "0 auto", padding: "32px 24px" }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+    <main style={{ maxWidth: 820, margin: "0 auto", padding: "20px 24px 32px" }}>
+      {/* Vuelve a la bandeja como estaba (estado, operador, búsqueda, orden y página vienen en
+          la URL al abrir desde la lista); entrando directo, a la bandeja sin filtros. */}
+      <Link href={inboxReturnHref(searchParams)} className="inline-flex min-h-[36px] items-center text-xs font-medium text-gray-500 hover:text-gray-800">
+        ← Volver a la bandeja
+      </Link>
+      <div style={{ display: "flex", alignItems: "center", gap: 12, marginTop: 4 }}>
         <h1 style={{ fontSize: 20, fontWeight: 700, color: "#111827" }}>
           {conv.customer.displayName ?? conv.customerPhoneSnapshot ?? conv.customer.phone}
         </h1>
@@ -132,18 +135,20 @@ export default async function ConversationDetailPage({
 
       {/* Timeline de mensajes */}
       <h2 style={{ fontSize: 15, fontWeight: 700, color: "#111827", marginTop: 28, marginBottom: 12 }}>
-        Mensajes ({conv.messages.length})
+        {messagesTitle(conv.messages.length, conv.messages.filter((x) => x.isPrivate).length)}
       </h2>
       <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
         {conv.messages.map((msg) => {
-          const isCustomer = msg.author === "CUSTOMER";
+          const look = messageLook(msg.author, msg.isPrivate);
           const atts = attachmentsByMessage.get(msg.id) ?? [];
           return (
-            <div key={msg.id} style={{ display: "flex", justifyContent: isCustomer ? "flex-start" : "flex-end" }}>
-              <div style={{ maxWidth: "76%", background: isCustomer ? "#fff" : "#EFF6FF", border: "1px solid #e5e7eb", borderRadius: 12, padding: "8px 12px" }}>
-                <div style={{ fontSize: 11.5, fontWeight: 600, color: "#6b7280", marginBottom: 2 }}>
-                  {AUTHOR_LABEL[msg.author]}
+            <div key={msg.id} style={{ display: "flex", justifyContent: look.side === "left" ? "flex-start" : "flex-end" }}>
+              <div style={{ maxWidth: "76%", background: look.bg, border: `1px solid ${look.border}`, borderRadius: 12, padding: "8px 12px" }}>
+                {/* Una nota interna no se le envió al cliente: lo dice la etiqueta, además del fondo. */}
+                <div style={{ fontSize: 11.5, fontWeight: look.isNote ? 700 : 600, color: look.labelColor, marginBottom: 2 }}>
+                  {look.label}
                   {msg.author === "OPERATOR" && msg.senderUser?.name ? ` · ${msg.senderUser.name}` : ""}
+                  {look.isNote && <span style={{ fontWeight: 500 }}> · el cliente no la ve</span>}
                 </div>
                 {/* body y/o adjuntos: si hay ambos se muestran los dos; el placeholder mudo
                     queda SOLO cuando no hay ni body ni adjuntos. */}
