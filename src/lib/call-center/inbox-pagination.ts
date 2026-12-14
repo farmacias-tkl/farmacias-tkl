@@ -42,11 +42,43 @@ export function inboxPageInfo(total: number, requestedPage: number, pageSize: nu
   };
 }
 
-/** Enlace de la bandeja conservando los filtros de estado y de operador. La página 1 no lleva ?page. */
-export function inboxHref(status: string | null, page: number, operator: string | null = null): string {
+/** Orden de la bandeja: por actividad reciente (el de siempre) o por mayor espera. */
+export type InboxSort = "recent" | "wait";
+
+/** ?sort= → orden válido. Solo "espera" cambia el orden; cualquier otro valor es el de siempre. */
+export function parseSort(value: string | undefined): InboxSort {
+  return value === "espera" ? "wait" : "recent";
+}
+
+/** Largo máximo de lo que se busca. */
+export const INBOX_QUERY_MAX = 80;
+
+/** ?q= → texto a buscar, sin espacios de más y con largo acotado; null si queda vacío. */
+export function parseQuery(value: string | undefined): string | null {
+  if (typeof value !== "string") return null;
+  const q = value.replace(/\s+/g, " ").trim().slice(0, INBOX_QUERY_MAX).trim();
+  return q === "" ? null : q;
+}
+
+/** Dígitos de lo buscado, para buscar por teléfono. Con menos de 3 no se busca por teléfono. */
+export function queryDigits(q: string | null): string | null {
+  const digits = (q ?? "").replace(/\D/g, "");
+  return digits.length >= 3 ? digits : null;
+}
+
+/**
+ * Enlace de la bandeja conservando los filtros de estado y de operador, lo buscado y el orden.
+ * La página 1 y el orden de siempre no van en la URL.
+ */
+export function inboxHref(
+  status: string | null, page: number, operator: string | null = null,
+  extra: { q?: string | null; sort?: InboxSort } = {},
+): string {
   const params = new URLSearchParams();
   if (status) params.set("status", status);
   if (operator) params.set("operator", operator);
+  if (extra.q) params.set("q", extra.q);
+  if (extra.sort === "wait") params.set("sort", "espera");
   if (page > 1) params.set("page", String(page));
   const qs = params.toString();
   return qs ? `/call-center?${qs}` : "/call-center";

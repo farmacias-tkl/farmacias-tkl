@@ -4,7 +4,7 @@
  *   npx tsx src/lib/call-center/inbox-pagination.test.ts
  */
 import assert from "node:assert/strict";
-import { INBOX_PAGE_SIZE, inboxHref, inboxPageInfo, parsePage } from "./inbox-pagination";
+import { INBOX_PAGE_SIZE, INBOX_QUERY_MAX, inboxHref, inboxPageInfo, parsePage, parseQuery, parseSort, queryDigits } from "./inbox-pagination";
 
 let passed = 0;
 const failures: string[] = [];
@@ -51,6 +51,33 @@ test("enlaces: conservan el filtro de estado; la página 1 no lleva ?page", () =
   assert.equal(inboxHref(null, 3), "/call-center?page=3");
   assert.equal(inboxHref("RESUELTA", 1), "/call-center?status=RESUELTA");
   assert.equal(inboxHref("RESUELTA", 2), "/call-center?status=RESUELTA&page=2");
+});
+
+test("orden: solo \"espera\" cambia el orden", () => {
+  assert.equal(parseSort("espera"), "wait");
+  for (const otro of [undefined, "", "reciente", "wait", "ESPERA", "espera; DROP"]) assert.equal(parseSort(otro), "recent", String(otro));
+});
+
+test("búsqueda: se limpia, se acota y vacía es null", () => {
+  assert.equal(parseQuery("  ana   maría "), "ana maría");
+  for (const vacio of [undefined, "", "   ", "\n\t"]) assert.equal(parseQuery(vacio), null, JSON.stringify(vacio));
+  assert.equal(parseQuery("x".repeat(500))?.length, INBOX_QUERY_MAX);
+  // Un parámetro repetido llega como lista: no se busca.
+  assert.equal(parseQuery(["a", "b"] as unknown as string), null);
+});
+
+test("búsqueda por teléfono: solo con 3 dígitos o más", () => {
+  assert.equal(queryDigits("+54 9 11 5555-0000"), "5491155550000");
+  assert.equal(queryDigits("ana 12"), null);
+  assert.equal(queryDigits("ana"), null);
+  assert.equal(queryDigits(null), null);
+});
+
+test("enlace: conserva lo buscado y el orden; el orden de siempre no va en la URL", () => {
+  assert.equal(inboxHref(null, 1, null, { q: "ana maría" }), "/call-center?q=ana+mar%C3%ADa");
+  assert.equal(inboxHref("PENDIENTE", 2, "9001", { q: "ana", sort: "wait" }), "/call-center?status=PENDIENTE&operator=9001&q=ana&sort=espera&page=2");
+  assert.equal(inboxHref(null, 1, null, { sort: "recent" }), "/call-center");
+  assert.equal(inboxHref(null, 1, null, { q: null, sort: "wait" }), "/call-center?sort=espera");
 });
 
 console.log(`\ninbox-pagination: ${passed} ok, ${failures.length} fail`);
