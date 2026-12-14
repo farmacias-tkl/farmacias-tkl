@@ -80,7 +80,7 @@ export default async function ConversationDetailPage({
         <h1 style={{ fontSize: 20, fontWeight: 700, color: "#111827" }}>
           {conv.customer.displayName ?? conv.customerPhoneSnapshot ?? conv.customer.phone}
         </h1>
-        <span style={{ display: "inline-block", padding: "2px 10px", borderRadius: 999, fontSize: 12, fontWeight: 600, background: m.bg, color: m.fg }}>
+        <span style={{ display: "inline-block", padding: "2px 10px", borderRadius: 999, fontSize: 12, fontWeight: 600, background: m.bg, color: m.fg, border: `1px solid ${m.border}` }}>
           {m.label}
         </span>
       </div>

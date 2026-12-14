@@ -7,12 +7,15 @@ import { ConversationStatus } from "@prisma/client";
  */
 export const STATUS_META: Record<
   ConversationStatus,
-  { label: string; bg: string; fg: string }
+  { label: string; bg: string; fg: string; border: string }
 > = {
-  PENDIENTE: { label: "Pendiente", bg: "#FEF3C7", fg: "#92400E" },
-  SIN_ASIGNAR: { label: "Sin asignar", bg: "#FEE2E2", fg: "#991B1B" },
-  ASIGNADA: { label: "Asignada", bg: "#DBEAFE", fg: "#1E40AF" },
-  RESUELTA: { label: "Resuelta", bg: "#D1FAE5", fg: "#065F46" },
+  // Colores con significado, siempre junto al texto: amarillo pendiente, azul normal, verde
+  // completado y gris secundario. El rojo y el naranja quedan para la demora (inbox-row.ts):
+  // por eso "Sin asignar" es gris con borde y no rojo.
+  PENDIENTE: { label: "Pendiente", bg: "#FEF3C7", fg: "#92400E", border: "#FDE68A" },
+  SIN_ASIGNAR: { label: "Sin asignar", bg: "#F9FAFB", fg: "#374151", border: "#9CA3AF" },
+  ASIGNADA: { label: "Asignada", bg: "#DBEAFE", fg: "#1E40AF", border: "#BFDBFE" },
+  RESUELTA: { label: "Resuelta", bg: "#D1FAE5", fg: "#065F46", border: "#A7F3D0" },
 };
 
 /** Orden de presentación de los filtros/estados. */
