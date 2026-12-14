@@ -10,6 +10,7 @@ import { operatorFilterValue, operatorInfo, operatorOptions, operatorWhere, pars
 import { assigneeAccount } from "@/lib/call-center/metrics/account-label";
 import { formatMinutes } from "@/lib/call-center/metrics/format";
 import { purgeOnVisit } from "@/lib/agent/leak-test/purge";
+import { conversationHref } from "@/lib/call-center/inbox-return";
 import InboxFilters from "./InboxFilters";
 
 export const metadata = { title: "Call Center — Conversaciones" };
@@ -125,7 +126,7 @@ export default async function CallCenterPage({
                 return (
                   <Link
                     key={c.id}
-                    href={`/call-center/${c.id}`}
+                    href={conversationHref(c.id, href(pageInfo.page))}
                     className={`block px-4 py-3 text-inherit no-underline hover:bg-gray-50 ${i === 0 ? "" : "border-t border-gray-100"} ${ROW_GRID}`}
                   >
                     <div className="min-w-0">
