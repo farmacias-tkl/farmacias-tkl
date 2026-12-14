@@ -1,4 +1,3 @@
-import Link from "next/link";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { STATUS_META } from "@/lib/call-center/status-display";
@@ -6,11 +5,11 @@ import { formatDateTimeAR } from "@/lib/dates/format";
 import { formatAttachmentMeta, groupAttachmentsByMessage, STORAGE_DISPLAY_META, type StorageDisplay } from "@/lib/call-center/attachment-display";
 import { loadAttachmentsForDetail } from "@/lib/call-center/attachment-detail-read";
 import ConversationActions from "./ConversationActions";
+import BackToInbox from "./BackToInbox";
 import { loadOperatorDirectory } from "@/lib/call-center/operator-directory";
 import { agoLabel, operatorInfo, shortHistory } from "@/lib/call-center/operator-display";
 import { labelsEverSeen } from "@/lib/call-center/labels-seen";
 import { accountDisplay, accountRef, assigneeAccount } from "@/lib/call-center/metrics/account-label";
-import { inboxReturnHref, type InboxReturnParams } from "@/lib/call-center/inbox-return";
 import { messageLook, messagesTitle } from "@/lib/call-center/message-display";
 
 export const metadata = { title: "Call Center — Conversación" };
@@ -21,10 +20,8 @@ export const metadata = { title: "Call Center — Conversación" };
 
 export default async function ConversationDetailPage({
   params,
-  searchParams,
 }: {
   params: { id: string };
-  searchParams: InboxReturnParams;
 }) {
   const conv = await prisma.conversation.findUnique({
     where: { id: params.id },
@@ -74,11 +71,9 @@ export default async function ConversationDetailPage({
 
   return (
     <main style={{ maxWidth: 820, margin: "0 auto", padding: "20px 24px 32px" }}>
-      {/* Vuelve a la bandeja como estaba (estado, operador, búsqueda, orden y página vienen en
-          la URL al abrir desde la lista); entrando directo, a la bandeja sin filtros. */}
-      <Link href={inboxReturnHref(searchParams)} className="inline-flex min-h-[36px] items-center text-xs font-medium text-gray-500 hover:text-gray-800">
-        ← Volver a la bandeja
-      </Link>
+      {/* Vuelve a la bandeja como estaba (la bandeja lo deja guardado en la pestaña); entrando
+          directo, a la bandeja sin filtros. */}
+      <BackToInbox />
       <div style={{ display: "flex", alignItems: "center", gap: 12, marginTop: 4 }}>
         <h1 style={{ fontSize: 20, fontWeight: 700, color: "#111827" }}>
           {conv.customer.displayName ?? conv.customerPhoneSnapshot ?? conv.customer.phone}
