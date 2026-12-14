@@ -133,7 +133,8 @@ export function parseTryRequest(body: unknown, options: TryOptions, now: Date): 
   const invalid = { ok: false, code: "invalid" } as const;
   if (!isObject(body) || !onlyKeys(body, ["startedAt", "scenario", "messages", "form", "advancedMs", "tick"])) return invalid;
   const advancedMs = body.advancedMs === undefined ? 0 : body.advancedMs;
-  if (typeof advancedMs !== "number" || !Number.isSafeInteger(advancedMs) || advancedMs < 0 || advancedMs > MAX_SESSION_MS) return invalid;
+  // El reloj se adelanta de a 15 minutos, y la prueba dura un día como mucho, entre el tiempo real y el adelantado.
+  if (typeof advancedMs !== "number" || !Number.isSafeInteger(advancedMs) || advancedMs < 0 || advancedMs > MAX_SESSION_MS || advancedMs % CLOCK_STEP_MS !== 0) return invalid;
   if (body.tick !== undefined && typeof body.tick !== "boolean") return invalid;
   const tick = body.tick === true;
   // La hora de la prueba: la del servidor más lo que se adelantó el reloj.
@@ -147,6 +148,7 @@ export function parseTryRequest(body: unknown, options: TryOptions, now: Date): 
   const clamp = (at: number) => Math.min(at, clock);
   const startedAt = clamp(body.startedAt);
   if (startedAt < now.getTime() - MAX_SESSION_MS) return { ok: false, code: "expired" };
+  if (clock - startedAt > MAX_SESSION_MS) return invalid;
   const scenario = parseScenario(body.scenario, options);
   if (!scenario || !Array.isArray(body.messages)) return invalid;
   if (body.messages.length > MAX_CHAT_MESSAGES) return { ok: false, code: "too_long" };
@@ -243,6 +245,8 @@ export function buildTryConversation(request: TryRequest, options: TryOptions, n
       orderMode: scenario.kind === "envio" ? "delivery" : scenario.kind === "retiro" ? "pickup" : null,
       // La hora de la decisión nunca es anterior al último mensaje.
       nowMinute: minute(Math.max(now.getTime() + request.advancedMs, newest)),
+      // Pasó el tiempo: se decide sin mensaje nuevo, y sin llamar al modelo por lo que ya se decidió.
+      ...(request.tick ? { clock: true } : {}),
     },
   };
 }

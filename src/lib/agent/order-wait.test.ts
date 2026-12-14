@@ -10,7 +10,7 @@ import { DEFAULT_PRESCRIPTION_DOMAINS, HOME_DELIVERY_OPTION, MENU_CLOSING_PREFIX
 import type { ExtractInput } from "./core/model";
 import { decideWithOrder, withOrderForm, type OrderOutcome } from "./core/order-agent";
 import type { OrderForm } from "./core/order-form";
-import { ORDER_TAKEN_TEXT, TOKEN_REMINDER_TEXT, WAIT_CLOSED_TEXT, WAIT_TEXT } from "./core/order-texts";
+import { ORDER_TAKEN_TEXT, TOKEN_REMINDER_TEXT, WAIT_CLOSED_TEXT, WAIT_TEXT, clarificationText } from "./core/order-texts";
 import { readSafeText } from "./core/pii-filter";
 import { revalidate } from "./core/revalidate";
 import type { AgentConfig, ConversationSnapshot, MessageAuthor, SnapshotMessage } from "./core/types";
@@ -41,7 +41,8 @@ content.atencionCallCenter = [1, 2, 3, 4, 5].map((dia) => ({ dia, franjas: [{ fr
 const KNOWLEDGE = knowledgeSource(content, 7);
 const NAMES = { [BRANCH_A]: "Inventada A", [BRANCH_B]: "Inventada B" };
 
-const PRODUCTS = ["jarabe inventado", "crema inventada"];
+content.aclaracionesProductos = [{ producto: ["Analgésico Inventado 400"], pregunta: "presentación", opciones: ["x10", "x20"], pregunta2: null, opciones2: [] }];
+const PRODUCTS = ["jarabe inventado", "crema inventada", "analgesico inventado 400"];
 const extract = (input: ExtractInput) => ({
   items: input.messages.flatMap((m) => PRODUCTS.filter((p) => readSafeText(m.text).includes(p)).map((p) => ({ message: m.n, span: p, product: p, presentation: null, concentration: null, quantity: null, kind: "item" }))),
 });
@@ -51,6 +52,7 @@ function conversation(o: Partial<ConversationSnapshot> = {}, script: Script = {}
   const messages: SnapshotMessage[] = [];
   let minute = startMinute;
   let form: OrderForm | null = null;
+  let lastModel: ReturnType<typeof scriptedModel> | null = null;
   const tasks: string[] = [];
   const add = (author: MessageAuthor, text: string | null, extra: Partial<SnapshotMessage> = {}) => {
     minute += 1;
@@ -63,6 +65,7 @@ function conversation(o: Partial<ConversationSnapshot> = {}, script: Script = {}
   });
   async function decideNow(extra: Partial<ConversationSnapshot> = {}): Promise<{ decision: Decision; order: OrderOutcome }> {
     const model = scriptedModel({ extract, ...script });
+    lastModel = model;
     const result = await decideWithOrder(snap(extra), { model, knowledge: KNOWLEDGE, branchNames: NAMES }, form);
     tasks.push(...model.calls.map((call) => call.task));
     form = result.order.form;
@@ -73,7 +76,10 @@ function conversation(o: Partial<ConversationSnapshot> = {}, script: Script = {}
     messages, tasks, add, snap, decideNow,
     form: () => form as OrderForm,
     /** Pasa el tiempo sin que nadie escriba, y se decide de nuevo. */
-    wait: async (minutes: number, state: Partial<ConversationSnapshot> = {}) => { minute += minutes; return decideNow(state); },
+    wait: async (minutes: number, state: Partial<ConversationSnapshot> = {}) => { minute += minutes; return decideNow({ clock: true, ...state }); },
+    /** Pasa el tiempo, sin decidir. */
+    pass: (minutes: number) => { minute += minutes; },
+    lastModel: () => lastModel,
     say: async (text: string | null, extra: Partial<SnapshotMessage> = {}, state: Partial<ConversationSnapshot> = {}) => { add("customer", text, extra); return decideNow(state); },
     agentTexts: () => messages.filter((m) => m.author === "agent").map((m) => m.text),
   };
@@ -98,11 +104,11 @@ const reads = (as?: string): Script => ({
   },
 });
 
-function closedByMenu(coverage = "Particular", o: Partial<ConversationSnapshot> = {}, script: Script = reads()) {
+function closedByMenu(coverage = "Particular", o: Partial<ConversationSnapshot> = {}, script: Script = reads(), product = "jarabe inventado") {
   const t = conversation({ orderMode: "delivery", ...o }, script);
   t.add("customer", MENU_ORDER_OPTION);
   t.add("bot", "¿Qué necesitás?");
-  t.add("customer", "jarabe inventado");
+  t.add("customer", product);
   t.add("bot", `¿Tenés ${MENU_ORDER_FLOW_FRAGMENT} particular?`);
   t.add("customer", coverage);
   t.add("bot", "¿Cómo lo recibís?");
@@ -262,6 +268,141 @@ test("con un operador presente la ficha sigue al día: lo que cambia el cliente 
   assert.ok(r.order.notice !== null && /revis/i.test(r.order.notice), String(r.order.notice));
   r = await t.wait(10, human);
   assert.equal(r.order.notice, null);
+});
+
+// ── Revisión de la rama 4 ──────────────────────────────────────────────────────────────
+
+test("lo que trae otra cosa además del saludo o la insistencia no se tapa con el aviso: un pago, una consulta clínica, un adjunto", async () => {
+  // Dos mensajes separados por más de diez minutos (insistencia por tiempo), y el segundo avisa un pago.
+  const t = closedByMenu();
+  await t.decideNow();
+  t.add("customer", "¿me atienden?");
+  t.pass(11);
+  let r = await t.say("ya pagué, te mando el comprobante");
+  assert.notEqual(r.decision.reason, "WAIT_NOTICE");
+  assert.equal(r.decision.needsHuman, true);
+  // Con dos mensajes que solo insisten, sí.
+  const u = closedByMenu();
+  await u.decideNow();
+  u.add("customer", "¿me atienden?");
+  u.pass(11);
+  r = await u.say("¿me pueden atender?");
+  assert.deepEqual([short(r.decision), r.decision.priority], ["reply:WAIT_NOTICE", true]);
+  // Una consulta clínica con una insistencia al final: es de una persona.
+  const v = await takenByChat();
+  r = await v.say("¿Qué dosis tomo? ¿Me atienden?");
+  assert.deepEqual([r.decision.action, r.decision.text], ["derive", null]);
+  // Un saludo con un adjunto: no se sabe qué es, lo mira una persona.
+  const w = await takenByChat();
+  r = await w.say("Hola", { attachment: "image" });
+  assert.deepEqual([r.decision.action, r.decision.text], ["derive", null]);
+});
+
+test("con el menú otra vez con la palabra, o sin tramo conocido, no hay aviso", async () => {
+  const t = closedByMenu();
+  await t.decideNow();
+  let r = await t.say("¿me pueden atender?", {}, { status: "pending" });
+  assert.equal(r.decision.text, null, "insiste con el menú activo");
+  r = await t.wait(20, { status: "pending" });
+  assert.equal(r.decision.text, null, "reloj con el menú activo");
+  const u = await takenByChat();
+  r = await u.wait(20, { segmentStartAt: null });
+  assert.equal(r.decision.text, null, "sin tramo");
+  // Una ficha lista sin la hora en que pasó al equipo: no hay con qué contar los 15 minutos.
+  const v = await takenByChat();
+  await v.wait(1);
+  assert.equal(v.form().status, "lista");
+  const model = scriptedModel({ extract });
+  const base = v.snap();
+  const late = { ...base, clock: true, now: new Date(base.now.getTime() + 60 * 60_000) };
+  const odd = await decideWithOrder(late, { model, knowledge: KNOWLEDGE, branchNames: NAMES }, { ...v.form(), readyAt: null });
+  assert.equal(odd.decision.text, null, "sin hora de pase");
+});
+
+test("antes de enviar el aviso se mira la ficha de ese momento, la hora, el menú y la ventana de 24 horas", async () => {
+  const t = closedByMenu();
+  await t.decideNow();
+  const deps = { model: scriptedModel({ extract, ...reads() }), knowledge: KNOWLEDGE, branchNames: NAMES };
+  t.add("customer", "¿me pueden atender?");
+  const s = t.snap();
+  const { decision, order } = await decideWithOrder(s, deps, t.form());
+  assert.equal(short(decision), "reply:WAIT_NOTICE");
+  const withForm = (snap: ConversationSnapshot) => withOrderForm(snap, order.form);
+  assert.equal(revalidate(decision, withForm(s), deps, order.form).action, "keep");
+  // La ficha quedó cancelada, o la tomó un operador: ya no espera.
+  assert.deepEqual(revalidate(decision, withForm(s), deps, { ...order.form, status: "cancelada" }), { action: "recalculate", reason: "ORDER_CHANGED" });
+  assert.deepEqual(revalidate(decision, withForm(s), deps, { ...order.form, taken: true }), { action: "recalculate", reason: "ORDER_CHANGED" });
+  // A la hora de enviar el chat ya cerró: el texto es otro.
+  const night = { ...s, now: new Date(s.now.getTime() + 7 * 3_600_000) };
+  assert.equal(revalidate(decision, withForm(night), deps, order.form).action, "recalculate");
+  assert.notEqual(revalidate(decision, withForm({ ...s, status: "pending" }), deps, order.form).action, "keep");
+  assert.notEqual(revalidate(decision, withForm({ ...s, now: new Date(s.now.getTime() + 25 * 3_600_000) }), deps, order.form).action, "keep");
+});
+
+test("el reloj: después de un 'gracias' sin respuesta también sale el aviso, y una consulta ya derivada no se vuelve a leer con el modelo", async () => {
+  const t = await takenByChat();
+  let r = await t.say("gracias");
+  assert.equal(r.decision.text, null);
+  r = await t.wait(15);
+  assert.deepEqual([short(r.decision), r.decision.text, r.decision.priority], ["reply:WAIT_NOTICE", WAIT_TEXT, false]);
+  const u = await takenByChat({}, "particular");
+  const v = conversation({}, reads("otro"));
+  await v.say("quiero un jarabe inventado, lo retiro en la Inventada B");
+  await v.say("particular");
+  r = await v.say("tengo una duda con otra cosa");
+  assert.equal(r.decision.action, "derive");
+  const calls = v.tasks.length;
+  r = await v.wait(15);
+  assert.deepEqual([short(r.decision), v.tasks.length], ["reply:WAIT_NOTICE", calls]);
+  void u;
+});
+
+test("sin mensaje nuevo y sin aviso, la receta o el envío del pedido no se derivan otra vez, y esa decisión se mantiene al revalidar", async () => {
+  const t = conversation();
+  await t.say("quiero un jarabe inventado, mandámelo a domicilio");
+  await t.say("Calle Falsa 123");
+  let r = await t.say("particular");
+  for (let i = 0; i < 4 && !r.decision.text?.startsWith(ORDER_TAKEN_TEXT); i++) r = await t.say(i === 0 ? "sí, para hoy" : "efectivo");
+  assert.ok(r.decision.text?.startsWith(ORDER_TAKEN_TEXT), String(r.decision.text));
+  const deps = { model: scriptedModel({ extract }), knowledge: KNOWLEDGE, branchNames: NAMES };
+  const base = t.snap();
+  const s = { ...base, clock: true, now: new Date(base.now.getTime() + 5 * 60_000) };
+  const { decision, order } = await decideWithOrder(s, deps, t.form());
+  assert.deepEqual([decision.action, decision.text], ["silent", null]);
+  assert.equal(revalidate(decision, withOrderForm(s, order.form), deps, order.form).action, "keep");
+});
+
+test("el aviso de la espera no pisa una aclaración pendiente: la respuesta tardía se anota en su producto", async () => {
+  const t = closedByMenu("Particular", {}, reads(), "analgesico inventado 400");
+  let r = await t.decideNow();
+  assert.equal(r.decision.text, clarificationText("Analgésico Inventado 400", "presentación", ["x10", "x20"]));
+  r = await t.wait(15);
+  assert.equal(short(r.decision), "reply:WAIT_NOTICE");
+  r = await t.say("la de 20");
+  assert.deepEqual([t.form().items[0].details[0].answer.value, t.form().items[0].details[0].answer.state], ["x20", "confirmado"]);
+});
+
+test("el recordatorio del token no abre un pedido de datos: la consulta que sigue le llega al modelo, y un token escrito no se anota ni como afiliado", async () => {
+  const t = closedByMenu("Tengo Obra Social Alfa", {}, { classify: () => ({ topic: "promociones", intent: "consulta", clear: true }) });
+  await t.decideNow();
+  let r = await t.wait(15);
+  assert.equal(r.decision.text, `${WAIT_TEXT} ${TOKEN_REMINDER_TEXT}`);
+  await t.say("¿qué promociones tienen?");
+  const seen = JSON.stringify(t.lastModel()?.calls.filter((c) => c.task === "classify").map((c) => c.input));
+  assert.ok(seen.includes("promociones"), seen);
+  const u = closedByMenu("Tengo Obra Social Alfa");
+  await u.decideNow();
+  await u.wait(15);
+  r = await u.say("mi token es 482913");
+  assert.deepEqual([u.form().billing.affiliate, JSON.stringify(u.form()).includes("482913")], [false, false]);
+  assert.equal(JSON.stringify(u.lastModel()?.calls.map((c) => c.input)).includes("482913"), false);
+});
+
+test("sin el tema de pedidos habilitado tampoco hay aviso", async () => {
+  const t = closedByMenu("Particular", { config: { ...CONFIG, enabledTopics: ["horarios"] } });
+  await t.decideNow();
+  const r = await t.wait(20);
+  assert.equal(r.decision.text, null);
 });
 
 Promise.all(pending).then(() => {

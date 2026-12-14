@@ -160,6 +160,13 @@ export interface PiiFilterConfig {
  * turno, pregunte o no ("Número de afiliado"). También lo abre uno que solo informa ("nuestra
  * dirección es…"): la respuesta del cliente se pierde, que es el lado seguro.
  */
+/**
+ * El recordatorio del token que el agente suma al aviso de la espera (12/12). Nombra el token y
+ * la credencial, pero no pide ningún dato: no abre un turno de identificación. Lo que el cliente
+ * escriba después se filtra como cualquier mensaje (un número sigue tapándose).
+ */
+export const TOKEN_REMINDER_TEXT = "Recordá tener a mano el token de la credencial porque lo vamos a necesitar para validar la orden.";
+
 export const DEFAULT_IDENTITY_QUESTIONS: readonly string[] = [
   "(n[uú]mero|nro\\.?|n°) de (afiliad[oa]|soci[oa]|credencial|documento|dni|tel[eé]fono|contacto|celular)",
   "\\m(dni|documento|credencial|carnet|token)\\M",
@@ -754,7 +761,8 @@ export function filterConversation(messages: readonly SnapshotMessage[], config:
 
     if (m.author !== "customer") {
       // Un mensaje demasiado largo para leerlo abre un turno de identificación: no se sabe qué pidió.
-      const asksIdentity = text === null || c.identity.some((rx) => rx.test(text));
+      const asking = m.author === "agent" && text !== null ? text.replace(TOKEN_REMINDER_TEXT, "") : text;
+      const asksIdentity = asking === null || c.identity.some((rx) => rx.test(asking));
       const asksCoverage = !asksIdentity && text !== null && c.coverage.some((rx) => rx.test(text));
       // Una aclaración del menú antes de la respuesta deja el turno abierto.
       if (asksIdentity || asksCoverage || answered) {

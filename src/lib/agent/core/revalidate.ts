@@ -17,7 +17,8 @@ import { conversationKey, effectiveAction, effectiveBranchId, hoursNoticeFor, id
 import { runGates, windowClosed, type SilentReason } from "./gates";
 import type { KnowledgeSource } from "./model";
 import { CHAT_WEEK_PREFIX, OUT_OF_HOURS_PREFIX, isOpenAt } from "./call-center-hours";
-import { ORDER_TEXT_REASONS } from "./order-flow";
+import { isWaiting, ORDER_TEXT_REASONS, waitNoticeText } from "./order-flow";
+import type { OrderForm } from "./order-form";
 import { NONE_OPEN_TODAY_TEXT, OPEN_TODAY_START } from "./order-texts";
 import { farewellText } from "./closing";
 import { matterAction, MATTER_TEXT_REASONS } from "./operator-matters";
@@ -36,7 +37,7 @@ export type RevalidationReason =
   // Derivar.
   | "WINDOW_CLOSED"
   // Recalcular.
-  | "NEW_CUSTOMER_MESSAGE" | "GATE_CHANGED" | "SEGMENT_CHANGED" | "BRANCH_CHANGED" | "BRANCH_NAME_CHANGED" | "ORDER_MODE_CHANGED" | "ORDER_SUMMARY_CHANGED" | "KNOWLEDGE_VERSION_CHANGED" | "METRICS_CONFIG_CHANGED" | "CITED_DATA_EXPIRED"
+  | "NEW_CUSTOMER_MESSAGE" | "GATE_CHANGED" | "ORDER_CHANGED" | "SEGMENT_CHANGED" | "BRANCH_CHANGED" | "BRANCH_NAME_CHANGED" | "ORDER_MODE_CHANGED" | "ORDER_SUMMARY_CHANGED" | "KNOWLEDGE_VERSION_CHANGED" | "METRICS_CONFIG_CHANGED" | "CITED_DATA_EXPIRED"
   | "KNOWLEDGE_NOT_LOADED";
 
 export interface Revalidation {
@@ -44,7 +45,7 @@ export interface Revalidation {
   reason: RevalidationReason;
 }
 
-export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { knowledge: KnowledgeSource | null; branchNames?: Readonly<Record<string, string>> }): Revalidation {
+export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { knowledge: KnowledgeSource | null; branchNames?: Readonly<Record<string, string>> }, form?: OrderForm | null): Revalidation {
   // 1. Los frenos, con las mismas compuertas que al decidir.
   if (conversationKey(s) !== decision.conversationKey) return { action: "discard", reason: "OTHER_CONVERSATION" };
   const gate = runGates(s);
@@ -110,8 +111,16 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
   const orderText = ORDER_TEXT_REASONS.includes(decision.reason);
   const sameGate = gate.action === "pass" ? decision.gate === null || decision.gate === 15
     : gate.action === "order_summary" ? (decision.reason === "ORDER_FLOW_CLOSED" || orderText) && decision.orderSummary?.closingMessageId === gate.closingMessageId
-    : decision.gate === gate.gate && (decision.reason === gate.reason || orderText);
+    // "Nada nuevo" con la receta o el envío del pedido por detrás (se decidió por el reloj) sigue valiendo con la misma compuerta.
+    : decision.gate === gate.gate && (decision.reason === gate.reason || orderText || (decision.reason === "NO_CUSTOMER_MESSAGE" && decision.action === "silent"));
   if (!sameGate) return { action: "recalculate", reason: "GATE_CHANGED" };
+  // El aviso de la espera: con el menú otra vez con la palabra o la ventana cerrada no se manda, salga por la compuerta que salga.
+  if (decision.reason === "WAIT_NOTICE" && (s.status === "pending" || windowClosed(s))) return { action: "recalculate", reason: "GATE_CHANGED" };
+  // Y se mira la ficha de ahora: el pedido tiene que seguir esperando, el aviso automático no puede haber salido ya, y el texto tiene que ser el de esta hora.
+  if (decision.reason === "WAIT_NOTICE" && form !== undefined) {
+    const still = isWaiting(form) && deps.knowledge !== null && (decision.priority || !form.askedKinds.includes("wait_notice")) && waitNoticeText(form, deps.knowledge, new Date(s.now)) === decision.text;
+    if (!still) return { action: "recalculate", reason: "ORDER_CHANGED" };
+  }
   // La pregunta que sigue al cierre del menú: si el menú volvió a tener la palabra, o cerró la ventana de 24 horas, ya no se manda.
   if (orderText && gate.action === "order_summary" && (s.status === "pending" || windowClosed(s))) return { action: "recalculate", reason: "GATE_CHANGED" };
 

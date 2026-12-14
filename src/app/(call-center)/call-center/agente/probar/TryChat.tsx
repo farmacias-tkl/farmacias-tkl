@@ -246,7 +246,7 @@ export default function TryChat({ options, initialBudget, blockedBy, serverNow }
 
   const disabled = blockedBy !== null || (budget !== null && !budget.canRun);
   // Para decidir sin mensaje nuevo tiene que haber una conversación.
-  const canAdvance = session !== null && (session.scenario.kind !== "nueva" || chatCount > 0) && advanced + CLOCK_STEP_MS <= MAX_SESSION_MS;
+  const canAdvance = session !== null && (session.scenario.kind !== "nueva" || chatCount > 0) && now() - session.startedAt + CLOCK_STEP_MS <= MAX_SESSION_MS;
   const select = "mt-1 w-full rounded-md border border-gray-300 bg-white px-2 py-1.5 text-sm text-gray-900";
 
   return (

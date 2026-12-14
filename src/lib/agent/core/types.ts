@@ -47,6 +47,11 @@ export interface ConversationSnapshot {
   messages: readonly SnapshotMessage[];
   /** El mensaje que disparó el trabajo. */
   triggerMessageId: string;
+  /**
+   * Se decide porque pasó el tiempo (la espera al operador, 12/12), no por un mensaje nuevo. No
+   * se llama al modelo ni se vuelve a decidir lo del último mensaje.
+   */
+  clock?: boolean;
   now: Date;
   /**
    * Dónde empieza el tramo actual: la última reapertura, o el inicio de la conversación. Una

@@ -49,7 +49,7 @@ export const WAIT_TEXT = `${WAIT_START} y en proceso. Apenas lo tome una persona
 /** Con el chat fuera de horario no se dice "en proceso": sigue con cuándo se retoma. */
 export const WAIT_CLOSED_TEXT = `${WAIT_START}.`;
 /** Si la obra social del pedido pide el token (hoja "Obras sociales", columna "pide token"). */
-export const TOKEN_REMINDER_TEXT = "Recordá tener a mano el token de la credencial porque lo vamos a necesitar para validar la orden.";
+export { TOKEN_REMINDER_TEXT } from "./pii-filter";
 
 /** Fuera de horario, antes de una pregunta del pedido: cuándo se retoma, sin el "dejanos tu consulta". */
 export const outOfHoursLead = (resumes: string) => `${OUT_OF_HOURS_PREFIX} Retomamos ${resumes}.`;

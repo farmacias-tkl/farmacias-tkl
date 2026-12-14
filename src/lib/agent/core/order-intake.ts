@@ -302,7 +302,8 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
 
     // Datos de facturación y de entrega: solo que llegaron. El filtro ya los tapó.
     // Si se lo pidió una persona o el agente, la respuesta entera queda tapada: vale como recibido si trae un número.
-    const asked = previous !== null && previous.text !== null && previous.author !== "bot" ? previous.text : "";
+    // El recordatorio del token nombra la credencial, pero no pide ningún número.
+    const asked = previous !== null && previous.text !== null && previous.author !== "bot" ? previous.text.replace(TOKEN_REMINDER_TEXT, "") : "";
     const gave = !asks && /\d{5,}/.test(raw);
     if (safe.includes(mark("DNI")) || (gave && ASKS_DNI.test(asked))) took(setField(form, "dni", true, "cliente", meta));
     if (safe.includes(mark("AFILIADO")) || (gave && ASKS_AFFILIATE.test(asked))) took(setField(form, "affiliate", true, "cliente", meta));
@@ -484,7 +485,9 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
     form.turnConsumed = false;
     if (m.author === "agent" && m.text !== null) {
       const asked = askedIn(m.text, form);
-      form.asked = asked === null ? null : { ...asked, messageId: m.id };
+      // El aviso de la espera no es una pregunta nueva: la que estaba pendiente sigue pendiente.
+      if (asked === null && form.asked !== null && m.text.includes(WAIT_START)) form.asked = { ...form.asked, messageId: m.id };
+      else form.asked = asked === null ? null : { ...asked, messageId: m.id };
       if (asked !== null) {
         const kind = asked.kind === "clarification" ? detailKey(asked.itemId as number, asked.detail as number) : asked.kind;
         form.askedKinds.push(kind);

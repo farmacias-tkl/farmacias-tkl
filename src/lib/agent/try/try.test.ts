@@ -825,6 +825,22 @@ test("espera · el reloj adelantado: los mensajes pueden llevar esa hora, y sin 
   assert.equal(parseTryRequest({ ...request(NEW, []), tick: true }, OPTIONS, NOW).ok, false);
 });
 
+test("espera · revisión: el reloj avanza de a 15 minutos y la prueba simulada dura un día como mucho; adelantar el reloj no llama al modelo", async () => {
+  assert.equal(parseTryRequest({ ...request(NEW, [msg("Hola")]), advancedMs: CLOCK_STEP_MS + 1 }, OPTIONS, NOW).ok, false);
+  // Empezó hace 23 horas reales: otras 2 horas de reloj pasan del día.
+  const old = NOW.getTime() - 23 * 3_600_000;
+  const late = { startedAt: old, scenario: NEW, messages: [{ from: "cliente", text: "Hola", attachment: null, at: old + 1000 }] };
+  assert.equal(parseTryRequest({ ...late, advancedMs: 4 * CLOCK_STEP_MS }, OPTIONS, NOW).ok, true);
+  assert.equal(parseTryRequest({ ...late, advancedMs: 8 * CLOCK_STEP_MS }, OPTIONS, NOW).ok, false);
+  // Una consulta que quedó derivada: adelantar el reloj no la vuelve a mandar al modelo.
+  const { deps, transport } = setup((q) => (q.task === "classify" ? { output: { topic: null, intent: "otro", clear: false, matter: null } } : goodReply(q)));
+  const first = turnOf(await runTryTurn(request(NEW, [msg("tengo una duda con otra cosa")]), deps));
+  assert.equal(first.action, "derive");
+  const calls = transport.requests.length;
+  const tick = turnOf(await runTryTurn({ ...request(NEW, [msg("tengo una duda con otra cosa")]), form: first.form, advancedMs: CLOCK_STEP_MS, tick: true }, deps));
+  assert.deepEqual([tick.reply, transport.requests.length], [null, calls]);
+});
+
 test("espera · lo que manda la pantalla lleva el adelanto del reloj y si es una decisión sin mensaje nuevo", () => {
   const scenario = WAIT_ENVIO as TryScenario;
   const payload = chatPayload(STARTED, scenario, [{ type: "cliente", text: "Hola", file: null, at: STARTED + 1 }, { type: "reloj", minutes: 15 }], CLOCK_STEP_MS, true);
