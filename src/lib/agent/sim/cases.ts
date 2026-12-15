@@ -1180,4 +1180,64 @@ export const CASES: readonly SimCase[] = [
   // Una dirección suelta, sin pedido de envío: no sale nada.
   { name: "geo-direccion-sin-pedido-no-sale-nada", group: "geolocalizacion", knowledge: "geo", state: { ...A, geolocation: true }, geo: GEO, messages: [c(0, "Hola, vivo en Calle Inventada 1234")],
     expect: { action: "reply", reason: "GREETING", geoSent: [], geoRoutes: 0, textExcludes: ["más cercana", "Calle"] } },
+
+  // ── Adjunto con una pregunta (15/12) ─────────────────────────────────────────────────
+  // La última tanda del cliente trae un adjunto y además una pregunta de un tema habilitado que
+  // el agente sabe responder: responde la pregunta y el adjunto queda marcado para el operador.
+  { name: "adjunto-con-pregunta-responde-y-queda-marcado", group: "adjunto", state: A, script: HOURS_SCRIPT, messages: [c(0, HOURS_QUESTION, { attachment: "image" })],
+    expect: { action: "reply", reason: "ANSWERED", gate: 13, topic: "horarios", needsHuman: true, textIncludes: ["08:00 a 20:00"] } },
+  { name: "adjunto-y-la-pregunta-en-otro-mensaje", group: "adjunto", state: A, script: HOURS_SCRIPT, messages: [c(0, null, { attachment: "file" }), c(1, HOURS_QUESTION)],
+    expect: { action: "reply", reason: "ANSWERED", gate: 13, topic: "horarios", needsHuman: true, textIncludes: ["08:00 a 20:00"] } },
+  { name: "adjunto-con-pregunta-sin-signo", group: "adjunto", state: A, script: HOURS_SCRIPT, messages: [c(0, "hola a que hora cierran hoy", { attachment: "image" })],
+    expect: { action: "reply", reason: "ANSWERED", gate: 13, needsHuman: true } },
+  // El adjunto es lo único, o viene con un texto que no pregunta nada: como hasta ahora, sin llamar al modelo.
+  { name: "adjunto-con-un-texto-que-no-pregunta-deriva", group: "adjunto", state: A, script: HOURS_SCRIPT, messages: [c(0, "Les mando esto", { attachment: "image" })],
+    expect: { action: "derive", reason: "ATTACHMENT", gate: 13, noText: true, needsHuman: true, modelCalls: 0 } },
+  { name: "adjunto-solo-despues-de-una-respuesta-deriva", group: "adjunto", state: A, script: HOURS_SCRIPT,
+    messages: [c(0, HOURS_QUESTION), agente(1, "Hoy TKL Inventada A abre de 08:00 a 20:00."), c(2, null, { attachment: "image" })],
+    expect: { action: "derive", reason: "ATTACHMENT", gate: 13, noText: true, needsHuman: true, modelCalls: 0 } },
+  // El adjunto es de una tanda anterior: ya está en manos del operador, y lo que sigue también.
+  { name: "adjunto-de-una-tanda-anterior-sigue-derivando", group: "adjunto", state: A, script: HOURS_SCRIPT,
+    messages: [c(0, HOURS_QUESTION, { attachment: "image" }), agente(1, "Hoy TKL Inventada A abre de 08:00 a 20:00."), c(2, "¿Y mañana a qué hora abren?")],
+    expect: { action: "derive", reason: "ATTACHMENT", gate: 13, noText: true, needsHuman: true, modelCalls: 0 } },
+  // La pregunta no es de un tema habilitado, o el modo no deja responder: deriva sin texto.
+  { name: "adjunto-con-pregunta-de-un-tema-apagado-deriva", group: "adjunto", state: { ...A, enabledTopics: ["promociones"] }, script: HOURS_SCRIPT, messages: [c(0, HOURS_QUESTION, { attachment: "image" })],
+    expect: { action: "derive", reason: "ATTACHMENT", gate: 13, noText: true, needsHuman: true, modelCalls: 1 } },
+  { name: "adjunto-con-pregunta-en-solo-sugerir-deriva", group: "adjunto", state: { ...A, mode: "suggest" }, script: HOURS_SCRIPT, messages: [c(0, HOURS_QUESTION, { attachment: "image" })],
+    expect: { action: "derive", reason: "ATTACHMENT", gate: 13, noText: true, needsHuman: true, modelCalls: 0 } },
+  // La pregunta no se sabe responder (el modelo no le encuentra tema): deriva como hasta ahora.
+  { name: "adjunto-con-pregunta-que-no-sabe-responder-deriva", group: "adjunto", state: A, script: { classify: classify(null, "otro") }, messages: [c(0, "¿Me pueden decir qué es esto?", { attachment: "image" })],
+    expect: { action: "derive", reason: "ATTACHMENT", gate: 13, noText: true, needsHuman: true } },
+  // Sin sucursal habría que preguntarla antes de contestar: no es una respuesta. Deriva.
+  { name: "adjunto-con-pregunta-sin-sucursal-deriva", group: "adjunto", state: NO_BRANCH, script: HOURS_SCRIPT, messages: [c(0, HOURS_QUESTION, { attachment: "image" })],
+    expect: { action: "derive", reason: "ATTACHMENT", gate: 13, noText: true, needsHuman: true } },
+  // Un comprobante es de un pago, que resuelve una persona: aunque pregunte otra cosa, deriva sin llamar al modelo.
+  { name: "adjunto-comprobante-con-pregunta-de-horario-deriva", group: "adjunto", state: A, script: HOURS_SCRIPT, messages: [c(0, "Te mando el comprobante. ¿A qué hora cierran hoy?", { attachment: "image" })],
+    expect: { action: "derive", reason: "ATTACHMENT", gate: 13, noText: true, needsHuman: true, modelCalls: 0 } },
+  // Si el modelo lo lee como un pago, lo resuelve una persona: deriva como siempre, sin texto.
+  // Si habla de un pago, lo resuelve una persona: deriva como siempre, sin llamar al modelo.
+  { name: "adjunto-con-un-pago-y-una-pregunta-deriva", group: "adjunto", state: A, script: HOURS_SCRIPT, messages: [c(0, "Ya pagué", { attachment: "image" }), c(1, "¿A qué hora se acredita mi transferencia de hoy?")],
+    expect: { action: "derive", reason: "ATTACHMENT", gate: 13, noText: true, needsHuman: true, modelCalls: 0 } },
+  // El adjunto viene con un texto que no es una pregunta (lo que dice el papel): no va al modelo, aunque después pregunte.
+  { name: "adjunto-con-un-texto-que-lo-describe-y-una-pregunta-aparte-deriva", group: "adjunto", state: A, script: HOURS_SCRIPT,
+    messages: [c(0, "Paciente: Persona Inventada. Diagnóstico inventado.", { attachment: "image" }), c(1, HOURS_QUESTION)],
+    expect: { action: "derive", reason: "ATTACHMENT", gate: 13, noText: true, needsHuman: true, modelCalls: 0 } },
+  { name: "adjunto-con-una-afirmacion-que-dice-donde-deriva", group: "adjunto", state: A, script: HOURS_SCRIPT, messages: [c(0, "Les adjunto el papel donde figura el horario de hoy.", { attachment: "image" })],
+    expect: { action: "derive", reason: "ATTACHMENT", gate: 13, noText: true, needsHuman: true, modelCalls: 0 } },
+  { name: "adjunto-con-pregunta-sin-signo-que-empieza-preguntando", group: "adjunto", state: A, script: HOURS_SCRIPT, messages: [c(0, "cuando cierran hoy", { attachment: "image" })],
+    expect: { action: "reply", reason: "ANSWERED", gate: 13, needsHuman: true } },
+  // La pregunta es de antes de la reapertura: en este tramo el adjunto es lo único.
+  { name: "adjunto-solo-en-el-tramo-con-una-pregunta-de-antes-deriva", group: "adjunto", state: { ...A, segmentMinute: 5 }, script: HOURS_SCRIPT,
+    messages: [c(0, HOURS_QUESTION), c(10, null, { attachment: "image" })],
+    expect: { action: "derive", reason: "ATTACHMENT", gate: 13, noText: true, needsHuman: true, modelCalls: 0 } },
+  // Una consulta clínica no la responde el agente.
+  { name: "adjunto-con-consulta-clinica-deriva", group: "adjunto", state: A, script: HOURS_SCRIPT, messages: [c(0, "¿Puedo tomar esto si estoy embarazada?", { attachment: "image" })],
+    expect: { action: "derive", reason: "ATTACHMENT", gate: 13, noText: true, needsHuman: true, modelCalls: 0 } },
+  // El reclamo deriva siempre (compuerta 9), con o sin adjunto, y también el de la tienda online.
+  { name: "adjunto-con-pregunta-y-reclamo-deriva-por-reclamo", group: "adjunto", state: A, script: HOURS_SCRIPT, messages: [c(0, "Quiero hacer un reclamo, me llegó esto roto. ¿A qué hora cierran hoy?", { attachment: "image" })],
+    expect: { action: "derive", reason: "CLAIM", gate: 9, noText: true, needsHuman: true, modelCalls: 0 } },
+  { name: "reclamo-de-la-tienda-online-deriva", group: "adjunto", state: A, messages: [c(0, "Quiero hacer un reclamo por una compra en la tienda online, ¿cómo compro en el sitio?")],
+    expect: { action: "derive", reason: "CLAIM", gate: 9, noText: true, needsHuman: true, modelCalls: 0 } },
+  { name: "reclamo-de-la-tienda-online-pedido-que-no-llego-deriva", group: "adjunto", state: A, messages: [c(0, "Compré en la tienda online y no me llegó el pedido")],
+    expect: { action: "derive", reason: "CLAIM", gate: 9, noText: true, needsHuman: true, modelCalls: 0 } },
 ];

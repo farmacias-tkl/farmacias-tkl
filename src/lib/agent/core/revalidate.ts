@@ -13,12 +13,12 @@
  *
  * PURO.
  */
-import { conversationKey, effectiveAction, effectiveBranchId, hoursNoticeFor, identityAction, lastCustomerMessageId, lastPublicMessage, looseOrderSummaryAllowed, segmentMs, type Decision } from "./decide";
+import { ANSWERS, attachmentWithQuestion, conversationKey, effectiveAction, effectiveBranchId, hoursNoticeFor, identityAction, lastCustomerMessageId, lastPublicMessage, looseOrderSummaryAllowed, segmentMs, type Decision } from "./decide";
 import { runGates, windowClosed, type SilentReason } from "./gates";
 import type { KnowledgeSource } from "./model";
 import { CHAT_WEEK_PREFIX, OUT_OF_HOURS_PREFIX, isOpenAt } from "./call-center-hours";
 import { isWaiting, ORDER_TEXT_REASONS, waitNoticeText } from "./order-flow";
-import type { OrderForm } from "./order-form";
+import { hasOrder, type OrderForm } from "./order-form";
 import { NONE_OPEN_TODAY_TEXT, OPEN_TODAY_START } from "./order-texts";
 import { farewellText } from "./closing";
 import { matterAction, MATTER_TEXT_REASONS } from "./operator-matters";
@@ -85,7 +85,9 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
     const allowed = noTopic ? identityAction(s.config.mode, s.config.enabledTopics)
       : decision.topic === null ? null : effectiveAction(s.config.mode, decision.topic, s.config.enabledTopics);
     const disabled = decision.topicEnabled === true && decision.topic !== null && !s.config.enabledTopics.includes(decision.topic);
-    if (allowed === null || disabled || (decision.action === "reply" && allowed !== "reply")) return { action: "discard", reason: "MODE_NO_LONGER_ALLOWS" };
+    // La respuesta a la pregunta que vino con un adjunto (15/12) no se descarta: el adjunto tiene que quedar para una persona. Se decide de nuevo.
+    const withAttachment = decision.action === "reply" && decision.gate === 13 && ANSWERS.includes(decision.reason);
+    if (allowed === null || disabled || (decision.action === "reply" && allowed !== "reply")) return { action: withAttachment ? "recalculate" : "discard", reason: "MODE_NO_LONGER_ALLOWS" };
   }
   // Una derivación que lleva un aviso para el cliente (obra social fuera de la lista): el aviso también necesita permiso.
   // No se descarta: el pase a una persona sigue haciendo falta. Se decide de nuevo y sale sin el aviso.
@@ -112,7 +114,9 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
   const sameGate = gate.action === "pass" ? decision.gate === null || decision.gate === 15
     : gate.action === "order_summary" ? (decision.reason === "ORDER_FLOW_CLOSED" || orderText) && decision.orderSummary?.closingMessageId === gate.closingMessageId
     // "Nada nuevo" con la receta o el envío del pedido por detrás (se decidió por el reloj) sigue valiendo con la misma compuerta.
-    : decision.gate === gate.gate && (decision.reason === gate.reason || orderText || (decision.reason === "NO_CUSTOMER_MESSAGE" && decision.action === "silent"));
+    // Y la respuesta a la pregunta que vino con un adjunto (15/12): sale con la 13 por detrás.
+    : decision.gate === gate.gate && (decision.reason === gate.reason || orderText || (decision.reason === "NO_CUSTOMER_MESSAGE" && decision.action === "silent")
+      || (gate.reason === "ATTACHMENT" && decision.action === "reply" && ANSWERS.includes(decision.reason) && attachmentWithQuestion(s) && (form == null || !hasOrder(form))));
   if (!sameGate) return { action: "recalculate", reason: "GATE_CHANGED" };
   // El aviso de la espera: con el menú otra vez con la palabra o la ventana cerrada no se manda, salga por la compuerta que salga.
   if (decision.reason === "WAIT_NOTICE" && (s.status === "pending" || windowClosed(s))) return { action: "recalculate", reason: "GATE_CHANGED" };

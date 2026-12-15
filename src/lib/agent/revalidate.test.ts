@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { decide, type Decision } from "./core/decide";
 import { DEFAULT_PRESCRIPTION_DOMAINS } from "./core/gate-patterns";
 import type { KnowledgeSource } from "./core/model";
+import { emptyForm } from "./core/order-form";
 import { revalidate } from "./core/revalidate";
 import type { AgentConfig, ConversationSnapshot, MessageAuthor, SnapshotMessage } from "./core/types";
 import { BRANCH_A, BRANCH_B, sampleContent } from "./knowledge/fixture";
@@ -411,6 +412,22 @@ test("rama 2 · el aviso de fuera de horario se mantiene mientras siga cerrado; 
   // Sin la hoja, o con el agente en "solo sugerir", el aviso no sale.
   assert.equal(r(new Date(night.getTime() + 60_000), KNOWLEDGE), "recalculate:CITED_DATA_EXPIRED");
   assert.equal(r(new Date(night.getTime() + 60_000), withSheet, { config: { ...CONFIG, mode: "suggest" } }), "recalculate:MODE_NO_LONGER_ALLOWS");
+});
+
+test("adjunto con pregunta (15/12): la respuesta se mantiene con la compuerta 13 por detrás; una respuesta común no vale si después aparece un adjunto", async () => {
+  const withFile: SnapshotMessage[] = [{ ...msg("customer", 0, "¿A qué hora cierran hoy?"), attachment: "image" }];
+  const decision = await decide(snap(withFile), { model: scriptedModel(HOURS), knowledge: KNOWLEDGE, branchNames: BN });
+  assert.deepEqual([decision.action, decision.reason, decision.gate, decision.needsHuman], ["reply", "ANSWERED", 13, true]);
+  assert.equal(check(decision, snap(withFile, { now: at(2) })), "keep:UNCHANGED");
+  // El tema se apagó, o el modo ya no deja responder: no se descarta, porque el adjunto tiene que quedar para una persona. Se decide de nuevo.
+  assert.equal(check(decision, snap(withFile, { now: at(2), config: { ...CONFIG, enabledTopics: ["promociones"] } })), "recalculate:MODE_NO_LONGER_ALLOWS");
+  assert.equal(check(decision, snap(withFile, { now: at(2), config: { ...CONFIG, mode: "suggest" } })), "recalculate:MODE_NO_LONGER_ALLOWS");
+  // Ahora hay un pedido en la ficha: con un pedido la excepción no corre.
+  const withOrder = revalidate(decision, snap(withFile, { now: at(2) }), { knowledge: KNOWLEDGE, branchNames: BN }, { ...emptyForm("conv-1", at(-600).getTime()), started: true });
+  assert.equal(`${withOrder.action}:${withOrder.reason}`, "recalculate:GATE_CHANGED");
+  // Una respuesta decidida sin adjunto no se mantiene si la conversación ahora trae uno.
+  const { decision: plain, messages } = await answered();
+  assert.equal(check(plain, snap(messages.map((m) => ({ ...m, attachment: "image" as const })), { now: at(2) })), "recalculate:GATE_CHANGED");
 });
 
 Promise.all(pending).then(() => {
