@@ -11,6 +11,7 @@
 import type { CallCenterDay, CallCenterWeekRow } from "./call-center-hours";
 import type { HoursDay } from "./hours-text";
 import type { SafeText } from "./pii-filter";
+import type { ServiceRow } from "./service-flow";
 
 // ── Listas cerradas ──────────────────────────────────────────────────────────────────
 
@@ -200,6 +201,8 @@ export interface KnowledgeSource {
   /** La localidad de una sucursal, como está cargada ("Munro"). Sirve para reconocer "la de Munro". */
   branchLocality?(branchId: string): string | null;
   /** La dirección cargada de una sucursal que atiende público; `null` si no atiende público o no tiene dirección. */
+  /** Los barrios cercanos de una sucursal, de la hoja Direcciones. Nombran la zona igual que la localidad. */
+  branchNeighborhoods?(branchId: string): string[];
   branchAddress?(branchId: string): { address: string; locality: string | null } | null;
   /**
    * El horario del Call Center principal, mirado desde ese momento: hoy y los seis días
@@ -219,6 +222,10 @@ export interface KnowledgeSource {
   openBranchesNow?(at: Date): Array<{ id: string; until: string }>;
   /** Hasta qué hora se toman pedidos para esa sucursal, si difiere del horario del local. `null`: vale el del local. */
   orderHours?(branchId: string): ReadonlyArray<{ from: string; to: string }> | null;
+  /** Las filas de la hoja Servicios de las sucursales que atienden público, con su sucursal alternativa. */
+  services?(): ServiceRow[];
+  /** El horario de hoy de una sucursal (hojas Horarios y Feriados), con la clave de la fila. `null`: sin dato para hoy. */
+  hoursToday?(branchId: string, at: Date): { key: string; day: HoursDay } | null;
   /** Las sucursales de las que salen los envíos (dato de la planilla). Vacío si no está cargado. */
   dispatchBranchIds: readonly string[];
   select(topic: Topic, branchId: string | null, at: Date): SelectResult;

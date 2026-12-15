@@ -17,6 +17,7 @@ import { AR_HOLIDAYS_2027 } from "../../holidays/ar-2027";
 import type { InsurerAtBranch, KnowledgeInsurer, KnowledgeSource, RawEntry, SelectResult, Topic } from "../core/model";
 import { joinOfferTexts, promotionOfferText, promotionParts } from "./offer-text";
 import { HOLIDAY_ROW, type CallCenterDay, type CallCenterWeekRow } from "../core/call-center-hours";
+import { isOwnSchedule, serviceKindOf, type ServiceRow } from "../core/service-flow";
 import { activePromotions, arDayISO, dispatchBranchIds, entryKey, insurerKind, normalizeName, programNames, type DayRanges, type KnowledgeContent } from "./schema";
 
 /** Qué días son feriado, y para qué años se sabe. Un año sin lista NO es un año sin feriados. */
@@ -149,7 +150,8 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
         if (branch === null) return { ok: false, reason: "NO_BRANCH" };
         return drafted(content.servicios.filter((r) => r.branchId === branch).map((r) => ({
           key: entryKey("servicios", r), typedKey: "",
-          fields: { servicio: r.servicio, disponible: r.disponible ? "sí" : "no", diasHorarios: r.diasHorarios, condiciones: r.condiciones },
+          // Las condiciones de vacunas, inyecciones y toma de presión las agrega el código, tal cual (14/12): al modelo no le llegan.
+          fields: { servicio: r.servicio, disponible: r.disponible ? "sí" : "no", diasHorarios: r.diasHorarios, condiciones: serviceKindOf(r.servicio) === null ? r.condiciones : null },
           optional: [],
         })));
       case "retiro": {
@@ -224,6 +226,7 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
   const allBranchIds = content.sucursales.map((s) => s.branchId).sort();
 
   const branchLocality = (branchId: string) => content.sucursales.find((s) => s.branchId === branchId)?.localidad ?? null;
+  const branchNeighborhoods = (branchId: string) => [...(content.sucursales.find((s) => s.branchId === branchId)?.barriosCercanos ?? [])];
 
   const branchAddress = (branchId: string) => {
     const row = content.sucursales.find((s) => s.branchId === branchId && s.atiendePublico);
@@ -297,5 +300,14 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
     });
   }
 
-  return { version, insurers, insurerAtBranch, insurerDisplayName, branchesAccepting, allBranchIds, publicBranchIds, branchLocality, branchAddress, callCenter, orderHours, openBranchesNow, insurerAsksToken, productClarification, optionPromotion, paymentMethods, dispatchBranchIds: dispatch, select, approvedText, joinApproved: joinOfferTexts, stillHolds };
+  const services = (): ServiceRow[] => content.servicios.filter((r) => publicBranch(r.branchId) !== null).map((r) => ({
+    key: entryKey("servicios", r), branchId: r.branchId, service: r.servicio, available: r.disponible, conditions: r.condiciones, alternativeBranchId: r.sucursalAlternativa ?? null, ownSchedule: isOwnSchedule(r.diasHorarios),
+  }));
+  function hoursToday(branchId: string, at: Date) {
+    const today = arDayISO(at);
+    const r = hoursOn(branchId, today, "", { when: "today", dayName: DAY_NAMES[weekday(today) - 1] });
+    return r.ok && r.entry.hours ? { key: r.entry.key, day: r.entry.hours } : null;
+  }
+
+  return { version, services, hoursToday, insurers, insurerAtBranch, insurerDisplayName, branchesAccepting, allBranchIds, publicBranchIds, branchLocality, branchNeighborhoods, branchAddress, callCenter, orderHours, openBranchesNow, insurerAsksToken, productClarification, optionPromotion, paymentMethods, dispatchBranchIds: dispatch, select, approvedText, joinApproved: joinOfferTexts, stillHolds };
 }

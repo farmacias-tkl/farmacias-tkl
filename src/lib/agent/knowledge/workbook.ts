@@ -48,8 +48,8 @@ const BRANCH = ["sucursal id", "sucursal"] as const;
 const ATTENTION = ["atiende desde", "atiende hasta", "abre", "cierra"] as const;
 
 export const SHEETS: readonly SheetDef[] = [
-  { section: "sucursales", name: "Direcciones", columns: [...BRANCH, "atiende público", "dirección", "localidad", "referencia"], prefilled: BRANCH,
-    fields: { branchId: "sucursal id", atiendePublico: "atiende público", direccion: "dirección", localidad: "localidad", referencia: "referencia" } },
+  { section: "sucursales", name: "Direcciones", columns: [...BRANCH, "atiende público", "dirección", "localidad", "referencia", "barrios cercanos"], prefilled: BRANCH, optional: ["barrios cercanos"],
+    fields: { branchId: "sucursal id", atiendePublico: "atiende público", direccion: "dirección", localidad: "localidad", referencia: "referencia", barriosCercanos: "barrios cercanos" } },
   { section: "horarios", name: "Horarios", columns: [...BRANCH, "día", "abre 1", "cierra 1", "abre 2", "cierra 2", "cerrado", "abierto 24 h"], prefilled: [...BRANCH, "día"],
     fields: { branchId: "sucursal id", dia: "día", franjas: "abre 1" } },
   { section: "feriados", name: "Feriados", columns: ["fecha", "feriado", ...BRANCH, "abre", "cierra", "cerrado"], prefilled: ["fecha", "feriado", ...BRANCH],
@@ -68,8 +68,8 @@ export const SHEETS: readonly SheetDef[] = [
     fields: { regla: "regla", valor: "valor", texto: "texto" } },
   { section: "retiro", name: "Retiro", columns: [...BRANCH, "texto"], prefilled: BRANCH,
     fields: { branchId: "sucursal id", texto: "texto" } },
-  { section: "servicios", name: "Servicios", columns: [...BRANCH, "servicio", "disponible", "días y horarios", "condiciones"], prefilled: [],
-    fields: { branchId: "sucursal id", servicio: "servicio", disponible: "disponible", diasHorarios: "días y horarios", condiciones: "condiciones" } },
+  { section: "servicios", name: "Servicios", columns: [...BRANCH, "servicio", "disponible", "días y horarios", "condiciones", "sucursal alternativa"], prefilled: [], optional: ["sucursal alternativa"],
+    fields: { branchId: "sucursal id", servicio: "servicio", disponible: "disponible", diasHorarios: "días y horarios", condiciones: "condiciones", sucursalAlternativa: "sucursal alternativa" } },
   { section: "tiendaOnline", name: "Tienda online", columns: ["tema", "texto", "dirección web", "whatsapp", "correo", ...ATTENTION], prefilled: ["tema"], optional: ["whatsapp", "correo", ...ATTENTION],
     fields: { tema: "tema", texto: "texto", url: "dirección web", whatsapp: "whatsapp", correo: "correo", atencion: "atiende desde" } },
   { section: "mediosDePago", name: "Medios de pago", columns: ["medio", "vale en", "condiciones"], prefilled: [],
@@ -161,6 +161,9 @@ const README = [
   ["Obras sociales: en la hoja \"Obras sociales\" va una fila por obra social, con el identificador que elijas (por ejemplo os-alfa)."],
   ["Los bonos y programas de descuento de un laboratorio van en la misma hoja, con \"programa de laboratorio\" en la columna \"tipo\". En una obra social, \"tipo\" va en \"obra social\" o vacío. Si la planilla no tiene la columna, es un programa la fila cuyo identificador empieza con prog-."],
   ["Obras sociales, \"pide token\": sí si la obra social pide el token de la credencial para validar la orden. Vacía o \"no\": no lo pide."],
+  ["Direcciones, \"barrios cercanos\": los barrios desde los que conviene esa sucursal, separados por coma. El agente reconoce la zona por la localidad y por estos barrios. Un barrio puede ir en varias sucursales."],
+  ["Servicios, \"condiciones\": si tiene texto, el agente lo agrega tal cual al final de cada respuesta sobre ese servicio."],
+  ["Servicios, \"sucursal alternativa\": solo en una fila con \"disponible\" en no. Va el id o el nombre de la sucursal que se le recomienda al cliente; tiene que tener ese servicio disponible. Vacía: el agente nombra todas las que lo tienen."],
   ["Atención del Call Center: el horario del Call Center principal (el WhatsApp de la cadena), una fila por día y una para los feriados. Un día en que no atiende va con \"cerrado\" en sí. Un día sin completar queda sin dato."],
   ["Horario de pedidos por sucursal: solo las sucursales donde los pedidos se toman en un horario distinto al del local. Las demás no van."],
   ["Aclaraciones de productos: qué preguntarle al cliente cuando pide un producto sin decir la presentación o el tipo. \"producto o familia\": el nombre o las palabras que lo identifican (varias formas, separadas por coma). \"opciones\": separadas por punto y coma, dos o más. La segunda pregunta es opcional y va con sus opciones. Un producto que no está en la hoja no se pregunta. Las dos filas que trae son un ejemplo inventado: reemplazarlas o borrarlas."],
@@ -478,7 +481,9 @@ export function importWorkbook(file: Uint8Array, input: { branches: TemplateBran
     const atiendePublico = r.yesNo("atiende público");
     const direccion = r.text("dirección"), localidad = r.text("localidad"), referencia = r.text("referencia");
     if (atiendePublico === null) { if (!r.failed) counts.sucursalesSinMarcar++; return; }
-    push("sucursales", r, { branchId: branchId!, atiendePublico, direccion, localidad, referencia });
+    // Los barrios cercanos, separados por coma. Vacía: no va el campo.
+    const barrios = (r.text("barrios cercanos") ?? "").split(/[,\n]/).map((x) => x.trim()).filter(Boolean);
+    push("sucursales", r, { branchId: branchId!, atiendePublico, direccion, localidad, referencia, ...(barrios.length > 0 ? { barriosCercanos: barrios } : {}) });
   }, () => { counts.sucursalesSinMarcar++; });
 
   eachRow("horarios", (r) => {
@@ -589,9 +594,21 @@ export function importWorkbook(file: Uint8Array, input: { branches: TemplateBran
   eachRow("servicios", (r) => {
     const branchId = r.branch();
     const disponible = r.yesNo("disponible", true);
+    // La alternativa: el id de una sucursal, o su nombre como está en la planilla.
+    const written = r.plain("sucursal alternativa");
+    let alternativa: string | undefined;
+    if (written !== null) {
+      // El id, el nombre escrito igual, o el nombre sin mirar mayúsculas ni signos si es de una sola.
+      const wanted = normalizeName(written);
+      const exact = input.branches.filter((b) => b.name.trim() === written.trim());
+      const alike = input.branches.filter((b) => normalizeName(b.name) === wanted);
+      alternativa = branchById.has(written) ? written : exact.length === 1 ? exact[0].id : alike.length === 1 ? alike[0].id : undefined;
+      if (alternativa === undefined) r.fail("sucursal alternativa", alike.length > 1 ? "hay más de una sucursal con ese nombre: poné el id" : "tiene que ser el id o el nombre de una sucursal");
+    }
     push("servicios", r, {
       branchId: branchId!, servicio: r.text("servicio", true)!, disponible: disponible!,
       diasHorarios: r.text("días y horarios"), condiciones: r.text("condiciones"),
+      ...(alternativa !== undefined ? { sucursalAlternativa: alternativa } : {}),
     });
   });
 

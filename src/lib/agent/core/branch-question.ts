@@ -17,7 +17,11 @@ import type { SnapshotMessage } from "./types";
 export const ASK_BRANCH_START = "¿De qué sucursal? Tenemos";
 export const ASK_BRANCH_AMONG_START = "¿Cuál de ellas? Tenemos";
 
-export interface KnownBranch { id: string; name: string; locality: string | null }
+export interface KnownBranch {
+  id: string; name: string; locality: string | null;
+  /** Los barrios cercanos de la hoja Direcciones (15/12): nombran la zona igual que la localidad. */
+  neighborhoods?: readonly string[];
+}
 
 /** "TKL Centro", venga el nombre con o sin "TKL" adelante. */
 const tkl = (name: string) => `TKL ${name.trim().replace(/^tkl\s+/i, "")}`;
@@ -57,7 +61,7 @@ const nameWords = (name: string) => { const w = words(name); return w[0] === "tk
  * A lo sumo una letra cambiada, de más o de menos. Solo para palabras de cinco letras o más (en
  * las cortas, una letra es otra palabra) y con la misma primera letra ("dentro" no es "Centro").
  */
-function near(a: string, b: string): boolean {
+export function near(a: string, b: string): boolean {
   if (a === b) return true;
   if (Math.min(a.length, b.length) < 5 || Math.abs(a.length - b.length) > 1 || a[0] !== b[0]) return false;
   let i = 0;
@@ -87,9 +91,9 @@ export function matchBranch(text: string, branches: readonly KnownBranch[], byNa
   if (byNameOnly) return named.length === 1 ? { kind: "one", id: named[0].id } : named.length > 1 ? { kind: "several", ids: named.map((b) => b.id).sort() } : { kind: "none" };
   const localities = new Map<string, KnownBranch[]>();
   for (const b of branches) {
-    if (b.locality === null) continue;
-    const key = words(b.locality).join(" ");
-    if (key !== "" && says(said, key.split(" "))) localities.set(key, [...(localities.get(key) ?? []), b]);
+    // La localidad y los barrios cercanos: un barrio puede estar en varias sucursales.
+    const zones = new Set([b.locality ?? "", ...(b.neighborhoods ?? [])].map((zone) => words(zone).join(" ")).filter((key) => key !== ""));
+    for (const key of zones) if (says(said, key.split(" "))) localities.set(key, [...(localities.get(key) ?? []), b]);
   }
   const shared = new Set([...localities].filter(([, group]) => group.length > 1).map(([key]) => key));
   // Un nombre que no se confunde con una localidad de varias sucursales elige esa sucursal.

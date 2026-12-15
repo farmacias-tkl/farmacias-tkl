@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import * as XLSX from "xlsx";
-import { BRANCH_A, sampleContent } from "./fixture";
+import { BRANCH_A, BRANCH_B, sampleContent } from "./fixture";
 import { contentHash, insurerKind } from "./schema";
 import { buildSiafProposal } from "./obras-sociales-proposal";
 import { SHEETS, SIAF_REST_SHEET, buildTemplateWorkbook, formatIssue, importWorkbook, monthBounds, upcomingHolidays, workbookBranches, type WorkbookImport } from "./workbook";
@@ -651,6 +651,78 @@ test("una planilla descargada antes de estos cambios se sigue importando, y su c
   assert.equal(contentHash(r.content), contentHash(sampleContent()));
 });
 
+
+// ── Servicios (14/12): la columna "sucursal alternativa" ──
+
+test("servicios: 'sucursal alternativa' es opcional, va con disponible = no y tiene que ser una sucursal con ese servicio disponible", () => {
+  const SERVICES = "Servicios";
+  assert.ok(templateTables()[SERVICES][0].includes("sucursal alternativa"));
+  // La planilla modelo la trae vacía.
+  assert.equal(templateTables()[SERVICES].length, 1);
+  const t = filled();
+  add(t, SERVICES, { "sucursal id": B["sucursal id"], servicio: "Toma de presión", disponible: "no", "sucursal alternativa": A["sucursal id"] });
+  const r = run(t);
+  assert.equal(r.ok, true, r.ok ? "" : r.issues.map(formatIssue).join(" | "));
+  if (!r.ok) return;
+  assert.deepEqual(r.content.servicios.map((s) => [s.branchId, s.disponible, s.sucursalAlternativa]), [[BRANCH_A, true, undefined], [BRANCH_B, false, BRANCH_A]]);
+  // También vale el nombre de la sucursal, como está en la planilla.
+  const named = filled();
+  add(named, SERVICES, { "sucursal id": B["sucursal id"], servicio: "Toma de presión", disponible: "no", "sucursal alternativa": BRANCHES.find((b) => b.id === BRANCH_A)!.name });
+  const byName = run(named);
+  assert.equal(byName.ok && byName.content.servicios[1].sucursalAlternativa, BRANCH_A);
+  // Dos sucursales con nombres que se parecen: vale el que está escrito igual; si no alcanza para elegir, se pide el id.
+  const twins = [...BRANCHES, { id: "suc-gemela-1", name: "Prueba Norte" }, { id: "suc-gemela-2", name: "Prueba-Norte" }];
+  const exact = filled();
+  add(exact, SERVICES, { "sucursal id": B["sucursal id"], servicio: "Toma de presión", disponible: "no", "sucursal alternativa": "Prueba-Norte" });
+  const twin = importWorkbook(build(exact), { ...INPUT, branches: twins });
+  assert.equal(twin.ok, false);
+  // La gemela no tiene el servicio, pero la celda se leyó como la que está escrita: el error es el del servicio, no el del nombre.
+  assert.ok(!twin.ok && twin.issues.some((i) => formatIssue(i).includes("tiene que ser una sucursal que tenga ese servicio disponible")), twin.ok ? "" : twin.issues.map(formatIssue).join(" | "));
+  const loose = filled();
+  add(loose, SERVICES, { "sucursal id": B["sucursal id"], servicio: "Toma de presión", disponible: "no", "sucursal alternativa": "prueba norte" });
+  const ambiguous = importWorkbook(build(loose), { ...INPUT, branches: twins });
+  assert.ok(!ambiguous.ok && ambiguous.issues.some((i) => formatIssue(i).includes("hay más de una sucursal con ese nombre")), ambiguous.ok ? "" : ambiguous.issues.map(formatIssue).join(" | "));
+  // No es una sucursal.
+  let bad = filled();
+  let row = add(bad, SERVICES, { "sucursal id": B["sucursal id"], servicio: "Toma de presión", disponible: "no", "sucursal alternativa": "Sucursal Que No Existe" });
+  expectIssue(bad, SERVICES, row, "sucursal alternativa");
+  // La alternativa no tiene ese servicio: es otro servicio el que tiene disponible.
+  bad = filled();
+  row = add(bad, SERVICES, { "sucursal id": B["sucursal id"], servicio: "Servicio Inventado", disponible: "no", "sucursal alternativa": A["sucursal id"] });
+  expectIssue(bad, SERVICES, row, "sucursal alternativa");
+  // Con el servicio disponible no va una alternativa.
+  bad = filled();
+  row = add(bad, SERVICES, { "sucursal id": B["sucursal id"], servicio: "Toma de presión", disponible: "sí", "sucursal alternativa": A["sucursal id"] });
+  expectIssue(bad, SERVICES, row, "sucursal alternativa");
+  // Una planilla descargada antes, sin la columna, se sigue importando igual.
+  const old = filled();
+  const at = old[SERVICES][0].indexOf("sucursal alternativa");
+  old[SERVICES] = old[SERVICES].map((cells) => cells.filter((_, i) => i !== at));
+  const before = run(old);
+  assert.equal(before.ok && contentHash(before.content) === contentHash(sampleContent()), true);
+});
+
+// ── Direcciones (15/12): la columna "barrios cercanos" ──
+
+test("direcciones: 'barrios cercanos' es opcional y va como lista separada por comas; la planilla modelo la trae vacía", () => {
+  const SHEET = "Direcciones";
+  const at = templateTables()[SHEET][0].indexOf("barrios cercanos");
+  assert.ok(at >= 0);
+  assert.ok(templateTables()[SHEET].slice(1).every((cells) => cells[at] === null || cells[at] === undefined || cells[at] === ""));
+  const t = filled();
+  set(t, SHEET, A, { "barrios cercanos": "Barrio Imaginario,  Loma Falsa ," });
+  const r = run(t);
+  assert.equal(r.ok, true, r.ok ? "" : r.issues.map(formatIssue).join(" | "));
+  if (!r.ok) return;
+  assert.deepEqual(r.content.sucursales.map((s) => [s.branchId, s.barriosCercanos]).filter(([id]) => id === BRANCH_A || id === BRANCH_B), [[BRANCH_A, ["Barrio Imaginario", "Loma Falsa"]], [BRANCH_B, undefined]]);
+  // Una planilla descargada antes, sin la columna, se sigue importando igual; y con la columna vacía da lo mismo.
+  const old = filled();
+  old[SHEET] = old[SHEET].map((cells) => cells.filter((_, i) => i !== at));
+  const before = run(old);
+  assert.equal(before.ok && contentHash(before.content) === contentHash(sampleContent()), true);
+  const empty = run(filled());
+  assert.equal(empty.ok && contentHash(empty.content) === contentHash(sampleContent()), true);
+});
 
 // ── Rama 3 (13/12): hoja "Aclaraciones de productos" ──
 

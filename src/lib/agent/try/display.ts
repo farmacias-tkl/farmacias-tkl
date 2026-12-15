@@ -65,6 +65,7 @@ export const REASON_LABELS: Readonly<Record<DecisionReason, string>> = {
   INTENT_NOT_HANDLED: "No es una consulta que el agente responda",
   GREETING: "Solo saluda, sin decir qué necesita: el agente saluda y pregunta en qué puede ayudar, una sola vez",
   NO_BRANCH: "El tema depende de la sucursal y no se sabe cuál es",
+  SERVICE_PRODUCT_ASKED: "Pregunta si le aplican un medicamento o producto puntual: lo confirma una persona",
   BRANCH_ASKED: "El tema depende de la sucursal y no se sabe cuál es: le pregunta al cliente, una sola vez",
   BRANCH_NOT_IDENTIFIED: "Se le preguntó la sucursal y lo que contestó no identifica ninguna",
   NO_ENTRY: "No hay nada cargado de ese tema para esa sucursal",

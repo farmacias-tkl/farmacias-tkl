@@ -69,6 +69,7 @@ import { INSURER_UNDER_REVIEW_ORDER_TEXT, INSURER_UNDER_REVIEW_TEXT, STATES_AN_A
 import { checkDraft, INSURER_DENIAL, MAX_REPLY_CHARS, type PostRule } from "./post-rules";
 import { asksForProduct, orderedInSegment, type ClaimSignals } from "./text-rules";
 import { ASSISTANT_IDENTITY_PREFIX, ASSISTANT_IDENTITY_TEXT, asksIdentity, dropClosingQuestion, isIdentityQuestion, statesIdentity } from "./tone-rules";
+import { SERVICE_ASK_TEXT, SERVICE_PRODUCT_TEXT, asksSpecificApplication, readPlace, readServiceDialog, serviceAnswer, serviceAsked, serviceConditions, type AskedService, type Place } from "./service-flow";
 import type { AgentMode, ConversationSnapshot, OrderMode, SnapshotMessage } from "./types";
 
 export type DecisionAction = "reply" | "suggest" | "derive" | "silent";
@@ -99,10 +100,12 @@ export type DecisionReason =
   // El conocimiento
   | SelectFailure | "KNOWLEDGE_ENTRY_REJECTED" | "DAY_CHANGED"
   // La respuesta
-  | "DRAFT_REJECTED" | "NOT_SUPPORTED" | "INSURER_ACCEPTED" | "INSURER_OTHER_BRANCHES" | "PROGRAM_ACCEPTED" | "ANSWERED" | "ANSWERED_BY_CODE";
+  | "DRAFT_REJECTED" | "NOT_SUPPORTED" | "INSURER_ACCEPTED" | "INSURER_OTHER_BRANCHES" | "PROGRAM_ACCEPTED" | "ANSWERED" | "ANSWERED_BY_CODE"
+  // Servicios (14/12): pregunta si le aplican un medicamento o producto puntual. Lo confirma una persona.
+  | "SERVICE_PRODUCT_ASKED";
 
 /** Respuestas que arma el código con un texto fijo. El texto lo pone quien ejecuta la decisión, con la redacción aprobada. */
-export type DecisionTemplate = InsurerTemplate | "ASSISTANT_IDENTITY" | "GREETING" | "ASK_BRANCH" | "ASK_BRANCH_AMONG" | "HOURS" | "BRANCH_ADDRESS" | "CHAT_HOURS" | "OUT_OF_HOURS" | "ORDER_HOURS" | "FAREWELL" | MatterTemplate | OrderTemplate;
+export type DecisionTemplate = InsurerTemplate | "ASSISTANT_IDENTITY" | "GREETING" | "ASK_BRANCH" | "ASK_BRANCH_AMONG" | "ASK_SERVICE_BRANCH" | "SERVICE" | "SERVICE_PRODUCT" | "HOURS" | "BRANCH_ADDRESS" | "CHAT_HOURS" | "OUT_OF_HOURS" | "ORDER_HOURS" | "FAREWELL" | MatterTemplate | OrderTemplate;
 
 export interface Decision {
   action: DecisionAction;
@@ -257,7 +260,7 @@ export function knownBranches(knowledge: KnowledgeSource | null, branchNames: Re
   for (const id of knowledge.publicBranchIds) {
     const name = Object.hasOwn(branchNames, id) ? branchNames[id] : null;
     if (typeof name !== "string" || !isPlainName(name)) return null;
-    out.push({ id, name, locality: knowledge.branchLocality?.(id) ?? null });
+    out.push({ id, name, locality: knowledge.branchLocality?.(id) ?? null, neighborhoods: knowledge.branchNeighborhoods?.(id) ?? [] });
   }
   return out;
 }
@@ -449,6 +452,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   const branches = knownBranches(knowledgeOrNull, branchNames);
   const dialog = readBranchDialog(publicOf(s), branches ?? [], segmentMs(s));
   const branchId = s.branchId ?? dialog.branchId;
+  const serviceDialog = readServiceDialog(publicOf(s), segmentMs(s));
 
   const base: Decision = {
     action: "silent", reason: "MODE_OFF", gate: null, needsHuman: false, priority: false, topic: null, matter: null, intent: null, text: null, template: null, orderSummary: null,
@@ -600,6 +604,8 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   // que contestar. Sin esto, una segunda corrida sobre la misma conversación respondería otra vez.
   // Si lo último es el aviso de revisión, sigue: el pase a una persona tiene que quedar hecho.
   const lastAgentText = lastReply !== -1 && publicMessages[lastReply].author === "agent" ? publicMessages[lastReply].text ?? "" : null;
+  // Lo mismo con el aviso del producto puntual de servicios: se deriva otra vez, sin repetir el texto.
+  if (lastAgentText !== null && sinceLastReply.length === 0 && lastAgentText.includes(SERVICE_PRODUCT_TEXT)) return derive("SERVICE_PRODUCT_ASKED", { topic: "servicios" });
   if (lastAgentText !== null && sinceLastReply.length === 0 && !notices.some((n) => lastAgentText.includes(n))) {
     return { ...base, action: "silent", reason: "NO_CUSTOMER_MESSAGE" };
   }
@@ -619,7 +625,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   const afterAgent = lastReply !== -1 && publicMessages[lastReply].author === "agent" && (segmentStart === null || publicMessages[lastReply].at.getTime() >= segmentStart);
   // Tampoco si el agente dejó algo pendiente en este tramo (el presupuesto del magistral, el comprobante, una obra social en revisión).
   const leftPending = publicMessages.some((m) => m.author === "agent" && m.text !== null && (segmentStart === null || m.at.getTime() >= segmentStart)
-    && [COMPOUNDED_TEXT, PAYMENT_RECEIPT_TEXT, ...notices].some((t) => (m.text as string).includes(t)));
+    && [COMPOUNDED_TEXT, PAYMENT_RECEIPT_TEXT, SERVICE_PRODUCT_TEXT, ...notices].some((t) => (m.text as string).includes(t)));
   if (afterAgent && !answersQuestion && !orderInProgress && !leftPending && !operatorAttended
     && sinceLastReply.length > 0 && sinceLastReply.every((m) => m.text !== null && m.attachment === null && isClosingOnly(m.text))) {
     if (publicMessages.some((m) => m.author === "agent" && m.text !== null && m.text.includes(FAREWELL_START))) return { ...base, action: "silent", reason: "FAREWELL_ALREADY_SAID" };
@@ -730,6 +736,31 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     }
   }
 
+  // Servicios (14/12): vacunas, inyecciones y toma de presión los contesta el código con la planilla.
+  const serviceRows = knowledge.services?.() ?? [];
+  const serviceReply = (service: AskedService, place: Exclude<Place, { kind: "none" }>, extra: Partial<Decision>): Decision | null => {
+    const allowed = effectiveAction(mode, "servicios", enabledTopics);
+    if (allowed === null || branches === null) return null;
+    const answer = serviceAnswer({ service, place, branches, address: (id) => knowledge.branchAddress?.(id) ?? null, hoursToday: (id) => knowledge.hoursToday?.(id, now) ?? null, maxChars: MAX_REPLY_CHARS });
+    // Lo cargó una persona: el texto armado pasa el mismo control que cualquier texto que sale. La altura de una calle es lo único que se le perdona.
+    // Las condiciones no tienen ese perdón: un domicilio escrito ahí no sale.
+    if (answer === null || answer.text.length > MAX_REPLY_CHARS || mentionsContact(answer.text, contactNames)) return null;
+    const rest = answer.conditions === "" ? answer.text : answer.text.slice(0, answer.text.length - answer.conditions.length);
+    if (leakCodes(withoutStreetWord(rest)).length > 0 || leakCodes(answer.conditions).length > 0) return null;
+    return {
+      ...base, ...handoff, ...extra, action: allowed, reason: "ANSWERED_BY_CODE", topic: "servicios", intent: "consulta", template: "SERVICE", text: withIdentity(answer.text),
+      topicEnabled: enabledTopics.includes("servicios"), usedKeys: answer.usedKeys, usedBranchNames: named(branches.filter((b) => answer.usedBranchIds.includes(b.id))),
+    };
+  };
+  // El cliente contestó qué sucursal le queda cómoda: lo lee el código, sin llamar al modelo.
+  // Si además trae un asunto para una persona o una insistencia, eso no se pierde: sigue el camino de siempre.
+  if (serviceDialog.pending && sinceLastReply.length > 0 && !moreThanBranch) {
+    const service = serviceAsked(serviceDialog.query, serviceRows);
+    const place: Place = service === null || branches === null ? { kind: "none" } : readPlace(answerText, branches, true);
+    const reply = service === null || place.kind === "none" ? null : serviceReply(service, place, {});
+    return reply ?? derive("BRANCH_NOT_IDENTIFIED", { topic: "servicios", intent: "consulta", topicEnabled: enabledTopics.includes("servicios") });
+  }
+
   // 4. Lo que se manda: los últimos mensajes públicos del tramo. Control final antes de la primera llamada.
   const start = s.segmentStartAt;
   // Al retomar la consulta original, el modelo recibe la conversación como estaba en ese momento:
@@ -830,11 +861,41 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     return derive("TOPIC_NOT_DRAFTED", { topic, intent, modelUsage: usage, topicEnabled: topic === null ? null : enabledTopics.includes(topic) });
   }
   const known = { topic, intent, modelUsage: usage, topicEnabled: topic === null ? null : enabledTopics.includes(topic) };
+  // Servicios (14/12): pregunta si le aplican un medicamento o producto puntual ("¿me aplican X?",
+  // "lo compré en otro lado, ¿me lo aplican?"). No lo contesta el agente: un texto fijo, una vez, y pasa a una persona.
+  // Solo lo de este tramo: una consulta de antes de la reapertura no se contesta ahora.
+  const turnQuery = unanswered.filter(inThisSegment).map((m) => m.text ?? "").join("\n");
+  if ((topic === "servicios" || topic === null) && matter === null && asksSpecificApplication(turnQuery, topic === "servicios" && c.clear)) {
+    const said = publicMessages.some((m) => m.author === "agent" && m.text !== null && m.text.includes(SERVICE_PRODUCT_TEXT));
+    const text = effectiveAction(mode, "servicios", enabledTopics) === "reply" && !said ? withIdentity(SERVICE_PRODUCT_TEXT) : null;
+    return derive("SERVICE_PRODUCT_ASKED", { ...known, topic: "servicios", topicEnabled: enabledTopics.includes("servicios"), template: text === null ? null : "SERVICE_PRODUCT", text });
+  }
   if (!c.clear || topic === null) return derive("NO_CLEAR_TOPIC", known);
   if (intent !== "consulta") return derive("INTENT_NOT_HANDLED", known);
 
   const action = effectiveAction(mode, topic, enabledTopics);
   if (action === null) return { ...base, ...known, action: "silent", reason: "MODE_OFF", gate: 1 };
+
+  // Servicios (14/12): si pregunta por vacunas, inyecciones o toma de presión, responde el código.
+  // Con la sucursal sabida, o nombrada en la consulta, va la respuesta; si no, pregunta una vez
+  // qué sucursal le queda cómoda. Otro servicio, o una consulta que no dice cuál, sigue como siempre.
+  if (topic === "servicios") {
+    const service = serviceAsked(turnQuery, serviceRows);
+    if (service !== null && branches !== null) {
+      // Trae además un asunto para una persona o una insistencia, o pregunta por otro día: el "sí" con el horario de hoy no lo contesta.
+      const days = askedDays(turnQuery);
+      if (operatorWords || days === null || days.some((d) => !(d.kind === "offset" && d.days === 0))) return derive("TOPIC_NOT_DRAFTED", known);
+      // La sucursal que nombra el cliente le gana a la de la conversación.
+      const said = readPlace(turnQuery, branches, false);
+      // Si no nombra ninguna, vale la de la conversación, o el lugar que ya eligió para otro servicio en este tramo (15/12).
+      const place: Place = said.kind !== "none" ? said : branchId !== null ? { kind: "branches", ids: [branchId], by: "name" }
+        : branches.length === 1 ? { kind: "branches", ids: [branches[0].id], by: "name" } : serviceDialog.chosen !== "" ? readPlace(serviceDialog.chosen, branches, true) : said;
+      if (place.kind !== "none") return serviceReply(service, place, known) ?? derive("NO_ENTRY", known);
+      // La pregunta va una vez por conversación, y no después de la otra pregunta por la sucursal.
+      if (serviceDialog.asked || dialog.asked) return derive("NO_BRANCH", known);
+      return { ...base, ...known, ...handoff, action, reason: "BRANCH_ASKED", template: "ASK_SERVICE_BRANCH", text: SERVICE_ASK_TEXT };
+    }
+  }
 
   // Obras sociales: responde el código, y solo si lo que está sin contestar es UN mensaje del
   // cliente que nombra UNA obra social de la lista. Una nombrada antes no respalda la de ahora.
@@ -1057,8 +1118,20 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
 
   // 9. Lo que el modo deja hacer. El texto es el que se verificó; adelante, si el cliente lo
   // preguntó, va la frase fija que dice qué es. Esa frase no la redacta el modelo ni cuenta para su largo.
+  // Servicios (15/12): si la respuesta general se apoya en vacunas, inyecciones o toma de presión, las
+  // condiciones de la hoja van al final, por código. Al modelo no le llegaron.
+  let generalText = draft.text;
+  if (topic === "servicios") {
+    const citedKeys = new Set(cited.map((e) => realKey.get(e.key) as string));
+    const conditions = serviceConditions(serviceRows.filter((r) => citedKeys.has(r.key)));
+    if (conditions !== "") {
+      if (leakCodes(conditions).length > 0 || mentionsContact(conditions, contactNames)) return rejected("PERSONAL_DATA_SHAPE");
+      generalText = `${draft.text.trimEnd()} ${conditions}`;
+      if (generalText.length > MAX_REPLY_CHARS) return rejected("TOO_LONG");
+    }
+  }
   return {
-    ...base, ...known, ...handoff, ...hoursNames, action, reason: "ANSWERED", text: withIdentity(draft.text), usedKeys: cited.map((e) => realKey.get(e.key) as string),
+    ...base, ...known, ...handoff, ...hoursNames, action, reason: "ANSWERED", text: withIdentity(generalText), usedKeys: cited.map((e) => realKey.get(e.key) as string),
     verification: { failedRule: null, secondReading: "supported" },
   };
 }
