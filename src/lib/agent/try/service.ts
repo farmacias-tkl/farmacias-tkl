@@ -17,6 +17,7 @@
  */
 import { leakCodes, type LeakCode } from "../core/final-check";
 import type { AgentModel } from "../core/model";
+import type { GeoClient } from "../core/geo";
 import { withOrderForm } from "../core/order-agent";
 import { hasOrder, type OrderForm } from "../core/order-form";
 import { revalidate } from "../core/revalidate";
@@ -114,6 +115,8 @@ export interface TryDeps {
   clock?: () => Date;
   /** Cuándo entró el pedido a la función: el plazo del mensaje cuenta desde ahí. Si falta, desde `now`. */
   enteredAt?: Date;
+  /** El servicio de mapas, si la clave está cargada. Se usa solo si la prueba tiene prendida la geolocalización. */
+  geo?: GeoClient | null;
 }
 
 /** Lo que se puede elegir en la situación de partida, del conocimiento vigente: las sucursales que atienden público y las obras sociales y programas cargados. */
@@ -185,7 +188,7 @@ export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResul
     extract: guarded("extract", (i: Parameters<AgentModel["extract"]>[0]) => inner.extract(i)),
   };
   let result;
-  try { result = await runSnapshot(snapshot, deps.knowledge, model, parsed.request.form); }
+  try { result = await runSnapshot(snapshot, deps.knowledge, model, parsed.request.form, deps.geo ? { client: deps.geo, calls: [] } : null); }
   catch (e) { if (e instanceof RecordFailed) return { ok: false, code: "record_failed" }; throw e; }
   // El agente toma una llamada frenada como una falla del modelo y sigue: acá el mensaje se corta.
   if (recordFailed) return { ok: false, code: "record_failed" };

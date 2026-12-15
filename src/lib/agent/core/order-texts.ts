@@ -24,6 +24,11 @@ export const ASK_MODE_TEXT = "¿Lo retirás o te lo enviamos?";
 export const ASK_MODE_PRESCRIPTION_TEXT = "Recibimos tu receta. ¿Te la enviamos o preferís retirarla en alguna sucursal?";
 export const ASK_PICKUP_BRANCH_START = "¿En qué sucursal lo retirás? Tenemos";
 export const askPickupBranchText = (names: readonly string[]) => `${ASK_PICKUP_BRANCH_START} ${and(names.map(tkl))}.`;
+/** La sugerencia de dónde retirar, cuando el cliente dijo dónde está (15/12). Termina en una pregunta que se reconoce. */
+export const SUGGEST_PICKUP_ONE_END = "¿Lo retirás ahí?";
+export const SUGGEST_PICKUP_TWO_END = "¿En cuál lo retirás?";
+export const suggestPickupText = (names: readonly string[]) =>
+  names.length === 1 ? `La sucursal más cercana es ${tkl(names[0])}. ${SUGGEST_PICKUP_ONE_END}` : `Las sucursales más cercanas son ${and(names.map(tkl))}. ${SUGGEST_PICKUP_TWO_END}`;
 export const ASK_ADDRESS_TEXT = "¿A qué dirección te lo enviamos?";
 export const ASK_COVERAGE_TEXT = "¿Es por obra social o particular?";
 export const ASK_TODAY_TEXT = "¿Lo necesitás para hoy?";
@@ -87,7 +92,7 @@ export function askedIn(text: string, form: OrderForm): { kind: QuestionKind; it
   if (first !== null) return first;
   if (text.includes(ASK_ITEMS_TEXT)) return plain("items");
   if (text.includes(ASK_MODE_TEXT) || text.includes(ASK_MODE_PRESCRIPTION_TEXT)) return plain("mode");
-  if (text.includes(ASK_PICKUP_BRANCH_START)) return plain("pickup_branch");
+  if (text.includes(ASK_PICKUP_BRANCH_START) || text.includes(SUGGEST_PICKUP_ONE_END) || text.includes(SUGGEST_PICKUP_TWO_END)) return plain("pickup_branch");
   if (text.includes(ASK_ADDRESS_TEXT)) return plain("address");
   if (text.includes(ASK_COVERAGE_TEXT)) return plain("coverage");
   if (text.includes(ASK_TODAY_TEXT)) return plain("today");

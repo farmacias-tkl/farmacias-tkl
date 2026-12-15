@@ -9,6 +9,8 @@
  */
 import type { Decision } from "../core/decide";
 import { decideWithOrder, type OrderOutcome } from "../core/order-agent";
+import type { GeoClient } from "../core/geo";
+import { scriptedGeoClient, type GeoCall, type GeoScript } from "../geo/scripted";
 import { hasOrder, type OrderForm } from "../core/order-form";
 import type { AgentModel, KnowledgeSource, ModelTask } from "../core/model";
 import { renderOrderNote, type OrderSummaryResult } from "../core/order-summary";
@@ -49,6 +51,8 @@ export interface SimState {
   outOfScope?: boolean;
   errorFlagged?: boolean;
   unconfirmedAgentSend?: boolean;
+  /** El interruptor de la geolocalización. Por defecto, apagada. */
+  geolocation?: boolean;
   contactNames?: string[];
 }
 
@@ -89,6 +93,10 @@ export interface SimExpect {
    * fragmentos de su nota, y el aviso para el operador (`null`: no tiene que haber aviso).
    */
   order?: "none" | { status?: string; items?: string[]; noteIncludes?: string[]; noteExcludes?: string[]; notice?: string | null };
+  /** Los textos que salieron al servicio de mapas, en orden: exactamente esos. Sin el campo no se compara. */
+  geoSent?: string[];
+  /** Cuántas distancias en auto se pidieron. */
+  geoRoutes?: number;
 }
 
 export interface SimCase {
@@ -103,6 +111,8 @@ export interface SimCase {
   messages: SimMessage[];
   /** Un modelo guionado. Sin esto, el modelo por reglas. */
   script?: Script;
+  /** Un servicio de mapas guionado. Sin esto, no hay servicio de mapas. */
+  geo?: GeoScript;
   expect: SimExpect;
 }
 
@@ -129,6 +139,8 @@ export interface SimResult {
   modelCalls: ModelCall[];
   /** La ficha del pedido, sus cambios, su nota y el aviso para el operador. */
   order: OrderOutcome;
+  /** Lo que se le pidió al servicio de mapas. */
+  geoCalls: GeoCall[];
 }
 
 const AUTHOR: Record<SimAuthor, MessageAuthor> = { cliente: "customer", menu: "bot", operador: "operator", agente: "agent", desconocido: "unknown" };
@@ -154,7 +166,7 @@ export function buildSnapshot(messages: readonly SimMessage[], state: SimState, 
     segmentStartAt: segment === null ? null : at(segment),
     pending: { unconfirmedAgentSend: state.unconfirmedAgentSend === true, errorFlagged: state.errorFlagged === true },
     masterSwitch: state.masterSwitch ?? true,
-    config: { mode: state.mode ?? "reply", enabledTopics: [...(state.enabledTopics ?? DEFAULT_TOPICS)], scopes: [{ ...SCOPE }], prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS },
+    config: { mode: state.mode ?? "reply", enabledTopics: [...(state.enabledTopics ?? DEFAULT_TOPICS)], scopes: [{ ...SCOPE }], prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS, ...(state.geolocation === true ? { geolocation: true } : {}) },
     branchId: state.branchId === undefined ? null : state.branchId,
     orderMode: state.orderMode ?? null,
     contactNames: [...(state.contactNames ?? [])],
@@ -186,14 +198,14 @@ function recording(model: AgentModel, calls: ModelCall[]): AgentModel {
  * se le pase. Es el camino que comparten el simulador (modelo de reglas o guionado) y la página
  * Probar (el modelo real, que arma quien llama: este archivo no lo importa).
  */
-export async function runSnapshot(snapshot: ConversationSnapshot, knowledge: SimKnowledge, model: AgentModel, priorForm: OrderForm | null = null): Promise<SimResult> {
+export async function runSnapshot(snapshot: ConversationSnapshot, knowledge: SimKnowledge, model: AgentModel, priorForm: OrderForm | null = null, maps: { client: GeoClient; calls: GeoCall[] } | null = null): Promise<SimResult> {
   // Una foto no trae mensajes del futuro: un caso así pasaría por el motivo equivocado.
   if (snapshot.messages.some((m) => m.at > snapshot.now)) throw new Error("un mensaje es posterior a la hora de la simulación");
   // El conocimiento es el de este momento, para la decisión, el resumen y la nota.
   const source = knowledge.source;
   const branchNames = { ...knowledge.branchNames };
   const modelCalls: ModelCall[] = [];
-  const deps = { model: recording(model, modelCalls), knowledge: source, branchNames };
+  const deps = { model: recording(model, modelCalls), knowledge: source, branchNames, ...(maps === null ? {} : { geo: maps.client }) };
   // La decisión con la ficha del pedido (rama 3). `priorForm`: la ficha como quedó la vez anterior;
   // sin ella se lee la conversación entera, que es lo que hace un caso del simulador.
   const { decision, order } = await decideWithOrder(snapshot, deps, priorForm);
@@ -201,15 +213,15 @@ export async function runSnapshot(snapshot: ConversationSnapshot, knowledge: Sim
   // pedido escrito suelto ya no tiene un resumen aparte: está en la ficha.
   const summary = order.summary;
   const note = summary?.ok ? renderOrderNote(summary.summary, { knowledge: source, branchNames }) : null;
-  return { decision, summary, note, modelCalls, order };
+  return { decision, summary, note, modelCalls, order, geoCalls: maps?.calls ?? [] };
 }
 
 export async function simulate(
-  input: { messages: readonly SimMessage[]; state?: SimState; script?: Script }, knowledge: SimKnowledge, options: SimOptions,
+  input: { messages: readonly SimMessage[]; state?: SimState; script?: Script; geo?: GeoScript }, knowledge: SimKnowledge, options: SimOptions,
 ): Promise<SimResult> {
   const snapshot = buildSnapshot(input.messages, input.state ?? {}, options.base);
   // Solo el modelo guionado o el de reglas: acá no entra ningún otro.
-  return runSnapshot(snapshot, knowledge, input.script ? scriptedModel(input.script) : rulesModel(), options.priorForm ?? null);
+  return runSnapshot(snapshot, knowledge, input.script ? scriptedModel(input.script) : rulesModel(), options.priorForm ?? null, input.geo ? scriptedGeoClient(input.geo) : null);
 }
 
 /** Lo que reemplazó el filtro: el de la decisión, o el del resumen si la decisión no llegó a filtrar. */
@@ -262,6 +274,8 @@ export function compare(expect: SimExpect, result: SimResult): string[] {
     for (const piece of expect.order.noteExcludes ?? []) if ((result.order.note ?? "").toLowerCase().includes(piece.toLowerCase())) diffs.push(`la ficha dice "${piece}"`);
     if ("notice" in expect.order) same("aviso para el operador", result.order.notice, expect.order.notice);
   }
+  if (expect.geoSent !== undefined) same("lo que salió al servicio de mapas", result.geoCalls.flatMap((call) => (call.kind === "locate" ? [call.text] : [])), expect.geoSent);
+  if (expect.geoRoutes !== undefined) same("distancias en auto pedidas", result.geoCalls.filter((call) => call.kind === "route").length, expect.geoRoutes);
   for (const piece of expect.forbidden ?? []) if (seen.includes(piece.toLowerCase())) diffs.push(`aparece "${piece}", que no podía aparecer`);
 
   const received = modelCalls.flatMap((c) => c.received).join(" | ").toLowerCase();

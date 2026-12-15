@@ -22,6 +22,7 @@
  *
  * PURO.
  */
+import { DELIVERY_RESULTS, isCoherentDelivery, type DeliveryInfo } from "./geo-locate";
 import type { CoverageState } from "./pii-filter";
 import type { OrderMode } from "./types";
 
@@ -95,6 +96,8 @@ export interface OrderForm {
   payment: FormField<string>;
   /** Solo presencia. */
   billing: { dni: boolean; affiliate: boolean; address: boolean };
+  /** Del envío, lo que calculó la geolocalización (15/12): zona, sucursal de salida, distancia y tarifa. Ni la dirección ni las coordenadas. */
+  delivery?: DeliveryInfo & { messageId: string | null };
   paymentReceipt: boolean;
   receipts: SiafReceipt[];
   /** La pregunta del agente que espera respuesta. */
@@ -177,6 +180,7 @@ export function setField<K extends FieldName>(f: OrderForm, name: K, value: Valu
     // sucursal y el medio de pago (los de un envío no son los de una sucursal). Se preguntan de nuevo.
     if (changed) {
       f.billing.address = false;
+      Reflect.deleteProperty(f, "delivery");
       f.branch = field("falta_confirmar");
       f.payment = field("no_se_pregunto");
       f.askedKinds = f.askedKinds.filter((k) => k !== "payment" && k !== "address" && k !== "pickup_branch");
@@ -492,7 +496,27 @@ const STATUS_TEXT: Record<FormStatus, string> = {
 export const PENDING = "falta confirmar";
 const COMMITMENT_STATUS: Record<CommitmentStatus, string> = { pendiente: "pendiente", cumplido: "cumplido", cancelado: "cancelado", pendiente_de_revision: "pendiente de revisión" };
 
-export interface NoteDeps { insurerName(id: string): string | null; branchName(id: string): string | null }
+export interface NoteDeps {
+  insurerName(id: string): string | null;
+  branchName(id: string): string | null;
+  /** El link al recorrido en el mapa, desde la sucursal de salida hasta la dirección de ese mensaje. `null`: no se puede armar. */
+  route?(originBranchId: string, messageId: string | null): string | null;
+}
+
+/** Lo del envío, para el operador. Al cliente no se le dice: el costo lo confirma una persona. */
+function deliveryLines(d: NonNullable<OrderForm["delivery"]>, deps: NoteDeps): string[] {
+  if (d.result === "fuera_de_zona") return ["Envío: la dirección está fuera de zona de envío."];
+  if (d.result === "no_ubicada" || d.zone === null || d.originBranchId === null) return ["Envío: no se pudo ubicar la dirección en el mapa."];
+  const name = deps.branchName(d.originBranchId);
+  const origin = name === null ? "una sucursal sin nombre cargado" : `TKL ${name.replace(/^tkl\s+/i, "")}`;
+  const km = d.km === null ? null : `Distancia en auto: ${String(d.km).replace(".", ",")} km.`;
+  const fare = d.result === "ok" && d.fare !== null ? `Tarifa de la planilla: $${d.fare.toLocaleString("es-AR")}, a confirmar por el operador.`
+    : d.result === "duda" ? "Está en el margen de duda de la tarifa: la define el operador."
+    : d.result === "sin_tarifa" ? "La zona no tiene tarifa cargada." : null;
+  const line = [`Envío: zona ${d.zone}, sale de ${origin}.`, ...(km === null || fare === null ? ["No se pudo calcular la distancia."] : [km, fare])].join(" ");
+  const route = deps.route?.(d.originBranchId, d.messageId) ?? null;
+  return route === null ? [line] : [line, `Recorrido: ${route}`];
+}
 
 /** La ficha, como una sola nota para el operador. Misma ficha, mismo texto. */
 export function renderFormNote(f: OrderForm, deps: NoteDeps): string {
@@ -501,7 +525,10 @@ export function renderFormNote(f: OrderForm, deps: NoteDeps): string {
     : x.state === "a_confirmar" ? "a confirmar" : x.state === "no_se_pregunto" ? "no se preguntó" : PENDING);
   const lines = ["Ficha del pedido, armada por el agente. Revisar contra la conversación.", `Estado: ${STATUS_TEXT[f.status]}`];
   lines.push(`Modalidad: ${f.mode.value === null ? PENDING : MODE_TEXT[f.mode.value]}`);
-  if (f.mode.value === "delivery") lines.push(`Dirección: ${f.billing.address ? "recibida" : "falta"}`);
+  if (f.mode.value === "delivery") {
+    lines.push(`Dirección: ${f.billing.address ? "recibida" : "falta"}`);
+    if (f.billing.address && f.delivery) lines.push(...deliveryLines(f.delivery, deps));
+  }
   else if (f.branch.state !== "no_aplica") {
     const name = f.branch.value === null ? null : deps.branchName(f.branch.value);
     lines.push(`Sucursal: ${f.branch.value === null ? PENDING : name === null ? "sucursal sin nombre cargado" : f.branch.state === "confirmado" ? name : `${name} (${PENDING})`}`);
@@ -567,7 +594,13 @@ const strings = (v: unknown, max: number, each = 300): v is string[] => Array.is
  * acepta solo si tiene exactamente la forma de una ficha. Lo que no, se descarta y se empieza de nuevo.
  */
 export function parseOrderForm(v: unknown): OrderForm | null {
-  if (!isObject(v) || !exact(v, FORM_KEYS) || v.version !== 1 || !short(v.conversationKey) || typeof v.segmentStartAt !== "number" || !STATUSES.includes(v.status as string)) return null;
+  if (!isObject(v)) return null;
+  // Lo del envío es optativo: una ficha de antes de la geolocalización no lo trae.
+  const { delivery, ...rest } = v;
+  if (delivery !== undefined && !(isObject(delivery) && exact(delivery, ["result", "zone", "originBranchId", "km", "fare", "messageId"]) && (DELIVERY_RESULTS as readonly unknown[]).includes(delivery.result)
+    && optional(delivery.zone, 120) && optional(delivery.originBranchId, 64) && optional(delivery.messageId, 100)
+    && [delivery.km, delivery.fare].every((n) => n === null || typeof n === "number") && isCoherentDelivery(delivery as unknown as DeliveryInfo))) return null;
+  if (!exact(rest, FORM_KEYS) || v.version !== 1 || !short(v.conversationKey) || typeof v.segmentStartAt !== "number" || !STATUSES.includes(v.status as string)) return null;
   const isText = (x: unknown) => short(x);
   if (!optional(v.cursor, 100) || typeof v.started !== "boolean" || typeof v.itemsUnread !== "boolean" || typeof v.nextId !== "number" || typeof v.paymentReceipt !== "boolean") return null;
   if (!isField(v.mode, (x) => x === "pickup" || x === "delivery") || !isField(v.branch, isText) || !isField(v.coverage, (x) => x === "obra_social" || x === "particular")) return null;

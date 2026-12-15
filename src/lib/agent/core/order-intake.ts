@@ -31,7 +31,10 @@ import {
   refreshClarifications, removeItem, setDetail, setField, setInsurers, setItemField, settleCommitments, settleModified, tickCommitments, type FormEvent, type FormItem, type Meta, type OrderForm,
 } from "./order-form";
 import { checkItems, MAX_MESSAGES, summarizeOrder, wellFormed, type OrderSummaryResult } from "./order-summary";
-import { NONE_OPEN_TODAY_TEXT, OPEN_TODAY_START, ORDER_TAKEN_TEXT, TOKEN_REMINDER_TEXT, askedIn, isWaitNotice, optionPromotionText } from "./order-texts";
+import type { GeoClient } from "./geo";
+import { deliveryFor, geoFor, knownPlaces, nearestToMessage } from "./geo-locate";
+import { placeText } from "./geo-place";
+import { NONE_OPEN_TODAY_TEXT, OPEN_TODAY_START, ORDER_TAKEN_TEXT, SUGGEST_PICKUP_ONE_END, SUGGEST_PICKUP_TWO_END, TOKEN_REMINDER_TEXT, askedIn, isWaitNotice, optionPromotionText } from "./order-texts";
 import { DEFAULT_PII_FILTER_CONFIG, PLACEHOLDER_LABELS, filterConversation, readSafeText, type FilteredMessage, type PiiCounts, type PiiFilterConfig } from "./pii-filter";
 import { asksForProduct, compiled, isMenuClosing } from "./text-rules";
 import type { ConversationSnapshot, OrderMode, SnapshotMessage } from "./types";
@@ -40,6 +43,8 @@ export interface IntakeDeps {
   model: AgentModel;
   knowledge: KnowledgeSource | null;
   branchNames?: Readonly<Record<string, string>>;
+  /** El servicio de mapas (15/12). Se usa solo con el interruptor de la configuración prendido. */
+  geo?: GeoClient;
 }
 
 export interface IntakeResult {
@@ -53,6 +58,8 @@ export interface IntakeResult {
   consumed: boolean;
   /** El resumen del pedido que cerró el menú, si se leyó en esta vuelta y el cierre es lo último: no hace falta armarlo de nuevo. */
   seededSummary: OrderSummaryResult | null;
+  /** Las sucursales más cercanas al lugar que el cliente dio al contestar dónde retira. Vale para esta vuelta: no se guarda. */
+  suggested: string[];
   modelUsage: ModelUsage[];
   /** Si el control final frenó un mensaje antes de mandarlo al modelo: los códigos, nunca el texto. */
   leakCodes: LeakCode[];
@@ -75,6 +82,8 @@ const SAYS_PRESCRIPTION = word("recetas?");
 const SAYS_RECEIPT = word("comprobante|transferencia|pago");
 const SAYS_PRIVATE = word("particular|sin obra social|sin cobertura");
 const SAYS_NO = word("no|ma[nñ]ana|otro d[ií]a|cuando puedan|sin apuro");
+/** Acepta la sucursal que se le sugirió. */
+const ACCEPTS = word("s[ií]|dale|ok|okey|bueno|buen[ií]simo|perfecto|listo|de una|joya|ah[ií]|en esa|esa");
 const SAYS_YES = word("s[ií]|dale|hoy|urgente|ya|cuanto antes|lo antes posible|por favor|porfa");
 const SAYS_TODAY = word("(?:para|lo necesito|lo quiero|la necesito|la quiero) hoy|hoy mismo");
 const SAYS_NOT_TODAY = word("para ma[nñ]ana|no es para hoy|no (?:lo|la) necesito hoy");
@@ -121,7 +130,7 @@ const clone = (form: OrderForm): OrderForm => JSON.parse(JSON.stringify(form)) a
 export async function advanceOrderForm(prior: OrderForm | null, s: ConversationSnapshot, deps: IntakeDeps): Promise<IntakeResult> {
   const key = conversationKey(s);
   const start = segmentMs(s);
-  const untouched = (form: OrderForm): IntakeResult => ({ form, events: [], notice: null, consumed: form.turnConsumed, seededSummary: null, modelUsage: [], leakCodes: [], replaced: null });
+  const untouched = (form: OrderForm): IntakeResult => ({ form, events: [], notice: null, consumed: form.turnConsumed, seededSummary: null, suggested: [], modelUsage: [], leakCodes: [], replaced: null });
   // Sin tramo conocido no se sabe qué es de esta compra y qué de una anterior: no se lee nada.
   const own = prior !== null && prior.conversationKey === key ? prior : null;
   if (start === null) return untouched(own ? clone(own) : emptyForm(key, 0));
@@ -148,7 +157,10 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
   const knowledge = deps.knowledge;
   const now = new Date(s.now).getTime();
   const known = new Set(form.events);
-  const result: IntakeResult = { form, events: [], notice: null, consumed: false, seededSummary: null, modelUsage: [], leakCodes: [], replaced: null };
+  const result: IntakeResult = { form, events: [], notice: null, consumed: false, seededSummary: null, suggested: [], modelUsage: [], leakCodes: [], replaced: null };
+  // Por reloj no hay ningún mensaje nuevo que ubicar: no sale nada al servicio de mapas.
+  const geo = s.clock === true ? null : geoFor(s.config, deps.geo);
+  const places = geo === null ? [] : knownPlaces(knowledge);
   const finish = (): IntakeResult => {
     result.events = form.events.filter((e) => !known.has(e));
     result.notice = eventsNotice(result.events);
@@ -290,7 +302,10 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
     // Sucursal de retiro: al contestar la pregunta, o dicha junto con el retiro. Un mensaje con una dirección no nombra una sucursal.
     if (form.mode.value === "pickup" && branches.length > 0 && raw !== "" && !safe.includes(mark("DIRECCION")) && (q?.kind === "pickup_branch" || !asks)) {
       const match = matchBranch(raw, branches, false);
-      const chosen = match.kind === "one" ? branches.find((b) => b.id === match.id) : undefined;
+      // "Sí" a la sucursal que se le sugirió: es la que nombra esa sugerencia, que es lo que el cliente recibió.
+      const offered = match.kind !== "one" && q?.kind === "pickup_branch" && !asks && ACCEPTS.test(raw) && !SAYS_NO.test(raw) && (previous?.text ?? "").includes(SUGGEST_PICKUP_ONE_END) ? matchBranch(previous?.text ?? "", branches, false) : null;
+      const picked = match.kind === "one" ? match.id : offered !== null && offered.kind === "one" ? offered.id : null;
+      const chosen = picked === null ? undefined : branches.find((b) => b.id === picked);
       // Sin la pregunta, solo si la dijo junto con el retiro o el mensaje no dice otra cosa.
       if (chosen && (q?.kind === "pickup_branch" || modeChanged || SAYS_PICKUP.test(raw) || answersOnlyBranch(raw, branches))) {
         const shown = (name: string) => `TKL ${name.replace(/^tkl\s+/i, "")}`;
@@ -300,6 +315,24 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
       }
     }
 
+    // Contestó dónde retira con un lugar (una dirección, un barrio, una referencia): se le sugiere la más cercana
+    // que abra hoy y trabaje con su cobertura. Solo en la tanda que disparó esta vuelta, y una vez.
+    const suggestedBefore = (previous?.text ?? "").includes(SUGGEST_PICKUP_ONE_END) || (previous?.text ?? "").includes(SUGGEST_PICKUP_TWO_END);
+    if (geo !== null && knowledge !== null && readingLatest && q?.kind === "pickup_branch" && form.mode.value === "pickup" && form.branch.state !== "confirmado" && raw !== "" && !asks && !modeChanged && !suggestedBefore
+      // Una localidad o un barrio que la planilla ya conoce se resuelve con la planilla, sin salir al mapa.
+      && matchBranch(raw, branches, false).kind === "none") {
+      const today = new Date(s.now);
+      const covered = [...form.insurerIds, ...form.programIds];
+      const eligible = branches.filter((b) => {
+        const hours = knowledge.hoursToday?.(b.id, today) ?? null;
+        if (hours !== null && hours.day.when === "today" && hours.day.ranges.length === 0) return false;
+        return covered.every((id) => knowledge.branchesAccepting(id).includes(b.id));
+      }).map((b) => ({ id: b.id, point: knowledge.branchPoint?.(b.id) ?? null }));
+      result.suggested = await nearestToMessage(geo, raw, eligible, places);
+      // Con una sugerencia para hacerle, lo que escribió queda leído como parte del pedido.
+      if (result.suggested.length > 0) resolved = true;
+    }
+
     // Datos de facturación y de entrega: solo que llegaron. El filtro ya los tapó.
     // Si se lo pidió una persona o el agente, la respuesta entera queda tapada: vale como recibido si trae un número.
     // El recordatorio del token nombra la credencial, pero no pide ningún número.
@@ -307,8 +340,18 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
     const gave = !asks && /\d{5,}/.test(raw);
     if (safe.includes(mark("DNI")) || (gave && ASKS_DNI.test(asked))) took(setField(form, "dni", true, "cliente", meta));
     if (safe.includes(mark("AFILIADO")) || (gave && ASKS_AFFILIATE.test(asked))) took(setField(form, "affiliate", true, "cliente", meta));
-    if (form.mode.value !== "pickup" && (safe.includes(mark("DIRECCION")) || (q?.kind === "address" && !modeChanged && raw !== "" && !asks && !isClosingOnly(raw) && !NOT_YET.test(raw)))) {
-      took(setField(form, "address", true, "cliente", meta));
+    // Otra dirección después de la que ya se ubicó, la haya marcado el filtro o no.
+    const another = form.delivery !== undefined && form.delivery.messageId !== meta.messageId && !asks && (safe.includes(mark("DIRECCION")) || placeText(raw, knownPlaces(knowledge))?.kind === "address");
+    if (form.mode.value !== "pickup" && (another || safe.includes(mark("DIRECCION")) || (q?.kind === "address" && !modeChanged && raw !== "" && !asks && !isClosingOnly(raw) && !NOT_YET.test(raw)))) {
+      const first = took(setField(form, "address", true, "cliente", meta));
+      // Otra dirección después: lo que se había calculado para la anterior deja de valer, haya o no servicio de mapas.
+      if (another) Reflect.deleteProperty(form, "delivery");
+      // La zona, la distancia y la tarifa del envío, para la nota del operador. Solo con un pedido de envío
+      // armado, y solo en la tanda que disparó esta vuelta: una vuelta, una búsqueda.
+      if (geo !== null && knowledge !== null && readingLatest && form.mode.value === "delivery" && hasOrder(form) && (first || another)) {
+        const info = await deliveryFor(geo, raw, { zones: knowledge.deliveryZones?.() ?? [], doubtKm: knowledge.deliveryDoubtKm?.(), branchPoint: (id) => knowledge.branchPoint?.(id) ?? null, known: places });
+        if (info !== null) form.delivery = { ...info, messageId: meta.messageId };
+      }
       resolved = true;
       if (q?.kind === "address") answered();
     }
@@ -416,7 +459,11 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
     const closing = all[round.closing];
     if (form.seeded.includes(closing.id)) return;
     // Un pedido por el menú es otra ficha (un cierre nuevo es un pedido nuevo, 07/12): lo anterior, del menú o del chat, no se mezcla.
-    if (form.seeded.length > 0 || hasOrder(form)) Object.assign(form, emptyForm(key, start as number), { seeded: [...form.seeded], taken: false });
+    if (form.seeded.length > 0 || hasOrder(form)) {
+      // Lo del envío del pedido anterior tampoco se mezcla: es un campo optativo, y la ficha vacía no lo pisa.
+      Reflect.deleteProperty(form, "delivery");
+      Object.assign(form, emptyForm(key, start as number), { seeded: [...form.seeded], taken: false });
+    }
     form.seeded.push(closing.id);
     form.started = true;
     const menu: Meta = { at: closing.at.getTime(), messageId: closing.id, by: "menu" };

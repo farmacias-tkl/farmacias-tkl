@@ -16,6 +16,7 @@ import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { readJsonBody } from "@/lib/agent/leak-test/http";
+import { buildGoogleGeoClient } from "@/lib/agent/geo/google";
 import { buildAgentClient } from "@/lib/agent/model/client";
 import { tryAccess } from "@/lib/agent/try/access";
 import { tryPost } from "@/lib/agent/try/handler";
@@ -36,6 +37,8 @@ export async function POST(req: NextRequest) {
   const { status, body } = await tryPost({
     access,
     client: buildAgentClient(),
+    // Con la clave cargada y la casilla de la prueba prendida. Sin alguna de las dos, no sale nada al servicio de mapas.
+    geo: buildGoogleGeoClient(),
     body: access.status === 200 ? await readJsonBody(req) : null,
     loadKnowledge: () => loadTryKnowledge(prisma),
     store: prisma,

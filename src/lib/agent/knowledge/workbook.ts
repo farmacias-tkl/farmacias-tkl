@@ -48,8 +48,9 @@ const BRANCH = ["sucursal id", "sucursal"] as const;
 const ATTENTION = ["atiende desde", "atiende hasta", "abre", "cierra"] as const;
 
 export const SHEETS: readonly SheetDef[] = [
-  { section: "sucursales", name: "Direcciones", columns: [...BRANCH, "atiende público", "dirección", "localidad", "referencia", "barrios cercanos"], prefilled: BRANCH, optional: ["barrios cercanos"],
-    fields: { branchId: "sucursal id", atiendePublico: "atiende público", direccion: "dirección", localidad: "localidad", referencia: "referencia", barriosCercanos: "barrios cercanos" } },
+  { section: "sucursales", name: "Direcciones", columns: [...BRANCH, "atiende público", "dirección", "localidad", "referencia", "barrios cercanos", "latitud", "longitud"], prefilled: BRANCH,
+    optional: ["barrios cercanos", "latitud", "longitud"],
+    fields: { branchId: "sucursal id", atiendePublico: "atiende público", direccion: "dirección", localidad: "localidad", referencia: "referencia", barriosCercanos: "barrios cercanos", latitud: "latitud", longitud: "longitud" } },
   { section: "horarios", name: "Horarios", columns: [...BRANCH, "día", "abre 1", "cierra 1", "abre 2", "cierra 2", "cerrado", "abierto 24 h"], prefilled: [...BRANCH, "día"],
     fields: { branchId: "sucursal id", dia: "día", franjas: "abre 1" } },
   { section: "feriados", name: "Feriados", columns: ["fecha", "feriado", ...BRANCH, "abre", "cierra", "cerrado"], prefilled: ["fecha", "feriado", ...BRANCH],
@@ -88,6 +89,10 @@ export const SHEETS: readonly SheetDef[] = [
   { section: "aclaracionesProductos", name: "Aclaraciones de productos", columns: ["producto o familia", "qué preguntar", "opciones", "segunda pregunta", "opciones 2"], prefilled: [], optionalSheet: true,
     optional: ["segunda pregunta", "opciones 2"],
     fields: { producto: "producto o familia", pregunta: "qué preguntar", opciones: "opciones", pregunta2: "segunda pregunta", opciones2: "opciones 2" } },
+  // De qué sucursal salen los envíos de cada zona, y sus tarifas por distancia. Vacía: no se calcula nada del envío.
+  { section: "zonasEnvio", name: "Zonas de envío", columns: ["zona", "sucursal de salida", "localidades", "hasta km", "importe hasta", "importe más"], prefilled: [], optionalSheet: true,
+    optional: ["hasta km", "importe hasta", "importe más"],
+    fields: { zona: "zona", branchId: "sucursal de salida", localidades: "localidades", limiteKm: "hasta km", importeHasta: "importe hasta", importeMas: "importe más" } },
 ];
 
 const README_SHEET = "Leeme";
@@ -162,6 +167,8 @@ const README = [
   ["Los bonos y programas de descuento de un laboratorio van en la misma hoja, con \"programa de laboratorio\" en la columna \"tipo\". En una obra social, \"tipo\" va en \"obra social\" o vacío. Si la planilla no tiene la columna, es un programa la fila cuyo identificador empieza con prog-."],
   ["Obras sociales, \"pide token\": sí si la obra social pide el token de la credencial para validar la orden. Vacía o \"no\": no lo pide."],
   ["Direcciones, \"barrios cercanos\": los barrios desde los que conviene esa sucursal, separados por coma. El agente reconoce la zona por la localidad y por estos barrios. Un barrio puede ir en varias sucursales."],
+  ["Direcciones, \"latitud\" y \"longitud\": dónde está la sucursal, en grados decimales (por ejemplo -34,6037 y -58,3816). Van las dos o ninguna. Con ellas el agente puede sugerir la sucursal más cercana."],
+  ["Zonas de envío: una fila por zona. \"sucursal de salida\": el id o el nombre de la sucursal de la que salen los envíos de la zona. \"localidades\": las localidades o partidos que incluye, separados por coma (para la ciudad, CABA). Las tarifas son opcionales y van las tres: \"hasta km\", \"importe hasta\" e \"importe más\"."],
   ["Servicios, \"condiciones\": si tiene texto, el agente lo agrega tal cual al final de cada respuesta sobre ese servicio."],
   ["Servicios, \"sucursal alternativa\": solo en una fila con \"disponible\" en no. Va el id o el nombre de la sucursal que se le recomienda al cliente; tiene que tener ese servicio disponible. Vacía: el agente nombra todas las que lo tienen."],
   ["Atención del Call Center: el horario del Call Center principal (el WhatsApp de la cadena), una fila por día y una para los feriados. Un día en que no atiende va con \"cerrado\" en sí. Un día sin completar queda sin dato."],
@@ -483,7 +490,23 @@ export function importWorkbook(file: Uint8Array, input: { branches: TemplateBran
     if (atiendePublico === null) { if (!r.failed) counts.sucursalesSinMarcar++; return; }
     // Los barrios cercanos, separados por coma. Vacía: no va el campo.
     const barrios = (r.text("barrios cercanos") ?? "").split(/[,\n]/).map((x) => x.trim()).filter(Boolean);
-    push("sucursales", r, { branchId: branchId!, atiendePublico, direccion, localidad, referencia, ...(barrios.length > 0 ? { barriosCercanos: barrios } : {}) });
+    // Las coordenadas, en grados decimales, con punto o con coma.
+    const degrees = (column: string): number | undefined => {
+      // El número de la celda, entero: lo que muestra Excel puede venir recortado por el formato.
+      const cell = r.number(column);
+      if (cell === null) return undefined;
+      const written = typeof cell === "number" ? "" : cell.trim();
+      const n = typeof cell === "number" ? cell : /^-?\d{1,3}(?:[.,]\d+)?$/.test(written) ? Number(written.replace(",", ".")) : NaN;
+      if (!Number.isFinite(n)) { r.fail(column, "tiene que ser un número en grados decimales, por ejemplo -34,6037"); return undefined; }
+      return n;
+    };
+    const latitud = degrees("latitud"), longitud = degrees("longitud");
+    if (!r.failed && latitud !== undefined && longitud === undefined) r.fail("longitud", "falta: la latitud y la longitud van las dos");
+    if (!r.failed && longitud !== undefined && latitud === undefined) r.fail("latitud", "falta: la latitud y la longitud van las dos");
+    push("sucursales", r, {
+      branchId: branchId!, atiendePublico, direccion, localidad, referencia, ...(barrios.length > 0 ? { barriosCercanos: barrios } : {}),
+      ...(latitud !== undefined && longitud !== undefined ? { latitud, longitud } : {}),
+    });
   }, () => { counts.sucursalesSinMarcar++; });
 
   eachRow("horarios", (r) => {
@@ -530,6 +553,23 @@ export function importWorkbook(file: Uint8Array, input: { branches: TemplateBran
     if (pregunta2 !== null && opciones2.length < 2) r.fail("opciones 2", "van dos opciones o más, separadas por punto y coma");
     if (pregunta2 === null && opciones2.length > 0) r.fail("segunda pregunta", "falta la pregunta de esas opciones");
     push("aclaracionesProductos", r, { producto, pregunta: pregunta!, opciones, pregunta2, opciones2 });
+  });
+
+  eachRow("zonasEnvio", (r) => {
+    const zona = r.text("zona", true);
+    // La sucursal de salida: su id, o su nombre como está en la planilla.
+    const written = r.required("sucursal de salida");
+    let branchId: string | undefined;
+    if (written !== null) {
+      const exact = input.branches.filter((b) => b.name.trim() === written.trim());
+      const alike = input.branches.filter((b) => normalizeName(b.name) === normalizeName(written));
+      branchId = branchById.has(written) ? written : exact.length === 1 ? exact[0].id : alike.length === 1 ? alike[0].id : undefined;
+      if (branchId === undefined) r.fail("sucursal de salida", alike.length > 1 ? "hay más de una sucursal con ese nombre: poné el id" : "tiene que ser el id o el nombre de una sucursal");
+    }
+    const localidades = (r.text("localidades") ?? "").split(/[,\n]/).map((x) => x.trim()).filter(Boolean);
+    if (localidades.length === 0) r.fail("localidades", "falta el dato: las localidades o partidos de la zona, separados por coma");
+    const number = (column: string) => { const v = r.plain(column); return v === null ? null : v.trim(); };
+    push("zonasEnvio", r, { zona: zona!, branchId: branchId!, localidades, limiteKm: number("hasta km"), importeHasta: number("importe hasta"), importeMas: number("importe más") });
   });
 
   eachRow("obrasSociales", (r) => {
@@ -703,6 +743,12 @@ class RowReader {
   /** El valor tal cual, sin control de datos personales: solo para lo que se valida contra una lista cerrada. */
   plain(column: string): string | null {
     return asString(this.get(column), this.shown(column));
+  }
+
+  /** Un número: el de la celda si es numérica, o el texto como está escrito. No lo que muestra Excel. */
+  number(column: string): number | string | null {
+    const v = this.get(column);
+    return typeof v === "number" ? v : asString(v);
   }
 
   /** Solo dígitos (un EAN): el número entero, no como lo muestra Excel. */

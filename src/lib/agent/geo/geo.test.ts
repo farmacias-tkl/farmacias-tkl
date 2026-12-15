@@ -1,0 +1,97 @@
+/**
+ * Geolocalización: lo que es del código y no llama a nadie. PURO. Todos los datos son inventados.
+ *
+ *   npx tsx src/lib/agent/geo/geo.test.ts
+ */
+import assert from "node:assert/strict";
+import { deliveryQuote, haversineKm, mapLink, nearestBranches, zoneOf, type DeliveryZone } from "../core/geo";
+import { placeText } from "../core/geo-place";
+
+let passed = 0;
+const failures: string[] = [];
+function test(name: string, fn: () => void) {
+  try { fn(); passed++; console.log(`  ✓ ${name}`); }
+  catch (e) { failures.push(name); console.error(`  ✗ ${name}: ${e instanceof Error ? e.message : String(e)}`); }
+}
+
+test("el lugar: del mensaje sale solo la dirección, la esquina, el barrio o la referencia", () => {
+  assert.deepEqual(placeText("Hola, vivo en Calle Inventada 1234"), { text: "Calle Inventada 1234", kind: "address" });
+  // La localidad va solo si es una de las que conoce la planilla: lo que sigue a la coma puede ser cualquier cosa.
+  assert.deepEqual(placeText("mandalo a Av. Ficticia 250, Villa Ficticia", ["Villa Ficticia"]), { text: "Av. Ficticia 250, Villa Ficticia", kind: "address" });
+  assert.deepEqual(placeText("mandalo a Av. Ficticia 250, Villa Ficticia"), { text: "Av. Ficticia 250", kind: "address" });
+  assert.deepEqual(placeText("Avenida Ficticia 250, Persona Inventada", ["Villa Ficticia"]), { text: "Avenida Ficticia 250", kind: "address" });
+  assert.deepEqual(placeText("Avenida Ficticia 250, Planta Baja", ["Villa Ficticia"]), { text: "Avenida Ficticia 250", kind: "address" });
+  // Esquinas con números, y un nombre que empieza con artículo.
+  assert.deepEqual(placeText("Calle 12 y 60"), { text: "Calle 12 y 60", kind: "address" });
+  assert.deepEqual(placeText("Av. de Mayo y 9 de Julio"), { text: "Av. de Mayo y 9 de Julio", kind: "address" });
+  assert.deepEqual(placeText("vivo en La Loma Falsa"), { text: "La Loma Falsa", kind: "area" });
+  // Una altura seguida de otra calle no se sabe qué es: no sale.
+  assert.equal(placeText("Calle 122 y 60"), null);
+  assert.deepEqual(placeText("Calle Inventada y Pasaje Imaginario"), { text: "Calle Inventada y Pasaje Imaginario", kind: "address" });
+  assert.deepEqual(placeText("estoy en la esquina de Inventada y Ficticia"), { text: "Inventada y Ficticia", kind: "address" });
+  assert.deepEqual(placeText("vivo en Barrio Imaginario"), { text: "Barrio Imaginario", kind: "area" });
+  assert.deepEqual(placeText("cerca del Hospital Inventado"), { text: "Hospital Inventado", kind: "area" });
+  // Un nombre suelto puede ser un barrio o una persona: sale solo si la planilla lo conoce, si dice dónde ("vivo en") o si nombra un tipo de lugar.
+  assert.deepEqual(placeText("Loma Falsa", ["Loma Falsa"]), { text: "Loma Falsa", kind: "area" });
+  assert.deepEqual(placeText("Plaza Imaginaria"), { text: "Plaza Imaginaria", kind: "area" });
+  for (const text of ["Loma Falsa", "Persona Inventada", "Hola Persona Inventada", "sí, Persona Inventada"]) assert.equal(placeText(text), null, text);
+  // Un producto con su dosis no es una dirección.
+  for (const text of ["Ibuprofeno 600 mg", "Analgésico Inventado 400mg", "jarabe inventado 120 ml", "crema ficticia 50 g", "Vitamina Inventada 1000 UI", "pañales x 40", "Analgésico Inventado 400 comprimidos"]) assert.equal(placeText(text), null, text);
+});
+
+test("el lugar: piso, departamento, nombre, teléfono, documento o afiliado no salen; si no se puede separar, no sale nada", () => {
+  assert.deepEqual(placeText("Calle Inventada 1234 piso 2 depto B"), { text: "Calle Inventada 1234", kind: "address" });
+  assert.deepEqual(placeText("Calle Inventada 1234 3° A, timbre 4"), { text: "Calle Inventada 1234", kind: "address" });
+  assert.deepEqual(placeText("Calle Inventada 1234, soy Persona Inventada, tel 11 5555 0000"), { text: "Calle Inventada 1234", kind: "address" });
+  assert.deepEqual(placeText("Soy Persona Inventada, DNI 99.999.999, vivo en Calle Inventada 1234"), { text: "Calle Inventada 1234", kind: "address" });
+  assert.deepEqual(placeText("Calle Inventada 1234\nafiliado 000111222333\n1155550000"), { text: "Calle Inventada 1234", kind: "address" });
+  for (const text of ["1155550000", "mi dni es 99999999", "persona@inventada.test", "Me cobraron doble", "¿a qué hora cierran?", "sí, dale", "no sé", "", "x".repeat(300)]) assert.equal(placeText(text), null, text);
+  // Nunca sale una cifra de seis dígitos o más, ni un arroba.
+  for (const text of ["Calle Inventada 1234 cel 1155550000", "Inventada 99999999", "vivo en persona@inventada.test"]) {
+    const p = placeText(text);
+    assert.ok(p === null || (!/\d{6,}/.test(p.text.replace(/\s/g, "")) && !p.text.includes("@")), text);
+  }
+});
+
+test("distancia en línea recta y sucursal más cercana; con otra casi igual de cerca van las dos", () => {
+  const a = { lat: -34.6, lng: -58.4 };
+  assert.ok(Math.abs(haversineKm(a, { lat: -34.6, lng: -58.5 }) - 9.15) < 0.1);
+  assert.equal(haversineKm(a, a), 0);
+  const branches = [{ id: "a", point: { lat: -34.6, lng: -58.41 } }, { id: "b", point: { lat: -34.6, lng: -58.5 } }, { id: "c", point: { lat: -34.6, lng: -58.413 } }, { id: "sin", point: null }];
+  assert.deepEqual(nearestBranches(a, branches).map((n) => n.id), ["a", "c"]);
+  assert.deepEqual(nearestBranches(a, branches.filter((b) => b.id !== "c")).map((n) => n.id), ["a"]);
+  assert.deepEqual(nearestBranches(a, [{ id: "sin", point: null }]), []);
+  assert.equal(nearestBranches(a, branches)[0].km, 0.9);
+});
+
+const ZONES: DeliveryZone[] = [
+  { name: "Capital", originBranchId: "suc-1", localities: ["CABA"], fare: { limitKm: 5, upTo: 6000, beyond: 8000 } },
+  { name: "Villa Ficticia", originBranchId: "suc-2", localities: ["Villa Ficticia", "Partido Inventado"], fare: null },
+];
+
+test("la zona de envío sale de la localidad o el partido; 'Buenos Aires' provincia no es la ciudad", () => {
+  assert.equal(zoneOf(["Buenos Aires", "Comuna 5", "Ciudad Autónoma de Buenos Aires"], ZONES)?.name, "Capital");
+  assert.equal(zoneOf(["CABA"], ZONES)?.name, "Capital");
+  assert.equal(zoneOf(["villa ficticia", "Otro Partido", "Provincia de Buenos Aires"], ZONES)?.name, "Villa Ficticia");
+  assert.equal(zoneOf(["Otra Localidad", "Partido Inventado", "Provincia de Buenos Aires"], ZONES)?.name, "Villa Ficticia");
+  assert.equal(zoneOf(["Otra Localidad", "Otro Partido", "Provincia de Buenos Aires"], ZONES), null);
+  assert.equal(zoneOf(["Otra Localidad", "Otro Partido", "Buenos Aires"], ZONES), null);
+});
+
+test("la tarifa: según la distancia, sin decidir dentro del margen de duda, y sin tarifa si la zona no la tiene", () => {
+  assert.deepEqual(deliveryQuote(3.24, ZONES[0], 0.5), { km: 3.2, fare: 6000, band: "upTo", doubt: false });
+  assert.deepEqual(deliveryQuote(7, ZONES[0], 0.5), { km: 7, fare: 8000, band: "beyond", doubt: false });
+  assert.deepEqual(deliveryQuote(5.3, ZONES[0], 0.5), { km: 5.3, fare: null, band: null, doubt: true });
+  assert.deepEqual(deliveryQuote(4.5, ZONES[0], 0.5), { km: 4.5, fare: null, band: null, doubt: true });
+  assert.deepEqual(deliveryQuote(4.4, ZONES[0], 0.5), { km: 4.4, fare: 6000, band: "upTo", doubt: false });
+  assert.deepEqual(deliveryQuote(3, ZONES[1], 0.5), { km: 3, fare: null, band: null, doubt: false });
+});
+
+test("el link al mapa lleva el recorrido desde la sucursal de salida, sin clave", () => {
+  const link = mapLink({ lat: -34.6, lng: -58.4 }, "Calle Inventada 1234, Villa Ficticia");
+  assert.equal(link, "https://www.google.com/maps/dir/?api=1&origin=-34.6%2C-58.4&destination=Calle%20Inventada%201234%2C%20Villa%20Ficticia&travelmode=driving");
+  assert.ok(!/key=/.test(link));
+});
+
+console.log(`\ngeo: ${passed} ok, ${failures.length} fail`);
+if (failures.length) process.exit(1);

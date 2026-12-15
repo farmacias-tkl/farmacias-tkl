@@ -31,6 +31,8 @@ export const TRY_KIND_LABELS: Readonly<Record<TryKind, string>> = {
 export type TryCoverage = { type: "sin_contestar" } | { type: "particular" } | { type: "obra_social"; insurerId: string };
 
 export interface TryScenario {
+  /** La geolocalización (15/12), prendida para esta prueba. Sin el campo, apagada. */
+  geolocation?: boolean;
   kind: TryKind;
   /** La sucursal de la conversación. Obligatoria con retiro; no va con envío. */
   branchId: string | null;
@@ -103,8 +105,10 @@ const text = (v: unknown): string | null | undefined =>
 const time = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0;
 
 function parseScenario(v: unknown, options: TryOptions): TryScenario | null {
-  if (!isObject(v) || !onlyKeys(v, ["kind", "branchId", "coverage", "order", "waiting"])) return null;
+  if (!isObject(v) || !onlyKeys(v, ["kind", "branchId", "coverage", "order", "waiting", "geolocation"])) return null;
   if (v.waiting !== undefined && typeof v.waiting !== "boolean") return null;
+  if (v.geolocation !== undefined && typeof v.geolocation !== "boolean") return null;
+  const geolocation = v.geolocation === true ? { geolocation: true as const } : {};
   const waiting = v.waiting === true;
   const kind = TRY_KINDS.find((k) => k === v.kind);
   if (!kind) return null;
@@ -126,7 +130,7 @@ function parseScenario(v: unknown, options: TryOptions): TryScenario | null {
     // En una conversación nueva no hubo menú: no hay pedido ni cobertura contestada.
     if (order !== null || coverage.type !== "sin_contestar" || waiting) return null;
   } else if (order === null) return null;
-  return { kind, branchId, coverage, order, waiting };
+  return { kind, branchId, coverage, order, waiting, ...geolocation };
 }
 
 export function parseTryRequest(body: unknown, options: TryOptions, now: Date): { ok: true; request: TryRequest } | { ok: false; code: ParseFailure } {
@@ -247,6 +251,7 @@ export function buildTryConversation(request: TryRequest, options: TryOptions, n
       nowMinute: minute(Math.max(now.getTime() + request.advancedMs, newest)),
       // Pasó el tiempo: se decide sin mensaje nuevo, y sin llamar al modelo por lo que ya se decidió.
       ...(request.tick ? { clock: true } : {}),
+      ...(scenario.geolocation === true ? { geolocation: true } : {}),
     },
   };
 }

@@ -18,6 +18,7 @@ import type { InsurerAtBranch, KnowledgeInsurer, KnowledgeSource, RawEntry, Sele
 import { joinOfferTexts, promotionOfferText, promotionParts } from "./offer-text";
 import { HOLIDAY_ROW, type CallCenterDay, type CallCenterWeekRow } from "../core/call-center-hours";
 import { isOwnSchedule, serviceKindOf, type ServiceRow } from "../core/service-flow";
+import { DEFAULT_DOUBT_KM, type DeliveryZone, type GeoPoint } from "../core/geo";
 import { activePromotions, arDayISO, dispatchBranchIds, entryKey, insurerKind, normalizeName, programNames, type DayRanges, type KnowledgeContent } from "./schema";
 
 /** Qué días son feriado, y para qué años se sabe. Un año sin lista NO es un año sin feriados. */
@@ -226,6 +227,21 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
   const allBranchIds = content.sucursales.map((s) => s.branchId).sort();
 
   const branchLocality = (branchId: string) => content.sucursales.find((s) => s.branchId === branchId)?.localidad ?? null;
+  const branchPoint = (branchId: string): GeoPoint | null => {
+    const row = content.sucursales.find((s) => s.branchId === branchId);
+    return row && row.atiendePublico && row.latitud !== undefined && row.longitud !== undefined ? { lat: row.latitud, lng: row.longitud } : null;
+  };
+  const toNumber = (written: string) => Number(written.replace(",", "."));
+  const deliveryZones = (): DeliveryZone[] => content.zonasEnvio.map((z) => ({
+    name: z.zona, originBranchId: z.branchId, localities: [...z.localidades],
+    fare: z.limiteKm !== null && z.importeHasta !== null && z.importeMas !== null ? { limitKm: toNumber(z.limiteKm), upTo: toNumber(z.importeHasta), beyond: toNumber(z.importeMas) } : null,
+  }));
+  /** El margen de duda de la hoja Envíos; sin la regla, el de siempre. */
+  const deliveryDoubtKm = (): number => {
+    const written = content.envios.find((e) => e.regla === "margen_de_duda_km")?.valor ?? null;
+    const n = written === null ? NaN : toNumber(written);
+    return Number.isFinite(n) && n >= 0 ? n : DEFAULT_DOUBT_KM;
+  };
   const branchNeighborhoods = (branchId: string) => [...(content.sucursales.find((s) => s.branchId === branchId)?.barriosCercanos ?? [])];
 
   const branchAddress = (branchId: string) => {
@@ -309,5 +325,5 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
     return r.ok && r.entry.hours ? { key: r.entry.key, day: r.entry.hours } : null;
   }
 
-  return { version, services, hoursToday, insurers, insurerAtBranch, insurerDisplayName, branchesAccepting, allBranchIds, publicBranchIds, branchLocality, branchNeighborhoods, branchAddress, callCenter, orderHours, openBranchesNow, insurerAsksToken, productClarification, optionPromotion, paymentMethods, dispatchBranchIds: dispatch, select, approvedText, joinApproved: joinOfferTexts, stillHolds };
+  return { version, services, hoursToday, insurers, insurerAtBranch, insurerDisplayName, branchesAccepting, allBranchIds, publicBranchIds, branchLocality, branchNeighborhoods, branchPoint, deliveryZones, deliveryDoubtKm, branchAddress, callCenter, orderHours, openBranchesNow, insurerAsksToken, productClarification, optionPromotion, paymentMethods, dispatchBranchIds: dispatch, select, approvedText, joinApproved: joinOfferTexts, stillHolds };
 }

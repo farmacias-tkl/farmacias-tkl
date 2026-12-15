@@ -10,6 +10,7 @@
  */
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { AREA_BOUNDS, localityKey } from "../core/geo";
 import { serviceKindOf } from "../core/service-flow";
 
 export const KNOWLEDGE_SCHEMA_VERSION = 1;
@@ -137,7 +138,13 @@ const rowSchemas = {
     referencia: shortText.nullable(),
     /** Los barrios cercanos (15/12): el agente reconoce la zona por la localidad y por estos. */
     barriosCercanos: z.array(shortText).max(30).optional(),
-  }).strict(),
+    /** Dónde está la sucursal (15/12), en grados decimales. Van las dos o ninguna, y dentro del área que se atiende. */
+    latitud: z.number().min(AREA_BOUNDS.south).max(AREA_BOUNDS.north).optional(),
+    longitud: z.number().min(AREA_BOUNDS.west).max(AREA_BOUNDS.east).optional(),
+  }).strict().superRefine((r, ctx) => {
+    if (r.latitud !== undefined && r.longitud === undefined) ctx.addIssue({ code: "custom", path: ["longitud"] });
+    if (r.longitud !== undefined && r.latitud === undefined) ctx.addIssue({ code: "custom", path: ["latitud"] });
+  }),
 
   /**
    * Una fila por sucursal y día (1 = lunes … 7 = domingo). Sin franjas = cerrado. Un día sin
@@ -298,6 +305,22 @@ const rowSchemas = {
     pregunta2: shortText.nullable(),
     opciones2: z.array(shortText).max(10),
   }).strict().refine((r) => (r.pregunta2 === null ? r.opciones2.length === 0 : r.opciones2.length >= 2), { path: ["opciones2"] }),
+
+  /**
+   * Zonas de envío (15/12): de qué sucursal salen los envíos de cada zona, qué localidades o
+   * partidos incluye, y sus tarifas por distancia, que van las tres o ninguna. Todo de uso interno.
+   */
+  zonasEnvio: z.object({
+    zona: shortText,
+    branchId: id,
+    localidades: z.array(shortText).min(1).max(60),
+    limiteKm: amount.nullable(),
+    importeHasta: amount.nullable(),
+    importeMas: amount.nullable(),
+  }).strict().superRefine((r, ctx) => {
+    const set = [r.limiteKm, r.importeHasta, r.importeMas].filter((v) => v !== null).length;
+    if (set !== 0 && set !== 3) ctx.addIssue({ code: "custom", path: [r.limiteKm === null ? "limiteKm" : r.importeHasta === null ? "importeHasta" : "importeMas"] });
+  }),
 } as const;
 
 /**
@@ -305,7 +328,7 @@ const rowSchemas = {
  * no las trae: se lee con la sección vacía, y una sección vacía no entra en la huella, así la
  * huella de esas versiones sigue siendo la que tienen guardada.
  */
-export const LATER_SECTIONS = ["atencionCallCenter", "horarioPedidos", "aclaracionesProductos"] as const satisfies readonly (keyof typeof rowSchemas)[];
+export const LATER_SECTIONS = ["atencionCallCenter", "horarioPedidos", "aclaracionesProductos", "zonasEnvio"] as const satisfies readonly (keyof typeof rowSchemas)[];
 const isLater = (s: string) => (LATER_SECTIONS as readonly string[]).includes(s);
 
 export type SectionName = keyof typeof rowSchemas;
@@ -318,7 +341,7 @@ const MAX_ROWS: Record<SectionName, number> = {
   sucursales: 100, horarios: 700, feriados: 4000, obrasSociales: 2000, obrasSocialesAlias: 6000,
   obrasSocialesSiaf: 8000, obrasSocialesManual: 8000, envios: 20, retiro: 101, servicios: 1000,
   tiendaOnline: 10, mediosDePago: 100, promociones: 2000, promocionesPorSucursal: 100,
-  atencionCallCenter: 8, horarioPedidos: 100, aclaracionesProductos: 500,
+  atencionCallCenter: 8, horarioPedidos: 100, aclaracionesProductos: 500, zonasEnvio: 30,
 };
 
 /** Normaliza un nombre para compararlo: mayúsculas, sin acentos ni signos. Es la misma regla que usa el núcleo. */
@@ -384,6 +407,7 @@ const rowKeys: { [S in SectionName]: (row: Row<S>) => string } = {
   atencionCallCenter: (r) => String(r.dia),
   horarioPedidos: (r) => r.branchId,
   aclaracionesProductos: (r) => opaque(...r.producto.map(normalizeName)),
+  zonasEnvio: (r) => opaque(normalizeName(r.zona)),
 };
 /** Tope de largo de una clave guardada. Holgado respecto del máximo que puede generar `rowKeys`. */
 const MAX_KEY_LENGTH = 400;
@@ -404,7 +428,7 @@ export type FieldDestination = "modelo" | "codigo" | "personas";
 
 export const FIELD_DESTINATIONS: { [S in SectionName]: { [F in keyof Row<S>]-?: FieldDestination } } = {
   // La dirección de un local es pública, pero tiene forma de dato personal: la inserta el código.
-  sucursales: { branchId: "codigo", atiendePublico: "codigo", direccion: "codigo", localidad: "codigo", referencia: "codigo", barriosCercanos: "codigo" },
+  sucursales: { branchId: "codigo", atiendePublico: "codigo", direccion: "codigo", localidad: "codigo", referencia: "codigo", barriosCercanos: "codigo", latitud: "codigo", longitud: "codigo" },
   horarios: { branchId: "codigo", dia: "modelo", franjas: "modelo" },
   feriados: { fecha: "modelo", branchId: "codigo", franjas: "modelo" },
   // La obra social del cliente no va al modelo: la respuesta sobre obras sociales la arma el código.
@@ -430,6 +454,7 @@ export const FIELD_DESTINATIONS: { [S in SectionName]: { [F in keyof Row<S>]-?: 
   // El horario del Call Center y el de pedidos los dice el código, con su texto fijo.
   atencionCallCenter: { dia: "codigo", franjas: "codigo" },
   horarioPedidos: { branchId: "codigo", franjas: "codigo" },
+  zonasEnvio: { zona: "codigo", branchId: "codigo", localidades: "codigo", limiteKm: "codigo", importeHasta: "codigo", importeMas: "codigo" },
   // La pregunta de aclaración la arma el código con estas celdas: nada de esto va al modelo.
   aclaracionesProductos: { producto: "codigo", pregunta: "codigo", opciones: "codigo", pregunta2: "codigo", opciones2: "codigo" },
 };
@@ -556,6 +581,23 @@ function crossChecks(c: KnowledgeContent, checkPrograms: boolean): string[] {
   const promoBranches = new Set(c.promocionesPorSucursal.map((p) => p.branchId));
   c.sucursales.forEach((s, i) => {
     if (s.atiendePublico && !promoBranches.has(s.branchId)) errors.push(`sucursales.${i}: atiende público y falta su fila en promocionesPorSucursal`);
+  });
+  // Zonas de envío: un nombre por zona, una localidad en una sola zona, y la sucursal de salida
+  // atiende público y tiene coordenadas (sin ellas no se puede medir la distancia).
+  const zoneNames = new Set<string>();
+  const zoneLocalities = new Set<string>();
+  c.zonasEnvio.forEach((z, i) => {
+    const name = normalizeName(z.zona);
+    if (zoneNames.has(name)) errors.push(`zonasEnvio.${i}.zona: la zona está repetida`);
+    zoneNames.add(name);
+    const origin = c.sucursales.find((s) => s.branchId === z.branchId);
+    if (!origin || !origin.atiendePublico) errors.push(`zonasEnvio.${i}.branchId: la sucursal de salida tiene que ser una sucursal que atienda público`);
+    else if (origin.latitud === undefined || origin.longitud === undefined) errors.push(`zonasEnvio.${i}.branchId: la sucursal de salida no tiene latitud y longitud en Direcciones`);
+    // La misma regla con la que después se busca la zona: "CABA" y "Capital Federal" son una, y "Buenos Aires" sola no sirve.
+    if (z.localidades.some((name) => localityKey(name) === "")) errors.push(`zonasEnvio.${i}.localidades: una localidad no sirve para reconocer la zona ("Buenos Aires" sola es también la provincia)`);
+    const mine = new Set(z.localidades.map(localityKey).filter((key) => key !== ""));
+    if ([...mine].some((key) => zoneLocalities.has(key))) errors.push(`zonasEnvio.${i}.localidades: una localidad ya está en otra zona`);
+    for (const key of mine) zoneLocalities.add(key);
   });
   // El punto de salida de los envíos es una sucursal cargada.
   c.envios.forEach((e, i) => {
