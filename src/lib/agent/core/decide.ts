@@ -69,7 +69,7 @@ import { INSURER_UNDER_REVIEW_ORDER_TEXT, INSURER_UNDER_REVIEW_TEXT, STATES_AN_A
 import { checkDraft, INSURER_DENIAL, MAX_REPLY_CHARS, type PostRule } from "./post-rules";
 import { asksForProduct, orderedInSegment, type ClaimSignals } from "./text-rules";
 import { ASSISTANT_IDENTITY_PREFIX, ASSISTANT_IDENTITY_TEXT, asksIdentity, dropClosingQuestion, isIdentityQuestion, statesIdentity } from "./tone-rules";
-import { SERVICE_ASK_TEXT, SERVICE_PRODUCT_TEXT, asksSpecificApplication, readPlace, readServiceDialog, serviceAnswer, serviceAsked, type AskedService, type Place } from "./service-flow";
+import { SERVICE_ASK_TEXT, SERVICE_PRODUCT_TEXT, asksSpecificApplication, readPlace, readServiceDialog, serviceAnswer, serviceAsked, serviceConditions, type AskedService, type Place } from "./service-flow";
 import type { AgentMode, ConversationSnapshot, OrderMode, SnapshotMessage } from "./types";
 
 export type DecisionAction = "reply" | "suggest" | "derive" | "silent";
@@ -260,7 +260,7 @@ export function knownBranches(knowledge: KnowledgeSource | null, branchNames: Re
   for (const id of knowledge.publicBranchIds) {
     const name = Object.hasOwn(branchNames, id) ? branchNames[id] : null;
     if (typeof name !== "string" || !isPlainName(name)) return null;
-    out.push({ id, name, locality: knowledge.branchLocality?.(id) ?? null });
+    out.push({ id, name, locality: knowledge.branchLocality?.(id) ?? null, neighborhoods: knowledge.branchNeighborhoods?.(id) ?? [] });
   }
   return out;
 }
@@ -887,8 +887,9 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
       if (operatorWords || days === null || days.some((d) => !(d.kind === "offset" && d.days === 0))) return derive("TOPIC_NOT_DRAFTED", known);
       // La sucursal que nombra el cliente le gana a la de la conversación.
       const said = readPlace(turnQuery, branches, false);
+      // Si no nombra ninguna, vale la de la conversación, o el lugar que ya eligió para otro servicio en este tramo (15/12).
       const place: Place = said.kind !== "none" ? said : branchId !== null ? { kind: "branches", ids: [branchId], by: "name" }
-        : branches.length === 1 ? { kind: "branches", ids: [branches[0].id], by: "name" } : said;
+        : branches.length === 1 ? { kind: "branches", ids: [branches[0].id], by: "name" } : serviceDialog.chosen !== "" ? readPlace(serviceDialog.chosen, branches, true) : said;
       if (place.kind !== "none") return serviceReply(service, place, known) ?? derive("NO_ENTRY", known);
       // La pregunta va una vez por conversación, y no después de la otra pregunta por la sucursal.
       if (serviceDialog.asked || dialog.asked) return derive("NO_BRANCH", known);
@@ -1117,8 +1118,20 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
 
   // 9. Lo que el modo deja hacer. El texto es el que se verificó; adelante, si el cliente lo
   // preguntó, va la frase fija que dice qué es. Esa frase no la redacta el modelo ni cuenta para su largo.
+  // Servicios (15/12): si la respuesta general se apoya en vacunas, inyecciones o toma de presión, las
+  // condiciones de la hoja van al final, por código. Al modelo no le llegaron.
+  let generalText = draft.text;
+  if (topic === "servicios") {
+    const citedKeys = new Set(cited.map((e) => realKey.get(e.key) as string));
+    const conditions = serviceConditions(serviceRows.filter((r) => citedKeys.has(r.key)));
+    if (conditions !== "") {
+      if (leakCodes(conditions).length > 0 || mentionsContact(conditions, contactNames)) return rejected("PERSONAL_DATA_SHAPE");
+      generalText = `${draft.text.trimEnd()} ${conditions}`;
+      if (generalText.length > MAX_REPLY_CHARS) return rejected("TOO_LONG");
+    }
+  }
   return {
-    ...base, ...known, ...handoff, ...hoursNames, action, reason: "ANSWERED", text: withIdentity(draft.text), usedKeys: cited.map((e) => realKey.get(e.key) as string),
+    ...base, ...known, ...handoff, ...hoursNames, action, reason: "ANSWERED", text: withIdentity(generalText), usedKeys: cited.map((e) => realKey.get(e.key) as string),
     verification: { failedRule: null, secondReading: "supported" },
   };
 }

@@ -226,6 +226,7 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
   const allBranchIds = content.sucursales.map((s) => s.branchId).sort();
 
   const branchLocality = (branchId: string) => content.sucursales.find((s) => s.branchId === branchId)?.localidad ?? null;
+  const branchNeighborhoods = (branchId: string) => [...(content.sucursales.find((s) => s.branchId === branchId)?.barriosCercanos ?? [])];
 
   const branchAddress = (branchId: string) => {
     const row = content.sucursales.find((s) => s.branchId === branchId && s.atiendePublico);
@@ -308,5 +309,5 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
     return r.ok && r.entry.hours ? { key: r.entry.key, day: r.entry.hours } : null;
   }
 
-  return { version, services, hoursToday, insurers, insurerAtBranch, insurerDisplayName, branchesAccepting, allBranchIds, publicBranchIds, branchLocality, branchAddress, callCenter, orderHours, openBranchesNow, insurerAsksToken, productClarification, optionPromotion, paymentMethods, dispatchBranchIds: dispatch, select, approvedText, joinApproved: joinOfferTexts, stillHolds };
+  return { version, services, hoursToday, insurers, insurerAtBranch, insurerDisplayName, branchesAccepting, allBranchIds, publicBranchIds, branchLocality, branchNeighborhoods, branchAddress, callCenter, orderHours, openBranchesNow, insurerAsksToken, productClarification, optionPromotion, paymentMethods, dispatchBranchIds: dispatch, select, approvedText, joinApproved: joinOfferTexts, stillHolds };
 }

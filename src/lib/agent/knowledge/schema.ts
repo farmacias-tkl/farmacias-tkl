@@ -135,6 +135,8 @@ const rowSchemas = {
     direccion: shortText.nullable(),
     localidad: shortText.nullable(),
     referencia: shortText.nullable(),
+    /** Los barrios cercanos (15/12): el agente reconoce la zona por la localidad y por estos. */
+    barriosCercanos: z.array(shortText).max(30).optional(),
   }).strict(),
 
   /**
@@ -402,7 +404,7 @@ export type FieldDestination = "modelo" | "codigo" | "personas";
 
 export const FIELD_DESTINATIONS: { [S in SectionName]: { [F in keyof Row<S>]-?: FieldDestination } } = {
   // La dirección de un local es pública, pero tiene forma de dato personal: la inserta el código.
-  sucursales: { branchId: "codigo", atiendePublico: "codigo", direccion: "codigo", localidad: "codigo", referencia: "codigo" },
+  sucursales: { branchId: "codigo", atiendePublico: "codigo", direccion: "codigo", localidad: "codigo", referencia: "codigo", barriosCercanos: "codigo" },
   horarios: { branchId: "codigo", dia: "modelo", franjas: "modelo" },
   feriados: { fecha: "modelo", branchId: "codigo", franjas: "modelo" },
   // La obra social del cliente no va al modelo: la respuesta sobre obras sociales la arma el código.

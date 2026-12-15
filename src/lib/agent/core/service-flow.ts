@@ -21,7 +21,7 @@
  * PURO.
  */
 import { branchAddressText } from "./branch-address";
-import { matchBranch, type KnownBranch } from "./branch-question";
+import { matchBranch, near as nearWord, type KnownBranch } from "./branch-question";
 import { branchLabel, hoursText, type HoursDay } from "./hours-text";
 import type { SnapshotMessage } from "./types";
 
@@ -152,8 +152,9 @@ export function readPlace(text: string, branches: readonly KnownBranch[], answer
   if (answer && (text.length > SERVICE_ANSWER_MAX_CHARS || /[%$?¿]/.test(text))) return { kind: "none" };
   if (answer && ANY.test(said)) return EXCEPT.test(said) || matchBranch(text, branches).kind !== "none" ? { kind: "none" } : { kind: "any" };
   if (NOT_A_CHOICE.test(said)) return { kind: "none" };
-  const known = new Set(branches.flatMap((b) => [b.name, b.locality ?? ""]).flatMap((n) => fold(n).split(/[^a-z0-9]+/)).filter((w) => w !== ""));
-  const near = (w: string) => known.has(w) || [...known].some((k) => k.length >= 5 && w.length >= 5 && k[0] === w[0] && Math.abs(k.length - w.length) <= 1 && (k.startsWith(w.slice(0, -1)) || w.startsWith(k.slice(0, -1))));
+  const known = new Set(branches.flatMap((b) => [b.name, b.locality ?? "", ...(b.neighborhoods ?? [])]).flatMap((n) => fold(n).split(/[^a-z0-9]+/)).filter((w) => w !== ""));
+  // Con la misma tolerancia con la que se reconoce el nombre.
+  const near = (w: string) => known.has(w) || [...known].some((k) => nearWord(k, w));
   /** ¿No dice nada más que el lugar? */
   const onlyPlace = () => said.split(" ").every((w) => w === "" || PLACE_FILLER.has(w) || near(w));
   // Por el nombre o por la localidad. Una sucursal que se llama como una localidad con varias
@@ -179,20 +180,27 @@ export interface ServiceDialog {
   pending: boolean;
   /** La consulta original: lo que el cliente había escrito justo antes de la pregunta. */
   query: string;
+  /** Lo que el cliente contestó a la pregunta en este tramo, ya atendido: el lugar que eligió vale para otra consulta de servicios. */
+  chosen: string;
 }
 
 export function readServiceDialog(publicMessages: ReadonlyArray<Pick<SnapshotMessage, "author" | "text"> & { at?: Date | string }>, segmentStart: number | null): ServiceDialog {
   const isAsk = (i: number) => publicMessages[i].author === "agent" && (publicMessages[i].text ?? "").trim() === SERVICE_ASK_TEXT;
   let ask = -1;
   for (let i = publicMessages.length - 1; i >= 0 && ask === -1; i--) if (isAsk(i)) ask = i;
-  if (ask === -1) return { asked: false, pending: false, query: "" };
+  if (ask === -1) return { asked: false, pending: false, query: "", chosen: "" };
   let lastReply = -1;
   for (let i = publicMessages.length - 1; i >= 0 && lastReply === -1; i--) if (publicMessages[i].author !== "customer") lastReply = i;
   const at = publicMessages[ask].at;
   const inSegment = segmentStart === null || at === undefined || new Date(at).getTime() >= segmentStart;
   const before: string[] = [];
   for (let i = ask - 1; i >= 0 && publicMessages[i].author === "customer"; i--) before.unshift(publicMessages[i].text ?? "");
-  return { asked: true, pending: inSegment && lastReply === ask, query: before.join("\n") };
+  const after: string[] = [];
+  let end = ask + 1;
+  for (; end < publicMessages.length && publicMessages[end].author === "customer"; end++) after.push(publicMessages[end].text ?? "");
+  // Vale si después de lo que contestó hubo una respuesta: si no, todavía está pendiente.
+  const answered = inSegment && end < publicMessages.length;
+  return { asked: true, pending: inSegment && lastReply === ask, query: before.join("\n"), chosen: answered ? after.join("\n") : "" };
 }
 
 // ── La respuesta ────────────────────────────────────────────────────────────────────────
@@ -205,6 +213,24 @@ const list = (items: string[]) => (items.length === 1 ? items[0] : `${items.slic
 const OFFER: Readonly<Record<ServiceKind, string>> = { vacunas: "aplicamos vacunas", inyecciones: "aplicamos inyecciones", presion: "tomamos la presión" };
 const offer = (service: AskedService) => OFFER[service.kind];
 const capital = (text: string) => text.charAt(0).toLocaleUpperCase("es") + text.slice(1);
+
+const KIND_LABEL: Readonly<Record<ServiceKind, string>> = { vacunas: "Vacunas", inyecciones: "Inyecciones", presion: "Toma de presión" };
+/**
+ * Las condiciones de esas filas, para el final de una respuesta general. Si todas dicen lo
+ * mismo va una vez, tal cual; si son de servicios distintos, cada una con el suyo.
+ */
+export function serviceConditions(rows: readonly ServiceRow[]): string {
+  const byKind = new Map<ServiceKind, Set<string>>();
+  for (const row of rows) {
+    const kind = serviceKindOf(row.service);
+    const text = row.conditions?.trim() ?? "";
+    if (kind === null || !row.available || text === "") continue;
+    byKind.set(kind, (byKind.get(kind) ?? new Set()).add(text));
+  }
+  const distinct = new Set([...byKind.values()].flatMap((texts) => [...texts]));
+  if (distinct.size <= 1) return [...distinct].join("");
+  return [...byKind].map(([kind, texts]) => `${KIND_LABEL[kind]}: ${[...texts].join(" ")}`).join(" ");
+}
 
 export interface ServiceAnswerInput {
   service: AskedService;

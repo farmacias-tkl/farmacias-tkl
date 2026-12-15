@@ -316,6 +316,7 @@ test("cada campo de cada sección tiene un destino declarado, de una lista cerra
     horarioPedidos: [{ branchId: BRANCH_B, franjas: [{ from: "09:30", to: "18:00" }] }],
     aclaracionesProductos: [{ producto: ["Analgésico Inventado 400"], pregunta: "presentación", opciones: ["x10", "x20"], pregunta2: null, opciones2: [] }],
     servicios: [...sample.servicios, { branchId: BRANCH_B, servicio: "Toma de presión", disponible: false, diasHorarios: null, condiciones: null, sucursalAlternativa: BRANCH_A }],
+    sucursales: sample.sucursales.map((s, i) => (i === 0 ? { ...s, barriosCercanos: ["Barrio Imaginario"] } : s)),
   } as unknown as Record<string, Array<Record<string, unknown>>>;
   assert.equal(parseKnowledgeContent(content).ok, true);
   for (const section of SECTION_NAMES) {

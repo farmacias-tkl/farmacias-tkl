@@ -702,6 +702,28 @@ test("servicios: 'sucursal alternativa' es opcional, va con disponible = no y ti
   assert.equal(before.ok && contentHash(before.content) === contentHash(sampleContent()), true);
 });
 
+// ── Direcciones (15/12): la columna "barrios cercanos" ──
+
+test("direcciones: 'barrios cercanos' es opcional y va como lista separada por comas; la planilla modelo la trae vacía", () => {
+  const SHEET = "Direcciones";
+  const at = templateTables()[SHEET][0].indexOf("barrios cercanos");
+  assert.ok(at >= 0);
+  assert.ok(templateTables()[SHEET].slice(1).every((cells) => cells[at] === null || cells[at] === undefined || cells[at] === ""));
+  const t = filled();
+  set(t, SHEET, A, { "barrios cercanos": "Barrio Imaginario,  Loma Falsa ," });
+  const r = run(t);
+  assert.equal(r.ok, true, r.ok ? "" : r.issues.map(formatIssue).join(" | "));
+  if (!r.ok) return;
+  assert.deepEqual(r.content.sucursales.map((s) => [s.branchId, s.barriosCercanos]).filter(([id]) => id === BRANCH_A || id === BRANCH_B), [[BRANCH_A, ["Barrio Imaginario", "Loma Falsa"]], [BRANCH_B, undefined]]);
+  // Una planilla descargada antes, sin la columna, se sigue importando igual; y con la columna vacía da lo mismo.
+  const old = filled();
+  old[SHEET] = old[SHEET].map((cells) => cells.filter((_, i) => i !== at));
+  const before = run(old);
+  assert.equal(before.ok && contentHash(before.content) === contentHash(sampleContent()), true);
+  const empty = run(filled());
+  assert.equal(empty.ok && contentHash(empty.content) === contentHash(sampleContent()), true);
+});
+
 // ── Rama 3 (13/12): hoja "Aclaraciones de productos" ──
 
 const CLAR = "Aclaraciones de productos";

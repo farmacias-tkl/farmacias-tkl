@@ -94,6 +94,11 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
   dos_localidades: () => variant((content) => { content.sucursales = content.sucursales.map((s) => (s.branchId === BRANCH_B ? { ...s, localidad: "Villa Ficticia" } : s)); }),
   /** Los tres servicios (14/12): vacunas e inyecciones solo en la A (la B recomienda la A para vacunas), y toma de presión en las dos. */
   servicios: () => variant(withServices),
+  /** Lo mismo, con barrios cercanos en la hoja Direcciones (15/12): uno solo de la A, y otro de las dos. */
+  servicios_barrios: () => variant((content) => {
+    withServices(content);
+    content.sucursales = content.sucursales.map((s) => (s.branchId === BRANCH_A ? { ...s, barriosCercanos: ["Loma Falsa", "Barrio Imaginario"] } : s.branchId === BRANCH_B ? { ...s, barriosCercanos: ["Barrio Imaginario"] } : s));
+  }),
   /** Lo mismo, con una alternativa que no tiene el servicio (la importación lo frena; si llegara igual, no se recomienda). */
   servicios_alternativa_invalida: () => variant((content) => {
     withServices(content);
@@ -1056,4 +1061,19 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "derive", reason: "BRANCH_NOT_IDENTIFIED", needsHuman: true, noText: true } },
   { name: "servicios-vacuna-con-nombre-es-producto-puntual", group: "servicios", knowledge: "servicios", state: A, script: { classify: classify("servicios") }, messages: [c(0, "¿Aplican la vacuna antigripal?")],
     expect: { action: "derive", reason: "SERVICE_PRODUCT_ASKED", needsHuman: true, textIncludes: [SERVICE_PRODUCT_TEXT], textExcludes: ["Sí, en"] } },
+  // Ajustes del 15/12: la sucursal ya elegida, la consulta general y los barrios cercanos de la hoja Direcciones.
+  { name: "servicios-segunda-consulta-usa-la-sucursal-ya-elegida", group: "servicios", knowledge: "servicios", script: { classify: classify("servicios") },
+    messages: [...askedService("¿Aplican vacunas?"), c(2, "Inventada A"), agente(3, "Sí, en TKL Inventada A aplicamos vacunas. Hoy TKL Inventada A abre de 8 a 20. Con orden médica."), c(4, "¿y toman la presión?")],
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", topic: "servicios", needsHuman: false, textIncludes: ["Sí, en TKL Inventada A tomamos la presión. Hoy TKL Inventada A abre de 8 a 20."], textExcludes: [SERVICE_ASK_TEXT] } },
+  { name: "servicios-que-servicios-tienen-lleva-las-condiciones-de-la-hoja", group: "servicios", knowledge: "servicios", state: A,
+    script: { classify: classify("servicios"), verify: SUPPORTED, draft: (input: DraftInput) => ({ text: "En TKL Inventada A aplicamos vacunas e inyecciones y tomamos la presión.", citations: input.entries.map((e) => e.key) }) },
+    messages: [c(0, "¿Qué servicios tienen?")],
+    expect: { action: "reply", reason: "ANSWERED", topic: "servicios", textIncludes: [`En TKL Inventada A aplicamos vacunas e inyecciones y tomamos la presión. Vacunas: Con orden médica. Inyecciones: ${INJECTION_NOTE}`] } },
+  { name: "servicios-barrio-cercano-de-una-sucursal", group: "servicios", knowledge: "servicios_barrios", script: {}, messages: [...askedService("¿Aplican vacunas?"), c(2, "estoy en loma falsa")],
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", modelCalls: 0, textIncludes: ["Aplicamos vacunas en TKL Inventada A. TKL Inventada A queda en Calle Inventada 100, Ciudad Inventada. Hoy TKL Inventada A abre de 8 a 20. Con orden médica."] } },
+  { name: "servicios-barrio-cercano-de-varias-sucursales-las-nombra-a-todas", group: "servicios", knowledge: "servicios_barrios", script: {}, messages: [...askedService("¿toman la presión?"), c(2, "vivo en Barrio Imaginario")],
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", modelCalls: 0, textExcludes: ["¿Cuál de ellas?"],
+      textIncludes: ["Tomamos la presión en TKL Inventada A y TKL Inventada B.", "Hoy TKL Inventada A abre de 8 a 20.", "Hoy TKL Inventada B abre de 9 a 13."] } },
+  { name: "servicios-barrio-cercano-de-varias-nombra-solo-las-que-tienen-el-servicio", group: "servicios", knowledge: "servicios_barrios", script: {}, messages: [...askedService("¿Aplican vacunas?"), c(2, "vivo en Barrio Imaginario")],
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", modelCalls: 0, textIncludes: ["Aplicamos vacunas en TKL Inventada A. TKL Inventada A queda en"], textExcludes: ["Inventada B"] } },
 ];

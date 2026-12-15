@@ -7,6 +7,9 @@
 import assert from "node:assert/strict";
 import { decide, type Decision } from "./core/decide";
 import { DEFAULT_PRESCRIPTION_DOMAINS } from "./core/gate-patterns";
+import { matchBranch } from "./core/branch-question";
+import type { DraftInput } from "./core/model";
+import { readSafeText } from "./core/pii-filter";
 import { revalidate } from "./core/revalidate";
 import { SERVICE_ASK_TEXT, SERVICE_PRODUCT_TEXT, asksSpecificApplication, readPlace, serviceAnswer, serviceAsked, serviceKindOf, type ServiceRow } from "./core/service-flow";
 import type { AgentConfig, ConversationSnapshot, MessageAuthor, SnapshotMessage } from "./core/types";
@@ -79,6 +82,12 @@ function conversation(o: Partial<ConversationSnapshot> = {}, knowledge = KNOWLED
   };
 }
 const short = (d: Decision) => `${d.action}:${d.reason}`;
+/** La misma conversación, reabierta después de todo lo anterior, con un mensaje nuevo. */
+async function decideAfterReopen(t: ReturnType<typeof conversation>, text: string): Promise<Decision> {
+  const last = t.snap().messages.at(-1)!.at as Date;
+  t.add("customer", text);
+  return decide({ ...t.snap(), segmentStartAt: new Date(last.getTime() + 30_000) }, { model: scriptedModel(SERVICES), knowledge: KNOWLEDGE, branchNames: NAMES });
+}
 const A_ADDRESS = "TKL Inventada A queda en Calle Inventada 100, Ciudad Inventada.";
 const A_HOURS = "Hoy TKL Inventada A abre de 8 a 20.";
 
@@ -230,6 +239,63 @@ test("una sucursal que se llama como una localidad con varias no se elige sola: 
   assert.ok(zone.text.length <= 600);
   const two = serviceAnswer({ ...input, place: readPlace("vivo en Villa Ficticia", branches, true) as never })!;
   assert.ok(two.text.startsWith("Aplicamos inyecciones en TKL Pasaje y TKL Villa Ficticia. TKL Pasaje queda en"), two.text);
+});
+
+// ── Ajustes del 15/12: la sucursal ya elegida, la consulta general y los barrios cercanos ──
+
+test("segunda consulta: con la sucursal ya elegida para un servicio, otra consulta de servicios la usa, sin preguntar ni derivar", async () => {
+  const t = conversation();
+  await t.say("¿Aplican vacunas?");
+  await t.say("Inventada A", {});
+  const second = await t.say("¿Y toman la presión?");
+  assert.deepEqual([short(second), second.text], ["reply:ANSWERED_BY_CODE", `Sí, en TKL Inventada A tomamos la presión. ${A_HOURS}`]);
+  // Lo mismo si había dicho "cualquiera" o una zona: vale el lugar que dijo.
+  const any = conversation();
+  await any.say("¿Aplican vacunas?");
+  await any.say("cualquiera", {});
+  assert.equal((await any.say("¿y colocan inyecciones?")).text, `Aplicamos inyecciones en TKL Inventada A y TKL Inventada C, en el horario de cada sucursal. ${INJECTION_NOTE}`);
+  // Si nombra otra en la consulta nueva, gana esa.
+  const other = conversation();
+  await other.say("¿Aplican vacunas?");
+  await other.say("Inventada A", {});
+  assert.ok((await other.say("¿y toman la presión en Inventada B?")).text?.startsWith("Sí, en TKL Inventada B tomamos la presión."));
+  // Lo elegido en un tramo anterior no vale para el de ahora.
+  const old = conversation();
+  await old.say("¿Aplican vacunas?");
+  await old.say("Inventada A", {});
+  const later = await decideAfterReopen(old, "¿y toman la presión?");
+  assert.notEqual(later.template, "SERVICE");
+});
+
+test("'¿qué servicios tienen?': la respuesta general lleva al final las condiciones de la hoja de los servicios que nombra, por código", async () => {
+  const cites = (...names: string[]) => (input: DraftInput) => ({ text: "En TKL Inventada A tenemos esos servicios.", citations: input.entries.filter((e) => names.some((n) => readSafeText(e.fields.servicio).includes(n))).map((e) => e.key) });
+  const script = (...names: string[]): Script => ({ ...SERVICES, draft: cites(...names), verify: { value: { supported: true } } });
+  const one = await conversation({ branchId: BRANCH_A }).say("¿Qué servicios tienen?", script("Inyecciones"));
+  assert.deepEqual([short(one), one.text], ["reply:ANSWERED", `En TKL Inventada A tenemos esos servicios. ${INJECTION_NOTE}`]);
+  const two = await conversation({ branchId: BRANCH_A }).say("¿Qué servicios tienen?", script("vacunas", "Inyecciones", "presión"));
+  assert.equal(two.text, `En TKL Inventada A tenemos esos servicios. Vacunas: Con orden médica. Inyecciones: ${INJECTION_NOTE}`);
+  // Sin condiciones cargadas no se agrega nada.
+  const none = await conversation({ branchId: BRANCH_A }).say("¿Qué servicios tienen?", script("presión"));
+  assert.equal(none.text, "En TKL Inventada A tenemos esos servicios.");
+});
+
+test("barrios cercanos: la zona se reconoce por la localidad y también por los barrios de la hoja; un barrio de varias sucursales las nombra a todas", async () => {
+  const c = content();
+  c.sucursales = c.sucursales.map((s) => (s.branchId === BRANCH_A ? { ...s, barriosCercanos: ["Barrio Imaginario", "Loma Falsa"] } : s.branchId === BRANCH_C ? { ...s, barriosCercanos: ["Barrio Imaginario"] } : s));
+  assert.equal(parseKnowledgeContent(c).ok, true);
+  const knowledge = knowledgeSource(c, 7);
+  const shared = conversation({}, knowledge);
+  await shared.say("¿Aplican vacunas?");
+  const both = await shared.say("vivo en Barrio Imaginario", {});
+  assert.ok(both.text?.startsWith(`Aplicamos vacunas en TKL Inventada A y TKL Inventada C. ${A_ADDRESS} ${A_HOURS} TKL Inventada C queda en`), String(both.text));
+  // Sin acentos y con una letra cambiada.
+  const single = conversation({}, knowledge);
+  await single.say("¿Aplican vacunas?");
+  assert.equal((await single.say("estoy por loma falza", {})).text, `Aplicamos vacunas en TKL Inventada A. ${A_ADDRESS} ${A_HOURS} Con orden médica.`);
+  // El reconocimiento es el de siempre: también lo ve la pregunta por la sucursal de los demás temas.
+  const branches = [{ id: BRANCH_A, name: "Inventada A", locality: "Ciudad Inventada", neighborhoods: ["Loma Falsa"] }, { id: BRANCH_B, name: "Inventada B", locality: "Ciudad Inventada" }];
+  assert.deepEqual(matchBranch("la de loma falsa", branches), { kind: "one", id: BRANCH_A });
+  assert.deepEqual(matchBranch("loma falsa", branches, true), { kind: "none" });
 });
 
 // ── Revisión ────────────────────────────────────────────────────────────────────────────

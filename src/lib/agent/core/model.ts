@@ -201,6 +201,8 @@ export interface KnowledgeSource {
   /** La localidad de una sucursal, como está cargada ("Munro"). Sirve para reconocer "la de Munro". */
   branchLocality?(branchId: string): string | null;
   /** La dirección cargada de una sucursal que atiende público; `null` si no atiende público o no tiene dirección. */
+  /** Los barrios cercanos de una sucursal, de la hoja Direcciones. Nombran la zona igual que la localidad. */
+  branchNeighborhoods?(branchId: string): string[];
   branchAddress?(branchId: string): { address: string; locality: string | null } | null;
   /**
    * El horario del Call Center principal, mirado desde ese momento: hoy y los seis días

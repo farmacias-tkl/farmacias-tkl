@@ -48,8 +48,8 @@ const BRANCH = ["sucursal id", "sucursal"] as const;
 const ATTENTION = ["atiende desde", "atiende hasta", "abre", "cierra"] as const;
 
 export const SHEETS: readonly SheetDef[] = [
-  { section: "sucursales", name: "Direcciones", columns: [...BRANCH, "atiende público", "dirección", "localidad", "referencia"], prefilled: BRANCH,
-    fields: { branchId: "sucursal id", atiendePublico: "atiende público", direccion: "dirección", localidad: "localidad", referencia: "referencia" } },
+  { section: "sucursales", name: "Direcciones", columns: [...BRANCH, "atiende público", "dirección", "localidad", "referencia", "barrios cercanos"], prefilled: BRANCH, optional: ["barrios cercanos"],
+    fields: { branchId: "sucursal id", atiendePublico: "atiende público", direccion: "dirección", localidad: "localidad", referencia: "referencia", barriosCercanos: "barrios cercanos" } },
   { section: "horarios", name: "Horarios", columns: [...BRANCH, "día", "abre 1", "cierra 1", "abre 2", "cierra 2", "cerrado", "abierto 24 h"], prefilled: [...BRANCH, "día"],
     fields: { branchId: "sucursal id", dia: "día", franjas: "abre 1" } },
   { section: "feriados", name: "Feriados", columns: ["fecha", "feriado", ...BRANCH, "abre", "cierra", "cerrado"], prefilled: ["fecha", "feriado", ...BRANCH],
@@ -161,6 +161,7 @@ const README = [
   ["Obras sociales: en la hoja \"Obras sociales\" va una fila por obra social, con el identificador que elijas (por ejemplo os-alfa)."],
   ["Los bonos y programas de descuento de un laboratorio van en la misma hoja, con \"programa de laboratorio\" en la columna \"tipo\". En una obra social, \"tipo\" va en \"obra social\" o vacío. Si la planilla no tiene la columna, es un programa la fila cuyo identificador empieza con prog-."],
   ["Obras sociales, \"pide token\": sí si la obra social pide el token de la credencial para validar la orden. Vacía o \"no\": no lo pide."],
+  ["Direcciones, \"barrios cercanos\": los barrios desde los que conviene esa sucursal, separados por coma. El agente reconoce la zona por la localidad y por estos barrios. Un barrio puede ir en varias sucursales."],
   ["Servicios, \"condiciones\": si tiene texto, el agente lo agrega tal cual al final de cada respuesta sobre ese servicio."],
   ["Servicios, \"sucursal alternativa\": solo en una fila con \"disponible\" en no. Va el id o el nombre de la sucursal que se le recomienda al cliente; tiene que tener ese servicio disponible. Vacía: el agente nombra todas las que lo tienen."],
   ["Atención del Call Center: el horario del Call Center principal (el WhatsApp de la cadena), una fila por día y una para los feriados. Un día en que no atiende va con \"cerrado\" en sí. Un día sin completar queda sin dato."],
@@ -480,7 +481,9 @@ export function importWorkbook(file: Uint8Array, input: { branches: TemplateBran
     const atiendePublico = r.yesNo("atiende público");
     const direccion = r.text("dirección"), localidad = r.text("localidad"), referencia = r.text("referencia");
     if (atiendePublico === null) { if (!r.failed) counts.sucursalesSinMarcar++; return; }
-    push("sucursales", r, { branchId: branchId!, atiendePublico, direccion, localidad, referencia });
+    // Los barrios cercanos, separados por coma. Vacía: no va el campo.
+    const barrios = (r.text("barrios cercanos") ?? "").split(/[,\n]/).map((x) => x.trim()).filter(Boolean);
+    push("sucursales", r, { branchId: branchId!, atiendePublico, direccion, localidad, referencia, ...(barrios.length > 0 ? { barriosCercanos: barrios } : {}) });
   }, () => { counts.sucursalesSinMarcar++; });
 
   eachRow("horarios", (r) => {
