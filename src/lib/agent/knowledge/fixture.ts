@@ -76,6 +76,7 @@ export function sampleContent(): KnowledgeContent {
     ],
     atencionCallCenter: [],
     horarioPedidos: [],
+    zonasEnvio: [],
     aclaracionesProductos: [],
   };
 }

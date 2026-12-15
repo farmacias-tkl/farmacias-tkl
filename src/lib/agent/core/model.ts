@@ -12,6 +12,7 @@ import type { CallCenterDay, CallCenterWeekRow } from "./call-center-hours";
 import type { HoursDay } from "./hours-text";
 import type { SafeText } from "./pii-filter";
 import type { ServiceRow } from "./service-flow";
+import type { DeliveryZone, GeoPoint } from "../geo/geo";
 
 // ── Listas cerradas ──────────────────────────────────────────────────────────────────
 
@@ -200,9 +201,15 @@ export interface KnowledgeSource {
   publicBranchIds: readonly string[];
   /** La localidad de una sucursal, como está cargada ("Munro"). Sirve para reconocer "la de Munro". */
   branchLocality?(branchId: string): string | null;
-  /** La dirección cargada de una sucursal que atiende público; `null` si no atiende público o no tiene dirección. */
   /** Los barrios cercanos de una sucursal, de la hoja Direcciones. Nombran la zona igual que la localidad. */
   branchNeighborhoods?(branchId: string): string[];
+  /** Dónde está una sucursal que atiende público (15/12). `null`: no tiene coordenadas cargadas. */
+  branchPoint?(branchId: string): GeoPoint | null;
+  /** Las zonas de envío de la planilla, con su sucursal de salida y sus tarifas. Vacía: no hay. */
+  deliveryZones?(): DeliveryZone[];
+  /** Cuánto alrededor del límite de una tarifa no se decide. */
+  deliveryDoubtKm?(): number;
+  /** La dirección cargada de una sucursal que atiende público; `null` si no atiende público o no tiene dirección. */
   branchAddress?(branchId: string): { address: string; locality: string | null } | null;
   /**
    * El horario del Call Center principal, mirado desde ese momento: hoy y los seis días
