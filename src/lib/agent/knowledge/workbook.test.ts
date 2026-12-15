@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import * as XLSX from "xlsx";
-import { BRANCH_A, sampleContent } from "./fixture";
+import { BRANCH_A, BRANCH_B, sampleContent } from "./fixture";
 import { contentHash, insurerKind } from "./schema";
 import { buildSiafProposal } from "./obras-sociales-proposal";
 import { SHEETS, SIAF_REST_SHEET, buildTemplateWorkbook, formatIssue, importWorkbook, monthBounds, upcomingHolidays, workbookBranches, type WorkbookImport } from "./workbook";
@@ -651,6 +651,44 @@ test("una planilla descargada antes de estos cambios se sigue importando, y su c
   assert.equal(contentHash(r.content), contentHash(sampleContent()));
 });
 
+
+// ── Servicios (14/12): la columna "sucursal alternativa" ──
+
+test("servicios: 'sucursal alternativa' es opcional, va con disponible = no y tiene que ser una sucursal con ese servicio disponible", () => {
+  const SERVICES = "Servicios";
+  assert.ok(templateTables()[SERVICES][0].includes("sucursal alternativa"));
+  // La planilla modelo la trae vacía.
+  assert.equal(templateTables()[SERVICES].length, 1);
+  const t = filled();
+  add(t, SERVICES, { "sucursal id": B["sucursal id"], servicio: "Toma de presión", disponible: "no", "sucursal alternativa": A["sucursal id"] });
+  const r = run(t);
+  assert.equal(r.ok, true, r.ok ? "" : r.issues.map(formatIssue).join(" | "));
+  if (!r.ok) return;
+  assert.deepEqual(r.content.servicios.map((s) => [s.branchId, s.disponible, s.sucursalAlternativa]), [[BRANCH_A, true, undefined], [BRANCH_B, false, BRANCH_A]]);
+  // También vale el nombre de la sucursal, como está en la planilla.
+  const named = filled();
+  add(named, SERVICES, { "sucursal id": B["sucursal id"], servicio: "Toma de presión", disponible: "no", "sucursal alternativa": BRANCHES.find((b) => b.id === BRANCH_A)!.name });
+  const byName = run(named);
+  assert.equal(byName.ok && byName.content.servicios[1].sucursalAlternativa, BRANCH_A);
+  // No es una sucursal.
+  let bad = filled();
+  let row = add(bad, SERVICES, { "sucursal id": B["sucursal id"], servicio: "Toma de presión", disponible: "no", "sucursal alternativa": "Sucursal Que No Existe" });
+  expectIssue(bad, SERVICES, row, "sucursal alternativa");
+  // La alternativa no tiene ese servicio: es otro servicio el que tiene disponible.
+  bad = filled();
+  row = add(bad, SERVICES, { "sucursal id": B["sucursal id"], servicio: "Servicio Inventado", disponible: "no", "sucursal alternativa": A["sucursal id"] });
+  expectIssue(bad, SERVICES, row, "sucursal alternativa");
+  // Con el servicio disponible no va una alternativa.
+  bad = filled();
+  row = add(bad, SERVICES, { "sucursal id": B["sucursal id"], servicio: "Toma de presión", disponible: "sí", "sucursal alternativa": A["sucursal id"] });
+  expectIssue(bad, SERVICES, row, "sucursal alternativa");
+  // Una planilla descargada antes, sin la columna, se sigue importando igual.
+  const old = filled();
+  const at = old[SERVICES][0].indexOf("sucursal alternativa");
+  old[SERVICES] = old[SERVICES].map((cells) => cells.filter((_, i) => i !== at));
+  const before = run(old);
+  assert.equal(before.ok && contentHash(before.content) === contentHash(sampleContent()), true);
+});
 
 // ── Rama 3 (13/12): hoja "Aclaraciones de productos" ──
 

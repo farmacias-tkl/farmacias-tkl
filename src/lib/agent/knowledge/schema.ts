@@ -209,6 +209,8 @@ const rowSchemas = {
     disponible: z.boolean(),
     diasHorarios: shortText.nullable(),
     condiciones: longText.nullable(),
+    /** Con disponible = no: la sucursal que se le recomienda al cliente (14/12). Tiene que tener ese servicio disponible. */
+    sucursalAlternativa: id.optional(),
   }).strict(),
 
   /**
@@ -411,7 +413,7 @@ export const FIELD_DESTINATIONS: { [S in SectionName]: { [F in keyof Row<S>]-?: 
   // información general: las demás reglas no lo admiten (ver el esquema de la fila).
   envios: { regla: "codigo", valor: "codigo", texto: "modelo" },
   retiro: { branchId: "codigo", texto: "modelo" },
-  servicios: { branchId: "codigo", servicio: "modelo", disponible: "modelo", diasHorarios: "modelo", condiciones: "modelo" },
+  servicios: { branchId: "codigo", servicio: "modelo", disponible: "modelo", diasHorarios: "modelo", condiciones: "modelo", sucursalAlternativa: "codigo" },
   // La dirección del sitio es un link, y el WhatsApp y el correo de atención tienen forma de dato
   // personal aunque sean del negocio: los inserta el código. Su horario va con ellos.
   tiendaOnline: { tema: "modelo", texto: "modelo", url: "codigo", whatsapp: "codigo", correo: "codigo", atencion: "codigo" },
@@ -476,6 +478,17 @@ function crossChecks(c: KnowledgeContent, checkPrograms: boolean): string[] {
     const all = c[section] as Array<{ branchId: string }>;
     for (const row of rows) if (!branches.has(row.branchId)) errors.push(`${section}.${all.indexOf(row)}.branchId: la sucursal no está en la sección de sucursales`);
   }
+
+  // Servicios: la sucursal alternativa va solo en una fila con disponible = no, y tiene que ser
+  // otra sucursal que atienda público y tenga ese mismo servicio disponible.
+  c.servicios.forEach((row, i) => {
+    if (row.sucursalAlternativa === undefined) return;
+    const path = `servicios.${i}.sucursalAlternativa`;
+    if (row.disponible) { errors.push(`${path}: va solo si el servicio no está disponible en esa sucursal`); return; }
+    const other = c.sucursales.find((s) => s.branchId === row.sucursalAlternativa);
+    const offers = c.servicios.some((r) => r.branchId === row.sucursalAlternativa && r.disponible && normalizeName(r.servicio) === normalizeName(row.servicio));
+    if (row.sucursalAlternativa === row.branchId || !other || !other.atiendePublico || !offers) errors.push(`${path}: tiene que ser una sucursal que tenga ese servicio disponible`);
+  });
 
   // Obras sociales: los identificadores nombrados existen.
   const osIds = new Set(c.obrasSociales.map((o) => o.id));

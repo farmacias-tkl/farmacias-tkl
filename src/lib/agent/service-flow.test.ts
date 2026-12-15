@@ -1,0 +1,230 @@
+/**
+ * Servicios (Dirección, 14/12): la pregunta por la sucursal cómoda y la respuesta según la zona.
+ * Con el modelo guionado y un conocimiento de prueba. Sin red y sin base. Todo inventado.
+ *
+ *   npx tsx src/lib/agent/service-flow.test.ts
+ */
+import assert from "node:assert/strict";
+import { decide, type Decision } from "./core/decide";
+import { DEFAULT_PRESCRIPTION_DOMAINS } from "./core/gate-patterns";
+import { revalidate } from "./core/revalidate";
+import { SERVICE_ASK_TEXT, SERVICE_PRODUCT_TEXT, asksSpecificApplication, readPlace, serviceAsked, type ServiceRow } from "./core/service-flow";
+import type { AgentConfig, ConversationSnapshot, MessageAuthor, SnapshotMessage } from "./core/types";
+import { BRANCH_A, BRANCH_B, sampleContent } from "./knowledge/fixture";
+import { parseKnowledgeContent, type KnowledgeContent } from "./knowledge/schema";
+import { knowledgeSource } from "./knowledge/source";
+import { scriptedModel, type Script } from "./model/scripted";
+
+let passed = 0;
+const failures: string[] = [];
+const pending: Promise<void>[] = [];
+function test(name: string, fn: () => Promise<void> | void) {
+  pending.push(Promise.resolve().then(fn).then(
+    () => { passed++; console.log(`  ✓ ${name}`); },
+    (e) => { failures.push(name); console.error(`  ✗ ${name}: ${e instanceof Error ? e.message : String(e)}`); },
+  ));
+}
+
+// Martes 15/12/2026, 12:00 de Argentina.
+const T0 = new Date("2026-12-15T15:00:00.000Z").getTime();
+const SCOPE = { provider: "prueba", accountId: "cuenta-1", inboxId: "inbox-1", channel: "whatsapp" };
+const CONFIG: AgentConfig = { mode: "reply", enabledTopics: ["horarios", "servicios", "pedidos_y_pagos"], scopes: [SCOPE], prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS };
+const BRANCH_C = "suc-inventada-c";
+const INJECTION_NOTE = "Tené en cuenta que algunas medicaciones no se aplican en farmacia.";
+
+function content() {
+  const c = sampleContent();
+  c.sucursales.push({ branchId: BRANCH_C, atiendePublico: true, direccion: "Pasaje Imaginario 300", localidad: "Villa Ficticia", referencia: null });
+  c.promocionesPorSucursal.push({ branchId: BRANCH_C, tienePromociones: true, texto: null });
+  for (let dia = 1; dia <= 7; dia++) c.horarios.push({ branchId: BRANCH_C, dia, franjas: [{ from: "09:00", to: "18:00" }] });
+  c.servicios = [
+    { branchId: BRANCH_A, servicio: "Vacunas", disponible: true, diasHorarios: null, condiciones: "Con orden médica." },
+    { branchId: BRANCH_B, servicio: "Vacunas", disponible: false, diasHorarios: null, condiciones: null, sucursalAlternativa: BRANCH_A },
+    { branchId: BRANCH_C, servicio: "Vacunas", disponible: true, diasHorarios: null, condiciones: null },
+    { branchId: BRANCH_A, servicio: "Inyecciones", disponible: true, diasHorarios: null, condiciones: INJECTION_NOTE },
+    { branchId: BRANCH_B, servicio: "Inyecciones", disponible: false, diasHorarios: null, condiciones: null },
+    { branchId: BRANCH_C, servicio: "Inyecciones", disponible: true, diasHorarios: null, condiciones: INJECTION_NOTE },
+    { branchId: BRANCH_A, servicio: "Toma de presión", disponible: true, diasHorarios: "Lunes a viernes por la mañana", condiciones: null },
+    { branchId: BRANCH_B, servicio: "Toma de presión", disponible: true, diasHorarios: null, condiciones: null },
+  ];
+  return c;
+}
+const KNOWLEDGE = knowledgeSource(content(), 7);
+const NAMES = { [BRANCH_A]: "Inventada A", [BRANCH_B]: "Inventada B", [BRANCH_C]: "Inventada C" };
+const SERVICES: Script = { classify: { value: { topic: "servicios", intent: "consulta", clear: true } } };
+const OTHER: Script = { classify: { value: { topic: null, intent: "otro", clear: false } } };
+
+function conversation(o: Partial<ConversationSnapshot> = {}) {
+  const messages: SnapshotMessage[] = [];
+  let minute = 0;
+  let calls = 0;
+  const add = (author: MessageAuthor, text: string) => { minute += 1; messages.push({ id: `m${messages.length + 1}`, author, isInternalNote: false, at: new Date(T0 + minute * 60_000), text, attachment: null }); };
+  const snap = (): ConversationSnapshot => ({
+    ref: { ...SCOPE, conversationId: "conv-1" }, status: "open", assignee: { kind: "none" }, labels: [], messages: [...messages], triggerMessageId: messages[messages.length - 1].id,
+    segmentStartAt: new Date(T0 - 600 * 60_000), pending: { unconfirmedAgentSend: false, errorFlagged: false }, masterSwitch: true, config: CONFIG, branchId: null, orderMode: null,
+    ...o, now: new Date(T0 + (minute + 0.5) * 60_000),
+  });
+  return {
+    add, snap,
+    calls: () => calls,
+    say: async (text: string, script: Script = SERVICES): Promise<Decision> => {
+      add("customer", text);
+      const model = scriptedModel(script);
+      const d = await decide(snap(), { model, knowledge: KNOWLEDGE, branchNames: NAMES });
+      calls = model.calls.length;
+      if ((d.action === "reply" || d.action === "derive") && d.text !== null) add("agent", d.text);
+      return d;
+    },
+  };
+}
+const short = (d: Decision) => `${d.action}:${d.reason}`;
+const A_ADDRESS = "TKL Inventada A queda en Calle Inventada 100, Ciudad Inventada.";
+const A_HOURS = "Hoy TKL Inventada A abre de 8 a 20.";
+
+/** Pregunta por el servicio sin sucursal, y contesta la pregunta del agente. */
+async function askThenAnswer(query: string, answer: string) {
+  const t = conversation();
+  const asked = await t.say(query);
+  assert.deepEqual([short(asked), asked.text, asked.template, asked.topic], ["reply:BRANCH_ASKED", SERVICE_ASK_TEXT, "ASK_SERVICE_BRANCH", "servicios"], query);
+  // La respuesta la lee el código: no se llama al modelo.
+  const d = await t.say(answer, {});
+  return { d, t };
+}
+
+test("servicios sin sucursal: pregunta una vez qué sucursal le queda cómoda, con el texto fijo; los demás temas siguen con la pregunta de siempre", async () => {
+  assert.equal(SERVICE_ASK_TEXT, "¿Qué sucursal te queda más cómoda para pasar?");
+  for (const query of ["¿Aplican vacunas?", "hola, ¿colocan inyecciones?", "¿toman la presión?"]) {
+    const d = await conversation().say(query);
+    assert.deepEqual([short(d), d.text, d.needsHuman], ["reply:BRANCH_ASKED", SERVICE_ASK_TEXT, false], query);
+  }
+  const hours = await conversation().say("¿a qué hora cierran?", { classify: { value: { topic: "horarios", intent: "consulta", clear: true } } });
+  assert.ok(hours.text?.startsWith("¿De qué sucursal? Tenemos"), String(hours.text));
+});
+
+test("'cualquiera', 'me da igual', 'la que sea': todas las sucursales que tienen el servicio, en el horario de cada sucursal", async () => {
+  for (const answer of ["cualquiera", "me da igual", "la que sea", "Es lo mismo, cualquiera me sirve"]) {
+    const { d, t } = await askThenAnswer("¿Aplican vacunas?", answer);
+    assert.deepEqual([short(d), d.text, d.template, d.topic, t.calls()],
+      ["reply:ANSWERED_BY_CODE", "Aplicamos vacunas en TKL Inventada A y TKL Inventada C, en el horario de cada sucursal. Con orden médica.", "SERVICE", "servicios", 0], answer);
+  }
+});
+
+test("un barrio o localidad con sucursales: las de esa zona que tienen el servicio, con dirección y horario de hoy, sin preguntar cuál", async () => {
+  let r = await askThenAnswer("¿toman la presión?", "vivo en Ciudad Inventada");
+  assert.equal(r.d.text, `Hacemos toma de presión en TKL Inventada A y TKL Inventada B. ${A_ADDRESS} ${A_HOURS} TKL Inventada B queda en Avenida Ficticia 200, Ciudad Inventada. Hoy TKL Inventada B abre de 9 a 13.`);
+  assert.deepEqual([short(r.d), Object.keys(r.d.usedBranchNames).sort()], ["reply:ANSWERED_BY_CODE", [BRANCH_A, BRANCH_B]]);
+  // De las dos de la zona, solo una lo tiene.
+  r = await askThenAnswer("¿Aplican vacunas?", "estoy en ciudad inventada");
+  assert.equal(r.d.text, `Aplicamos vacunas en TKL Inventada A. ${A_ADDRESS} ${A_HOURS} Con orden médica.`);
+  r = await askThenAnswer("¿Aplican inyecciones?", "por Villa Ficticia");
+  assert.equal(r.d.text, `Aplicamos inyecciones en TKL Inventada C. TKL Inventada C queda en Pasaje Imaginario 300, Villa Ficticia. Hoy TKL Inventada C abre de 9 a 18. ${INJECTION_NOTE}`);
+});
+
+test("una sucursal con el servicio: sí, y el horario de hoy de esa sucursal", async () => {
+  let r = await askThenAnswer("¿Aplican vacunas?", "la Inventada C");
+  assert.equal(r.d.text, "Sí, en TKL Inventada C aplicamos vacunas. Hoy TKL Inventada C abre de 9 a 18.");
+  assert.ok(r.d.usedKeys.some((k) => k.startsWith("horarios/")), r.d.usedKeys.join());
+  r = await askThenAnswer("¿me pueden tomar la presión?", "en inventada a");
+  assert.equal(r.d.text, `Sí, en TKL Inventada A hacemos toma de presión. ${A_HOURS}`);
+  // Con la sucursal ya sabida no hay pregunta, y las condiciones van al final, tal cual.
+  const known = await conversation({ branchId: BRANCH_A }).say("¿Aplican inyecciones?");
+  assert.deepEqual([short(known), known.text], ["reply:ANSWERED_BY_CODE", `Sí, en TKL Inventada A aplicamos inyecciones. ${A_HOURS} ${INJECTION_NOTE}`]);
+  // Si la consulta ya nombra la sucursal, tampoco.
+  const named = await conversation().say("¿Aplican vacunas en la Inventada C?");
+  assert.equal(named.text, "Sí, en TKL Inventada C aplicamos vacunas. Hoy TKL Inventada C abre de 9 a 18.");
+});
+
+test("una sucursal sin el servicio: lo dice y recomienda la alternativa de la planilla; sin alternativa, lista las que lo tienen", async () => {
+  let r = await askThenAnswer("¿Aplican vacunas?", "Inventada B");
+  assert.equal(r.d.text, `En TKL Inventada B no aplicamos vacunas. Te recomendamos TKL Inventada A. ${A_ADDRESS} ${A_HOURS} Con orden médica.`);
+  r = await askThenAnswer("¿Aplican inyecciones?", "Inventada B");
+  assert.equal(r.d.text, `En TKL Inventada B no aplicamos inyecciones. Sí en TKL Inventada A y TKL Inventada C, en el horario de cada sucursal. ${INJECTION_NOTE}`);
+  // Una sucursal de la que no hay fila para ese servicio: no se afirma nada.
+  r = await askThenAnswer("¿toman la presión?", "Inventada C");
+  assert.deepEqual([r.d.action, r.d.text], ["derive", null]);
+});
+
+test("un barrio o localidad sin sucursal: todas las que tienen el servicio", async () => {
+  for (const answer of ["vivo en Barrio Imaginario", "Barrio Imaginario", "soy de la zona de Pueblo Falso"]) {
+    const { d } = await askThenAnswer("¿Aplican inyecciones?", answer);
+    assert.equal(d.text, `Aplicamos inyecciones en TKL Inventada A y TKL Inventada C, en el horario de cada sucursal. ${INJECTION_NOTE}`, answer);
+  }
+});
+
+test("algo que no identifica nada: pasa a una persona, y no se pregunta de nuevo", async () => {
+  for (const answer of ["no sé, ¿ustedes qué me recomiendan para la tos?", "la otra no, mejor decime los precios de todo", "mmm la verdad que ni idea"]) {
+    const { d } = await askThenAnswer("¿Aplican vacunas?", answer);
+    assert.deepEqual([d.action, d.text], ["derive", null], answer);
+  }
+  // La pregunta va una vez por conversación.
+  const { t } = await askThenAnswer("¿Aplican vacunas?", "cualquiera");
+  const again = await t.say("¿y toman la presión?");
+  assert.notEqual(again.text, SERVICE_ASK_TEXT);
+});
+
+test("un medicamento o producto puntual para aplicar: texto fijo y pasa a una persona", async () => {
+  assert.equal(SERVICE_PRODUCT_TEXT, "Un compañero del equipo te confirma en breve.");
+  for (const [query, script] of [["¿me aplican Analgésico Inventado 400?", SERVICES], ["lo compré en otro lado, ¿me lo aplican?", OTHER], ["Tengo la ampolla, ¿me la colocan ahí?", SERVICES]] as const) {
+    const d = await conversation().say(query, script);
+    assert.deepEqual([short(d), d.text, d.needsHuman, d.topic], ["derive:SERVICE_PRODUCT_ASKED", SERVICE_PRODUCT_TEXT, true, "servicios"], query);
+  }
+  // Una vez: si insiste con lo mismo, pasa a una persona sin repetir el texto.
+  const t = conversation();
+  await t.say("¿me aplican Analgésico Inventado 400?");
+  const again = await t.say("¿me lo aplican o no?");
+  assert.deepEqual([again.action, again.text], ["derive", null]);
+  // En "solo sugerir" no se le escribe al cliente.
+  const suggest = await conversation({ config: { ...CONFIG, mode: "suggest" } }).say("lo compré en otro lado, ¿me lo aplican?");
+  assert.deepEqual([suggest.action, suggest.text], ["derive", null]);
+  // La consulta general por el servicio no es un producto puntual.
+  for (const general of ["¿Aplican vacunas?", "¿aplican inyecciones los sábados?", "¿me aplican la vacuna?", "¿aplican en Villa Ficticia?"]) assert.equal(asksSpecificApplication(general, true), false, general);
+});
+
+test("sin el tema habilitado la pregunta queda como sugerencia y no se le escribe al cliente; y la respuesta se revalida con el horario de ese momento", async () => {
+  const off = await conversation({ config: { ...CONFIG, enabledTopics: ["horarios"] } }).say("¿Aplican vacunas?");
+  assert.deepEqual([off.action, off.text], ["suggest", SERVICE_ASK_TEXT]);
+  const none = await conversation({ config: { ...CONFIG, mode: "off" } }).say("¿Aplican vacunas?");
+  assert.equal(none.text, null);
+  const t = conversation();
+  await t.say("¿Aplican vacunas?");
+  const d = await t.say("Inventada C", {});
+  const s = t.snap();
+  const before = { ...s, messages: s.messages.slice(0, -1), triggerMessageId: s.messages[s.messages.length - 2].id };
+  assert.equal(revalidate(d, before, { knowledge: KNOWLEDGE, branchNames: NAMES }).action, "keep");
+  // Pasó la hora de cierre de esa sucursal (18): "hoy abre de 9 a 18" ya no se manda igual.
+  assert.notEqual(revalidate(d, { ...before, now: new Date(T0 + 7 * 3_600_000) }, { knowledge: KNOWLEDGE, branchNames: NAMES }).action, "keep");
+});
+
+test("qué servicio pregunta y qué lugar nombra", () => {
+  const rows: ServiceRow[] = KNOWLEDGE.services!();
+  assert.equal(serviceAsked("¿aplican la vacuna antigripal?", rows)?.name, "vacunas");
+  assert.equal(serviceAsked("necesito un inyectable", rows)?.name, "inyecciones");
+  assert.equal(serviceAsked("control de presion", rows)?.name, "toma de presión");
+  // Dos servicios en la misma consulta, o ninguno: no se elige.
+  assert.equal(serviceAsked("¿aplican vacunas e inyecciones?", rows), null);
+  assert.equal(serviceAsked("¿qué servicios tienen?", rows), null);
+  const branches = [{ id: BRANCH_A, name: "Inventada A", locality: "Ciudad Inventada" }, { id: BRANCH_B, name: "Inventada B", locality: "Ciudad Inventada" }, { id: BRANCH_C, name: "Inventada C", locality: "Villa Ficticia" }];
+  assert.deepEqual(readPlace("cualquiera", branches, true), { kind: "any" });
+  assert.deepEqual(readPlace("la de Villa Ficticia", branches, true), { kind: "branches", ids: [BRANCH_C], by: "zone" });
+  assert.deepEqual(readPlace("Inventada B", branches, true), { kind: "branches", ids: [BRANCH_B], by: "name" });
+  assert.deepEqual(readPlace("vivo en Pueblo Falso", branches, true), { kind: "elsewhere" });
+  assert.deepEqual(readPlace("gracias", branches, true), { kind: "none" });
+  // En la consulta original solo vale una sucursal o una zona nombradas.
+  assert.deepEqual(readPlace("¿aplican vacunas?", branches, false), { kind: "none" });
+});
+
+test("planilla: la sucursal alternativa va solo con disponible = no, y tiene que ser una sucursal con ese servicio disponible", () => {
+  const errors = (change: (c: KnowledgeContent) => void) => { const c = content(); change(c); const r = parseKnowledgeContent(c); return r.ok ? "" : r.errors.join(" | "); };
+  assert.equal(errors(() => {}), "");
+  assert.match(errors((c) => { c.servicios[0].sucursalAlternativa = BRANCH_C; }), /servicios\.0\.sucursalAlternativa/);
+  // La alternativa no tiene ese servicio disponible, no tiene fila, es la misma sucursal o no existe.
+  assert.match(errors((c) => { c.servicios[4].sucursalAlternativa = BRANCH_B; }), /servicios\.4\.sucursalAlternativa/);
+  assert.match(errors((c) => { c.servicios.push({ branchId: BRANCH_C, servicio: "Toma de presión", disponible: false, diasHorarios: null, condiciones: null, sucursalAlternativa: "suc-no-existe" }); }), /sucursalAlternativa/);
+  assert.match(errors((c) => { c.servicios[1].sucursalAlternativa = BRANCH_B; }), /servicios\.1\.sucursalAlternativa/);
+  assert.equal(errors((c) => { c.servicios[4].sucursalAlternativa = BRANCH_C; }), "");
+});
+
+Promise.all(pending).then(() => {
+  console.log(`\nservice-flow: ${passed} ok, ${failures.length} fail`);
+  if (failures.length > 0) process.exit(1);
+});
