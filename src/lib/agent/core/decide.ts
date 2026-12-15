@@ -53,7 +53,7 @@ import { relevantPromotions } from "./promo-relevance";
 import { asksCap, asksCapClearly, asksClinical, COMPOUNDED_TEXT, insistsInText, MATTER_RULES, matterAction, matterInText, PAYMENT_RECEIPT_TEXT, saysCancellation, type MatterReason, type MatterTemplate } from "./operator-matters";
 import { runGates, windowClosed, type DeriveReason, type SilentReason } from "./gates";
 import type { GeoClient } from "./geo";
-import { geoFor, nearestToMessage } from "./geo-locate";
+import { geoFor, knownPlaces, nearestToMessage } from "./geo-locate";
 import { isWaiting, nextOrderStep, WAIT_MINUTES, waitNoticeText, type OrderReason, type OrderTemplate } from "./order-flow";
 import { hasOrder, isActive, type OrderForm } from "./order-form";
 import {
@@ -769,7 +769,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     const geo = geoFor(s.config, deps.geo);
     if (geo !== null && service !== null && branches !== null && (place.kind === "elsewhere" || place.kind === "none")) {
       const offering = branches.filter((b) => service.rows.some((r) => r.branchId === b.id && r.available)).map((b) => ({ id: b.id, point: knowledge.branchPoint?.(b.id) ?? null }));
-      const near = await nearestToMessage(geo, answerText, offering);
+      const near = await nearestToMessage(geo, answerText, offering, knownPlaces(knowledge));
       if (near.length > 0) place = { kind: "nearest", ids: near };
     }
     const reply = service === null || place.kind === "none" ? null : serviceReply(service, place, {});

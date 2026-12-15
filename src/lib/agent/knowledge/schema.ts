@@ -10,7 +10,7 @@
  */
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { AREA_BOUNDS } from "../core/geo";
+import { AREA_BOUNDS, localityKey } from "../core/geo";
 import { serviceKindOf } from "../core/service-flow";
 
 export const KNOWLEDGE_SCHEMA_VERSION = 1;
@@ -344,10 +344,6 @@ const MAX_ROWS: Record<SectionName, number> = {
   atencionCallCenter: 8, horarioPedidos: 100, aclaracionesProductos: 500, zonasEnvio: 30,
 };
 
-/** La ciudad, se la llame como se la llame: para que "CABA" y "Capital Federal" no queden en dos zonas. */
-const CITY_NAMES = new Set(["CABA", "C A B A", "CIUDAD AUTONOMA DE BUENOS AIRES", "CIUDAD DE BUENOS AIRES", "CAPITAL FEDERAL", "CAPITAL"]);
-const localityKey = (name: string) => { const key = normalizeName(name); return CITY_NAMES.has(key) ? "CABA" : key; };
-
 /** Normaliza un nombre para compararlo: mayúsculas, sin acentos ni signos. Es la misma regla que usa el núcleo. */
 export function normalizeName(s: string): string {
   return s.normalize("NFD").replace(/[̀-ͯ]/g, "").toUpperCase().replace(/[^A-Z0-9]+/g, " ").trim();
@@ -597,7 +593,9 @@ function crossChecks(c: KnowledgeContent, checkPrograms: boolean): string[] {
     const origin = c.sucursales.find((s) => s.branchId === z.branchId);
     if (!origin || !origin.atiendePublico) errors.push(`zonasEnvio.${i}.branchId: la sucursal de salida tiene que ser una sucursal que atienda público`);
     else if (origin.latitud === undefined || origin.longitud === undefined) errors.push(`zonasEnvio.${i}.branchId: la sucursal de salida no tiene latitud y longitud en Direcciones`);
-    const mine = new Set(z.localidades.map(localityKey));
+    // La misma regla con la que después se busca la zona: "CABA" y "Capital Federal" son una, y "Buenos Aires" sola no sirve.
+    if (z.localidades.some((name) => localityKey(name) === "")) errors.push(`zonasEnvio.${i}.localidades: una localidad no sirve para reconocer la zona ("Buenos Aires" sola es también la provincia)`);
+    const mine = new Set(z.localidades.map(localityKey).filter((key) => key !== ""));
     if ([...mine].some((key) => zoneLocalities.has(key))) errors.push(`zonasEnvio.${i}.localidades: una localidad ya está en otra zona`);
     for (const key of mine) zoneLocalities.add(key);
   });

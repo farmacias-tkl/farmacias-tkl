@@ -5,6 +5,7 @@
  *   npx tsx src/lib/agent/knowledge/geo-knowledge.test.ts
  */
 import assert from "node:assert/strict";
+import * as XLSX from "xlsx";
 import { BRANCH_A, BRANCH_B, BRANCH_DEPOSITO, sampleContent } from "./fixture";
 import { contentHash, parseKnowledgeContent, type KnowledgeContent } from "./schema";
 import { knowledgeSource } from "./source";
@@ -45,6 +46,9 @@ test("zonas de envío: sucursal de salida con coordenadas, localidades sin repet
   assert.match(errors(withZones(zone({ branchId: BRANCH_DEPOSITO }))).join(" | "), /zonasEnvio\.0\.branchId/);
   assert.match(errors(withZones(zone(), zone({ zona: "capital" }))).join(" | "), /zonasEnvio\.1\.zona/);
   assert.match(errors(withZones(zone(), zone({ zona: "Otra", localidades: ["Capital Federal"] }))).join(" | "), /zonasEnvio\.1\.localidades/);
+  // Una localidad que no sirve para reconocer la zona.
+  assert.match(errors(withZones(zone({ localidades: ["Buenos Aires"] }))).join(" | "), /zonasEnvio\.0\.localidades/);
+  assert.match(errors(withZones(zone({ localidades: ["CABA", "---"] }))).join(" | "), /zonasEnvio\.0\.localidades/);
   // Sin coordenadas en la sucursal de salida no se puede medir.
   assert.match(errors((c) => { (c as unknown as { zonasEnvio: unknown[] }).zonasEnvio = [zone()]; }).join(" | "), /zonasEnvio\.0\.branchId/);
   const c = sampleContent();
@@ -95,6 +99,16 @@ test("planilla: columnas 'latitud' y 'longitud' en Direcciones y hoja 'Zonas de 
   delete old[ZONES];
   const before = run(old);
   assert.equal(before.ok && contentHash(before.content) === contentHash(sampleContent()), true, before.ok ? "cambió la huella" : before.issues.map(formatIssue).join(" | "));
+});
+
+test("planilla: las coordenadas se leen enteras aunque Excel las muestre con un decimal", () => {
+  const t = filled();
+  const row = set(t, DIR, A, { latitud: -34.60372, longitud: -58.38161 });
+  const wb = XLSX.read(build(t), { type: "buffer" });
+  for (const column of ["latitud", "longitud"]) wb.Sheets[DIR][XLSX.utils.encode_cell({ r: row - 1, c: t[DIR][0].indexOf(column) })].z = "0.0";
+  const r = importWorkbook(XLSX.write(wb, { type: "buffer", bookType: "xlsx" }) as Buffer, INPUT);
+  assert.equal(r.ok, true, r.ok ? "" : r.issues.map(formatIssue).join(" | "));
+  if (r.ok) assert.deepEqual(r.content.sucursales.filter((x) => x.branchId === BRANCH_A).map((x) => [x.latitud, x.longitud]), [[-34.60372, -58.38161]]);
 });
 
 console.log(`\nagent/knowledge/geo-knowledge: ${passed} ok, ${failures.length} fail`);

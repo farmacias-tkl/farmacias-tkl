@@ -58,11 +58,16 @@ const fold = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLo
 const CITY = new Set(["caba", "c a b a", "ciudad autonoma de buenos aires", "ciudad de buenos aires", "capital federal", "capital"]);
 /** La ciudad, se la llame como se la llame. "Buenos Aires" solo no alcanza: también es la provincia. */
 const areaKey = (area: string) => { const key = fold(area); return CITY.has(key) ? "caba" : key; };
+const TOO_WIDE = new Set(["", "buenos aires", "provincia de buenos aires", "argentina"]);
+/** Con qué se compara una localidad o un partido. Vacío: no sirve para decidir una zona ("Buenos Aires" es también la provincia). */
+export const localityKey = (area: string): string => { const key = areaKey(area); return TOO_WIDE.has(key) ? "" : key; };
+/** Más que esto, en auto y dentro del área que se atiende, no es una distancia: es un error. */
+export const MAX_ROUTE_KM = 500;
 
 /** La zona de envío de un lugar, por la localidad o el partido. `null`: fuera de todas, o en más de una. */
 export function zoneOf(areas: readonly string[], zones: readonly DeliveryZone[]): DeliveryZone | null {
-  const keys = new Set(areas.map(areaKey).filter((key) => key !== "" && key !== "buenos aires" && key !== "provincia de buenos aires" && key !== "argentina"));
-  const found = zones.filter((zone) => zone.localities.some((locality) => keys.has(areaKey(locality))));
+  const keys = new Set(areas.map(localityKey).filter((key) => key !== ""));
+  const found = zones.filter((zone) => zone.localities.some((locality) => keys.has(localityKey(locality))));
   return found.length === 1 ? found[0] : null;
 }
 
@@ -78,10 +83,11 @@ export interface DeliveryQuote {
 export const DEFAULT_DOUBT_KM = 0.5;
 
 export function deliveryQuote(drivingKm: number, zone: DeliveryZone, doubtKm: number = DEFAULT_DOUBT_KM): DeliveryQuote {
+  // El redondeo es para mostrar. La duda y la tarifa se deciden con la distancia como vino.
   const km = round1(drivingKm);
   if (zone.fare === null) return { km, fare: null, band: null, doubt: false };
-  if (Math.abs(km - zone.fare.limitKm) <= doubtKm + 1e-9) return { km, fare: null, band: null, doubt: true };
-  return km <= zone.fare.limitKm ? { km, fare: zone.fare.upTo, band: "upTo", doubt: false } : { km, fare: zone.fare.beyond, band: "beyond", doubt: false };
+  if (Math.abs(drivingKm - zone.fare.limitKm) <= doubtKm + 1e-9) return { km, fare: null, band: null, doubt: true };
+  return drivingKm <= zone.fare.limitKm ? { km, fare: zone.fare.upTo, band: "upTo", doubt: false } : { km, fare: zone.fare.beyond, band: "beyond", doubt: false };
 }
 
 /** El recorrido en el mapa, para la nota interna. Una dirección común de Google Maps: no usa la clave. */

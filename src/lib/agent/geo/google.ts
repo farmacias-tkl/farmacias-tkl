@@ -11,7 +11,7 @@
  * La clave llega por parámetro: la lee quien arma el cliente, de una variable de entorno del
  * servidor. Sin clave no se llama a nadie.
  */
-import { AREA_BOUNDS, haversineKm, type GeoClient, type GeoLookup, type GeoPoint } from "../core/geo";
+import { AREA_BOUNDS, MAX_ROUTE_KM, haversineKm, type GeoClient, type GeoLookup, type GeoPoint } from "../core/geo";
 import type { PlaceText } from "../core/geo-place";
 
 /** Lo que se espera una respuesta, como mucho. */
@@ -38,7 +38,7 @@ const PRECISE_TYPES = ["street_address", "premise", "subpremise", "intersection"
 /** Con solo estos, Google no ubicó nada más fino que la ciudad o la provincia. */
 const TOO_WIDE = ["country", "administrative_area_level_1"];
 
-interface Found { point: GeoPoint; types: string[]; areas: string[]; partial: boolean }
+interface Found { point: GeoPoint; types: string[]; areas: string[]; partial: boolean; /** Google dice que el punto es aproximado. */ rough: boolean }
 
 export function googleGeoClient(options: GoogleGeoOptions): GeoClient {
   const doFetch = options.fetch ?? fetch;
@@ -50,7 +50,8 @@ export function googleGeoClient(options: GoogleGeoOptions): GeoClient {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const response = await doFetch(url, { ...(init ?? {}), signal: controller.signal });
+      // `no-store`: ni el pedido (que lleva el lugar) ni la respuesta quedan en la memoria de pedidos del servidor.
+      const response = await doFetch(url, { ...(init ?? {}), cache: "no-store", signal: controller.signal });
       if (!response.ok) return null;
       const body: unknown = await response.json();
       return isObject(body) ? body : null;
@@ -89,7 +90,7 @@ export function googleGeoClient(options: GoogleGeoOptions): GeoClient {
       if (!isObject(r) || !isObject(r.geometry) || !isObject(r.geometry.location)) continue;
       const { lat, lng } = r.geometry.location;
       if (!isCoordinate(lat) || !isCoordinate(lng)) continue;
-      found.push({ point: { lat, lng }, types: Array.isArray(r.types) ? r.types.filter((t): t is string => typeof t === "string") : [], areas: areasOf(r.address_components, "long_name"), partial: r.partial_match === true });
+      found.push({ point: { lat, lng }, types: Array.isArray(r.types) ? r.types.filter((t): t is string => typeof t === "string") : [], areas: areasOf(r.address_components, "long_name"), partial: r.partial_match === true, rough: r.geometry.location_type === "APPROXIMATE" });
     }
     return { status: "ok", found };
   }
@@ -109,7 +110,7 @@ export function googleGeoClient(options: GoogleGeoOptions): GeoClient {
       if (!isObject(p) || !isObject(p.location)) continue;
       const { latitude, longitude } = p.location;
       if (!isCoordinate(latitude) || !isCoordinate(longitude)) continue;
-      found.push({ point: { lat: latitude, lng: longitude }, types: [], areas: areasOf(p.addressComponents, "longText"), partial: false });
+      found.push({ point: { lat: latitude, lng: longitude }, types: [], areas: areasOf(p.addressComponents, "longText"), partial: false, rough: true });
     }
     return choose(found, () => false);
   }
@@ -124,7 +125,8 @@ export function googleGeoClient(options: GoogleGeoOptions): GeoClient {
       if (place.kind === "address") {
         if (coded.status === "none") return { ok: false, reason: "not_found" };
         // Una dirección que Google resolvió a medias (se quedó con la calle o con la ciudad) no está ubicada.
-        return choose(all.filter((f) => !f.partial && isPrecise(f)), () => true);
+        // Tampoco la que Google marca como aproximada, salvo una esquina, que no tiene puerta.
+        return choose(all.filter((f) => !f.partial && isPrecise(f) && (!f.rough || f.types.includes("intersection"))), () => true);
       }
       // Un barrio o una referencia: vale lo que no sea solo la ciudad o la provincia. Si no hay, se busca como lugar.
       const usable = all.filter((f) => f.types.length > 0 && !f.types.some((t) => TOO_WIDE.includes(t)) && !(f.types.includes("locality") && f.partial));
@@ -139,7 +141,7 @@ export function googleGeoClient(options: GoogleGeoOptions): GeoClient {
         body: JSON.stringify({ origin: point(from), destination: point(to), travelMode: "DRIVE", routingPreference: "TRAFFIC_UNAWARE" }),
       });
       const route = body !== null && Array.isArray(body.routes) ? body.routes[0] : null;
-      return isObject(route) && typeof route.distanceMeters === "number" && Number.isFinite(route.distanceMeters) && route.distanceMeters >= 0 ? route.distanceMeters / 1000 : null;
+      return isObject(route) && typeof route.distanceMeters === "number" && Number.isFinite(route.distanceMeters) && route.distanceMeters >= 0 && route.distanceMeters <= MAX_ROUTE_KM * 1000 ? route.distanceMeters / 1000 : null;
     },
   };
 }

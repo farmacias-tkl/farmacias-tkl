@@ -492,9 +492,11 @@ export function importWorkbook(file: Uint8Array, input: { branches: TemplateBran
     const barrios = (r.text("barrios cercanos") ?? "").split(/[,\n]/).map((x) => x.trim()).filter(Boolean);
     // Las coordenadas, en grados decimales, con punto o con coma.
     const degrees = (column: string): number | undefined => {
-      const written = r.plain(column);
-      if (written === null) return undefined;
-      const n = /^-?\d{1,3}(?:[.,]\d+)?$/.test(written.trim()) ? Number(written.trim().replace(",", ".")) : NaN;
+      // El número de la celda, entero: lo que muestra Excel puede venir recortado por el formato.
+      const cell = r.number(column);
+      if (cell === null) return undefined;
+      const written = typeof cell === "number" ? "" : cell.trim();
+      const n = typeof cell === "number" ? cell : /^-?\d{1,3}(?:[.,]\d+)?$/.test(written) ? Number(written.replace(",", ".")) : NaN;
       if (!Number.isFinite(n)) { r.fail(column, "tiene que ser un número en grados decimales, por ejemplo -34,6037"); return undefined; }
       return n;
     };
@@ -741,6 +743,12 @@ class RowReader {
   /** El valor tal cual, sin control de datos personales: solo para lo que se valida contra una lista cerrada. */
   plain(column: string): string | null {
     return asString(this.get(column), this.shown(column));
+  }
+
+  /** Un número: el de la celda si es numérica, o el texto como está escrito. No lo que muestra Excel. */
+  number(column: string): number | string | null {
+    const v = this.get(column);
+    return typeof v === "number" ? v : asString(v);
   }
 
   /** Solo dígitos (un EAN): el número entero, no como lo muestra Excel. */

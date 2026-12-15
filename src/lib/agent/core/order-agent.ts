@@ -14,6 +14,7 @@
  * venció un compromiso: uno solo, consolidado.
  */
 import { mapLink } from "./geo";
+import { knownPlaces } from "./geo-locate";
 import { placeText } from "./geo-place";
 import { decideWithForm, type DecideDeps, type Decision } from "./decide";
 import type { LeakCode } from "./final-check";
@@ -73,12 +74,11 @@ export async function decideWithOrder(s: ConversationSnapshot, deps: DecideDeps,
       const origin = deps.knowledge?.branchPoint?.(originBranchId) ?? null;
       const at = s.messages.findIndex((m) => m.id === messageId);
       if (origin === null || at < 0) return null;
-      // La dirección puede estar en un mensaje anterior de la misma tanda del cliente.
-      for (let i = at; i >= 0 && s.messages[i].author === "customer"; i--) {
-        const place = placeText(s.messages[i].text ?? "");
-        if (place !== null && place.kind === "address") return mapLink(origin, place.text);
-      }
-      return null;
+      // La misma tanda del cliente que se ubicó, leída igual: la tarifa y el recorrido son de la misma dirección.
+      let from = at;
+      while (from > 0 && s.messages[from - 1].author === "customer" && !s.messages[from - 1].isInternalNote) from--;
+      const place = placeText(s.messages.slice(from, at + 1).map((m) => m.text ?? "").join("\n").trim(), knownPlaces(deps.knowledge));
+      return place !== null && place.kind === "address" ? mapLink(origin, place.text) : null;
     },
   }) : null;
   return { decision, order: { form, events: intake.events, notice: intake.notice, note, summary: intake.seededSummary, modelUsage: intake.modelUsage, leakCodes: intake.leakCodes, replaced: intake.replaced } };

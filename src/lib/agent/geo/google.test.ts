@@ -17,13 +17,13 @@ function test(name: string, fn: () => Promise<void> | void) {
   ));
 }
 
-interface Sent { url: string; method: string; headers: Record<string, string>; body: string | null }
+interface Sent { url: string; method: string; headers: Record<string, string>; body: string | null; cache: string | null }
 type Reply = unknown | (() => never);
 function fake(replies: Record<string, Reply>) {
   const sent: Sent[] = [];
-  const fetchFake = (async (input: unknown, init?: { method?: string; headers?: Record<string, string>; body?: string }) => {
+  const fetchFake = (async (input: unknown, init?: { method?: string; headers?: Record<string, string>; body?: string; cache?: string }) => {
     const url = String(input);
-    sent.push({ url, method: init?.method ?? "GET", headers: { ...(init?.headers ?? {}) }, body: init?.body ?? null });
+    sent.push({ url, method: init?.method ?? "GET", headers: { ...(init?.headers ?? {}) }, body: init?.body ?? null, cache: init?.cache ?? null });
     const host = new URL(url).host;
     const reply = replies[host];
     if (typeof reply === "function") (reply as () => never)();
@@ -46,6 +46,8 @@ test("una dirección: va solo el texto del lugar, restringido a Argentina, y vue
   assert.equal(url.origin + url.pathname, "https://maps.googleapis.com/maps/api/geocode/json");
   assert.deepEqual(Object.fromEntries(url.searchParams), { address: "Calle Inventada 1234", components: "country:AR", bounds: "-35.3,-59.4|-34,-57.7", language: "es", region: "ar", key: "clave-de-prueba" });
   assert.equal(sent[0].body, null);
+  // Nada de esto queda en la memoria de pedidos del servidor.
+  assert.equal(sent[0].cache, "no-store");
 });
 
 test("una dirección que Google no encuentra, que resuelve a medias o que cae fuera del área no se da por ubicada", async () => {
@@ -59,6 +61,9 @@ test("una dirección que Google no encuentra, que resuelve a medias o que cae fu
   assert.deepEqual(await far.client.locate({ text: "Calle Inventada 1234", kind: "address" }), { ok: false, reason: "outside" });
   const two = fake({ "maps.googleapis.com": { status: "OK", results: [result(-34.6, -58.42, ["street_address"], CITY), result(-34.5, -58.6, ["street_address"], [])] } });
   assert.deepEqual(await two.client.locate({ text: "Calle Inventada 1234", kind: "address" }), { ok: false, reason: "ambiguous" });
+  // Google dice que el punto es aproximado: no es una dirección ubicada.
+  const rough = fake({ "maps.googleapis.com": { status: "OK", results: [{ ...result(-34.6, -58.42, ["street_address"], CITY), geometry: { location: { lat: -34.6, lng: -58.42 }, location_type: "APPROXIMATE" } }] } });
+  assert.deepEqual(await rough.client.locate({ text: "Calle Inventada 1234", kind: "address" }), { ok: false, reason: "not_found" });
   // Dos resultados del mismo lugar no son una duda.
   const same = fake({ "maps.googleapis.com": { status: "OK", results: [result(-34.6, -58.42, ["street_address"], CITY), result(-34.6001, -58.4201, ["premise"], CITY)] } });
   assert.equal((await same.client.locate({ text: "Calle Inventada 1234", kind: "address" })).ok, true);
@@ -95,6 +100,8 @@ test("la distancia en auto: sin tráfico, solo con los dos puntos; si falla, no 
     origin: { location: { latLng: { latitude: -34.6, longitude: -58.4 } } }, destination: { location: { latLng: { latitude: -34.61, longitude: -58.42 } } },
     travelMode: "DRIVE", routingPreference: "TRAFFIC_UNAWARE",
   });
+  // Una distancia imposible dentro del área no se toma.
+  assert.equal(await fake({ "routes.googleapis.com": { routes: [{ distanceMeters: 100000000000 }] } }).client.drivingKm({ lat: 0, lng: 0 }, { lat: 1, lng: 1 }), null);
   assert.equal(await fake({ "routes.googleapis.com": { routes: [] } }).client.drivingKm({ lat: 0, lng: 0 }, { lat: 1, lng: 1 }), null);
   assert.equal(await fake({}).client.drivingKm({ lat: 0, lng: 0 }, { lat: 1, lng: 1 }), null);
 });

@@ -1164,7 +1164,19 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "derive", reason: "NO_CLEAR_TOPIC", geoSent: [], geoRoutes: 0, textExcludes: ["más cercana"] } },
   // Por reloj no hay ningún mensaje nuevo: no sale nada.
   { name: "geo-por-reloj-no-sale-nada", group: "geolocalizacion", knowledge: "geo", state: { ...GEO_ON, clock: true, nowMinute: 30 }, geo: GEO, script: TAKE, messages: [...ASKED_PICKUP, c(4, "estoy cerca del Hospital Inventado")],
-    expect: { action: "silent", reason: "NO_CUSTOMER_MESSAGE", geoRoutes: 0 } },
+    expect: { action: "silent", reason: "NO_CUSTOMER_MESSAGE", geoSent: [], geoRoutes: 0 } },
+  // "No, esa no" no es un sí.
+  { name: "geo-retiro-rechaza-la-sugerida", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: TAKE, messages: [...ASKED_PICKUP, c(4, "estoy cerca del Hospital Inventado"), agente(5, "La sucursal más cercana es TKL Inventada B. ¿Lo retirás ahí?"), c(6, "No, esa no")],
+    expect: { action: "derive", reason: "NO_CLEAR_TOPIC", geoSent: [], order: { noteExcludes: ["Sucursal: Inventada B"] } } },
+  // Dos direcciones seguidas: la zona, la tarifa y el recorrido son de la misma.
+  { name: "geo-envio-dos-direcciones-seguidas-una-sola-cuenta", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: TAKE, messages: [...askedAddress("Calle Inventada 1234"), c(4.5, "Avenida Falsa 800")],
+    expect: { action: "reply", reason: "ORDER_QUESTION", geoSent: ["Calle Inventada 1234"], geoRoutes: 1, order: { noteIncludes: ["Envío: zona Capital, sale de TKL Inventada A.", "destination=Calle%20Inventada%201234"], noteExcludes: ["Avenida%20Falsa"] } } },
+  // Una vuelta, una búsqueda: lo que ya se leyó no vuelve a salir al mapa.
+  { name: "geo-envio-direccion-de-una-tanda-anterior-no-vuelve-a-salir", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: TAKE, messages: [...askedAddress("Calle Inventada 1234"), agente(5, ASK_COVERAGE_TEXT), c(6, "particular")],
+    expect: { action: "reply", reason: "ORDER_QUESTION", geoSent: [], geoRoutes: 0 } },
+  // Sin un pedido armado, decir "envío" y una dirección no alcanza para salir al mapa.
+  { name: "geo-envio-sin-pedido-no-sale-nada", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: TAKE, messages: [c(0, "envío a domicilio, Calle Inventada 1234")],
+    expect: { action: "derive", reason: "SHIPPING_QUERY", geoSent: [], geoRoutes: 0 } },
   // Una dirección suelta, sin pedido de envío: no sale nada.
   { name: "geo-direccion-sin-pedido-no-sale-nada", group: "geolocalizacion", knowledge: "geo", state: { ...A, geolocation: true }, geo: GEO, messages: [c(0, "Hola, vivo en Calle Inventada 1234")],
     expect: { action: "reply", reason: "GREETING", geoSent: [], geoRoutes: 0, textExcludes: ["más cercana", "Calle"] } },

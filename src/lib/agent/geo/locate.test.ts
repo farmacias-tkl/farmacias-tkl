@@ -86,6 +86,9 @@ test("el envío no decide: sin zonas no llama; un barrio, una dirección sin ubi
     [{ places: { "Calle Inventada 1234": HOME } }, "sin_distancia"],
     [{ places: { "Calle Inventada 1234": HOME }, km: { "-34.61,-58.41": 4.8 } }, "duda"],
     [{ places: { "Calle Inventada 1234": HOME }, km: { "-34.61,-58.41": 7 } }, "ok"],
+    // Google no dijo en qué localidad está: no se sabe la zona, que no es lo mismo que estar afuera.
+    [{ places: { "Calle Inventada 1234": { ...HOME, areas: [] } } }, "no_ubicada"],
+    [{ places: { "Calle Inventada 1234": HOME }, km: { "-34.61,-58.41": 5000 } }, "sin_distancia"],
   ];
   for (const [script, result] of cases) {
     const { client, calls } = scriptedGeoClient(script);
@@ -96,6 +99,22 @@ test("el envío no decide: sin zonas no llama; un barrio, una dirección sin ubi
       assert.equal(calls.some((c) => c.kind === "route"), false, "no se pide la distancia de una dirección sin zona");
     }
   }
+});
+
+test("el margen de duda se mide con la distancia como vino, no con la redondeada", async () => {
+  const zones = [{ name: "Capital", originBranchId: "suc-a", localities: ["CABA"], fare: { limitKm: 5.03, upTo: 6000, beyond: 8000 } }];
+  const { client } = scriptedGeoClient({ places: { "Calle Inventada 1234": HOME }, km: { "-34.61,-58.41": 4.54 } });
+  assert.deepEqual(await deliveryFor(client, "Calle Inventada 1234", { ...KNOWLEDGE, zones }), { result: "duda", zone: "Capital", originBranchId: "suc-a", km: 4.5, fare: null });
+});
+
+test("la ficha no acepta un envío que no cierra: una tarifa en duda, una distancia sin zona", () => {
+  const base = { ...emptyForm("conv", 0) };
+  const ok = { result: "ok", zone: "Capital", originBranchId: "suc-a", km: 3.2, fare: 6000, messageId: "m5" };
+  assert.notEqual(parseOrderForm({ ...base, delivery: ok }), null);
+  assert.notEqual(parseOrderForm({ ...base, delivery: { ...ok, result: "duda", fare: null } }), null);
+  assert.notEqual(parseOrderForm({ ...base, delivery: { result: "fuera_de_zona", zone: null, originBranchId: null, km: null, fare: null, messageId: "m5" } }), null);
+  for (const bad of [{ ...ok, result: "duda" }, { ...ok, result: "sin_tarifa" }, { ...ok, fare: null }, { ...ok, km: null }, { ...ok, zone: null }, { ...ok, result: "fuera_de_zona" }, { ...ok, result: "no_ubicada" },
+    { ...ok, result: "sin_distancia", fare: null }, { ...ok, km: 5000 }]) assert.equal(parseOrderForm({ ...base, delivery: bad }), null, JSON.stringify(bad));
 });
 
 test("un servicio de mapas que falla no rompe: no hay resultado", async () => {

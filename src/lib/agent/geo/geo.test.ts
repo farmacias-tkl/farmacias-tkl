@@ -16,12 +16,27 @@ function test(name: string, fn: () => void) {
 
 test("el lugar: del mensaje sale solo la dirección, la esquina, el barrio o la referencia", () => {
   assert.deepEqual(placeText("Hola, vivo en Calle Inventada 1234"), { text: "Calle Inventada 1234", kind: "address" });
-  assert.deepEqual(placeText("mandalo a Av. Ficticia 250, Villa Ficticia"), { text: "Av. Ficticia 250, Villa Ficticia", kind: "address" });
+  // La localidad va solo si es una de las que conoce la planilla: lo que sigue a la coma puede ser cualquier cosa.
+  assert.deepEqual(placeText("mandalo a Av. Ficticia 250, Villa Ficticia", ["Villa Ficticia"]), { text: "Av. Ficticia 250, Villa Ficticia", kind: "address" });
+  assert.deepEqual(placeText("mandalo a Av. Ficticia 250, Villa Ficticia"), { text: "Av. Ficticia 250", kind: "address" });
+  assert.deepEqual(placeText("Avenida Ficticia 250, Persona Inventada", ["Villa Ficticia"]), { text: "Avenida Ficticia 250", kind: "address" });
+  assert.deepEqual(placeText("Avenida Ficticia 250, Planta Baja", ["Villa Ficticia"]), { text: "Avenida Ficticia 250", kind: "address" });
+  // Esquinas con números, y un nombre que empieza con artículo.
+  assert.deepEqual(placeText("Calle 12 y 60"), { text: "Calle 12 y 60", kind: "address" });
+  assert.deepEqual(placeText("Av. de Mayo y 9 de Julio"), { text: "Av. de Mayo y 9 de Julio", kind: "address" });
+  assert.deepEqual(placeText("vivo en La Loma Falsa"), { text: "La Loma Falsa", kind: "area" });
+  // Una altura seguida de otra calle no se sabe qué es: no sale.
+  assert.equal(placeText("Calle 122 y 60"), null);
   assert.deepEqual(placeText("Calle Inventada y Pasaje Imaginario"), { text: "Calle Inventada y Pasaje Imaginario", kind: "address" });
   assert.deepEqual(placeText("estoy en la esquina de Inventada y Ficticia"), { text: "Inventada y Ficticia", kind: "address" });
   assert.deepEqual(placeText("vivo en Barrio Imaginario"), { text: "Barrio Imaginario", kind: "area" });
   assert.deepEqual(placeText("cerca del Hospital Inventado"), { text: "Hospital Inventado", kind: "area" });
-  assert.deepEqual(placeText("Loma Falsa"), { text: "Loma Falsa", kind: "area" });
+  // Un nombre suelto puede ser un barrio o una persona: sale solo si la planilla lo conoce, si dice dónde ("vivo en") o si nombra un tipo de lugar.
+  assert.deepEqual(placeText("Loma Falsa", ["Loma Falsa"]), { text: "Loma Falsa", kind: "area" });
+  assert.deepEqual(placeText("Plaza Imaginaria"), { text: "Plaza Imaginaria", kind: "area" });
+  for (const text of ["Loma Falsa", "Persona Inventada", "Hola Persona Inventada", "sí, Persona Inventada"]) assert.equal(placeText(text), null, text);
+  // Un producto con su dosis no es una dirección.
+  for (const text of ["Ibuprofeno 600 mg", "Analgésico Inventado 400mg", "jarabe inventado 120 ml", "crema ficticia 50 g", "Vitamina Inventada 1000 UI", "pañales x 40", "Analgésico Inventado 400 comprimidos"]) assert.equal(placeText(text), null, text);
 });
 
 test("el lugar: piso, departamento, nombre, teléfono, documento o afiliado no salen; si no se puede separar, no sale nada", () => {

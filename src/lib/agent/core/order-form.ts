@@ -22,7 +22,7 @@
  *
  * PURO.
  */
-import { DELIVERY_RESULTS, type DeliveryInfo } from "./geo-locate";
+import { DELIVERY_RESULTS, isCoherentDelivery, type DeliveryInfo } from "./geo-locate";
 import type { CoverageState } from "./pii-filter";
 import type { OrderMode } from "./types";
 
@@ -599,7 +599,7 @@ export function parseOrderForm(v: unknown): OrderForm | null {
   const { delivery, ...rest } = v;
   if (delivery !== undefined && !(isObject(delivery) && exact(delivery, ["result", "zone", "originBranchId", "km", "fare", "messageId"]) && (DELIVERY_RESULTS as readonly unknown[]).includes(delivery.result)
     && optional(delivery.zone, 120) && optional(delivery.originBranchId, 64) && optional(delivery.messageId, 100)
-    && [delivery.km, delivery.fare].every((n) => n === null || (typeof n === "number" && Number.isFinite(n) && n >= 0 && n < 100_000_000)))) return null;
+    && [delivery.km, delivery.fare].every((n) => n === null || typeof n === "number") && isCoherentDelivery(delivery as unknown as DeliveryInfo))) return null;
   if (!exact(rest, FORM_KEYS) || v.version !== 1 || !short(v.conversationKey) || typeof v.segmentStartAt !== "number" || !STATUSES.includes(v.status as string)) return null;
   const isText = (x: unknown) => short(x);
   if (!optional(v.cursor, 100) || typeof v.started !== "boolean" || typeof v.itemsUnread !== "boolean" || typeof v.nextId !== "number" || typeof v.paymentReceipt !== "boolean") return null;
