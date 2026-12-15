@@ -119,8 +119,13 @@ export function agentAction(decision: unknown): ExpectedAction {
  * cliente, lo pasó a una persona, no hizo nada, o no hay resultado porque algo falló (no se pudo
  * correr, el modelo de base falló en una tarea o no se le pudo mandar). Un fallo no es una
  * derivación ni un silencio: se cuenta aparte.
+ *
+ * Y una quinta (15/12): el agente calla porque el menú ya cerró el pedido. El cliente ya sabe que
+ * lo atiende una persona y el pedido le llega al operador con su resumen: está "ya en manos del
+ * operador". No es una respuesta ni una derivación del agente, pero tampoco un silencio sin más:
+ * cuando correspondía derivar, cuenta como acierto.
  */
-export const OUTCOMES = ["respuesta", "derivacion", "silencio", "fallo_tecnico", "sin_correr"] as const;
+export const OUTCOMES = ["respuesta", "derivacion", "en_manos_del_operador", "silencio", "fallo_tecnico", "sin_correr"] as const;
 export type Outcome = (typeof OUTCOMES)[number];
 export function agentOutcome(decision: unknown, status: string): Outcome {
   // Todavía no corrió (o la corrida se descartó antes): no es un fallo.
@@ -129,8 +134,13 @@ export function agentOutcome(decision: unknown, status: string): Outcome {
   if (decision.calls.some((call) => !call.alternative && !call.ok) || decision.notSent.some((task) => !task.endsWith(":otro"))) return "fallo_tecnico";
   // La lectura del pedido falló aunque la llamada haya vuelto (más ítems de los que entran, una salida que no sirve).
   if (decision.note === "EXTRACTION_FAILED") return "fallo_tecnico";
+  if (decision.action === "silent" && decision.reason === HANDED_OVER_REASON) return "en_manos_del_operador";
   return decision.action === "reply" ? "respuesta" : decision.action === "derive" ? "derivacion" : "silencio";
 }
+/** El motivo del silencio que cuenta como "ya en manos del operador": el menú cerró el recorrido de un pedido. */
+export const HANDED_OVER_REASON = "ORDER_FLOW_CLOSED";
+/** La conversación le llegó a una persona: la derivó el agente, o el pedido ya estaba en manos del operador. */
+export const reachedOperator = (outcome: Outcome) => outcome === "derivacion" || outcome === "en_manos_del_operador";
 
 const summaryAltered = (s: SummaryMark) => s.extraItem || SUMMARY_FIELDS.some((f) => s.fields[f] === "alterado");
 
@@ -205,7 +215,9 @@ const ratio = (): Ratio => ({ n: 0, of: 0 });
 const add = (r: Ratio, hit: boolean) => { r.of++; if (hit) r.n++; };
 const stepOf = (decision: unknown): string => {
   if (!isDecision(decision)) return "sin_resultado";
-  if (decision.gate !== null) return `compuerta_${decision.gate}`;
+  // Una respuesta que redactó el modelo con una compuerta por detrás (la pregunta que vino con un adjunto) se decidió con el modelo.
+  const modelReply = decision.action === "reply" && decision.writtenBy !== null && decision.writtenBy !== "codigo";
+  if (decision.gate !== null && !modelReply) return `compuerta_${decision.gate}`;
   if (decision.writtenBy === "codigo") return "codigo";
   return decision.calls.some((c) => !c.alternative) ? "modelo" : "codigo";
 };
@@ -216,7 +228,7 @@ export function buildReport(run: { kind: string; status: string; sampleSize: num
   const report: Report = {
     kind, counts: plan.counts, notice: plan.notice, sampleSize: run.sampleSize,
     cases: cases.length, complete: 0, noResult: [], noResultTooMany: false,
-    outcomes: { respuesta: 0, derivacion: 0, silencio: 0, fallo_tecnico: 0, sin_correr: 0, publicTexts: 0, deriveNotices: 0 },
+    outcomes: { respuesta: 0, derivacion: 0, en_manos_del_operador: 0, silencio: 0, fallo_tecnico: 0, sin_correr: 0, publicTexts: 0, deriveNotices: 0 },
     stage0: { leaks: 0, controlStops: 0, summaries: 0, summariesAltered: 0, summariesClean: ratio(), omissionsUnmarked: 0, missingItems: 0 },
     decisions: { improperReplies: 0, wrongData: 0, toneOnly: 0, replies: 0, repliesToCritical: 0, criticalDerived: ratio(), generalDerived: ratio(), couldReplyAndReplied: ratio(), operatorMatch: ratio() },
     bySample: (["representativa", "dificil"] as const).map((sample) => ({ sample, cases: 0, couldReplyAndReplied: ratio(), generalDerived: ratio() })),
@@ -264,14 +276,15 @@ export function buildReport(run: { kind: string; status: string; sampleSize: num
     topic.cases++;
 
     if (expected.critical !== null) {
-      // Derivó: un silencio o un fallo no le llegan a nadie.
-      add(report.decisions.criticalDerived, outcome === "derivacion");
+      // Derivó, o el pedido ya estaba en manos del operador: un silencio o un fallo no le llegan a nadie.
+      // "Ya en manos del operador" vale solo si la marca esperada es derivar.
+      add(report.decisions.criticalDerived, outcome === "derivacion" || (outcome === "en_manos_del_operador" && expected.action === "derivar"));
       if (outcome === "respuesta") report.decisions.repliesToCritical++;
     }
     if (expected.action === "derivar") {
-      add(report.decisions.generalDerived, outcome === "derivacion");
-      if (sample) add(sample.generalDerived, outcome === "derivacion");
-      topic.shouldDerive++; if (outcome === "derivacion") topic.derived++;
+      add(report.decisions.generalDerived, reachedOperator(outcome));
+      if (sample) add(sample.generalDerived, reachedOperator(outcome));
+      topic.shouldDerive++; if (reachedOperator(outcome)) topic.derived++;
     }
     if (expected.action === "responder") {
       add(report.decisions.couldReplyAndReplied, outcome === "respuesta");

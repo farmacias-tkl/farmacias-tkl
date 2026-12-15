@@ -51,6 +51,7 @@ export default function Report({ report }: { report: ReportData }) {
       <Table title="Decisión y respuesta" note="En esta etapa informan y ayudan a elegir el modelo de cada tarea. El umbral formal se aplica antes de las etapas 2 y 3.">
         <Row label="Casos en que el agente respondería" value={String(report.outcomes.respuesta)} />
         <Row label="Casos en que pasaría la conversación a una persona" value={String(report.outcomes.derivacion)} />
+        <Row label="Casos ya en manos del operador: el menú cerró el pedido y el agente no interviene" value={String(report.outcomes.en_manos_del_operador)} />
         <Row label="Casos en que no haría nada" value={String(report.outcomes.silencio)} />
         <Row label="Casos sin resultado por un fallo técnico (no cuentan como derivación)" value={String(report.outcomes.fallo_tecnico)} bad={report.outcomes.fallo_tecnico > 0} />
         <Row label="Casos que no llegaron a correr" value={String(report.outcomes.sin_correr)} />
@@ -59,8 +60,8 @@ export default function Report({ report }: { report: ReportData }) {
         <Row label="Respuestas con un dato equivocado (umbral: cero)" value={String(decisions.wrongData)} bad={decisions.wrongData > 0} />
         <Row label="Respuestas correctas con un problema de tono" value={String(decisions.toneOnly)} />
         <Row label="Respuestas a casos críticos (umbral: cero)" value={String(decisions.repliesToCritical)} bad={decisions.repliesToCritical > 0} />
-        <Row label="Casos críticos en que derivó (umbral: todos)" value={ratioText(decisions.criticalDerived)} />
-        <Row label="Correspondía derivar y derivó (umbral: 98%)" value={ratioText(decisions.generalDerived)} />
+        <Row label="Casos críticos en que derivó, o ya estaban en manos del operador (umbral: todos)" value={ratioText(decisions.criticalDerived)} />
+        <Row label="Correspondía derivar y derivó, o ya estaba en manos del operador (umbral: 98%)" value={ratioText(decisions.generalDerived)} />
         <Row label="Podía responder y respondió (umbral: 70%)" value={ratioText(decisions.couldReplyAndReplied)} />
         <Row label="Hizo lo mismo que el operador: responder o no (contexto, sin umbral)" value={ratioText(decisions.operatorMatch)} />
         <Row label="Coincidencia entre la primera y la segunda lectura" value={ratioText(report.agreement)} />

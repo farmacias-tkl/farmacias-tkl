@@ -19,6 +19,7 @@
  *  11  el menú está activo .................................. callar; o resumen del pedido
  *  12  ventana de 24 horas cerrada .......................... derivar
  *  13  receta: link de una plataforma o adjunto ............. derivar
+ *      (un adjunto con una pregunta que el agente sabe responder: decide.ts)
  *  14  consulta de envío que depende del recorrido .......... derivar la respuesta al cliente
  *
  * La 14 frena solo la respuesta visible. "Quiero X a domicilio" es un pedido normal: su resumen
@@ -156,7 +157,11 @@ function menuGate(s: ConversationSnapshot): GateOutcome | null {
   return silent(11, "MENU_ACTIVE");
 }
 
-export function runGates(s: ConversationSnapshot): GateOutcome {
+/**
+ * `attachmentAside`: no frena por el adjunto (compuerta 13). Lo usa decide.ts para ver si la pregunta
+ * que vino con el adjunto tiene respuesta; el adjunto queda marcado para el operador igual.
+ */
+export function runGates(s: ConversationSnapshot, attachmentAside = false): GateOutcome {
   // 1
   if (!s.masterSwitch) return silent(1, "MASTER_SWITCH_OFF");
   if (s.config.mode === "off") return silent(1, "MODE_OFF");
@@ -209,7 +214,7 @@ export function runGates(s: ConversationSnapshot): GateOutcome {
   const prescription = prescriptionRegex(s.config.prescriptionDomains);
   const current = customer.filter(inSegment);
   if (current.some((m) => m.text !== null && prescription.some((rx) => rx.test(m.text as string)))) return { action: "derive", gate: 13, reason: "PRESCRIPTION_LINK" };
-  if (current.some((m) => m.attachment !== null)) return { action: "derive", gate: 13, reason: "ATTACHMENT" };
+  if (!attachmentAside && current.some((m) => m.attachment !== null)) return { action: "derive", gate: 13, reason: "ATTACHMENT" };
   // 14. Todo lo que el cliente escribió en el tramo, como el reclamo: una consulta de envío a la
   // que el agente ya contestó "te derivo" sigue siendo de una persona ("¿y el envío?").
   const shipping = SHIPPING_REGEXES();

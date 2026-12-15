@@ -82,6 +82,10 @@ async function main() {
     await add("ayerNoLlegoSolo", ["Ayer no llegó"]);
     await add("pastillasHoy", ["no me llegaron las pastillas hoy"]);
     await add("llegaronHoy", ["no me llegaron hoy"]);
+    await add("nuncaMeLlego", ["El pedido nunca me llegó"]);
+    await add("nuncaNosLlegaron", ["nunca nos llegaron los medicamentos"]);
+    await add("nuncaMeLlegoSolo", ["nunca me llegó"]);
+    await add("nuncaMeLlegoElMail", ["el mail del pedido nunca me llegó"]);
     await add("preguntaNoLlego", ["¿no les llegó el pedido?"]);
     await add("mailConfirmacion", ["no me llegó el mail de confirmación"]);
     await add("pasaDireccion", ["Esta vez el envío es en otra dirección, te paso otra dirección"]);
@@ -155,6 +159,11 @@ async function main() {
       assert.equal(by.has(ids.preguntaNoLlego), false);
       assert.deepEqual(claims("mailConfirmacion"), ["WEB_SIN_CONFIRMACION"]);
     });
+    await check("envío que no llegó (15/12): 'nunca me llegó' y 'nunca nos llegaron', con el objeto y las mismas exclusiones", () => {
+      assert.deepEqual([claims("nuncaMeLlego"), claims("nuncaNosLlegaron")], [["ENVIO_NO_LLEGO"], ["ENVIO_NO_LLEGO"]]);
+      assert.equal(by.has(ids.nuncaMeLlegoSolo), false);
+      assert.deepEqual(claims("nuncaMeLlegoElMail"), ["WEB_SIN_CONFIRMACION"]);
+    });
     await check("envíos: que el cliente pase otra dirección o programe el envío no es un problema con la entrega", () => {
       assert.deepEqual([claims("pasaDireccion"), claims("enviarAOtra"), claims("programar")], [[], [], []]);
     });
@@ -192,7 +201,7 @@ async function main() {
       const p = await getDetectedPayload("2026-03-02", "2026-03-04", at("2026-03-05T12:00"));
       const n = (k: string) => p.sales.byMotive.find((b) => b.motive === k)!.count;
       assert.deepEqual([n("ELSEWHERE"), n("UNKNOWN_PLACE"), n("AT_TKL")], [3, 2, 4]);
-      assert.deepEqual([p.claims.ENVIOS.conversations, p.claims.TIENDA_ONLINE.conversations], [10, 6]);
+      assert.deepEqual([p.claims.ENVIOS.conversations, p.claims.TIENDA_ONLINE.conversations], [12, 7]);
       assert.ok(p.sales.cases.every((c) => Object.values(ids).includes(c.conversationId)));
       const dump = JSON.stringify(p);
       assert.ok(!dump.includes("+549") && !/farmacia|gracias|reclamo|det-/i.test(dump));

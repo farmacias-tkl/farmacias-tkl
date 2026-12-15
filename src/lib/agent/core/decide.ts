@@ -305,7 +305,7 @@ export interface OrderTurn {
 }
 
 /** Los motivos de una respuesta informativa a la que se le puede sumar la próxima pregunta del pedido. */
-const ANSWERS: readonly DecisionReason[] = ["ANSWERED", "ANSWERED_BY_CODE", "INSURER_ACCEPTED", "INSURER_OTHER_BRANCHES", "PROGRAM_ACCEPTED"];
+export const ANSWERS: readonly DecisionReason[] = ["ANSWERED", "ANSWERED_BY_CODE", "INSURER_ACCEPTED", "INSURER_OTHER_BRANCHES", "PROGRAM_ACCEPTED"];
 
 /**
  * La decisión con la ficha del pedido. Sin ficha (`null`) es la de siempre. Con ficha, el agente
@@ -448,7 +448,31 @@ export function hoursNoticeFor(d: Decision, s: ConversationSnapshot, deps: Pick<
   return withNotice("ORDER_HOURS", orderHoursText(name, orderHours, callCenter.time));
 }
 
-async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: OrderTurn | null): Promise<Decision> {
+/** Una pregunta sin signo: empieza preguntando (después de un saludo, si lo hay). En el medio de una frase, "donde" o "cuando" no preguntan nada. */
+const QUESTION_START = "(hola|buenas|buen dia|buen día|buenos dias|buenos días|buenas tardes|buenas noches|disculp[ae]n?|perd[oó]n|consulta|una consulta)";
+const QUESTION_WORDS = new RegExp(
+  "[?¿]|(^|[^\\p{L}])(qué|cuál|cuáles|cuándo|cuánto|cuántos|cuánta|cuántas|dónde|cómo|quién)(?=$|[^\\p{L}])"
+  + `|^\\s*(${QUESTION_START}[\\s,.!¡:]+)*((a|hasta|desde|en|de|con|por) )?(que|cual|cuales|cuando|cuanto|cuantos|cuanta|cuantas|donde|como|quien|tienen|hacen|aceptan|trabajan|atienden|abren|cierran|hay)(?=$|[^\\p{L}])`, "iu");
+
+/**
+ * Adjunto con pregunta (15/12): la última tanda del cliente, en este tramo, trae un adjunto y
+ * además una pregunta escrita. Solo entonces se mira si la pregunta tiene respuesta.
+ *
+ * Todo lo escrito en la tanda tiene que ser una pregunta (o un saludo): un texto que describe el
+ * adjunto ("Paciente…", "te mando el comprobante de…") no va al modelo, y deriva como siempre.
+ * Tampoco si nombra un asunto que resuelve una persona (un pago, una cancelación) o insiste.
+ */
+export function attachmentWithQuestion(s: ConversationSnapshot): boolean {
+  const visible = publicOf(s);
+  const from = segmentMs(s);
+  const run: SnapshotMessage[] = [];
+  for (let i = visible.length - 1; i >= 0 && visible[i].author === "customer" && (from === null || new Date(visible[i].at).getTime() >= from); i--) run.push(visible[i]);
+  const texts = run.flatMap((m) => (m.text === null || m.text.trim() === "" ? [] : [m.text]));
+  if (!run.some((m) => m.attachment !== null) || !texts.some((t) => QUESTION_WORDS.test(t))) return false;
+  return texts.every((t) => (QUESTION_WORDS.test(t) || isGreetingOnly(t)) && matterInText(t) === null && !insistsInText(t));
+}
+
+async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: OrderTurn | null, attachmentAside = false): Promise<Decision> {
   // Lo que se lee de la foto se lee una sola vez, acá: si quien llama la cambia mientras el
   // modelo trabaja, la decisión sigue siendo de una sola sucursal y una sola hora.
   const now = new Date(s.now);
@@ -497,7 +521,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   })();
 
   // 1. Compuertas en código.
-  const gate = runGates(s);
+  const gate = runGates(s, attachmentAside);
   if (gate.action === "silent") return { ...base, action: "silent", reason: gate.reason, gate: gate.gate, needsHuman: gate.needsHuman };
   if (gate.action === "order_summary") {
     const closed: Decision = { ...base, action: "silent", reason: gate.reason, gate: gate.gate, orderSummary: { closingMessageId: gate.closingMessageId }, orderSummaryAllowed: true };
@@ -516,6 +540,21 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     // consulta siguen derivando: no llegan hasta acá.
     const next = orderStep({ gate: gate.gate, needsHuman: true, orderSummaryAllowed: "orderSummaryAllowed" in gate && s.segmentStartAt !== null });
     if (next !== null && next.action !== "derive") return next;
+  }
+  if (gate.action === "derive" && gate.reason === "ATTACHMENT" && s.config.mode === "reply" && (form === null || !hasOrder(form)) && attachmentWithQuestion(s)) {
+    // Adjunto con pregunta (Dirección, 15/12): si la pregunta es de un tema habilitado y el agente
+    // la sabe responder, la responde, y el adjunto queda marcado para el operador. Si no hay una
+    // respuesta (otro tema, solo sugerir, hay que preguntar la sucursal, lo resuelve una persona),
+    // deriva como siempre. Un reclamo o una urgencia no llegan hasta acá: derivan antes.
+    // Con una copia de la ficha: si al final deriva, lo que esa lectura haya anotado no queda.
+    const aside = order === null ? null : { ...order, form: structuredClone(order.form) };
+    const answer = await decideTurn(s, deps, aside, true);
+    if (answer.action === "reply" && ANSWERS.includes(answer.reason)) {
+      if (order !== null && aside !== null) Object.assign(order.form, aside.form);
+      return { ...answer, gate: gate.gate, needsHuman: true };
+    }
+    // Lo que se llamó y lo que encontró el control final quedan en la decisión.
+    return derive(gate.reason, { gate: gate.gate, modelUsage: answer.modelUsage, replaced: answer.replaced, leakCodes: answer.leakCodes, verification: answer.verification });
   }
   if (gate.action === "derive") {
     return derive(gate.reason, {
@@ -890,6 +929,8 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
 
   const action = effectiveAction(mode, topic, enabledTopics);
   if (action === null) return { ...base, ...known, action: "silent", reason: "MODE_OFF", gate: 1 };
+  // La pregunta que vino con un adjunto, de un tema que no está habilitado: deriva por el adjunto, sin redactar nada.
+  if (attachmentAside && action !== "reply") return derive("ATTACHMENT", { ...known, gate: 13 });
 
   // Servicios (14/12): si pregunta por vacunas, inyecciones o toma de presión, responde el código.
   // Con la sucursal sabida, o nombrada en la consulta, va la respuesta; si no, pregunta una vez

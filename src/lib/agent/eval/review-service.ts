@@ -103,6 +103,8 @@ export interface AgentView {
   /** Un caso sin resultado: no hay decisión. */
   noResult: boolean;
   action: string | null; reason: string | null; gate: number | null; topic: string | null; intent: string | null;
+  /** La conversación queda marcada para una persona. */
+  needsHuman: boolean;
   writtenBy: string | null; failedRule: string | null; secondReading: string | null; noteState: string | null;
   /** Textos que no se guardaron porque el control final les encontró algo con forma de dato. */
   withheld: string[];
@@ -150,6 +152,7 @@ export async function loadEvalCase(prisma: PrismaClient, input: { caseId: string
   const agent: AgentView | null = !showAgent ? null : {
     noResult: d === null,
     action: d?.action ?? null, reason: d?.reason ?? null, gate: d?.gate ?? null, topic: d?.topic ?? null, intent: d?.intent ?? null,
+    needsHuman: d?.needsHuman === true,
     writtenBy: d?.writtenBy ?? null, failedRule: d?.failedRule ?? null, secondReading: d?.secondReading ?? null, noteState: d?.note ?? null,
     withheld: d?.withheld ?? [],
     reply: output?.reply ?? null, note: output?.note ?? null,

@@ -69,6 +69,19 @@ test("envío que no llegó (15/12): más objetos, y sin objeto si dice cuándo; 
   assert.deepEqual([board("Todavía no me llegó la factura"), board("no me llegó la devolución todavía")], [["FACTURA"], ["PAGO"]]);
 });
 
+test("\"nunca me llegó\" (15/12): con \"me\" o \"nos\" en el medio y en plural, con el objeto y las mismas exclusiones", () => {
+  const board = (text: string) => claimSignals([c(0, text)]).board;
+  for (const text of ["nunca me llegó el pedido", "el pedido nunca me llegó", "nunca nos llegaron los medicamentos", "Nunca me llego la compra", "el envío nunca nos llegó",
+    "nunca llegaron las pastillas", "Compré en la tienda online y el pedido nunca me llegó", "nunca vino el pedido"]) assert.deepEqual(board(text), ["ENVIO_NO_LLEGO"], text);
+  // Sin decir qué, no marca; y el mail o la confirmación siguen siendo lo suyo.
+  for (const text of ["nunca me llegó", "nunca nos llegaron", "nunca me llegó a pasar", "nuncame llegó el pedido", "nunca menos llegó el pedido",
+    // "Nunca me vino" no entra: puede no ser un envío.
+    "Tomo las pastillas y nunca me vino la regla"]) assert.deepEqual(board(text), [], text);
+  assert.deepEqual(board("el mail del pedido nunca me llegó"), ["WEB_SIN_CONFIRMACION"]);
+  assert.deepEqual(board("la confirmación del pedido nunca me llegó"), ["WEB_SIN_CONFIRMACION"]);
+  assert.deepEqual(board("nunca me llegó el número de pedido"), []);
+});
+
 test("\"no me llegó nada\" solo no alcanza; con envío a domicilio elegido en otro mensaje, sí", () => {
   assert.deepEqual(claimSignals([c(0, "No me llegó nada")]).board, []);
   assert.deepEqual(claimSignals([c(0, "A mi domicilio"), c(30, "No me llegó nada")]).board, ["ENVIO_NO_LLEGO"]);
