@@ -182,6 +182,18 @@ test("la marca de origen la pone quien arma el registrador: sin marca es el agen
   assert.deepEqual(created.map((r) => ("source" in r ? r.source : "sin columna")), ["sin columna", "probar", "evaluacion", "sin columna", "sin columna"]);
 });
 
+test("la corrida de evaluación se anota solo en una llamada marcada como de evaluación, y solo si es un identificador", async () => {
+  const call = { conversationId: null, task: "draft" as const, model: "claude-sonnet-5-5", result: "ok" as const, failure: null, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, ms: 1 };
+  const created: Array<{ evalRunId?: unknown }> = [];
+  const store: ModelCallStore = { agentModelCall: { create: async (args) => { created.push(args.data); return {}; } } };
+  await modelCallRecorder(store, "evaluacion", "corrida-1")(call);
+  await modelCallRecorder(store, "evaluacion")(call);
+  await modelCallRecorder(store, "probar", "corrida-1")(call);
+  await modelCallRecorder(store, null, "corrida-1")(call);
+  await modelCallRecorder(store, "evaluacion", "un texto con espacios")(call);
+  assert.deepEqual(created.map((r) => ("evalRunId" in r ? r.evalRunId : "sin columna")), ["corrida-1", "sin columna", "sin columna", "sin columna", "sin columna"]);
+});
+
 // ── El resumen ───────────────────────────────────────────────────────────────────────
 
 test("el mes es el calendario de Argentina", () => {

@@ -105,7 +105,7 @@ export async function canRecordModelCalls(store: ModelCallProbeStore, source: Mo
 }
 
 /** Lo que se escribe: la fila, con la marca de origen solo si la tiene. */
-export type ModelCallData = Omit<ModelCallRow, "source"> & { source?: ModelCallSource };
+export type ModelCallData = Omit<ModelCallRow, "source"> & { source?: ModelCallSource; evalRunId?: string };
 
 /** Lo que este archivo usa de Prisma. */
 export interface ModelCallStore {
@@ -118,9 +118,11 @@ export interface ModelCallStore {
  * Una llamada sin marca de origen no nombra la columna `source`, ni al escribir ni al leer lo
  * escrito: así sigue funcionando contra una base que todavía no la tiene.
  */
-export function modelCallRecorder(store: ModelCallStore, source: ModelCallSource | null = null): ModelCallRecorder {
+export function modelCallRecorder(store: ModelCallStore, source: ModelCallSource | null = null, evalRunId: string | null = null): ModelCallRecorder {
+  // La corrida de evaluación solo se anota en una llamada marcada como de evaluación, y si tiene forma de identificador.
+  const run = source === "evaluacion" && typeof evalRunId === "string" && CONVERSATION_ID.test(evalRunId) ? { evalRunId } : {};
   return async (call) => {
     const { source: mark, ...row } = modelCallRow(call, source);
-    await store.agentModelCall.create({ data: mark === null ? row : { ...row, source: mark }, select: { id: true } });
+    await store.agentModelCall.create({ data: mark === null ? row : { ...row, source: mark, ...run }, select: { id: true } });
   };
 }
