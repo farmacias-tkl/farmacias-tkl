@@ -604,6 +604,8 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   // que contestar. Sin esto, una segunda corrida sobre la misma conversación respondería otra vez.
   // Si lo último es el aviso de revisión, sigue: el pase a una persona tiene que quedar hecho.
   const lastAgentText = lastReply !== -1 && publicMessages[lastReply].author === "agent" ? publicMessages[lastReply].text ?? "" : null;
+  // Lo mismo con el aviso del producto puntual de servicios: se deriva otra vez, sin repetir el texto.
+  if (lastAgentText !== null && sinceLastReply.length === 0 && lastAgentText.includes(SERVICE_PRODUCT_TEXT)) return derive("SERVICE_PRODUCT_ASKED", { topic: "servicios" });
   if (lastAgentText !== null && sinceLastReply.length === 0 && !notices.some((n) => lastAgentText.includes(n))) {
     return { ...base, action: "silent", reason: "NO_CUSTOMER_MESSAGE" };
   }
@@ -623,7 +625,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   const afterAgent = lastReply !== -1 && publicMessages[lastReply].author === "agent" && (segmentStart === null || publicMessages[lastReply].at.getTime() >= segmentStart);
   // Tampoco si el agente dejó algo pendiente en este tramo (el presupuesto del magistral, el comprobante, una obra social en revisión).
   const leftPending = publicMessages.some((m) => m.author === "agent" && m.text !== null && (segmentStart === null || m.at.getTime() >= segmentStart)
-    && [COMPOUNDED_TEXT, PAYMENT_RECEIPT_TEXT, ...notices].some((t) => (m.text as string).includes(t)));
+    && [COMPOUNDED_TEXT, PAYMENT_RECEIPT_TEXT, SERVICE_PRODUCT_TEXT, ...notices].some((t) => (m.text as string).includes(t)));
   if (afterAgent && !answersQuestion && !orderInProgress && !leftPending && !operatorAttended
     && sinceLastReply.length > 0 && sinceLastReply.every((m) => m.text !== null && m.attachment === null && isClosingOnly(m.text))) {
     if (publicMessages.some((m) => m.author === "agent" && m.text !== null && m.text.includes(FAREWELL_START))) return { ...base, action: "silent", reason: "FAREWELL_ALREADY_SAID" };
@@ -741,7 +743,10 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     if (allowed === null || branches === null) return null;
     const answer = serviceAnswer({ service, place, branches, address: (id) => knowledge.branchAddress?.(id) ?? null, hoursToday: (id) => knowledge.hoursToday?.(id, now) ?? null, maxChars: MAX_REPLY_CHARS });
     // Lo cargó una persona: el texto armado pasa el mismo control que cualquier texto que sale. La altura de una calle es lo único que se le perdona.
-    if (answer === null || answer.text.length > MAX_REPLY_CHARS || leakCodes(withoutStreetWord(answer.text)).length > 0 || mentionsContact(answer.text, contactNames)) return null;
+    // Las condiciones no tienen ese perdón: un domicilio escrito ahí no sale.
+    if (answer === null || answer.text.length > MAX_REPLY_CHARS || mentionsContact(answer.text, contactNames)) return null;
+    const rest = answer.conditions === "" ? answer.text : answer.text.slice(0, answer.text.length - answer.conditions.length);
+    if (leakCodes(withoutStreetWord(rest)).length > 0 || leakCodes(answer.conditions).length > 0) return null;
     return {
       ...base, ...handoff, ...extra, action: allowed, reason: "ANSWERED_BY_CODE", topic: "servicios", intent: "consulta", template: "SERVICE", text: withIdentity(answer.text),
       topicEnabled: enabledTopics.includes("servicios"), usedKeys: answer.usedKeys, usedBranchNames: named(branches.filter((b) => answer.usedBranchIds.includes(b.id))),
@@ -858,7 +863,8 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   const known = { topic, intent, modelUsage: usage, topicEnabled: topic === null ? null : enabledTopics.includes(topic) };
   // Servicios (14/12): pregunta si le aplican un medicamento o producto puntual ("¿me aplican X?",
   // "lo compré en otro lado, ¿me lo aplican?"). No lo contesta el agente: un texto fijo, una vez, y pasa a una persona.
-  const turnQuery = unanswered.map((m) => m.text ?? "").join("\n");
+  // Solo lo de este tramo: una consulta de antes de la reapertura no se contesta ahora.
+  const turnQuery = unanswered.filter(inThisSegment).map((m) => m.text ?? "").join("\n");
   if ((topic === "servicios" || topic === null) && matter === null && asksSpecificApplication(turnQuery, topic === "servicios" && c.clear)) {
     const said = publicMessages.some((m) => m.author === "agent" && m.text !== null && m.text.includes(SERVICE_PRODUCT_TEXT));
     const text = effectiveAction(mode, "servicios", enabledTopics) === "reply" && !said ? withIdentity(SERVICE_PRODUCT_TEXT) : null;
@@ -876,8 +882,13 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   if (topic === "servicios") {
     const service = serviceAsked(turnQuery, serviceRows);
     if (service !== null && branches !== null) {
-      const place: Place = branchId !== null ? { kind: "branches", ids: [branchId], by: "name" }
-        : branches.length === 1 ? { kind: "branches", ids: [branches[0].id], by: "name" } : readPlace(turnQuery, branches, false);
+      // Trae además un asunto para una persona o una insistencia, o pregunta por otro día: el "sí" con el horario de hoy no lo contesta.
+      const days = askedDays(turnQuery);
+      if (operatorWords || days === null || days.some((d) => !(d.kind === "offset" && d.days === 0))) return derive("TOPIC_NOT_DRAFTED", known);
+      // La sucursal que nombra el cliente le gana a la de la conversación.
+      const said = readPlace(turnQuery, branches, false);
+      const place: Place = said.kind !== "none" ? said : branchId !== null ? { kind: "branches", ids: [branchId], by: "name" }
+        : branches.length === 1 ? { kind: "branches", ids: [branches[0].id], by: "name" } : said;
       if (place.kind !== "none") return serviceReply(service, place, known) ?? derive("NO_ENTRY", known);
       // La pregunta va una vez por conversación, y no después de la otra pregunta por la sucursal.
       if (serviceDialog.asked || dialog.asked) return derive("NO_BRANCH", known);

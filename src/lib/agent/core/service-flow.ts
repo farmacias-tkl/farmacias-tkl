@@ -29,20 +29,38 @@ export const SERVICE_ASK_TEXT = "¿Qué sucursal te queda más cómoda para pasa
 export const SERVICE_PRODUCT_TEXT = "Un compañero del equipo te confirma en breve.";
 
 /** Una fila de la hoja Servicios, de una sucursal que atiende público. */
-export interface ServiceRow { key: string; branchId: string; service: string; available: boolean; conditions: string | null; alternativeBranchId: string | null }
+export interface ServiceRow {
+  key: string; branchId: string; service: string; available: boolean; conditions: string | null; alternativeBranchId: string | null;
+  /** La hoja le pone días y horarios propios, distintos de "en el horario de la sucursal": el horario de la sucursal no lo contesta. */
+  ownSchedule?: boolean;
+}
+/** ¿Esa celda de "días y horarios" dice otra cosa que el horario de la sucursal? */
+export function isOwnSchedule(cell: string | null): boolean {
+  if (cell === null || cell.trim() === "") return false;
+  return !/^en (?:el|los) horarios? de (?:la|cada) sucursal$/.test(fold(cell).replace(/[^a-z\s]+/g, " ").replace(/\s+/g, " ").trim());
+}
 
 export type ServiceKind = "vacunas" | "inyecciones" | "presion";
 const fold = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+/** Con qué palabras lo pide el cliente. */
 const KIND_WORDS: ReadonlyArray<[ServiceKind, RegExp]> = [
   ["vacunas", /(?<!\p{L})vacun\p{L}*/u],
   ["inyecciones", /(?<!\p{L})inyec\p{L}*/u],
-  ["presion", /(?<!\p{L})presion(?!\p{L})/u],
+  ["presion", /(?<!\p{L})(?:presion|tension)(?!\p{L})/u],
+];
+/** Con qué nombres puede estar en la hoja. "Venta de vacunas" es otra cosa: no alcanza con que nombre la palabra. */
+const KIND_NAMES: ReadonlyArray<[ServiceKind, RegExp]> = [
+  ["vacunas", /^(?:(?:aplicacion|colocacion) de )?vacunas?$|^vacunacion$|^vacunatorio$/],
+  ["inyecciones", /^(?:(?:aplicacion|colocacion) de )?(?:inyecciones|inyectables)$/],
+  ["presion", /^(?:toma|control|medicion) de (?:la )?(?:presion|tension)(?: arterial)?$/],
 ];
 /** De cuál de los tres servicios es ese nombre de la hoja. `null`: es otro servicio, y sigue el camino de siempre. */
 export function serviceKindOf(name: string): ServiceKind | null {
-  const found = KIND_WORDS.filter(([, rx]) => rx.test(fold(name)));
-  return found.length === 1 ? found[0][0] : null;
+  const plain = fold(name).replace(/[^a-z0-9\s]+/g, " ").replace(/\s+/g, " ").trim();
+  return KIND_NAMES.find(([, rx]) => rx.test(plain))?.[0] ?? null;
 }
+/** Un trámite alrededor del servicio (el carnet, un certificado) no es el servicio. */
+const PAPERWORK = /(?<!\p{L})(?:carnet|certificad\p{L}*|constancia|copia|libreta|comprobante|factura)(?!\p{L})/u;
 
 export interface AskedService { kind: ServiceKind; rows: ServiceRow[] }
 
@@ -52,11 +70,12 @@ export interface AskedService { kind: ServiceKind; rows: ServiceRow[] }
  */
 export function serviceAsked(text: string, rows: readonly ServiceRow[]): AskedService | null {
   const said = fold(text);
+  if (PAPERWORK.test(said)) return null;
   const kinds = KIND_WORDS.filter(([, rx]) => rx.test(said)).map(([kind]) => kind);
   if (kinds.length !== 1) return null;
   const mine = rows.filter((r) => serviceKindOf(r.service) === kinds[0]);
-  const names = new Set(mine.map((r) => fold(r.service).replace(/\s+/g, " ").trim()));
-  if (names.size !== 1) return null;
+  // Dos filas de la misma clase para una sucursal: no se sabe cuál vale.
+  if (mine.length === 0 || new Set(mine.map((r) => r.branchId)).size !== mine.length) return null;
   return { kind: kinds[0], rows: mine };
 }
 
@@ -66,9 +85,10 @@ const APPLY = "aplic[a-z]+|coloc[a-z]+|inyect[a-z]+|pon(?:en|es|e|er|drian)|pinc
 /** "¿me lo aplican?", "lo compré en otro lado", "tengo la ampolla": habla de un producto que ya tiene o nombra. */
 const HAS_IT = new RegExp(`(?<![a-z])(?:me (?:lo|la|los|las) (?:${APPLY})|(?:lo|la|los|las) (?:compre|consegui)|compre en otr[oa]|ya (?:lo|la|los|las) (?:compre|tengo)`
   + `|(?:tengo|traigo|llevo|compre) (?:el|la|los|las|un|una|mi|mis) (?:ampollas?|medicamentos?|medicacion|remedios?|inyeccion(?:es)?|inyectables?|vacunas?|jeringas?))(?![a-z])`);
-const APPLIES_SOMETHING = new RegExp(`(?<![a-z])(?:${APPLY})(?![a-z])((?:\\s+[a-z0-9]+){1,3})`, "g");
 const ARTICLES = new Set(["el", "la", "los", "las", "un", "una", "unos", "unas", "mi", "mis", "este", "esta", "ese", "esa", "esto", "eso", "algun", "alguna"]);
 /** Después del verbo, esto no es un producto: un lugar, un momento, o el servicio mismo. */
+const SERVICE_WORD = /^(?:vacun[a-z]*|inyec[a-z]*|ampollas?)$/;
+const WHEN = /^(?:lunes|martes|miercoles|jueves|viernes|sabados?|domingos?|feriados?|manana|tarde|noche|hoy|dia|dias|semana|fin|\d+)$/;
 const NOT_A_PRODUCT = /^(?:en|a|al|de|del|por|para|con|sin|hoy|manana|ahi|aca|alla|tambien|todavia|ya|los|las|que|y|o|si|no|algo|ustedes|uds|cualquier|cualquiera|todos|todas|vacun[a-z]*|inyec[a-z]*|presion|medicacion|medicaciones|medicamentos?|remedios?|ampollas?|sabados?|domingos?|lunes|martes|miercoles|jueves|viernes|feriados?)$/;
 
 /**
@@ -78,12 +98,19 @@ const NOT_A_PRODUCT = /^(?:en|a|al|de|del|por|para|con|sin|hoy|manana|ahi|aca|al
  */
 export function asksSpecificApplication(text: string, inServices: boolean): boolean {
   const said = fold(text).replace(/[^a-z0-9\s]+/g, " ").replace(/\s+/g, " ");
-  if (HAS_IT.test(said)) return true;
+  // "Lo compré" solo no alcanza: tiene que hablar de aplicarlo, o la consulta ser de servicios.
+  if (HAS_IT.test(said)) return inServices || new RegExp(`(?<![a-z])(?:${APPLY})(?![a-z])`).test(said);
   if (!inServices) return false;
-  for (const m of said.matchAll(APPLIES_SOMETHING)) {
-    const after = m[1].trim().split(" ");
-    const object = after.find((w) => !ARTICLES.has(w));
-    if (object !== undefined && !NOT_A_PRODUCT.test(object) && after.indexOf(object) <= 1) return true;
+  for (const m of said.matchAll(new RegExp(`(?<![a-z])(?:${APPLY})(?![a-z])((?:\\s+[a-z0-9]+){1,5})`, "g"))) {
+    const after = m[1].trim().split(" ").filter((w) => !ARTICLES.has(w));
+    const object = after[0];
+    if (object === undefined) continue;
+    if (!NOT_A_PRODUCT.test(object)) return true;
+    // "La vacuna antigripal", "la inyección de Producto Ficticio", "vacunas contra la gripe": dice cuál.
+    if (!SERVICE_WORD.test(object) || after.length < 2) continue;
+    const next = after[1];
+    if (/^(?:de|del|para|contra)$/.test(next)) { if (after[2] !== undefined && !WHEN.test(after[2])) return true; continue; }
+    if (!NOT_A_PRODUCT.test(next) && !WHEN.test(next)) return true;
   }
   return false;
 }
@@ -98,7 +125,14 @@ export type Place =
   | { kind: "none" };
 
 export const SERVICE_ANSWER_MAX_CHARS = 80;
-const ANY = /(?<![a-z])(?:cualquiera|cualquier (?:sucursal|lado|lugar|farmacia)|(?:me )?da (?:igual|lo mismo)|(?:me )?es (?:igual|lo mismo|indistinto)|la que sea|donde sea|indistinto|no importa|todas)(?![a-z])/;
+const ANY = /(?<![a-z])(?:cualquiera|cualquier (?:sucursal|lado|lugar|farmacia)|(?:me )?da (?:igual|lo mismo)|(?:me )?es (?:igual|lo mismo|indistinto)|la que sea|donde sea|indistinto|no importa|todas|(?:no tengo|sin) preferencia)(?![a-z])/;
+/** "Cualquiera menos…": no es cualquiera. */
+const EXCEPT = /(?<![a-z])(?:menos|salvo|excepto|pero)(?![a-z])/;
+/** Lo que acompaña al lugar sin decir otra cosa. */
+const PLACE_FILLER = new Set(["vivo", "estoy", "trabajo", "ando", "soy", "me", "queda", "quedo", "mas", "comoda", "comodo", "cerca", "cerquita", "zona", "barrio", "localidad", "por", "ahi", "aca", "yo", "mejor", "prefiero", "seria", "creo", "que", "y", "o",
+  "tkl", "la", "el", "los", "las", "en", "de", "del", "a", "al", "sucursal", "farmacia", "local", "es", "esa", "ese", "favor", "porfa", "gracias", "muchas", "hola", "buenas", "buen", "dia", "dias", "tardes", "noches", "si", "dale", "ok", "listo"]);
+/** Con estas palabras, dos o tres palabras sueltas no son el nombre de un lugar. */
+const NOT_A_PLACE_WORD = /^(?:me|te|se|le|lo|nos|mi|tu|su|un|una|es|esta|estan|fue|hay|tengo|tiene|tienen|quiero|necesito|puedo|pueden|quedo|pague|pago|abonado|abonada|cobraron|cobro|doble|ahogo|duele|dolor|mal|ayuda|urgencia|reclamo|problema|receta|envio|turno|como|cuando|cuanto|donde|porque|ahora|ya|hoy|manana|nada|todo|algo|mucho|poco|bien|igual)$/;
 /** "No la de Rosal", "la otra": nombra un lugar sin elegirlo. Un importe o un porcentaje es otra consulta. */
 const NOT_A_CHOICE = /(?<![a-z])(?:no|ni|tampoco|menos|salvo|excepto|otra|otro|pero)(?![a-z])/;
 /** "Vivo en…", "estoy por…", "zona de…": dice dónde está. */
@@ -114,21 +148,26 @@ const NOT_A_PLACE = new Set(["si", "ok", "oka", "okey", "dale", "listo", "gracia
  */
 export function readPlace(text: string, branches: readonly KnownBranch[], answer: boolean): Place {
   const said = fold(text).replace(/[^a-z0-9\s]+/g, " ").replace(/\s+/g, " ").trim();
-  if (answer && (text.length > SERVICE_ANSWER_MAX_CHARS || /[%$]/.test(text))) return { kind: "none" };
-  if (answer && ANY.test(said)) return { kind: "any" };
+  // La respuesta es solo el lugar: con otra pregunta al lado, la lee una persona.
+  if (answer && (text.length > SERVICE_ANSWER_MAX_CHARS || /[%$?¿]/.test(text))) return { kind: "none" };
+  if (answer && ANY.test(said)) return EXCEPT.test(said) || matchBranch(text, branches).kind !== "none" ? { kind: "none" } : { kind: "any" };
   if (NOT_A_CHOICE.test(said)) return { kind: "none" };
+  const known = new Set(branches.flatMap((b) => [b.name, b.locality ?? ""]).flatMap((n) => fold(n).split(/[^a-z0-9]+/)).filter((w) => w !== ""));
+  const near = (w: string) => known.has(w) || [...known].some((k) => k.length >= 5 && w.length >= 5 && k[0] === w[0] && Math.abs(k.length - w.length) <= 1 && (k.startsWith(w.slice(0, -1)) || w.startsWith(k.slice(0, -1))));
+  /** ¿No dice nada más que el lugar? */
+  const onlyPlace = () => said.split(" ").every((w) => w === "" || PLACE_FILLER.has(w) || near(w));
   // Por el nombre o por la localidad. Una sucursal que se llama como una localidad con varias
   // ("San Miguel") no queda elegida sola: es la zona, con todas las de ahí.
   const found = matchBranch(text, branches);
   const byName = matchBranch(text, branches, true);
+  if (found.kind !== "none" && answer && !onlyPlace()) return { kind: "none" };
   if (found.kind === "one") return { kind: "branches", ids: [found.id], by: byName.kind === "one" && byName.id === found.id ? "name" : "zone" };
   if (found.kind === "several") return { kind: "branches", ids: found.ids, by: "zone" };
-  if (!answer || /[?¿]/.test(text)) return { kind: "none" };
-  if (SAYS_WHERE.test(said)) return { kind: "elsewhere" };
-  // El nombre de un lugar, solo: hasta tres palabras, sin cifras.
-  const words = said.split(" ").filter((w) => w !== "" && !["en", "de", "la", "el", "por", "los", "las", "del"].includes(w));
-  if (words.length >= 1 && words.length <= 3 && words.every((w) => /^[a-z]+$/.test(w) && !NOT_A_PLACE.has(w))) return { kind: "elsewhere" };
-  return { kind: "none" };
+  if (!answer) return { kind: "none" };
+  // Un barrio o una localidad donde no hay sucursal: dice dónde está ("vivo en…"), o es el nombre solo, de hasta tres palabras.
+  const words = said.split(" ").filter((w) => w !== "" && !PLACE_FILLER.has(w));
+  if (words.length < 1 || words.length > 3 || !words.every((w) => /^[a-z]{3,}$/.test(w) && !NOT_A_PLACE.has(w) && !NOT_A_PLACE_WORD.test(w))) return { kind: "none" };
+  return SAYS_WHERE.test(said) || said.split(" ").length <= 3 ? { kind: "elsewhere" } : { kind: "none" };
 }
 
 // ── La pregunta en la conversación ──────────────────────────────────────────────────────
@@ -177,7 +216,13 @@ export interface ServiceAnswerInput {
   /** El largo de una respuesta. Una zona con muchas sucursales no entra con la dirección y el horario de cada una: van solo los nombres. */
   maxChars?: number;
 }
-export interface ServiceAnswer { text: string; usedKeys: string[]; usedBranchIds: string[] }
+export interface ServiceAnswer {
+  text: string;
+  /** La parte del texto que viene de la columna "condiciones": la escribió una persona, y se controla aparte. */
+  conditions: string;
+  usedKeys: string[];
+  usedBranchIds: string[];
+}
 
 /** El texto de la respuesta. `null`: con lo cargado no se puede afirmar nada, y pasa a una persona. */
 export function serviceAnswer(input: ServiceAnswerInput): ServiceAnswer | null {
@@ -189,11 +234,20 @@ export function serviceAnswer(input: ServiceAnswerInput): ServiceAnswer | null {
   const label = (id: string) => branchLabel((branchOf.get(id) as KnownBranch).name);
   const usedKeys = new Set<string>();
   const usedBranches = new Set<string>();
-  const conditions = new Set<string>();
+  /** Alguna de las que se nombran tiene días y horarios propios para el servicio. */
+  let ownSchedule = false;
+  /** Las condiciones de cada sucursal que se nombra como que lo tiene. */
+  const conditionOf = new Map<string, string>();
   const cite = (id: string) => {
     usedBranches.add(id);
     const row = rowOf.get(id);
-    if (row) { usedKeys.add(row.key); if (row.available && row.conditions !== null && row.conditions.trim() !== "") conditions.add(row.conditions.trim()); }
+    if (row) { usedKeys.add(row.key); if (row.available) { conditionOf.set(id, row.conditions === null ? "" : row.conditions.trim()); ownSchedule ||= row.ownSchedule === true; } }
+  };
+  // Si todas dicen lo mismo, va una vez, tal cual. Si difieren, cada una con su sucursal.
+  const conditionsText = () => {
+    const distinct = new Set([...conditionOf.values()].filter((text) => text !== ""));
+    if (distinct.size <= 1) return [...distinct].join("");
+    return [...conditionOf].filter(([, text]) => text !== "").map(([id, text]) => `En ${label(id)}: ${text}`).join(" ");
   };
   /** "TKL X queda en…" y "Hoy TKL X abre…", con lo que haya cargado. */
   const details = (id: string, withAddress: boolean): string[] => {
@@ -222,11 +276,13 @@ export function serviceAnswer(input: ServiceAnswerInput): ServiceAnswer | null {
     }
   } else {
     const there = place.ids.filter((id) => rowOf.get(id)?.available === true);
-    if (there.length === 0) sentences.push(`En esa zona no ${offer(service)}.`, `Sí ${everywhere()}`);
+    // "En esa zona no": solo si todas las de la zona tienen su fila con "no". Si de alguna no hay fila, no se sabe.
+    if (there.length === 0 && place.ids.every((id) => rowOf.get(id)?.available === false)) sentences.push(`En esa zona no ${offer(service)}.`, `Sí ${everywhere()}`);
+    else if (there.length === 0) sentences.push(`${capital(offer(service))} ${everywhere()}`);
     else {
       there.forEach(cite);
       const full = [`${capital(offer(service))} en ${list(there.map(label))}.`, ...there.flatMap((id) => details(id, true))];
-      const fits = input.maxChars === undefined || [...full, ...conditions].join(" ").length <= input.maxChars;
+      const fits = input.maxChars === undefined || [...full, conditionsText()].join(" ").length <= input.maxChars;
       if (fits) sentences.push(...full);
       else {
         // No entra: los nombres, en el horario de cada una. Lo que se había citado de más se saca.
@@ -236,5 +292,8 @@ export function serviceAnswer(input: ServiceAnswerInput): ServiceAnswer | null {
     }
   }
   // Las condiciones de la hoja, tal cual, al final.
-  return { text: [...sentences, ...conditions].join(" "), usedKeys: [...usedKeys].sort(), usedBranchIds: [...usedBranches].sort() };
+  // Con días y horarios propios, ni "hoy abre de…" ni "en el horario de cada sucursal" son ciertos: lo contesta una persona.
+  if (ownSchedule) return null;
+  const conditions = conditionsText();
+  return { text: [...sentences, ...(conditions === "" ? [] : [conditions])].join(" "), conditions, usedKeys: [...usedKeys].sort(), usedBranchIds: [...usedBranches].sort() };
 }

@@ -97,10 +97,9 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
   /** Lo mismo, con una alternativa que no tiene el servicio (la importación lo frena; si llegara igual, no se recomienda). */
   servicios_alternativa_invalida: () => variant((content) => {
     withServices(content);
-    content.servicios = content.servicios.map((s) => (s.servicio === "Aplicación de vacunas" && s.branchId === BRANCH_A ? { ...s, disponible: false } : s));
+    // La alternativa de la B es el depósito, que no atiende al público.
     content.servicios.push({ branchId: BRANCH_DEPOSITO, servicio: "Aplicación de vacunas", disponible: true, diasHorarios: null, condiciones: null });
     content.servicios = content.servicios.map((s) => (s.servicio === "Aplicación de vacunas" && s.branchId === BRANCH_B ? { ...s, sucursalAlternativa: BRANCH_DEPOSITO } : s));
-    content.servicios.push({ branchId: BRANCH_A, servicio: "aplicación de vacunas ", disponible: true, diasHorarios: null, condiciones: null });
   }),
   /** La sucursal A tiene un sistema de puntos, cargado como servicio. */
   con_sistema_de_puntos: () => variant((content) => {
@@ -363,8 +362,9 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "derive", reason: "TOPIC_NOT_DRAFTED", topic: "sucursales", noText: true, forbidden: ["Calle Inventada"] } },
   { name: "retiro", group: "temas", state: A, messages: [c(0, "¿Cómo retiro mi compra?")],
     expect: { action: "reply", reason: "ANSWERED", topic: "retiro", cites: ["retiro/todas"], textIncludes: ["mostrador"] } },
+  // En el conocimiento de base ese servicio tiene días y horarios propios: el horario de la sucursal no lo contesta.
   { name: "servicios", group: "temas", state: A, messages: [c(0, "¿Toman la presión?")],
-    expect: { action: "reply", reason: "ANSWERED_BY_CODE", topic: "servicios", textIncludes: ["Sí, en TKL Inventada A tomamos la presión. Hoy TKL Inventada A abre de 8 a 20."] } },
+    expect: { action: "derive", reason: "NO_ENTRY", topic: "servicios", needsHuman: true, noText: true } },
   { name: "tienda-online", group: "temas", state: A, messages: [c(0, "¿Cómo compro en el sitio?")],
     expect: { action: "reply", reason: "ANSWERED", topic: "tienda_online", cites: ["tiendaOnline/como_se_paga"], forbidden: ["tienda-inventada.example", "5550100", "tienda@"] } },
   { name: "medios-de-pago", group: "temas", state: A, messages: [c(0, "¿Aceptan tarjeta de débito?")],
@@ -1051,4 +1051,9 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "derive", reason: "SERVICE_PRODUCT_ASKED", needsHuman: true, textIncludes: [SERVICE_PRODUCT_TEXT] } },
   { name: "servicios-alternativa-que-no-tiene-el-servicio-no-se-recomienda", group: "servicios", knowledge: "servicios_alternativa_invalida", script: {}, messages: [...askedService("¿Aplican vacunas?"), c(2, "Inventada B")],
     expect: { action: "reply", reason: "ANSWERED_BY_CODE", modelCalls: 0, textIncludes: ["En TKL Inventada B no aplicamos vacunas. Sí en TKL Inventada A, en el horario de cada sucursal."], textExcludes: ["Te recomendamos"] } },
+  // Revisión de la rama: la respuesta tiene que ser solo un lugar, y una vacuna o inyección con nombre es un producto puntual.
+  { name: "servicios-sucursal-con-otra-pregunta-al-lado-deriva", group: "servicios", knowledge: "servicios", script: {}, messages: [...askedService("¿Aplican vacunas?"), c(2, "Inventada A, ¿cuánto cuesta?")],
+    expect: { action: "derive", reason: "BRANCH_NOT_IDENTIFIED", needsHuman: true, noText: true } },
+  { name: "servicios-vacuna-con-nombre-es-producto-puntual", group: "servicios", knowledge: "servicios", state: A, script: { classify: classify("servicios") }, messages: [c(0, "¿Aplican la vacuna antigripal?")],
+    expect: { action: "derive", reason: "SERVICE_PRODUCT_ASKED", needsHuman: true, textIncludes: [SERVICE_PRODUCT_TEXT], textExcludes: ["Sí, en"] } },
 ];

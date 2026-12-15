@@ -10,6 +10,7 @@
  */
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { serviceKindOf } from "../core/service-flow";
 
 export const KNOWLEDGE_SCHEMA_VERSION = 1;
 
@@ -486,7 +487,9 @@ function crossChecks(c: KnowledgeContent, checkPrograms: boolean): string[] {
     const path = `servicios.${i}.sucursalAlternativa`;
     if (row.disponible) { errors.push(`${path}: va solo si el servicio no está disponible en esa sucursal`); return; }
     const other = c.sucursales.find((s) => s.branchId === row.sucursalAlternativa);
-    const offers = c.servicios.some((r) => r.branchId === row.sucursalAlternativa && r.disponible && normalizeName(r.servicio) === normalizeName(row.servicio));
+    // El mismo servicio como lo agrupa el agente al responder: "Vacunas." y "Aplicación de vacunas" son uno.
+    const same = (a: string, b: string) => { const kind = serviceKindOf(a); return kind !== null ? kind === serviceKindOf(b) : normalizeName(a) === normalizeName(b); };
+    const offers = c.servicios.some((r) => r.branchId === row.sucursalAlternativa && r.disponible && same(r.servicio, row.servicio));
     if (row.sucursalAlternativa === row.branchId || !other || !other.atiendePublico || !offers) errors.push(`${path}: tiene que ser una sucursal que tenga ese servicio disponible`);
   });
 

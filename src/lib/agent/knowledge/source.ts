@@ -17,7 +17,7 @@ import { AR_HOLIDAYS_2027 } from "../../holidays/ar-2027";
 import type { InsurerAtBranch, KnowledgeInsurer, KnowledgeSource, RawEntry, SelectResult, Topic } from "../core/model";
 import { joinOfferTexts, promotionOfferText, promotionParts } from "./offer-text";
 import { HOLIDAY_ROW, type CallCenterDay, type CallCenterWeekRow } from "../core/call-center-hours";
-import { serviceKindOf, type ServiceRow } from "../core/service-flow";
+import { isOwnSchedule, serviceKindOf, type ServiceRow } from "../core/service-flow";
 import { activePromotions, arDayISO, dispatchBranchIds, entryKey, insurerKind, normalizeName, programNames, type DayRanges, type KnowledgeContent } from "./schema";
 
 /** Qué días son feriado, y para qué años se sabe. Un año sin lista NO es un año sin feriados. */
@@ -300,7 +300,7 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
   }
 
   const services = (): ServiceRow[] => content.servicios.filter((r) => publicBranch(r.branchId) !== null).map((r) => ({
-    key: entryKey("servicios", r), branchId: r.branchId, service: r.servicio, available: r.disponible, conditions: r.condiciones, alternativeBranchId: r.sucursalAlternativa ?? null,
+    key: entryKey("servicios", r), branchId: r.branchId, service: r.servicio, available: r.disponible, conditions: r.condiciones, alternativeBranchId: r.sucursalAlternativa ?? null, ownSchedule: isOwnSchedule(r.diasHorarios),
   }));
   function hoursToday(branchId: string, at: Date) {
     const today = arDayISO(at);

@@ -670,6 +670,18 @@ test("servicios: 'sucursal alternativa' es opcional, va con disponible = no y ti
   add(named, SERVICES, { "sucursal id": B["sucursal id"], servicio: "Toma de presión", disponible: "no", "sucursal alternativa": BRANCHES.find((b) => b.id === BRANCH_A)!.name });
   const byName = run(named);
   assert.equal(byName.ok && byName.content.servicios[1].sucursalAlternativa, BRANCH_A);
+  // Dos sucursales con nombres que se parecen: vale el que está escrito igual; si no alcanza para elegir, se pide el id.
+  const twins = [...BRANCHES, { id: "suc-gemela-1", name: "Prueba Norte" }, { id: "suc-gemela-2", name: "Prueba-Norte" }];
+  const exact = filled();
+  add(exact, SERVICES, { "sucursal id": B["sucursal id"], servicio: "Toma de presión", disponible: "no", "sucursal alternativa": "Prueba-Norte" });
+  const twin = importWorkbook(build(exact), { ...INPUT, branches: twins });
+  assert.equal(twin.ok, false);
+  // La gemela no tiene el servicio, pero la celda se leyó como la que está escrita: el error es el del servicio, no el del nombre.
+  assert.ok(!twin.ok && twin.issues.some((i) => formatIssue(i).includes("tiene que ser una sucursal que tenga ese servicio disponible")), twin.ok ? "" : twin.issues.map(formatIssue).join(" | "));
+  const loose = filled();
+  add(loose, SERVICES, { "sucursal id": B["sucursal id"], servicio: "Toma de presión", disponible: "no", "sucursal alternativa": "prueba norte" });
+  const ambiguous = importWorkbook(build(loose), { ...INPUT, branches: twins });
+  assert.ok(!ambiguous.ok && ambiguous.issues.some((i) => formatIssue(i).includes("hay más de una sucursal con ese nombre")), ambiguous.ok ? "" : ambiguous.issues.map(formatIssue).join(" | "));
   // No es una sucursal.
   let bad = filled();
   let row = add(bad, SERVICES, { "sucursal id": B["sucursal id"], servicio: "Toma de presión", disponible: "no", "sucursal alternativa": "Sucursal Que No Existe" });

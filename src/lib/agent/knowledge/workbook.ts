@@ -595,9 +595,12 @@ export function importWorkbook(file: Uint8Array, input: { branches: TemplateBran
     const written = r.plain("sucursal alternativa");
     let alternativa: string | undefined;
     if (written !== null) {
+      // El id, el nombre escrito igual, o el nombre sin mirar mayúsculas ni signos si es de una sola.
       const wanted = normalizeName(written);
-      alternativa = branchById.has(written) ? written : input.branches.find((b) => normalizeName(b.name) === wanted)?.id;
-      if (alternativa === undefined) r.fail("sucursal alternativa", "tiene que ser el id o el nombre de una sucursal");
+      const exact = input.branches.filter((b) => b.name.trim() === written.trim());
+      const alike = input.branches.filter((b) => normalizeName(b.name) === wanted);
+      alternativa = branchById.has(written) ? written : exact.length === 1 ? exact[0].id : alike.length === 1 ? alike[0].id : undefined;
+      if (alternativa === undefined) r.fail("sucursal alternativa", alike.length > 1 ? "hay más de una sucursal con ese nombre: poné el id" : "tiene que ser el id o el nombre de una sucursal");
     }
     push("servicios", r, {
       branchId: branchId!, servicio: r.text("servicio", true)!, disponible: disponible!,
