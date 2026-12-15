@@ -124,6 +124,12 @@ export interface NowListItem {
   createdAt: string;
   /** ISO. Desde cuándo espera: primer mensaje del cliente del bloque sin responder. */
   waitStart: string;
+  /**
+   * ISO. Desde cuándo corre la espera que se muestra y se colorea (wait-level.ts): la salida
+   * del bot si todavía no respondió ningún operador y está registrada; si no, `waitStart`.
+   */
+  clockStart: string;
+  /** Minutos reales desde `clockStart`. Es el mismo número de la columna Espera de la bandeja. */
   waitMinutes: number;
   /** ISO. Último mensaje del cliente: desde acá corre la ventana de WhatsApp. */
   lastCustomerAt: string;

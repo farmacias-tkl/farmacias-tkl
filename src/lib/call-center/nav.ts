@@ -19,7 +19,7 @@ export type NavUser = { role: UserRole; callCenterAccess?: boolean | null };
 export type SectionKey = "bandeja" | "metricas" | "agente";
 export interface NavSection { key: SectionKey; label: string; href: string }
 
-export type AgentTabKey = "conocimiento" | "probar" | "prueba-de-fuga" | "consumo";
+export type AgentTabKey = "conocimiento" | "probar" | "evaluacion" | "prueba-de-fuga" | "consumo";
 export interface AgentTab { key: AgentTabKey; label: string; href: string }
 
 const AGENT_BASE = "/call-center/agente";
@@ -28,6 +28,8 @@ const AGENT_BASE = "/call-center/agente";
 const AGENT_TABS: ReadonlyArray<AgentTab & { can: (u: NavUser) => boolean }> = [
   { key: "conocimiento", label: "Conocimiento", href: `${AGENT_BASE}/conocimiento`, can: canManageAgentKnowledge },
   { key: "probar", label: "Probar el agente", href: `${AGENT_BASE}/probar`, can: canTryAgent },
+  // La evaluación entra con el mismo permiso que el chat de prueba (src/lib/agent/eval/http.ts).
+  { key: "evaluacion", label: "Evaluación", href: `${AGENT_BASE}/evaluacion`, can: canTryAgent },
   { key: "prueba-de-fuga", label: "Prueba de fuga", href: `${AGENT_BASE}/prueba-de-fuga`, can: canReviewAgentLeakTest },
   { key: "consumo", label: "Consumo del modelo", href: `${AGENT_BASE}/consumo`, can: canViewAgentUsage },
 ];

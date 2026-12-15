@@ -56,6 +56,15 @@ export function waitClockStart(c: { hasHumanResponse: boolean; botExitAt: Date |
   return !c.hasHumanResponse && c.botExitAt ? c.botExitAt : c.waitStart;
 }
 
+/**
+ * Minutos REALES de espera al momento `now`, contados desde el mismo inicio que el semáforo
+ * (waitClockStart). Así el número y el color hablan de lo mismo: sin primera respuesta, el
+ * tiempo que el cliente pasó con el bot no cuenta como espera de un operador. PURO.
+ */
+export function realWaitMinutes(c: { hasHumanResponse: boolean; botExitAt: Date | null; waitStart: Date }, now: Date): number {
+  return Math.max(0, Math.round((now.getTime() - waitClockStart(c).getTime()) / 60_000));
+}
+
 /** Nivel y minutos hábiles de un caso al momento `now`. PURO. */
 export function classifyWait(
   c: { hasHumanResponse: boolean; botExitAt: Date | null; waitStart: Date },

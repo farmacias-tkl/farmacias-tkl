@@ -947,6 +947,8 @@ function WaitBadge({ it, schedule }: { it: NowListItem; schedule: NowPayload["sc
 function CaseCard({ it, nowMs, schedule, windowHours }: { it: NowListItem; nowMs: number; schedule: NowPayload["schedule"]; windowHours: number }) {
   // El cliente escribió de nuevo después del primer mensaje sin responder: espera y ventana cuentan desde momentos distintos.
   const insisted = new Date(it.lastCustomerAt).getTime() - new Date(it.waitStart).getTime() >= 60_000;
+  // Sin primera respuesta la espera cuenta desde la salida del bot, no desde el primer mensaje.
+  const afterBot = it.clockStart !== it.waitStart;
   return (
     <li className="rounded-lg border border-gray-200 bg-white px-3 py-2">
       <div className="flex items-start justify-between gap-2">
@@ -985,7 +987,11 @@ function CaseCard({ it, nowMs, schedule, windowHours }: { it: NowListItem; nowMs
         <p className="mt-1"><span className="inline-block rounded-md border border-gray-300 bg-white px-2 py-0.5 text-xs font-semibold text-gray-900">Ventana vence en {windowLeftLabel(it.lastCustomerAt, nowMs, windowHours)}</span></p>
       )}
       <p className="mt-1 text-xs text-gray-700">
-        Espera respuesta desde <span className="font-semibold text-gray-900">{whenLabel(it.waitStart, nowMs)}</span>, el primer mensaje que quedó sin responder
+        {afterBot ? (
+          <>Espera a un operador desde <span className="font-semibold text-gray-900">{whenLabel(it.clockStart, nowMs)}</span>, cuando salió del bot · su primer mensaje fue {whenLabel(it.waitStart, nowMs)}</>
+        ) : (
+          <>Espera respuesta desde <span className="font-semibold text-gray-900">{whenLabel(it.waitStart, nowMs)}</span>, el primer mensaje que quedó sin responder</>
+        )}
         {it.thanksCandidate ? " · puede ser solo un agradecimiento" : ""}
       </p>
       <p className="text-xs text-gray-600">

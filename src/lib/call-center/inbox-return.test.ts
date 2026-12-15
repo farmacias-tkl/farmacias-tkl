@@ -55,6 +55,11 @@ test("lo guardado vale solo para la conversación abierta desde la lista y para 
   }
 });
 
+test("el filtro de trabados en el bot se conserva al volver", () => {
+  assert.equal(inboxReturnHref({ trabados: "1", sort: "espera" }), "/call-center?trabados=1&sort=espera");
+  assert.equal(inboxReturnHref({ trabados: "x" }), "/call-center");
+});
+
 test("entrada directa, sin parámetros: vuelve a /call-center", () => {
   assert.equal(inboxReturnHref({}), "/call-center");
 });

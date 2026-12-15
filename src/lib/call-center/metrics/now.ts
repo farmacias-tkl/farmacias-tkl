@@ -22,7 +22,7 @@ import { configForDay, loadConfigVersions, type ConfigVersion } from "./config";
 import { DEFAULT_LAST_RESPONSE_WARNING_MINUTES, DEFAULT_WINDOW_WARNING_HOURS, criticalWaitMinutesOf, lastResponseWarningMinutesOf, windowWarningHoursOf, type ConfigAccount } from "./config-schema";
 import { WHATSAPP_WINDOW_HOURS, windowState } from "./whatsapp-window";
 import { operatorHours, publicHours } from "./schedule";
-import { classifyWait, scheduleState, waitClockStart, type WaitContext } from "./wait-level";
+import { classifyWait, realWaitMinutes, scheduleState, waitClockStart, type WaitContext } from "./wait-level";
 import {
   NOW_CACHE_SECONDS, type NowListItem, type ClosedUnansweredReport, type NowGroup, type NowOwner, type NowPayload, type NowProgress, type QualityChecks,
 } from "./now-types";
@@ -114,12 +114,20 @@ export function attentionRank(it: Pick<NowListItem, "alert" | "window" | "level"
   return 6;
 }
 
+/**
+ * Quién espera desde antes: por el mismo inicio que el número que se muestra (`clockStart`,
+ * ISO: la salida del bot si no respondió ningún operador; si no, el primer mensaje sin
+ * responder). Así nunca queda un caso de menos minutos arriba de uno de más.
+ */
+const byOldestWait = (a: Pick<NowListItem, "clockStart">, b: Pick<NowListItem, "clockStart">) =>
+  a.clockStart < b.clockStart ? -1 : a.clockStart > b.clockStart ? 1 : 0;
+
 /** Orden de la lista operativa: por prioridad; la ventana por vencer, la que vence antes; el resto, el que más espera. */
 export function compareAttention(a: NowListItem, b: NowListItem): number {
   const ra = attentionRank(a), rb = attentionRank(b);
   if (ra !== rb) return ra - rb;
   if (ra === 2) return a.lastCustomerAt < b.lastCustomerAt ? -1 : a.lastCustomerAt > b.lastCustomerAt ? 1 : 0;
-  return b.waitMinutes - a.waitMinutes;
+  return byOldestWait(a, b);
 }
 
 /**
@@ -176,7 +184,9 @@ export function toNowPayload(
     detectedOwner: it.externalAssigneeId ? null : detectedOwnerLabel(ownerRowById?.get(it.conversationId), accounts),
     createdAt: it.createdAt.toISOString(),
     waitStart: it.waitStart.toISOString(),
-    waitMinutes: Math.round(it.waitHours * 60),
+    // El número sale del mismo inicio que el semáforo: igual que la columna Espera de la bandeja.
+    clockStart: waitClockStart(it).toISOString(),
+    waitMinutes: realWaitMinutes(it, now),
     lastCustomerAt: it.lastCustomerAt.toISOString(),
     window,
     alert: it.urgent ? ("URGENTE" as const) : it.insisting ? ("INSISTIENDO" as const) : null,
@@ -196,7 +206,7 @@ export function toNowPayload(
   });
   // Atención actual, por prioridad de gestión; los históricos van aparte y no encabezan la lista.
   const current = items.filter((it) => !it.historical).sort(compareAttention);
-  const historical = items.filter((it) => it.historical).sort((a, b) => b.waitMinutes - a.waitMinutes);
+  const historical = items.filter((it) => it.historical).sort(byOldestWait);
   const criticalKnown = wait !== null || items.some((it) => it.level === "CRITICO");
 
   return {

@@ -50,6 +50,11 @@ export function parseSort(value: string | undefined): InboxSort {
   return value === "espera" ? "wait" : "recent";
 }
 
+/** ?trabados= → filtro "Trabados en el bot". Solo "1" lo activa. */
+export function parseStuck(value: string | undefined): boolean {
+  return value === "1";
+}
+
 /** Largo máximo de lo que se busca. */
 export const INBOX_QUERY_MAX = 80;
 
@@ -67,16 +72,17 @@ export function queryDigits(q: string | null): string | null {
 }
 
 /**
- * Enlace de la bandeja conservando los filtros de estado y de operador, lo buscado y el orden.
- * La página 1 y el orden de siempre no van en la URL.
+ * Enlace de la bandeja conservando los filtros de estado, de operador y de trabados en el
+ * bot, lo buscado y el orden. La página 1 y el orden de siempre no van en la URL.
  */
 export function inboxHref(
   status: string | null, page: number, operator: string | null = null,
-  extra: { q?: string | null; sort?: InboxSort } = {},
+  extra: { q?: string | null; sort?: InboxSort; stuck?: boolean } = {},
 ): string {
   const params = new URLSearchParams();
   if (status) params.set("status", status);
   if (operator) params.set("operator", operator);
+  if (extra.stuck) params.set("trabados", "1");
   if (extra.q) params.set("q", extra.q);
   if (extra.sort === "wait") params.set("sort", "espera");
   if (page > 1) params.set("page", String(page));

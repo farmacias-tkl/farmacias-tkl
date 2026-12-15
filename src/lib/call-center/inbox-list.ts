@@ -8,6 +8,9 @@
  *
  * "Mayor espera" no tiene una columna guardada: se calcula sobre los mensajes de las
  * conversaciones abiertas que pasan el filtro, con el índice por conversación.
+ *
+ * "Trabado en el bot" (bot-stuck.ts) tampoco: abierta, sin respuesta pública de un operador y
+ * con el mensaje de opción inválida del bot repetido. Es un filtro y va primero en "Mayor espera".
  */
 import { Prisma, type ConversationStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
@@ -17,6 +20,7 @@ import { configForDay, loadConfigVersions } from "./metrics/config";
 import type { ConfigAccount } from "./metrics/config-schema";
 import { waitContext } from "./metrics/now";
 import type { WaitContext } from "./metrics/wait-level";
+import { BOT_INVALID_OPTION_LIKE, BOT_STUCK_MIN_REPEATS } from "./bot-stuck";
 import { queryDigits, type InboxSort } from "./inbox-pagination";
 import type { OperatorFilter } from "./operator-display";
 
@@ -25,7 +29,13 @@ export interface InboxFilters {
   operator: OperatorFilter | null;
   /** Texto buscado: nombre del cliente o, si trae 3 dígitos o más, teléfono. */
   q: string | null;
+  /** Solo las trabadas en el bot. */
+  stuck?: boolean;
 }
+
+/** Mensajes de opción inválida del bot en la conversación `conv` (una expresión SQL con su id). */
+const invalidOptionCount = (conv: Prisma.Sql) => Prisma.sql`(SELECT count(*) FROM "ConversationMessage" m
+  WHERE m."conversationId" = ${conv} AND m.author = 'BOT' AND m.body ILIKE ${BOT_INVALID_OPTION_LIKE})`;
 
 /** Comodines de LIKE escritos por quien busca: se buscan como texto. */
 const likeLiteral = (s: string) => s.replace(/[!%_]/g, "!$&");
@@ -70,6 +80,12 @@ export function inboxWhereSql(f: InboxFilters, accounts: readonly LabelAccount[]
       parts.push(nameMatches(name));
     }
   }
+  if (f.stuck) {
+    parts.push(Prisma.sql`(c.status <> 'RESUELTA'
+      AND NOT EXISTS (SELECT 1 FROM "ConversationMessage" m
+        WHERE m."conversationId" = c.id AND m.author = 'OPERATOR' AND NOT m."isPrivate")
+      AND ${invalidOptionCount(Prisma.sql`c.id`)} >= ${BOT_STUCK_MIN_REPEATS})`);
+  }
   return parts.length > 0 ? Prisma.join(parts, " AND ") : Prisma.sql`TRUE`;
 }
 
@@ -102,9 +118,13 @@ export async function countInbox(f: InboxFilters, accounts: readonly LabelAccoun
 /**
  * Ids de una página, en orden.
  *  - "recent": por última actividad (ACTIVITY), la más reciente primero.
- *  - "wait": primero las que esperan (abiertas, con un mensaje del cliente sin respuesta
+ *  - "wait": primero las trabadas en el bot (entre ellas, por su primer mensaje: el tiempo que
+ *    dice su chip); después las que esperan (abiertas, con un mensaje del cliente sin respuesta
  *    pública de un operador después), de la que más espera a la que menos; después el resto,
- *    por última actividad.
+ *    por última actividad. La espera se ordena desde el MISMO inicio que el número de la
+ *    columna (waitClockStart, wait-level.ts): la salida del bot si no respondió ningún
+ *    operador y está registrada; si no, el primer mensaje sin responder. Así nunca queda una
+ *    fila de menos minutos arriba de una de más.
  * El id desempata: sin él, dos filas iguales podrían repetirse o saltearse entre páginas.
  *
  * Los tres pasos de "wait" van MATERIALIZED a propósito. Sin eso, con una búsqueda por nombre
@@ -129,11 +149,21 @@ export async function loadInboxPageIds(
           SELECT o.id,
             (SELECT min(m."sentAt") FROM "ConversationMessage" m
               WHERE m."conversationId" = o.id AND m.author = 'CUSTOMER' AND m."sentAt" > ${KNOWN_TIME}
-                AND (o.last_op IS NULL OR m."sentAt" > o.last_op)) AS wait_start
+                AND (o.last_op IS NULL OR m."sentAt" > o.last_op)) AS wait_start,
+            (o.last_op IS NULL AND ${invalidOptionCount(Prisma.sql`o.id`)} >= ${BOT_STUCK_MIN_REPEATS}) AS stuck,
+            CASE WHEN o.last_op IS NULL THEN
+              (SELECT min(h."changedAt") FROM "ConversationStateHistory" h
+                WHERE h."conversationId" = o.id AND h."fromStatus" = 'PENDIENTE'
+                  AND h."toStatus" IN ('SIN_ASIGNAR', 'ASIGNADA'))
+            END AS bot_exit
           FROM o
         )
         SELECT f.id FROM f LEFT JOIN w ON w.id = f.id
-        ORDER BY w.wait_start ASC NULLS LAST, f.activity DESC, f.id DESC
+        ORDER BY coalesce(w.stuck, FALSE) DESC,
+          CASE WHEN w.stuck THEN w.wait_start
+               WHEN w.wait_start IS NULL THEN NULL
+               ELSE coalesce(w.bot_exit, w.wait_start) END ASC NULLS LAST,
+          f.activity DESC, f.id DESC
         LIMIT ${page.take} OFFSET ${page.skip}`)
     : await prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
         SELECT c.id ${FROM} ${LAST_MESSAGE_JOIN} WHERE ${where}
@@ -151,6 +181,10 @@ export interface InboxRowDetail {
   lastCustomerAt: Date | null;
   hasHumanResponse: boolean;
   botExitAt: Date | null;
+  /** Primer mensaje del cliente con hora; null si no hay. */
+  firstCustomerAt: Date | null;
+  /** Mensajes de opción inválida que mandó el bot (bot-stuck.ts). */
+  invalidOptionCount: number;
   /** Último mensaje de cualquier tipo; null si no hay. Con la última actualización da la última actividad. */
   lastMessageAt: Date | null;
 }
@@ -174,6 +208,7 @@ export async function loadInboxRowDetails(conversationIds: readonly string[]): P
     const rows = await prisma.$queryRaw<Array<{
       id: string; lastAuthor: string | null; lastBody: string | null; hasLast: boolean;
       waitStart: Date | null; lastCustomerAt: Date | null; hasHuman: boolean; botExitAt: Date | null; lastMessageAt: Date | null;
+      firstCustomerAt: Date | null; invalidOptions: number;
     }>>(Prisma.sql`
       SELECT c.id,
         lp.author AS "lastAuthor", lp.body AS "lastBody", (lp.author IS NOT NULL) AS "hasLast",
@@ -184,6 +219,8 @@ export async function loadInboxRowDetails(conversationIds: readonly string[]): P
         END AS "waitStart",
         a.last_cust AS "lastCustomerAt",
         a.last_msg AS "lastMessageAt",
+        a.first_cust AS "firstCustomerAt",
+        a.invalid_options AS "invalidOptions",
         (a.last_op IS NOT NULL) AS "hasHuman",
         (SELECT min(h."changedAt") FROM "ConversationStateHistory" h
           WHERE h."conversationId" = c.id AND h."fromStatus" = 'PENDIENTE'
@@ -198,6 +235,8 @@ export async function loadInboxRowDetails(conversationIds: readonly string[]): P
       LEFT JOIN LATERAL (
         SELECT max(m."sentAt") FILTER (WHERE m.author = 'OPERATOR' AND NOT m."isPrivate") AS last_op,
                max(m."sentAt") FILTER (WHERE m.author = 'CUSTOMER' AND m."sentAt" > ${KNOWN_TIME}) AS last_cust,
+               min(m."sentAt") FILTER (WHERE m.author = 'CUSTOMER' AND m."sentAt" > ${KNOWN_TIME}) AS first_cust,
+               (count(*) FILTER (WHERE m.author = 'BOT' AND m.body ILIKE ${BOT_INVALID_OPTION_LIKE}))::int AS invalid_options,
                max(m."sentAt") AS last_msg
         FROM "ConversationMessage" m WHERE m."conversationId" = c.id
       ) a ON TRUE
@@ -206,7 +245,7 @@ export async function loadInboxRowDetails(conversationIds: readonly string[]): P
       out.set(r.id, {
         last: r.hasLast && r.lastAuthor ? { author: r.lastAuthor, body: r.lastBody } : null,
         waitStart: r.waitStart, lastCustomerAt: r.lastCustomerAt, hasHumanResponse: r.hasHuman, botExitAt: r.botExitAt,
-        lastMessageAt: r.lastMessageAt,
+        lastMessageAt: r.lastMessageAt, firstCustomerAt: r.firstCustomerAt, invalidOptionCount: r.invalidOptions ?? 0,
       });
     }
   } catch {

@@ -2222,8 +2222,122 @@ model AgentModelCall {
   /// De dónde salió la llamada. NULL: el agente, por una conversación. "probar": la página
   /// Agente IA → Probar. "evaluacion": una corrida de evaluación (src/lib/agent/usage/record.ts).
   source           String?
+  /// La corrida de evaluación que hizo la llamada (AgentEvalRun.id). Sin clave foránea. NULL: no es de una evaluación.
+  evalRunId        String?
 
   @@index([createdAt])
   @@index([conversationId])
   @@index([source, createdAt])
+  @@index([evalRunId])
+}
+
+// ============================================================================
+// AGENTE IA — Evaluación offline (plan, etapa 0)
+//
+// Una corrida toma una muestra de conversaciones ya resueltas, corta cada una
+// antes del primer mensaje de un operador y le pide al agente que decida, con
+// el modelo real. Después dos personas marcan qué correspondía y juzgan lo que
+// escribió el modelo. No le escribe a ningún cliente ni toca Emozion.
+//
+// El texto que se guarda YA PASÓ por el filtro de datos personales, y se vacía
+// a los 30 días de cerrada la corrida (src/lib/agent/eval/purge.ts). Las marcas
+// de las personas son valores de listas cerradas: no hay texto libre.
+// `conversationId` apunta a la conversación SIN clave foránea.
+// ============================================================================
+
+model AgentEvalRun {
+  id                  String    @id @default(cuid())
+  /// Número de corrida: 1, 2, 3…
+  number              Int       @unique
+  /// "OPEN" mientras está armada, corriendo o en revisión; NULL al cerrarla, descartarla o detenerla.
+  openSlot            String?   @unique
+  /// ajuste | medicion | medicion_amplia (src/lib/agent/eval/plan.ts).
+  kind                String
+  /// READY | REVIEW | CLOSED | DISCARDED | STOPPED (src/lib/agent/eval/state.ts).
+  status              String
+  /// Huella del código del filtro y del control con la que se armó.
+  filterFingerprint   String
+  /// Huella de la lista de obras sociales que recibió el filtro.
+  insurersFingerprint String
+  /// Versión del conocimiento con la que se armó y corre.
+  knowledgeVersion    Int
+  /// Huella de las instrucciones del modelo y de qué modelo hace cada tarea.
+  modelFingerprint    String
+  sampleRequested     Int
+  sampleSize          Int
+  /// Cuánto se pidió y cuánto salió de cada grupo: [{ group, wanted, got }].
+  quotas              Json
+  /// De qué fechas salió la muestra.
+  windowFrom          DateTime
+  windowTo            DateTime
+  /// La semana reservada, que esta corrida no toca.
+  reservedFrom        DateTime
+  reservedTo          DateTime
+  /// Semilla del orden al azar, para poder explicar la elección.
+  seed                String
+  /// Tope de gasto, lo gastado y lo reservado por llamadas en curso, en millonésimas de dólar.
+  capMicroUsd         Int
+  spentMicroUsd       Int       @default(0)
+  reservedMicroUsd    Int       @default(0)
+  /// Hasta cuándo vale la tanda en curso. NULL: ninguna.
+  batchUntil          DateTime?
+  startedByUserId     String
+  startedAt           DateTime  @default(now())
+  closedByUserId      String?
+  closedAt            DateTime?
+  /// Por qué se detuvo, de una lista cerrada. NULL: no se detuvo.
+  stopReason          String?
+  /// Cuándo se vació el texto.
+  textPurgedAt        DateTime?
+
+  cases               AgentEvalCase[]
+}
+
+model AgentEvalCase {
+  id             String       @id @default(cuid())
+  runId          String
+  run            AgentEvalRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  /// Orden dentro de la corrida: 1, 2, 3…
+  position       Int
+  /// La conversación original. Sin clave foránea. Una conversación entra en una sola corrida de evaluación.
+  conversationId String       @unique
+  /// De qué grupo de la muestra salió (src/lib/agent/eval/plan.ts).
+  group          String
+  /// La hora de la decisión: justo antes del primer mensaje de un operador.
+  cutAt          DateTime
+  /// PENDING | RUNNING | DONE | FAILED
+  status         String       @default("PENDING")
+  attempts       Int          @default(0)
+  takenAt        DateTime?
+  /// Texto filtrado: { before: [{ author, text, stopped }], after: [...] }. Se vacía.
+  text           Json?
+  /// Lo que no es texto: sucursal y modalidad de la foto, cantidades, y lo que hizo el operador en números.
+  frame          Json
+  /// Lo que escribió el modelo, ya pasado por el control final: { reply, note, alternatives }. Se vacía.
+  output         Json?
+  /// La decisión en códigos: acción, motivo, tema, compuerta, llamadas. Sin texto.
+  decision       Json?
+
+  marks          AgentEvalMark[]
+
+  @@unique([runId, position])
+  @@index([runId, status])
+}
+
+model AgentEvalMark {
+  id        String        @id @default(cuid())
+  caseId    String
+  case      AgentEvalCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  /// FIRST | SECOND | RESOLUTION
+  reading   String
+  userId    String
+  /// Lo marcado antes de ver lo que hizo el agente: tema, acción, crítico, dudoso, quedó un dato.
+  expected  Json
+  /// Lo marcado después: juicio del borrador y del resumen. NULL hasta el segundo paso.
+  judgement Json?
+  createdAt DateTime      @default(now())
+  judgedAt  DateTime?
+
+  @@unique([caseId, reading])
+  @@index([userId])
 }

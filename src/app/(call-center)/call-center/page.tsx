@@ -2,9 +2,10 @@ import Link from "next/link";
 import { prisma } from "@/lib/prisma";
 import { STATUS_META, STATUS_ORDER, parseStatus } from "@/lib/call-center/status-display";
 import { formatDateTimeAR } from "@/lib/dates/format";
-import { INBOX_PAGE_SIZE, inboxHref, inboxPageInfo, parsePage, parseQuery, parseSort } from "@/lib/call-center/inbox-pagination";
+import { INBOX_PAGE_SIZE, inboxHref, inboxPageInfo, parsePage, parseQuery, parseSort, parseStuck } from "@/lib/call-center/inbox-pagination";
 import { countInbox, lastActivity, loadInboxConfig, loadInboxPageIds, loadInboxRowDetails } from "@/lib/call-center/inbox-list";
 import { WAIT_META, previewText, rowWait, type RowWait } from "@/lib/call-center/inbox-row";
+import { BOT_STUCK_META, botStuck, type BotStuck } from "@/lib/call-center/bot-stuck";
 import { loadLastResponders } from "@/lib/call-center/operator-directory";
 import { operatorFilterValue, operatorInfo, operatorOptions, operatorWhere, parseOperatorFilter } from "@/lib/call-center/operator-display";
 import { assigneeAccount } from "@/lib/call-center/metrics/account-label";
@@ -16,8 +17,9 @@ import { auth } from "@/lib/auth";
 
 export const metadata = { title: "Call Center — Conversaciones" };
 
-// Bandeja: conversaciones con filtro por estado y por operador, búsqueda por nombre o teléfono
-// y dos órdenes (actividad reciente, mayor espera). Todo queda en la URL.
+// Bandeja: conversaciones con filtro por estado, por operador y de trabadas en el bot,
+// búsqueda por nombre o teléfono y dos órdenes (actividad reciente, mayor espera). Todo queda
+// en la URL.
 // "Operador" es la cuenta de Emozion asignada; el nombre sale de la configuración de métricas.
 // Paginada: trae INBOX_PAGE_SIZE filas por página y solo las columnas que muestra.
 //
@@ -41,7 +43,7 @@ function StatusBadge({ status }: { status: keyof typeof STATUS_META }) {
 export default async function CallCenterPage({
   searchParams,
 }: {
-  searchParams: { status?: string; page?: string; operator?: string; q?: string; sort?: string };
+  searchParams: { status?: string; page?: string; operator?: string; q?: string; sort?: string; trabados?: string };
 }) {
   // El texto filtrado de la prueba de fuga se borra a los 30 días de cerrada la revisión. No hay
   // una tarea programada de la que colgarlo: corre cada vez que alguien entra a la bandeja,
@@ -56,9 +58,10 @@ export default async function CallCenterPage({
   const operatorValue = operatorFilterValue(operator);
   const q = parseQuery(searchParams.q);
   const sort = parseSort(searchParams.sort);
+  const stuck = parseStuck(searchParams.trabados);
   const { accounts, wait } = await loadInboxConfig(now);
-  const filters = { status, operator, q };
-  const href = (page: number) => inboxHref(status, page, operatorValue, { q, sort });
+  const filters = { status, operator, q, stuck };
+  const href = (page: number) => inboxHref(status, page, operatorValue, { q, sort, stuck });
 
   const total = await countInbox(filters, accounts);
   const pageInfo = inboxPageInfo(total, parsePage(searchParams.page));
@@ -100,6 +103,7 @@ export default async function CallCenterPage({
         operator={operatorValue}
         q={q}
         sort={sort}
+        stuck={stuck}
         statuses={STATUS_ORDER.map((s) => ({ value: s, label: STATUS_META[s].label }))}
         operators={operatorOptions(accounts, operator)}
       />
@@ -108,7 +112,7 @@ export default async function CallCenterPage({
         <section aria-label="Lista de conversaciones" className="min-w-0">
           {conversations.length === 0 ? (
             <p className="py-8 text-center text-sm text-gray-400">
-              No hay conversaciones{status ? ` en estado "${STATUS_META[status].label}"` : ""}{operator ? " para ese operador" : ""}{q ? ` que coincidan con "${q}"` : ""}.
+              No hay conversaciones{stuck ? " trabadas en el bot" : ""}{status ? ` en estado "${STATUS_META[status].label}"` : ""}{operator ? " para ese operador" : ""}{q ? ` que coincidan con "${q}"` : ""}.
             </p>
           ) : (
             <div className="overflow-hidden rounded-xl border border-gray-200 bg-white">
@@ -125,6 +129,7 @@ export default async function CallCenterPage({
                 const detail = details.get(c.id);
                 const preview = previewText(detail?.last ?? null);
                 const waiting = detail ? rowWait(detail, now, wait) : null;
+                const stuckNow = detail ? botStuck({ ...detail, resolved: c.status === "RESUELTA" }, now) : null;
                 return (
                   <ConversationRowLink
                     key={c.id}
@@ -154,7 +159,7 @@ export default async function CallCenterPage({
                       <OperatorCell op={op} takenBy={c.assignedTo?.name ?? null} />
                     </div>
                     <div className="mt-1.5 min-w-0 text-[12.5px] lg:mt-0">
-                      <WaitCell waiting={waiting} />
+                      <WaitCell waiting={waiting} stuck={stuckNow} />
                     </div>
                     <div className="mt-1.5 flex gap-2 text-xs text-gray-400 lg:mt-0 lg:block lg:text-right">
                       <div className="whitespace-nowrap text-gray-500">{formatDateTimeAR(lastActivity(c.updatedAt, detail?.lastMessageAt))}</div>
@@ -203,13 +208,25 @@ function OperatorCell({ op, takenBy }: { op: { attendedBy: string; hasAssignee: 
 }
 
 // Espera del cliente: el color siempre va con su texto. Sin espera, una raya en pantallas
-// anchas (para que la columna no quede en blanco) y nada en el celular.
-function WaitCell({ waiting }: { waiting: RowWait | null }) {
-  if (!waiting) return <span aria-hidden className="hidden text-gray-300 lg:inline">—</span>;
+// anchas (para que la columna no quede en blanco) y nada en el celular. Si está trabado en el
+// bot, la señal va arriba, con el tiempo desde su primer mensaje.
+function WaitCell({ waiting, stuck }: { waiting: RowWait | null; stuck: BotStuck | null }) {
+  const stuckChip = stuck && (
+    <div className={waiting ? "mb-1" : ""}>
+      <span
+        title={`El bot le pidió ${stuck.repeats} veces que ingrese la opción de nuevo y todavía no respondió ningún operador`}
+        style={{ display: "inline-block", padding: "1px 8px", borderRadius: 999, fontSize: 12, fontWeight: 600, whiteSpace: "nowrap", background: BOT_STUCK_META.bg, color: BOT_STUCK_META.fg, border: `1px solid ${BOT_STUCK_META.border}` }}
+      >
+        {BOT_STUCK_META.label}{stuck.minutes !== null ? ` · ${formatMinutes(stuck.minutes)}` : ""}
+      </span>
+    </div>
+  );
+  if (!waiting) return stuckChip || <span aria-hidden className="hidden text-gray-300 lg:inline">—</span>;
   const m = WAIT_META[waiting.level ?? "SIN_DATO"];
   const note = waiting.windowClosed ? "Ventana de WhatsApp cerrada" : waiting.paused ? "Fuera de horario: el reloj no corre" : null;
   return (
     <>
+      {stuckChip}
       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
         <span style={{ padding: "1px 8px", borderRadius: 999, fontSize: 12, fontWeight: 600, whiteSpace: "nowrap", background: m.bg, color: m.fg, border: `1px solid ${m.border}` }}>
           {m.label}
