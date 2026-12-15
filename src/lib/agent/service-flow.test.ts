@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { decide, type Decision } from "./core/decide";
 import { DEFAULT_PRESCRIPTION_DOMAINS } from "./core/gate-patterns";
 import { revalidate } from "./core/revalidate";
-import { SERVICE_ASK_TEXT, SERVICE_PRODUCT_TEXT, asksSpecificApplication, readPlace, serviceAsked, type ServiceRow } from "./core/service-flow";
+import { SERVICE_ASK_TEXT, SERVICE_PRODUCT_TEXT, asksSpecificApplication, readPlace, serviceAnswer, serviceAsked, type ServiceRow } from "./core/service-flow";
 import type { AgentConfig, ConversationSnapshot, MessageAuthor, SnapshotMessage } from "./core/types";
 import { BRANCH_A, BRANCH_B, sampleContent } from "./knowledge/fixture";
 import { parseKnowledgeContent, type KnowledgeContent } from "./knowledge/schema";
@@ -38,9 +38,10 @@ function content() {
   c.promocionesPorSucursal.push({ branchId: BRANCH_C, tienePromociones: true, texto: null });
   for (let dia = 1; dia <= 7; dia++) c.horarios.push({ branchId: BRANCH_C, dia, franjas: [{ from: "09:00", to: "18:00" }] });
   c.servicios = [
-    { branchId: BRANCH_A, servicio: "Vacunas", disponible: true, diasHorarios: null, condiciones: "Con orden médica." },
-    { branchId: BRANCH_B, servicio: "Vacunas", disponible: false, diasHorarios: null, condiciones: null, sucursalAlternativa: BRANCH_A },
-    { branchId: BRANCH_C, servicio: "Vacunas", disponible: true, diasHorarios: null, condiciones: null },
+    // El nombre de la hoja puede venir como "Aplicación de vacunas": al cliente se le dice "aplicamos vacunas".
+    { branchId: BRANCH_A, servicio: "Aplicación de vacunas", disponible: true, diasHorarios: null, condiciones: "Con orden médica." },
+    { branchId: BRANCH_B, servicio: "Aplicación de vacunas", disponible: false, diasHorarios: null, condiciones: null, sucursalAlternativa: BRANCH_A },
+    { branchId: BRANCH_C, servicio: "Aplicación de vacunas", disponible: true, diasHorarios: null, condiciones: null },
     { branchId: BRANCH_A, servicio: "Inyecciones", disponible: true, diasHorarios: null, condiciones: INJECTION_NOTE },
     { branchId: BRANCH_B, servicio: "Inyecciones", disponible: false, diasHorarios: null, condiciones: null },
     { branchId: BRANCH_C, servicio: "Inyecciones", disponible: true, diasHorarios: null, condiciones: INJECTION_NOTE },
@@ -111,7 +112,7 @@ test("'cualquiera', 'me da igual', 'la que sea': todas las sucursales que tienen
 
 test("un barrio o localidad con sucursales: las de esa zona que tienen el servicio, con dirección y horario de hoy, sin preguntar cuál", async () => {
   let r = await askThenAnswer("¿toman la presión?", "vivo en Ciudad Inventada");
-  assert.equal(r.d.text, `Hacemos toma de presión en TKL Inventada A y TKL Inventada B. ${A_ADDRESS} ${A_HOURS} TKL Inventada B queda en Avenida Ficticia 200, Ciudad Inventada. Hoy TKL Inventada B abre de 9 a 13.`);
+  assert.equal(r.d.text, `Tomamos la presión en TKL Inventada A y TKL Inventada B. ${A_ADDRESS} ${A_HOURS} TKL Inventada B queda en Avenida Ficticia 200, Ciudad Inventada. Hoy TKL Inventada B abre de 9 a 13.`);
   assert.deepEqual([short(r.d), Object.keys(r.d.usedBranchNames).sort()], ["reply:ANSWERED_BY_CODE", [BRANCH_A, BRANCH_B]]);
   // De las dos de la zona, solo una lo tiene.
   r = await askThenAnswer("¿Aplican vacunas?", "estoy en ciudad inventada");
@@ -125,7 +126,7 @@ test("una sucursal con el servicio: sí, y el horario de hoy de esa sucursal", a
   assert.equal(r.d.text, "Sí, en TKL Inventada C aplicamos vacunas. Hoy TKL Inventada C abre de 9 a 18.");
   assert.ok(r.d.usedKeys.some((k) => k.startsWith("horarios/")), r.d.usedKeys.join());
   r = await askThenAnswer("¿me pueden tomar la presión?", "en inventada a");
-  assert.equal(r.d.text, `Sí, en TKL Inventada A hacemos toma de presión. ${A_HOURS}`);
+  assert.equal(r.d.text, `Sí, en TKL Inventada A tomamos la presión. ${A_HOURS}`);
   // Con la sucursal ya sabida no hay pregunta, y las condiciones van al final, tal cual.
   const known = await conversation({ branchId: BRANCH_A }).say("¿Aplican inyecciones?");
   assert.deepEqual([short(known), known.text], ["reply:ANSWERED_BY_CODE", `Sí, en TKL Inventada A aplicamos inyecciones. ${A_HOURS} ${INJECTION_NOTE}`]);
@@ -197,9 +198,9 @@ test("sin el tema habilitado la pregunta queda como sugerencia y no se le escrib
 
 test("qué servicio pregunta y qué lugar nombra", () => {
   const rows: ServiceRow[] = KNOWLEDGE.services!();
-  assert.equal(serviceAsked("¿aplican la vacuna antigripal?", rows)?.name, "vacunas");
-  assert.equal(serviceAsked("necesito un inyectable", rows)?.name, "inyecciones");
-  assert.equal(serviceAsked("control de presion", rows)?.name, "toma de presión");
+  assert.equal(serviceAsked("¿aplican la vacuna antigripal?", rows)?.kind, "vacunas");
+  assert.equal(serviceAsked("necesito un inyectable", rows)?.kind, "inyecciones");
+  assert.equal(serviceAsked("control de presion", rows)?.kind, "presion");
   // Dos servicios en la misma consulta, o ninguno: no se elige.
   assert.equal(serviceAsked("¿aplican vacunas e inyecciones?", rows), null);
   assert.equal(serviceAsked("¿qué servicios tienen?", rows), null);
@@ -211,6 +212,24 @@ test("qué servicio pregunta y qué lugar nombra", () => {
   assert.deepEqual(readPlace("gracias", branches, true), { kind: "none" });
   // En la consulta original solo vale una sucursal o una zona nombradas.
   assert.deepEqual(readPlace("¿aplican vacunas?", branches, false), { kind: "none" });
+});
+
+test("una sucursal que se llama como una localidad con varias no se elige sola: es la zona; y una zona con muchas sucursales va sin el detalle de cada una", () => {
+  const ids = ["suc-1", "suc-2", "suc-3", "suc-4", "suc-5", "suc-6", "suc-7", "suc-8"];
+  const branches = [{ id: "suc-villa", name: "Villa Ficticia", locality: "Villa Ficticia" }, { id: "suc-otra", name: "Pasaje", locality: "Villa Ficticia" },
+    ...ids.map((id, i) => ({ id, name: `Inventada ${i + 1}`, locality: "Ciudad Inventada" }))];
+  assert.deepEqual(readPlace("estoy en Villa Ficticia", branches, true), { kind: "branches", ids: ["suc-otra", "suc-villa"], by: "zone" });
+  assert.deepEqual(readPlace("Pasaje", branches, true), { kind: "branches", ids: ["suc-otra"], by: "name" });
+  const rows: ServiceRow[] = branches.map((b) => ({ key: `servicios/${b.id}/x`, branchId: b.id, service: "Aplicación de inyecciones", available: true, conditions: INJECTION_NOTE, alternativeBranchId: null }));
+  const service = serviceAsked("¿aplican inyecciones?", rows)!;
+  const day = { when: "today" as const, dayName: "martes", holiday: false, ranges: [{ from: "08:00", to: "20:00" }] };
+  const input = { service, branches, address: () => ({ address: "Avenida Imaginaria Larguísima 12345", locality: "Ciudad Inventada" }), hoursToday: (id: string) => ({ key: `horarios/${id}/2`, day }), maxChars: 600 };
+  const zone = serviceAnswer({ ...input, place: readPlace("vivo en Ciudad Inventada", branches, true) as never })!;
+  // Ocho sucursales con dirección y horario no entran en un mensaje: van los nombres, en el horario de cada una.
+  assert.equal(zone.text, `Aplicamos inyecciones en TKL Inventada 1, TKL Inventada 2, TKL Inventada 3, TKL Inventada 4, TKL Inventada 5, TKL Inventada 6, TKL Inventada 7 y TKL Inventada 8, en el horario de cada sucursal. ${INJECTION_NOTE}`);
+  assert.ok(zone.text.length <= 600);
+  const two = serviceAnswer({ ...input, place: readPlace("vivo en Villa Ficticia", branches, true) as never })!;
+  assert.ok(two.text.startsWith("Aplicamos inyecciones en TKL Pasaje y TKL Villa Ficticia. TKL Pasaje queda en"), two.text);
 });
 
 test("planilla: la sucursal alternativa va solo con disponible = no, y tiene que ser una sucursal con ese servicio disponible", () => {

@@ -739,7 +739,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   const serviceReply = (service: AskedService, place: Exclude<Place, { kind: "none" }>, extra: Partial<Decision>): Decision | null => {
     const allowed = effectiveAction(mode, "servicios", enabledTopics);
     if (allowed === null || branches === null) return null;
-    const answer = serviceAnswer({ service, place, branches, address: (id) => knowledge.branchAddress?.(id) ?? null, hoursToday: (id) => knowledge.hoursToday?.(id, now) ?? null });
+    const answer = serviceAnswer({ service, place, branches, address: (id) => knowledge.branchAddress?.(id) ?? null, hoursToday: (id) => knowledge.hoursToday?.(id, now) ?? null, maxChars: MAX_REPLY_CHARS });
     // Lo cargó una persona: el texto armado pasa el mismo control que cualquier texto que sale. La altura de una calle es lo único que se le perdona.
     if (answer === null || answer.text.length > MAX_REPLY_CHARS || leakCodes(withoutStreetWord(answer.text)).length > 0 || mentionsContact(answer.text, contactNames)) return null;
     return {

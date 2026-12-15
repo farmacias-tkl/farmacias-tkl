@@ -44,7 +44,7 @@ export function serviceKindOf(name: string): ServiceKind | null {
   return found.length === 1 ? found[0][0] : null;
 }
 
-export interface AskedService { kind: ServiceKind; /** Como se le dice al cliente: el nombre de la hoja, en minúsculas. */ name: string; rows: ServiceRow[] }
+export interface AskedService { kind: ServiceKind; rows: ServiceRow[] }
 
 /**
  * Por cuál de los tres servicios pregunta ese texto. Tiene que nombrar uno solo, y en la hoja
@@ -57,7 +57,7 @@ export function serviceAsked(text: string, rows: readonly ServiceRow[]): AskedSe
   const mine = rows.filter((r) => serviceKindOf(r.service) === kinds[0]);
   const names = new Set(mine.map((r) => fold(r.service).replace(/\s+/g, " ").trim()));
   if (names.size !== 1) return null;
-  return { kind: kinds[0], name: mine[0].service.trim().toLocaleLowerCase("es"), rows: mine };
+  return { kind: kinds[0], rows: mine };
 }
 
 // ── Un medicamento o producto puntual para aplicar ──────────────────────────────────────
@@ -117,12 +117,12 @@ export function readPlace(text: string, branches: readonly KnownBranch[], answer
   if (answer && (text.length > SERVICE_ANSWER_MAX_CHARS || /[%$]/.test(text))) return { kind: "none" };
   if (answer && ANY.test(said)) return { kind: "any" };
   if (NOT_A_CHOICE.test(said)) return { kind: "none" };
+  // Por el nombre o por la localidad. Una sucursal que se llama como una localidad con varias
+  // ("San Miguel") no queda elegida sola: es la zona, con todas las de ahí.
+  const found = matchBranch(text, branches);
   const byName = matchBranch(text, branches, true);
-  if (byName.kind === "one") return { kind: "branches", ids: [byName.id], by: "name" };
-  if (byName.kind === "several") return { kind: "branches", ids: byName.ids, by: "name" };
-  const byZone = matchBranch(text, branches);
-  if (byZone.kind === "one") return { kind: "branches", ids: [byZone.id], by: "zone" };
-  if (byZone.kind === "several") return { kind: "branches", ids: byZone.ids, by: "zone" };
+  if (found.kind === "one") return { kind: "branches", ids: [found.id], by: byName.kind === "one" && byName.id === found.id ? "name" : "zone" };
+  if (found.kind === "several") return { kind: "branches", ids: found.ids, by: "zone" };
   if (!answer || /[?¿]/.test(text)) return { kind: "none" };
   if (SAYS_WHERE.test(said)) return { kind: "elsewhere" };
   // El nombre de un lugar, solo: hasta tres palabras, sin cifras.
@@ -159,8 +159,12 @@ export function readServiceDialog(publicMessages: ReadonlyArray<Pick<SnapshotMes
 // ── La respuesta ────────────────────────────────────────────────────────────────────────
 
 const list = (items: string[]) => (items.length === 1 ? items[0] : `${items.slice(0, -1).join(", ")} y ${items[items.length - 1]}`);
-/** "aplicamos vacunas", "hacemos toma de presión". */
-const offer = (service: AskedService) => `${service.kind === "presion" ? "hacemos" : "aplicamos"} ${service.name}`;
+/**
+ * Cómo se le dice al cliente, fijo por servicio: el nombre de la hoja puede venir como
+ * "Aplicación de vacunas", y "aplicamos aplicación de vacunas" no se dice.
+ */
+const OFFER: Readonly<Record<ServiceKind, string>> = { vacunas: "aplicamos vacunas", inyecciones: "aplicamos inyecciones", presion: "tomamos la presión" };
+const offer = (service: AskedService) => OFFER[service.kind];
 const capital = (text: string) => text.charAt(0).toLocaleUpperCase("es") + text.slice(1);
 
 export interface ServiceAnswerInput {
@@ -170,6 +174,8 @@ export interface ServiceAnswerInput {
   branches: readonly KnownBranch[];
   address(branchId: string): { address: string; locality: string | null } | null;
   hoursToday(branchId: string): { key: string; day: HoursDay } | null;
+  /** El largo de una respuesta. Una zona con muchas sucursales no entra con la dirección y el horario de cada una: van solo los nombres. */
+  maxChars?: number;
 }
 export interface ServiceAnswer { text: string; usedKeys: string[]; usedBranchIds: string[] }
 
@@ -219,7 +225,14 @@ export function serviceAnswer(input: ServiceAnswerInput): ServiceAnswer | null {
     if (there.length === 0) sentences.push(`En esa zona no ${offer(service)}.`, `Sí ${everywhere()}`);
     else {
       there.forEach(cite);
-      sentences.push(`${capital(offer(service))} en ${list(there.map(label))}.`, ...there.flatMap((id) => details(id, true)));
+      const full = [`${capital(offer(service))} en ${list(there.map(label))}.`, ...there.flatMap((id) => details(id, true))];
+      const fits = input.maxChars === undefined || [...full, ...conditions].join(" ").length <= input.maxChars;
+      if (fits) sentences.push(...full);
+      else {
+        // No entra: los nombres, en el horario de cada una. Lo que se había citado de más se saca.
+        for (const key of [...usedKeys]) if (!key.startsWith("servicios/")) usedKeys.delete(key);
+        sentences.push(`${capital(offer(service))} en ${list(there.map(label))}, en el horario de cada sucursal.`);
+      }
     }
   }
   // Las condiciones de la hoja, tal cual, al final.

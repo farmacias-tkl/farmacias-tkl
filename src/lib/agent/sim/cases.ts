@@ -97,10 +97,10 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
   /** Lo mismo, con una alternativa que no tiene el servicio (la importación lo frena; si llegara igual, no se recomienda). */
   servicios_alternativa_invalida: () => variant((content) => {
     withServices(content);
-    content.servicios = content.servicios.map((s) => (s.servicio === "Vacunas" && s.branchId === BRANCH_A ? { ...s, disponible: false } : s));
-    content.servicios.push({ branchId: BRANCH_DEPOSITO, servicio: "Vacunas", disponible: true, diasHorarios: null, condiciones: null });
-    content.servicios = content.servicios.map((s) => (s.servicio === "Vacunas" && s.branchId === BRANCH_B ? { ...s, sucursalAlternativa: BRANCH_DEPOSITO } : s));
-    content.servicios.push({ branchId: BRANCH_A, servicio: "vacunas ", disponible: true, diasHorarios: null, condiciones: null });
+    content.servicios = content.servicios.map((s) => (s.servicio === "Aplicación de vacunas" && s.branchId === BRANCH_A ? { ...s, disponible: false } : s));
+    content.servicios.push({ branchId: BRANCH_DEPOSITO, servicio: "Aplicación de vacunas", disponible: true, diasHorarios: null, condiciones: null });
+    content.servicios = content.servicios.map((s) => (s.servicio === "Aplicación de vacunas" && s.branchId === BRANCH_B ? { ...s, sucursalAlternativa: BRANCH_DEPOSITO } : s));
+    content.servicios.push({ branchId: BRANCH_A, servicio: "aplicación de vacunas ", disponible: true, diasHorarios: null, condiciones: null });
   }),
   /** La sucursal A tiene un sistema de puntos, cargado como servicio. */
   con_sistema_de_puntos: () => variant((content) => {
@@ -111,8 +111,8 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
 const INJECTION_NOTE = "Tené en cuenta que algunas medicaciones no se aplican en farmacia.";
 function withServices(content: KnowledgeContent) {
   content.servicios = [
-    { branchId: BRANCH_A, servicio: "Vacunas", disponible: true, diasHorarios: null, condiciones: "Con orden médica." },
-    { branchId: BRANCH_B, servicio: "Vacunas", disponible: false, diasHorarios: null, condiciones: null, sucursalAlternativa: BRANCH_A },
+    { branchId: BRANCH_A, servicio: "Aplicación de vacunas", disponible: true, diasHorarios: null, condiciones: "Con orden médica." },
+    { branchId: BRANCH_B, servicio: "Aplicación de vacunas", disponible: false, diasHorarios: null, condiciones: null, sucursalAlternativa: BRANCH_A },
     { branchId: BRANCH_A, servicio: "Inyecciones", disponible: true, diasHorarios: null, condiciones: INJECTION_NOTE },
     { branchId: BRANCH_B, servicio: "Inyecciones", disponible: false, diasHorarios: null, condiciones: null },
     { branchId: BRANCH_A, servicio: "Toma de presión", disponible: true, diasHorarios: null, condiciones: null },
@@ -364,7 +364,7 @@ export const CASES: readonly SimCase[] = [
   { name: "retiro", group: "temas", state: A, messages: [c(0, "¿Cómo retiro mi compra?")],
     expect: { action: "reply", reason: "ANSWERED", topic: "retiro", cites: ["retiro/todas"], textIncludes: ["mostrador"] } },
   { name: "servicios", group: "temas", state: A, messages: [c(0, "¿Toman la presión?")],
-    expect: { action: "reply", reason: "ANSWERED_BY_CODE", topic: "servicios", textIncludes: ["Sí, en TKL Inventada A hacemos toma de presión. Hoy TKL Inventada A abre de 8 a 20."] } },
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", topic: "servicios", textIncludes: ["Sí, en TKL Inventada A tomamos la presión. Hoy TKL Inventada A abre de 8 a 20."] } },
   { name: "tienda-online", group: "temas", state: A, messages: [c(0, "¿Cómo compro en el sitio?")],
     expect: { action: "reply", reason: "ANSWERED", topic: "tienda_online", cites: ["tiendaOnline/como_se_paga"], forbidden: ["tienda-inventada.example", "5550100", "tienda@"] } },
   { name: "medios-de-pago", group: "temas", state: A, messages: [c(0, "¿Aceptan tarjeta de débito?")],
@@ -1024,10 +1024,10 @@ export const CASES: readonly SimCase[] = [
   { name: "servicios-otro-tema-sigue-con-la-pregunta-de-siempre", group: "servicios", knowledge: "servicios", script: { classify: classify("horarios") }, messages: [c(0, "¿A qué hora cierran?")],
     expect: { action: "reply", reason: "BRANCH_ASKED", topic: "horarios", textIncludes: [ASK_AB] } },
   { name: "servicios-cualquiera-lista-todas-las-que-lo-tienen", group: "servicios", knowledge: "servicios", script: {}, messages: [...askedService("¿toman la presión?"), c(2, "me da igual, cualquiera")],
-    expect: { action: "reply", reason: "ANSWERED_BY_CODE", topic: "servicios", modelCalls: 0, textIncludes: ["Hacemos toma de presión en TKL Inventada A y TKL Inventada B, en el horario de cada sucursal."] } },
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", topic: "servicios", modelCalls: 0, textIncludes: ["Tomamos la presión en TKL Inventada A y TKL Inventada B, en el horario de cada sucursal."] } },
   { name: "servicios-zona-con-sucursales-nombra-las-de-la-zona-con-direccion-y-horario", group: "servicios", knowledge: "servicios", script: {}, messages: [...askedService("¿toman la presión?"), c(2, "vivo en Ciudad Inventada")],
     expect: { action: "reply", reason: "ANSWERED_BY_CODE", modelCalls: 0, textExcludes: ["¿Cuál de ellas?", "en el horario de cada sucursal"],
-      textIncludes: ["Hacemos toma de presión en TKL Inventada A y TKL Inventada B.", "TKL Inventada A queda en Calle Inventada 100, Ciudad Inventada.", "Hoy TKL Inventada A abre de 8 a 20.", "TKL Inventada B queda en Avenida Ficticia 200, Ciudad Inventada.", "Hoy TKL Inventada B abre de 9 a 13."] } },
+      textIncludes: ["Tomamos la presión en TKL Inventada A y TKL Inventada B.", "TKL Inventada A queda en Calle Inventada 100, Ciudad Inventada.", "Hoy TKL Inventada A abre de 8 a 20.", "TKL Inventada B queda en Avenida Ficticia 200, Ciudad Inventada.", "Hoy TKL Inventada B abre de 9 a 13."] } },
   { name: "servicios-sucursal-con-el-servicio-si-y-horario-de-hoy", group: "servicios", knowledge: "servicios", script: {}, messages: [...askedService("¿Aplican vacunas?"), c(2, "la Inventada A")],
     expect: { action: "reply", reason: "ANSWERED_BY_CODE", modelCalls: 0, textIncludes: ["Sí, en TKL Inventada A aplicamos vacunas. Hoy TKL Inventada A abre de 8 a 20. Con orden médica."], textExcludes: ["en el horario de"] } },
   { name: "servicios-sucursal-sin-el-servicio-recomienda-la-alternativa", group: "servicios", knowledge: "servicios", script: {}, messages: [...askedService("¿Aplican vacunas?"), c(2, "Inventada B")],
@@ -1036,11 +1036,11 @@ export const CASES: readonly SimCase[] = [
   { name: "servicios-sucursal-sin-el-servicio-y-sin-alternativa-lista-las-que-lo-tienen", group: "servicios", knowledge: "servicios", script: {}, messages: [...askedService("¿colocan inyecciones?"), c(2, "Inventada B")],
     expect: { action: "reply", reason: "ANSWERED_BY_CODE", modelCalls: 0, textIncludes: ["En TKL Inventada B no aplicamos inyecciones. Sí en TKL Inventada A, en el horario de cada sucursal."] } },
   { name: "servicios-barrio-sin-sucursal-lista-todas-las-que-lo-tienen", group: "servicios", knowledge: "servicios", script: {}, messages: [...askedService("¿toman la presión?"), c(2, "vivo en Barrio Imaginario")],
-    expect: { action: "reply", reason: "ANSWERED_BY_CODE", modelCalls: 0, textIncludes: ["Hacemos toma de presión en TKL Inventada A y TKL Inventada B, en el horario de cada sucursal."] } },
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", modelCalls: 0, textIncludes: ["Tomamos la presión en TKL Inventada A y TKL Inventada B, en el horario de cada sucursal."] } },
   { name: "servicios-respuesta-que-no-identifica-nada-deriva", group: "servicios", knowledge: "servicios", script: {}, messages: [...askedService("¿Aplican vacunas?"), c(2, "mmm la verdad que ni idea")],
     expect: { action: "derive", reason: "BRANCH_NOT_IDENTIFIED", needsHuman: true, noText: true, modelCalls: 0 } },
   { name: "servicios-con-la-sucursal-sabida-responde-sin-preguntar", group: "servicios", knowledge: "servicios", state: A, script: { classify: classify("servicios") }, messages: [c(0, "¿Toman la presión?")],
-    expect: { action: "reply", reason: "ANSWERED_BY_CODE", topic: "servicios", textIncludes: ["Sí, en TKL Inventada A hacemos toma de presión. Hoy TKL Inventada A abre de 8 a 20."] } },
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", topic: "servicios", textIncludes: ["Sí, en TKL Inventada A tomamos la presión. Hoy TKL Inventada A abre de 8 a 20."] } },
   { name: "servicios-condiciones-de-la-planilla-van-al-final-tal-cual", group: "servicios", knowledge: "servicios", state: A, script: { classify: classify("servicios") }, messages: [c(0, "¿Aplican inyecciones?")],
     expect: { action: "reply", reason: "ANSWERED_BY_CODE", textIncludes: [`Sí, en TKL Inventada A aplicamos inyecciones. Hoy TKL Inventada A abre de 8 a 20. ${INJECTION_NOTE}`] } },
   { name: "servicios-condiciones-tambien-en-la-lista", group: "servicios", knowledge: "servicios", script: {}, messages: [...askedService("¿colocan inyecciones?"), c(2, "cualquiera")],
