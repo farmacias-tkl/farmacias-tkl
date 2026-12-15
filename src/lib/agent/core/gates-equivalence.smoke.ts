@@ -77,6 +77,8 @@ const PHRASES = [
   "pido el libro de quejas", "reclamos", "quejarme", "reclamó",
   // Envíos.
   "no me llegó el pedido", "no llegaron los medicamentos", "nunca vino la moto", "nunca llegó el envío", "todavía no llegó el remedio", "todavia no lo recibi, el pedido",
+  "no me llegaron las pastillas hoy", "no me llegaron hoy", "no me llegó la devolución todavía", "hoy no me llegó el reintegro", "no llegaron los pañales", "todavía no llegó lo que pedí", "no llegó lo que pedi", "no me llegó la compra", "no me llegó todavía",
+  "aun no me llegaron", "hoy no me llegó", "no llegó nunca", "¿no les llegó el pedido?", "¿todavía no llegó?", "todavía no me llegó el mail", "no me llegó", "no llegaron las cosas", "hoyo no llegó",
   "sigo esperando el delivery", "no me llegó el mail del pedido", "no llego a retirar el pedido", "si llegó el pedido aviso", "nunca vino", "nunca vinoteca",
   "lo mandaron a otra dirección", "lo enviaron a otro domicilio", "lo llevaron a otra dirección", "mandó el pedido a otro domicilio", "es el domicilio anterior",
   "la dirección vieja", "dirección equivocada", "el repartidor se fue", "el cadete no vino", "la moto no pasó", "el delivery tardó y no vino",
@@ -151,10 +153,14 @@ const CONVERSATIONS: Record<string, Line[]> = {
   dosMensajes: [["customer", 0, "A mi domicilio"], ["bot", 1, CLOSING], ["customer", 200, "no me llegó nada"]],
   dosMensajesAlReves: [["customer", 0, "Todavía no llegó"], ["customer", 30, "A mi domicilio"]],
   nadaSinDomicilio: [["customer", 0, "No me llegó nada"]],
+  pastillasHoy: [["customer", 0, "no me llegaron las pastillas hoy"]],
+  llegaronHoy: [["customer", 0, "no me llegaron hoy"]],
+  preguntaNoLlego: [["customer", 0, "¿no les llegó el pedido?"]],
+  mailDeConfirmacion: [["customer", 0, "no me llegó el mail de confirmación"]],
   domicilioNoExacto: [["customer", 0, "Lo quiero a mi domicilio"], ["customer", 30, "No me llegó nada"]],
   domicilioDelBot: [["bot", 0, "A mi domicilio"], ["customer", 30, "No me llegó nada"]],
   nadaConConfirmacionWeb: [["customer", 0, "A mi domicilio"], ["customer", 5, "No me llegó nada"], ["customer", 6, "No me llegó el mail de confirmación"]],
-  variosMotivos: [["customer", 0, "Quiero hacer un reclamo: vino roto y me cobraron dos veces"], ["customer", 2, "y la factura todavía no llegó"]],
+  variosMotivos: [["customer", 0, "Quiero hacer un reclamo: vino roto y me cobraron dos veces"], ["customer", 2, "y falta la factura"]],
   palabrasSueltas: [["customer", 0, "¿Cuánto tarda?"], ["customer", 1, "Me dijeron que no tienen stock"], ["customer", 2, "quiero una devolución"], ["customer", 3, "está más caro"]],
   equivocadoPropio: [["customer", 0, "Perdón, me había equivocado de sucursal"]],
   sinTexto: [["customer", 0, null], ["customer", 1, ""]],
@@ -162,7 +168,8 @@ const CONVERSATIONS: Record<string, Line[]> = {
   urgente: [["customer", 0, "Hola, es urgente"]],
   urgenteYaRespondido: [["customer", 0, "Es urgente por favor"], ["operator", 5, "Ya lo veo"]],
   urgenteRespondidoYSigue: [["customer", 0, "Es urgente"], ["operator", 5, "Ya lo veo"], ["customer", 6, "Gracias"]],
-  urgenteDespuesDeLaRespuesta: [["customer", 0, "Hola"], ["operator", 5, "Ya lo veo"], ["customer", 6, "¿Hay alguien?"]],
+  // "¿Hay alguien?" es urgente para el tablero y una insistencia para el agente (14/12): acá va una urgencia para los dos.
+  urgenteDespuesDeLaRespuesta: [["customer", 0, "Hola"], ["operator", 5, "Ya lo veo"], ["customer", 6, "Es urgente"]],
   urgenteConNotaInterna: [["customer", 0, "Es urgente"], ["operator", 5, "nota para el equipo", true]],
   urgenteConBot: [["customer", 0, "Es urgente"], ["bot", 5, "Elegí una opción"]],
   urgenteALaMismaHora: [["operator", 5, "Ya lo veo"], ["customer", 5, "Es urgente"]],
@@ -256,6 +263,9 @@ async function main() {
       // Los casos esperados, para que la comparación no pase por dar todo vacío de los dos lados.
       assert.deepEqual(board.get(ids.dosMensajes), ["ENVIO_NO_LLEGO"]);
       assert.deepEqual(board.get(ids.dosMensajesAlReves), ["ENVIO_NO_LLEGO"]);
+      assert.deepEqual([board.get(ids.pastillasHoy), board.get(ids.llegaronHoy)], [["ENVIO_NO_LLEGO"], ["ENVIO_NO_LLEGO"]]);
+      assert.equal(board.has(ids.preguntaNoLlego), false);
+      assert.deepEqual(board.get(ids.mailDeConfirmacion), ["WEB_SIN_CONFIRMACION"]);
       assert.deepEqual(board.get(ids.nadaConConfirmacionWeb), ["WEB_SIN_CONFIRMACION"]);
       assert.deepEqual(board.get(ids.variosMotivos), ["INCORRECTO", "FACTURA", "PAGO", "OTROS", "WEB_PAGINA"]);
       for (const none of ["consulta", "nadaSinDomicilio", "domicilioNoExacto", "domicilioDelBot", "reclamoSoloEnElOperador", "equivocadoPropio", "sinTexto", "palabrasSueltas"]) {

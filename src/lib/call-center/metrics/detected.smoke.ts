@@ -80,6 +80,10 @@ async function main() {
     await add("nadaSinDomicilio", ["No me llegó nada"]);
     await add("aunNoLlegoDomicilio", ["A mi domicilio", "Buenas noches, aún no llegó"]);
     await add("ayerNoLlegoSolo", ["Ayer no llegó"]);
+    await add("pastillasHoy", ["no me llegaron las pastillas hoy"]);
+    await add("llegaronHoy", ["no me llegaron hoy"]);
+    await add("preguntaNoLlego", ["¿no les llegó el pedido?"]);
+    await add("mailConfirmacion", ["no me llegó el mail de confirmación"]);
     await add("pasaDireccion", ["Esta vez el envío es en otra dirección, te paso otra dirección"]);
     await add("enviarAOtra", ["¿Lo pueden enviar a otra dirección?"]);
     await add("programar", ["Quiero programar el envío para mañana a la tarde"]);
@@ -144,7 +148,12 @@ async function main() {
     });
     await check("'no me llegó nada': envío que no llegó solo si eligió envío a domicilio; solo, no alcanza", () => {
       assert.deepEqual([claims("envioNadaDomicilio"), claims("nadaSinDomicilio")], [["ENVIO_NO_LLEGO"], []]);
-      assert.deepEqual([claims("aunNoLlegoDomicilio"), claims("ayerNoLlegoSolo")], [["ENVIO_NO_LLEGO"], []]);
+      assert.deepEqual(claims("aunNoLlegoDomicilio"), ["ENVIO_NO_LLEGO"]);
+    });
+    await check("envío que no llegó (15/12): con más objetos, y sin objeto si dice cuándo; una pregunta no es reclamo", () => {
+      assert.deepEqual([claims("pastillasHoy"), claims("llegaronHoy"), claims("ayerNoLlegoSolo")], [["ENVIO_NO_LLEGO"], ["ENVIO_NO_LLEGO"], ["ENVIO_NO_LLEGO"]]);
+      assert.equal(by.has(ids.preguntaNoLlego), false);
+      assert.deepEqual(claims("mailConfirmacion"), ["WEB_SIN_CONFIRMACION"]);
     });
     await check("envíos: que el cliente pase otra dirección o programe el envío no es un problema con la entrega", () => {
       assert.deepEqual([claims("pasaDireccion"), claims("enviarAOtra"), claims("programar")], [[], [], []]);
@@ -183,7 +192,7 @@ async function main() {
       const p = await getDetectedPayload("2026-03-02", "2026-03-04", at("2026-03-05T12:00"));
       const n = (k: string) => p.sales.byMotive.find((b) => b.motive === k)!.count;
       assert.deepEqual([n("ELSEWHERE"), n("UNKNOWN_PLACE"), n("AT_TKL")], [3, 2, 4]);
-      assert.deepEqual([p.claims.ENVIOS.conversations, p.claims.TIENDA_ONLINE.conversations], [7, 5]);
+      assert.deepEqual([p.claims.ENVIOS.conversations, p.claims.TIENDA_ONLINE.conversations], [10, 6]);
       assert.ok(p.sales.cases.every((c) => Object.values(ids).includes(c.conversationId)));
       const dump = JSON.stringify(p);
       assert.ok(!dump.includes("+549") && !/farmacia|gracias|reclamo|det-/i.test(dump));

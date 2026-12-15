@@ -53,6 +53,22 @@ test("solo mira lo que escribió el cliente", () => {
   assert.deepEqual(s, { board: [], legacy: [] });
 });
 
+test("envío que no llegó (15/12): más objetos, y sin objeto si dice cuándo; una pregunta no es reclamo", () => {
+  const board = (text: string) => claimSignals([c(0, text)]).board;
+  // Los dos casos del 14/12.
+  assert.deepEqual(board("no me llegaron las pastillas hoy"), ["ENVIO_NO_LLEGO"]);
+  assert.deepEqual(board("no me llegaron hoy"), ["ENVIO_NO_LLEGO"]);
+  for (const text of ["No me llegó la compra", "no llegaron los pañales", "todavía no llegó lo que pedí", "no me llegó el paquete", "no llegaron las ampollas", "no me llegaron las cajas",
+    "no me llegó todavía", "Ayer no llegó", "aún no me llegaron", "no llegó nunca", "hoy no me llegó"]) assert.deepEqual(board(text), ["ENVIO_NO_LLEGO"], text);
+  // Una pregunta, o lo que no dice ni qué ni cuándo, no marca.
+  for (const text of ["¿no les llegó el pedido?", "¿todavía no llegó?", "no me llegó", "no llegaron"]) assert.deepEqual(board(text), [], text);
+  // La confirmación de la tienda online sigue siendo lo suyo.
+  assert.deepEqual(board("no me llegó el mail de confirmación"), ["WEB_SIN_CONFIRMACION"]);
+  assert.deepEqual(board("todavía no me llegó el mail"), ["WEB_SIN_CONFIRMACION"]);
+  // La factura o una devolución que no llegó tienen su motivo: no suman envío.
+  assert.deepEqual([board("Todavía no me llegó la factura"), board("no me llegó la devolución todavía")], [["FACTURA"], ["PAGO"]]);
+});
+
 test("\"no me llegó nada\" solo no alcanza; con envío a domicilio elegido en otro mensaje, sí", () => {
   assert.deepEqual(claimSignals([c(0, "No me llegó nada")]).board, []);
   assert.deepEqual(claimSignals([c(0, "A mi domicilio"), c(30, "No me llegó nada")]).board, ["ENVIO_NO_LLEGO"]);
