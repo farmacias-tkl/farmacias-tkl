@@ -79,6 +79,8 @@ const PHRASES = [
   "no me llegó el pedido", "no llegaron los medicamentos", "nunca vino la moto", "nunca llegó el envío", "todavía no llegó el remedio", "todavia no lo recibi, el pedido",
   "no me llegaron las pastillas hoy", "no me llegaron hoy", "no me llegó la devolución todavía", "hoy no me llegó el reintegro", "no llegaron los pañales", "todavía no llegó lo que pedí", "no llegó lo que pedi", "no me llegó la compra", "no me llegó todavía",
   "aun no me llegaron", "hoy no me llegó", "no llegó nunca", "¿no les llegó el pedido?", "¿todavía no llegó?", "todavía no me llegó el mail", "no me llegó", "no llegaron las cosas", "hoyo no llegó",
+  "nunca me llegó el pedido", "el pedido nunca me llegó", "nunca nos llegaron los medicamentos", "nunca me llego la compra", "nunca llegaron las pastillas", "nunca me vino el pedido", "tomo las pastillas y nunca me vino la regla",
+  "nunca me llegó", "nunca nos llegaron", "el mail del pedido nunca me llegó", "nunca  me llegó el pedido", "nuncame llegó el pedido", "nunca menos llegó el pedido",
   "sigo esperando el delivery", "no me llegó el mail del pedido", "no llego a retirar el pedido", "si llegó el pedido aviso", "nunca vino", "nunca vinoteca",
   "lo mandaron a otra dirección", "lo enviaron a otro domicilio", "lo llevaron a otra dirección", "mandó el pedido a otro domicilio", "es el domicilio anterior",
   "la dirección vieja", "dirección equivocada", "el repartidor se fue", "el cadete no vino", "la moto no pasó", "el delivery tardó y no vino",
@@ -155,6 +157,10 @@ const CONVERSATIONS: Record<string, Line[]> = {
   nadaSinDomicilio: [["customer", 0, "No me llegó nada"]],
   pastillasHoy: [["customer", 0, "no me llegaron las pastillas hoy"]],
   llegaronHoy: [["customer", 0, "no me llegaron hoy"]],
+  nuncaMeLlego: [["customer", 0, "Compré en la tienda online y el pedido nunca me llegó"]],
+  nuncaNosLlegaron: [["customer", 0, "nunca nos llegaron los medicamentos"]],
+  nuncaMeLlegoSolo: [["customer", 0, "nunca me llegó"]],
+  nuncaMeLlegoElMail: [["customer", 0, "el mail del pedido nunca me llegó"]],
   preguntaNoLlego: [["customer", 0, "¿no les llegó el pedido?"]],
   mailDeConfirmacion: [["customer", 0, "no me llegó el mail de confirmación"]],
   domicilioNoExacto: [["customer", 0, "Lo quiero a mi domicilio"], ["customer", 30, "No me llegó nada"]],
@@ -264,6 +270,9 @@ async function main() {
       assert.deepEqual(board.get(ids.dosMensajes), ["ENVIO_NO_LLEGO"]);
       assert.deepEqual(board.get(ids.dosMensajesAlReves), ["ENVIO_NO_LLEGO"]);
       assert.deepEqual([board.get(ids.pastillasHoy), board.get(ids.llegaronHoy)], [["ENVIO_NO_LLEGO"], ["ENVIO_NO_LLEGO"]]);
+      assert.deepEqual([board.get(ids.nuncaMeLlego), board.get(ids.nuncaNosLlegaron)], [["ENVIO_NO_LLEGO"], ["ENVIO_NO_LLEGO"]]);
+      assert.equal(board.has(ids.nuncaMeLlegoSolo), false);
+      assert.deepEqual(board.get(ids.nuncaMeLlegoElMail), ["WEB_SIN_CONFIRMACION"]);
       assert.equal(board.has(ids.preguntaNoLlego), false);
       assert.deepEqual(board.get(ids.mailDeConfirmacion), ["WEB_SIN_CONFIRMACION"]);
       assert.deepEqual(board.get(ids.nadaConConfirmacionWeb), ["WEB_SIN_CONFIRMACION"]);

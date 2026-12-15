@@ -43,7 +43,7 @@ export const BOARD_CLAIM_PATTERNS = {
   ENVIO_NO_LLEGO: [
     {
       all: [
-        "(no (me )?(lleg[oó]|llegaron)|sigo esperando|nunca (vino|lleg[oó])|todav[ií]a no (lleg[oó]|vino|lo recib))",
+        "(no (me )?(lleg[oó]|llegaron)|sigo esperando|nunca (vino|((me|nos) )?(lleg[oó]|llegaron))|todav[ií]a no (lleg[oó]|vino|lo recib))",
         "\\m(pedido|env[ií]o|medicamentos?|remedios?|moto|cadete|repartidor|delivery|pastillas?|comprimidos?|productos?|compras?|paquetes?|cosas|ampollas?|cajas?|insulinas?|leches?|pañales|lo que ped[ií])\\M",
       ],
       none: ["mail|correo|confirmaci[oó]n|n[uú]mero de pedido|no llego a|si lleg[oó]"],

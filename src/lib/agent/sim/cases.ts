@@ -1240,4 +1240,8 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "derive", reason: "CLAIM", gate: 9, noText: true, needsHuman: true, modelCalls: 0 } },
   { name: "reclamo-de-la-tienda-online-pedido-que-no-llego-deriva", group: "adjunto", state: A, messages: [c(0, "Compré en la tienda online y no me llegó el pedido")],
     expect: { action: "derive", reason: "CLAIM", gate: 9, noText: true, needsHuman: true, modelCalls: 0 } },
+  { name: "reclamo-de-la-tienda-online-el-pedido-nunca-me-llego-deriva", group: "adjunto", state: A, messages: [c(0, "Compré en la tienda online y el pedido nunca me llegó")],
+    expect: { action: "derive", reason: "CLAIM", gate: 9, priority: true, noText: true, needsHuman: true, modelCalls: 0 } },
+  { name: "reclamo-nunca-nos-llegaron-con-adjunto-y-pregunta-deriva", group: "adjunto", state: A, script: HOURS_SCRIPT, messages: [c(0, "Nunca nos llegaron los medicamentos. ¿A qué hora cierran hoy?", { attachment: "image" })],
+    expect: { action: "derive", reason: "CLAIM", gate: 9, priority: true, noText: true, needsHuman: true, modelCalls: 0 } },
 ];
