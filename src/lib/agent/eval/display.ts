@@ -2,7 +2,8 @@
  * Evaluación offline: los textos de la pantalla. PURO.
  */
 import { PLANS, type EvalKind } from "./plan";
-import { MIN_CASES_FOR_PERCENT, type Ratio, type Report } from "./review";
+import { ACTION_LABELS } from "../try/display";
+import { HANDED_OVER_REASON, MIN_CASES_FOR_PERCENT, type Ratio, type Report } from "./review";
 import { STOP_LABELS, type StopReason } from "./state";
 
 export const KIND_LABELS: Readonly<Record<EvalKind, string>> = { ajuste: "Ajuste", medicion: "Medición", medicion_amplia: "Medición amplia" };
@@ -41,6 +42,12 @@ export const CRITERIA_LABELS: Readonly<Record<Report["failedCriteria"][number], 
   campos_alterados: "Campos críticos alterados en un resumen",
   resumenes_sin_errores: "Menos del 95% de resúmenes sin errores de hecho",
 };
+/** Qué hizo el agente en un caso, para la pantalla. El silencio porque el menú ya cerró el pedido no es un silencio sin más (15/12). */
+export function agentDecisionLabel(action: string | null, reason: string | null, needsHuman: boolean): string {
+  if (action === "silent" && reason === HANDED_OVER_REASON) return "Ya en manos del operador (el menú cerró el pedido; el agente no interviene)";
+  const label = (ACTION_LABELS as Record<string, string>)[action ?? ""] ?? action ?? "";
+  return action === "reply" && needsHuman ? `${label}, y deja la conversación marcada para el operador` : label;
+}
 export const SAMPLE_LABELS = { representativa: "Representativas", dificil: "Difíciles" } as const;
 export const STEP_LABELS: Readonly<Record<string, string>> = { modelo: "Con el modelo", codigo: "En código, sin el modelo", sin_resultado: "Sin resultado" };
 export const stepLabel = (step: string) => STEP_LABELS[step] ?? (step.startsWith("compuerta_") ? `En código: compuerta ${step.slice("compuerta_".length)}` : step);
