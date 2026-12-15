@@ -5,9 +5,12 @@
  * distancia en línea recta, la sucursal más cercana, la zona de envío y la tarifa. Las
  * coordenadas del cliente viven lo que dura la decisión: no se guardan ni se registran.
  */
-import type { PlaceText } from "./place-text";
+import type { PlaceText } from "./geo-place";
 
 export interface GeoPoint { lat: number; lng: number }
+
+/** El área que se atiende: Buenos Aires y alrededores. Lo que cae afuera no se usa, y una sucursal no puede estar afuera. */
+export const AREA_BOUNDS = { south: -35.3, west: -59.4, north: -34, east: -57.7 } as const;
 
 export type GeoLookup =
   /** `precise`: es una dirección o una esquina, no un barrio. `areas`: la localidad, el partido o comuna y la provincia que devolvió el servicio. */

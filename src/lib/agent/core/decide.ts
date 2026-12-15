@@ -52,6 +52,8 @@ import { asksAddress, asksSeveralBranches, branchAddressText, mentionsBranch, wi
 import { relevantPromotions } from "./promo-relevance";
 import { asksCap, asksCapClearly, asksClinical, COMPOUNDED_TEXT, insistsInText, MATTER_RULES, matterAction, matterInText, PAYMENT_RECEIPT_TEXT, saysCancellation, type MatterReason, type MatterTemplate } from "./operator-matters";
 import { runGates, windowClosed, type DeriveReason, type SilentReason } from "./gates";
+import type { GeoClient } from "./geo";
+import { geoFor, nearestToMessage } from "./geo-locate";
 import { isWaiting, nextOrderStep, WAIT_MINUTES, waitNoticeText, type OrderReason, type OrderTemplate } from "./order-flow";
 import { hasOrder, isActive, type OrderForm } from "./order-form";
 import {
@@ -168,6 +170,8 @@ export interface DecideDeps {
   knowledge: KnowledgeSource | null;
   /** Nombre de cada sucursal, por su id. Lo usa el código para nombrarla en una respuesta. */
   branchNames?: Readonly<Record<string, string>>;
+  /** El servicio de mapas (15/12). Se usa solo con el interruptor de la configuración prendido. */
+  geo?: GeoClient;
 }
 
 /** Cuántas entradas escritas por el código (promociones) puede llevar una respuesta. */
@@ -296,6 +300,8 @@ export interface OrderTurn {
   form: OrderForm;
   /** Lo que el cliente escribió desde la última respuesta se leyó como parte del pedido. */
   consumed: boolean;
+  /** Las sucursales más cercanas al lugar que el cliente acaba de dar, para sugerirle dónde retirar. */
+  suggested?: readonly string[];
 }
 
 /** Los motivos de una respuesta informativa a la que se le puede sumar la próxima pregunta del pedido. */
@@ -314,7 +320,7 @@ export async function decideWithForm(s: ConversationSnapshot, deps: DecideDeps, 
     && order.form.status === "en_armado" && hasOrder(order.form) && matterAction(s.config.mode, s.config.enabledTopics) === "reply") {
     const now = new Date(s.now);
     const step = nextOrderStep(order.form, {
-      knowledge: deps.knowledge, branches: knownBranches(deps.knowledge, deps.branchNames ?? {}), now, consumed: false,
+      knowledge: deps.knowledge, branches: knownBranches(deps.knowledge, deps.branchNames ?? {}), now, consumed: false, suggested: order.suggested ?? [],
       outOfHoursSaid: noticeAlreadySaid(s, deps.knowledge, OUT_OF_HOURS_PREFIX, now),
     });
     const text = step.kind === "ask" ? `${d.text} ${step.text}` : null;
@@ -389,7 +395,8 @@ const NO_MODEL: AgentModel = { classify: failed, draft: failed, verify: failed, 
  * demás es "nada nuevo", y de ahí puede salir el aviso de la espera.
  */
 async function decideOnClock(s: ConversationSnapshot, deps: DecideDeps, order: OrderTurn | null): Promise<Decision> {
-  const d = await decideTurn(s, { ...deps, model: NO_MODEL }, order);
+  // Tampoco al servicio de mapas: no hay ningún mensaje nuevo que ubicar.
+  const d = await decideTurn(s, { ...deps, model: NO_MODEL, geo: undefined }, order);
   if (d.action === "silent") return d;
   if (d.action === "derive" && (d.gate === 9 || d.gate === 10 || d.gate === 12)) return d;
   return { ...d, action: "silent", reason: "NO_CUSTOMER_MESSAGE", text: null, template: null, usedKeys: [], usedBranchNames: {}, branchSet: null, priority: false, modelUsage: [] };
@@ -473,7 +480,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     if (form === null || knowledgeOrNull === null || !hasOrder(form) || !isActive(form)) return null;
     const allowed = matterAction(s.config.mode, s.config.enabledTopics);
     if (allowed === null) return null;
-    const step = nextOrderStep(form, { knowledge: knowledgeOrNull, branches, now, consumed: order?.consumed === true, outOfHoursSaid: noticeAlreadySaid(s, knowledgeOrNull, OUT_OF_HOURS_PREFIX, now) });
+    const step = nextOrderStep(form, { knowledge: knowledgeOrNull, branches, now, consumed: order?.consumed === true, suggested: order?.suggested ?? [], outOfHoursSaid: noticeAlreadySaid(s, knowledgeOrNull, OUT_OF_HOURS_PREFIX, now) });
     if (step.kind === "none") return null;
     // Falta algo que ya se preguntó, o el texto no se puede mandar: pasa a una persona con lo que se juntó.
     if (step.kind === "stuck" || step.text.length > MAX_REPLY_CHARS || leakCodes(step.text).length > 0 || mentionsContact(step.text, contactNames)) return derive("ORDER_REQUESTED", { intent: "pedido", ...extra });
@@ -756,7 +763,15 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   // Si además trae un asunto para una persona o una insistencia, eso no se pierde: sigue el camino de siempre.
   if (serviceDialog.pending && sinceLastReply.length > 0 && !moreThanBranch) {
     const service = serviceAsked(serviceDialog.query, serviceRows);
-    const place: Place = service === null || branches === null ? { kind: "none" } : readPlace(answerText, branches, true);
+    let place: Place = service === null || branches === null ? { kind: "none" } : readPlace(answerText, branches, true);
+    // Un lugar que la planilla no conoce (una dirección, un barrio sin sucursal, una referencia): la más cercana que tenga el servicio.
+    // Si el servicio de mapas no lo ubica, vale la lectura de siempre.
+    const geo = geoFor(s.config, deps.geo);
+    if (geo !== null && service !== null && branches !== null && (place.kind === "elsewhere" || place.kind === "none")) {
+      const offering = branches.filter((b) => service.rows.some((r) => r.branchId === b.id && r.available)).map((b) => ({ id: b.id, point: knowledge.branchPoint?.(b.id) ?? null }));
+      const near = await nearestToMessage(geo, answerText, offering);
+      if (near.length > 0) place = { kind: "nearest", ids: near };
+    }
     const reply = service === null || place.kind === "none" ? null : serviceReply(service, place, {});
     return reply ?? derive("BRANCH_NOT_IDENTIFIED", { topic: "servicios", intent: "consulta", topicEnabled: enabledTopics.includes("servicios") });
   }

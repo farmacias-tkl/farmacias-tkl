@@ -18,7 +18,7 @@ import type { InsurerAtBranch, KnowledgeInsurer, KnowledgeSource, RawEntry, Sele
 import { joinOfferTexts, promotionOfferText, promotionParts } from "./offer-text";
 import { HOLIDAY_ROW, type CallCenterDay, type CallCenterWeekRow } from "../core/call-center-hours";
 import { isOwnSchedule, serviceKindOf, type ServiceRow } from "../core/service-flow";
-import { DEFAULT_DOUBT_KM, type DeliveryZone, type GeoPoint } from "../geo/geo";
+import { DEFAULT_DOUBT_KM, type DeliveryZone, type GeoPoint } from "../core/geo";
 import { activePromotions, arDayISO, dispatchBranchIds, entryKey, insurerKind, normalizeName, programNames, type DayRanges, type KnowledgeContent } from "./schema";
 
 /** Qué días son feriado, y para qué años se sabe. Un año sin lista NO es un año sin feriados. */

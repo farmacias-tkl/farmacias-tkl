@@ -11,17 +11,21 @@
  * La clave llega por parámetro: la lee quien arma el cliente, de una variable de entorno del
  * servidor. Sin clave no se llama a nadie.
  */
-import { haversineKm, type GeoClient, type GeoLookup, type GeoPoint } from "./geo";
-import type { PlaceText } from "./place-text";
+import { AREA_BOUNDS, haversineKm, type GeoClient, type GeoLookup, type GeoPoint } from "../core/geo";
+import type { PlaceText } from "../core/geo-place";
 
-/** El área que se atiende: Buenos Aires y alrededores. Lo que cae afuera no se usa. */
-export const AREA_BOUNDS = { south: -35.3, west: -59.4, north: -34, east: -57.7 } as const;
 /** Lo que se espera una respuesta, como mucho. */
 export const GEO_TIMEOUT_MS = 2500;
 /** Dos resultados a más de esto entre sí son dos lugares distintos: no se elige. */
 const SAME_PLACE_KM = 1;
 /** El nombre de la variable de entorno con la clave. Solo del servidor. */
 export const GOOGLE_MAPS_KEY_ENV = "GOOGLE_MAPS_API_KEY";
+
+/** El servicio de mapas, si la clave está cargada en el servidor. `null`: no hay, y la geolocalización no hace nada. */
+export function buildGoogleGeoClient(env: Readonly<Record<string, string | undefined>> = process.env): GeoClient | null {
+  const apiKey = (env[GOOGLE_MAPS_KEY_ENV] ?? "").trim();
+  return apiKey === "" ? null : googleGeoClient({ apiKey });
+}
 
 export interface GoogleGeoOptions { apiKey: string; fetch?: typeof fetch; timeoutMs?: number }
 

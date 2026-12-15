@@ -13,6 +13,8 @@
  * actualizando, y `notice` trae el aviso para el operador cuando hay un cambio importante o
  * venció un compromiso: uno solo, consolidado.
  */
+import { mapLink } from "./geo";
+import { placeText } from "./geo-place";
 import { decideWithForm, type DecideDeps, type Decision } from "./decide";
 import type { LeakCode } from "./final-check";
 import type { ModelUsage } from "./model";
@@ -58,7 +60,7 @@ export function withOrderForm(s: ConversationSnapshot, form: OrderForm | null): 
 export async function decideWithOrder(s: ConversationSnapshot, deps: DecideDeps, prior: OrderForm | null): Promise<{ decision: Decision; order: OrderOutcome }> {
   const intake = await advanceOrderForm(prior, s, deps);
   const form = intake.form;
-  const decision = await decideWithForm(withOrderForm(s, form), deps, { form, consumed: intake.consumed });
+  const decision = await decideWithForm(withOrderForm(s, form), deps, { form, consumed: intake.consumed, suggested: intake.suggested });
   const names = deps.branchNames ?? {};
   // La nota que acompaña al aviso "ya le pasamos tu pedido al equipo" dice que el pedido pasó. La
   // ficha cambia de estado recién cuando ese aviso figura en la conversación: si no sale, no pasó.
@@ -66,6 +68,18 @@ export async function decideWithOrder(s: ConversationSnapshot, deps: DecideDeps,
   const note = hasOrder(form) ? renderFormNote(shown, {
     insurerName: (id) => deps.knowledge?.insurerDisplayName(id) ?? null,
     branchName: (id) => (Object.hasOwn(names, id) ? String(names[id]) : null),
+    // El link al recorrido se arma acá, con la dirección como está en la conversación: en la ficha no queda.
+    route: (originBranchId, messageId) => {
+      const origin = deps.knowledge?.branchPoint?.(originBranchId) ?? null;
+      const at = s.messages.findIndex((m) => m.id === messageId);
+      if (origin === null || at < 0) return null;
+      // La dirección puede estar en un mensaje anterior de la misma tanda del cliente.
+      for (let i = at; i >= 0 && s.messages[i].author === "customer"; i--) {
+        const place = placeText(s.messages[i].text ?? "");
+        if (place !== null && place.kind === "address") return mapLink(origin, place.text);
+      }
+      return null;
+    },
   }) : null;
   return { decision, order: { form, events: intake.events, notice: intake.notice, note, summary: intake.seededSummary, modelUsage: intake.modelUsage, leakCodes: intake.leakCodes, replaced: intake.replaced } };
 }

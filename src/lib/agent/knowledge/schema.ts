@@ -10,6 +10,7 @@
  */
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { AREA_BOUNDS } from "../core/geo";
 import { serviceKindOf } from "../core/service-flow";
 
 export const KNOWLEDGE_SCHEMA_VERSION = 1;
@@ -114,9 +115,6 @@ const dayRanges = z.array(timeRange).max(4).refine((ranges) => {
 // Secciones: una por hoja de la planilla
 // ---------------------------------------------------------------------------
 
-/** El área que se atiende (Buenos Aires y alrededores): una coordenada de afuera es un error de carga. La misma de geo/google.ts. */
-const AREA = { south: -35.3, west: -59.4, north: -34, east: -57.7 } as const;
-
 /** El punto de salida es una sucursal; los límites y los importes son números. */
 const ENVIO_RULES = [
   "punto_de_salida", "tarifa1_limite_km", "tarifa1_importe", "tarifa2_limite_km", "tarifa2_importe",
@@ -141,8 +139,8 @@ const rowSchemas = {
     /** Los barrios cercanos (15/12): el agente reconoce la zona por la localidad y por estos. */
     barriosCercanos: z.array(shortText).max(30).optional(),
     /** Dónde está la sucursal (15/12), en grados decimales. Van las dos o ninguna, y dentro del área que se atiende. */
-    latitud: z.number().min(AREA.south).max(AREA.north).optional(),
-    longitud: z.number().min(AREA.west).max(AREA.east).optional(),
+    latitud: z.number().min(AREA_BOUNDS.south).max(AREA_BOUNDS.north).optional(),
+    longitud: z.number().min(AREA_BOUNDS.west).max(AREA_BOUNDS.east).optional(),
   }).strict().superRefine((r, ctx) => {
     if (r.latitud !== undefined && r.longitud === undefined) ctx.addIssue({ code: "custom", path: ["longitud"] });
     if (r.longitud !== undefined && r.latitud === undefined) ctx.addIssue({ code: "custom", path: ["latitud"] });

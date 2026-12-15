@@ -17,7 +17,7 @@ import { TOKEN_REMINDER_TEXT } from "./pii-filter";
 import { hasOrder, missingStep, type OrderForm } from "./order-form";
 import {
   ASK_ADDRESS_TEXT, ASK_COVERAGE_TEXT, ASK_ITEMS_TEXT, ASK_MODE_PRESCRIPTION_TEXT, ASK_MODE_TEXT, ASK_TODAY_TEXT, ORDER_TAKEN_TEXT, ORDER_UPDATED_TEXT, askPaymentText,
-  askPickupBranchText, clarificationText, openTodayText, optionPromotionText, outOfHoursLead, WAIT_CLOSED_TEXT, WAIT_CLOSED_UNKNOWN_TEXT, WAIT_TEXT,
+  askPickupBranchText, suggestPickupText, clarificationText, openTodayText, optionPromotionText, outOfHoursLead, WAIT_CLOSED_TEXT, WAIT_CLOSED_UNKNOWN_TEXT, WAIT_TEXT,
 } from "./order-texts";
 
 /** Los motivos de una decisión de la toma de pedido que le escribe al cliente. */
@@ -65,6 +65,8 @@ export interface OrderStepContext {
   consumed: boolean;
   /** El aviso de fuera de horario ya se dio en este cierre. */
   outOfHoursSaid: boolean;
+  /** Las sucursales más cercanas al lugar que el cliente acaba de dar. Con alguna, la pregunta por la sucursal es una sugerencia. */
+  suggested?: readonly string[];
 }
 
 export function nextOrderStep(form: OrderForm, ctx: OrderStepContext): OrderStep {
@@ -99,8 +101,10 @@ export function nextOrderStep(form: OrderForm, ctx: OrderStepContext): OrderStep
     template = prescriptionOnly ? "ORDER_ASK_MODE_PRESCRIPTION" : "ORDER_ASK_MODE";
   } else if (step.kind === "pickup_branch") {
     if (ctx.branches === null || ctx.branches.length === 0) return { kind: "stuck" };
-    named(ctx.branches);
-    text = askPickupBranchText(ctx.branches.map((b) => b.name));
+    const all = ctx.branches;
+    const near = (ctx.suggested ?? []).flatMap((id) => all.filter((b) => b.id === id));
+    named(near.length > 0 ? near : all);
+    text = near.length > 0 ? suggestPickupText(near.map((b) => b.name)) : askPickupBranchText(all.map((b) => b.name));
     template = "ORDER_ASK_BRANCH";
   } else if (step.kind === "address") { text = ASK_ADDRESS_TEXT; template = "ORDER_ASK_ADDRESS"; }
   else if (step.kind === "coverage") { text = ASK_COVERAGE_TEXT; template = "ORDER_ASK_COVERAGE"; }

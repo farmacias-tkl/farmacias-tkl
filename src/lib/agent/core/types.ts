@@ -36,6 +36,8 @@ export interface AgentConfig {
   scopes: readonly ChannelScope[];
   /** Dominios de las plataformas de receta, como fragmentos de expresión (gate-patterns.ts). */
   prescriptionDomains: readonly string[];
+  /** El interruptor de la geolocalización (15/12). Sin el campo, apagada: no sale nada al servicio de mapas. */
+  geolocation?: boolean;
 }
 
 export interface ConversationSnapshot {

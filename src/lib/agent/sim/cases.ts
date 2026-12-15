@@ -10,6 +10,7 @@
  * qué ítems tiene un pedido), lleva un guion.
  */
 import type { DraftInput, ExtractInput, ExtractedItem } from "../core/model";
+import type { GeoScript } from "../geo/scripted";
 import { ASK_ADDRESS_TEXT, ASK_COVERAGE_TEXT, ASK_ITEMS_TEXT, ASK_MODE_PRESCRIPTION_TEXT, ASK_MODE_TEXT, ASK_TODAY_TEXT, ORDER_TAKEN_TEXT, ORDER_UPDATED_TEXT, TOKEN_REMINDER_TEXT, WAIT_CLOSED_TEXT, WAIT_TEXT, askPaymentText, askPickupBranchText, clarificationText } from "../core/order-texts";
 import { readSafeText } from "../core/pii-filter";
 import { BRANCH_A, BRANCH_B, BRANCH_DEPOSITO, sampleContent } from "../knowledge/fixture";
@@ -98,6 +99,15 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
   servicios_barrios: () => variant((content) => {
     withServices(content);
     content.sucursales = content.sucursales.map((s) => (s.branchId === BRANCH_A ? { ...s, barriosCercanos: ["Loma Falsa", "Barrio Imaginario"] } : s.branchId === BRANCH_B ? { ...s, barriosCercanos: ["Barrio Imaginario"] } : s));
+  }),
+  /** Para la geolocalización (15/12): coordenadas de las dos sucursales, los tres servicios y dos zonas de envío, una con tarifas (sale de la A) y otra sin (sale de la B). */
+  geo: () => variant((content) => {
+    withServices(content);
+    content.sucursales = content.sucursales.map((s) => (s.branchId === BRANCH_A ? { ...s, latitud: -34.6, longitud: -58.4 } : s.branchId === BRANCH_B ? { ...s, latitud: -34.55, longitud: -58.5 } : s));
+    content.zonasEnvio = [
+      { zona: "Capital", branchId: BRANCH_A, localidades: ["CABA"], limiteKm: "5", importeHasta: "6000", importeMas: "8000" },
+      { zona: "Villa Ficticia", branchId: BRANCH_B, localidades: ["Villa Ficticia"], limiteKm: null, importeHasta: null, importeMas: null },
+    ];
   }),
   /** Lo mismo, con una alternativa que no tiene el servicio (la importación lo frena; si llegara igual, no se recomienda). */
   servicios_alternativa_invalida: () => variant((content) => {
@@ -194,6 +204,23 @@ const HOURS_QUESTION = "Hola, ¿a qué hora cierran hoy?";
 const ASK_AB = "¿De qué sucursal? Tenemos TKL Inventada A y TKL Inventada B.";
 const ASK_AMONG_AB = "¿Cuál de ellas? Tenemos TKL Inventada A y TKL Inventada B.";
 const NO_BRANCH = { branchId: null };
+
+// Geolocalización: el interruptor prendido, y un servicio de mapas guionado. Lugares y coordenadas inventados.
+const GEO_ON = { geolocation: true };
+const CITY_AREAS = ["Buenos Aires", "Comuna 5", "Ciudad Autónoma de Buenos Aires"];
+const GEO: GeoScript = {
+  places: {
+    "Calle Inventada 1234": { ok: true, point: { lat: -34.61, lng: -58.41 }, precise: true, areas: CITY_AREAS },
+    "Calle Dudosa 4800": { ok: true, point: { lat: -34.62, lng: -58.44 }, precise: true, areas: CITY_AREAS },
+    "Avenida Falsa 800": { ok: true, point: { lat: -34.56, lng: -58.51 }, precise: true, areas: ["Villa Ficticia", "Partido Inventado", "Buenos Aires"] },
+    "Pasaje Imaginario 50": { ok: true, point: { lat: -34.7, lng: -58.3 }, precise: true, areas: ["Otra Localidad", "Otro Partido", "Buenos Aires"] },
+    "Hospital Inventado": { ok: true, point: { lat: -34.551, lng: -58.501 }, precise: false, areas: ["Villa Ficticia", "Partido Inventado", "Buenos Aires"] },
+    "Plaza Imaginaria": { ok: true, point: { lat: -34.575, lng: -58.45 }, precise: false, areas: CITY_AREAS },
+  },
+  km: { "-34.61,-58.41": 3.24, "-34.62,-58.44": 4.8, "-34.56,-58.51": 2.1 },
+};
+const ASKED_PICKUP = [c(0, "Quiero un jarabe inventado"), agente(1, ASK_MODE_TEXT), c(2, "lo retiro"), agente(3, ASK_PICKUP_AB)];
+const askedAddress = (answer: string): SimMessage[] => [c(0, "Quiero un jarabe inventado"), agente(1, ASK_MODE_TEXT), c(2, "envío a domicilio"), agente(3, ASK_ADDRESS_TEXT), c(4, answer)];
 const GREETING = "¡Hola! ¿En qué te puedo ayudar?";
 const HOURS_SCRIPT = { classify: classify("horarios"), draft: hoursReply((ranges) => `Hoy TKL Inventada A abre de ${ranges}.`), verify: SUPPORTED };
 const HOURS_SCRIPT_B = { classify: classify("horarios"), draft: hoursReply((ranges) => `Hoy TKL Inventada B abre de ${ranges}.`), verify: SUPPORTED };
@@ -1076,4 +1103,69 @@ export const CASES: readonly SimCase[] = [
       textIncludes: ["Tomamos la presión en TKL Inventada A y TKL Inventada B.", "Hoy TKL Inventada A abre de 8 a 20.", "Hoy TKL Inventada B abre de 9 a 13."] } },
   { name: "servicios-barrio-cercano-de-varias-nombra-solo-las-que-tienen-el-servicio", group: "servicios", knowledge: "servicios_barrios", script: {}, messages: [...askedService("¿Aplican vacunas?"), c(2, "vivo en Barrio Imaginario")],
     expect: { action: "reply", reason: "ANSWERED_BY_CODE", modelCalls: 0, textIncludes: ["Aplicamos vacunas en TKL Inventada A. TKL Inventada A queda en"], textExcludes: ["Inventada B"] } },
+
+  // Geolocalización (15/12). El servicio de mapas es guionado: `geoSent` es exactamente lo que habría salido a Google.
+  // Envío: la zona sale de la localidad, la distancia en auto se mide desde la sucursal de salida, y todo queda en la nota interna.
+  { name: "geo-envio-zona-con-tarifa-solo-sale-la-direccion", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: TAKE, messages: askedAddress("Calle Inventada 1234, piso 3 B\nSoy Juan Inventado, tel 1155550000, DNI 30111222, afiliado 998877665544"),
+    expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: [ASK_COVERAGE_TEXT], textExcludes: ["6.000", "km", "Capital"], geoSent: ["Calle Inventada 1234"], geoRoutes: 1,
+      modelNeverSees: ["Calle Inventada", "1234", "-34.61", "Juan", "1155550000", "30111222", "998877665544"],
+      order: { noteIncludes: ["Dirección: recibida", "Envío: zona Capital, sale de TKL Inventada A. Distancia en auto: 3,2 km. Tarifa de la planilla: $6.000, a confirmar por el operador.",
+        "Recorrido: https://www.google.com/maps/dir/?api=1&origin=-34.6%2C-58.4&destination=Calle%20Inventada%201234&travelmode=driving"], noteExcludes: ["Juan", "1155550000", "30111222", "998877665544", "piso", "-34.61"] } } },
+  { name: "geo-envio-zona-sin-tarifa", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: TAKE, messages: askedAddress("Avenida Falsa 800"),
+    expect: { action: "reply", reason: "ORDER_QUESTION", geoSent: ["Avenida Falsa 800"], geoRoutes: 1,
+      order: { noteIncludes: ["Envío: zona Villa Ficticia, sale de TKL Inventada B. Distancia en auto: 2,1 km. La zona no tiene tarifa cargada."], noteExcludes: ["$"] } } },
+  { name: "geo-envio-fuera-de-zona-no-decide", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: TAKE, messages: askedAddress("Pasaje Imaginario 50"),
+    expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: [ASK_COVERAGE_TEXT], geoSent: ["Pasaje Imaginario 50"], geoRoutes: 0,
+      order: { noteIncludes: ["Envío: la dirección está fuera de zona de envío."], noteExcludes: ["Distancia", "Recorrido", "$"] } } },
+  { name: "geo-envio-en-el-margen-de-duda", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: TAKE, messages: askedAddress("Calle Dudosa 4800"),
+    expect: { action: "reply", reason: "ORDER_QUESTION", geoSent: ["Calle Dudosa 4800"], geoRoutes: 1,
+      order: { noteIncludes: ["Envío: zona Capital, sale de TKL Inventada A. Distancia en auto: 4,8 km. Está en el margen de duda de la tarifa: la define el operador."], noteExcludes: ["$"] } } },
+  { name: "geo-envio-direccion-que-no-se-ubica", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: TAKE, messages: askedAddress("Calle Desconocida 999"),
+    expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: [ASK_COVERAGE_TEXT], geoSent: ["Calle Desconocida 999"], geoRoutes: 0,
+      order: { noteIncludes: ["Dirección: recibida", "Envío: no se pudo ubicar la dirección en el mapa."], noteExcludes: ["Distancia", "Recorrido"] } } },
+  { name: "geo-envio-sin-distancia", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: { ...GEO, km: {} }, script: TAKE, messages: askedAddress("Calle Inventada 1234"),
+    expect: { action: "reply", reason: "ORDER_QUESTION", geoSent: ["Calle Inventada 1234"], geoRoutes: 1,
+      order: { noteIncludes: ["Envío: zona Capital, sale de TKL Inventada A. No se pudo calcular la distancia."], noteExcludes: ["$"] } } },
+  { name: "geo-apagada-no-sale-nada", group: "geolocalizacion", knowledge: "geo", state: NO_BRANCH, geo: GEO, script: TAKE, messages: askedAddress("Calle Inventada 1234"),
+    expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: [ASK_COVERAGE_TEXT], geoSent: [], geoRoutes: 0, order: { noteIncludes: ["Dirección: recibida"], noteExcludes: ["Envío:", "Recorrido"] } } },
+  { name: "geo-prendida-sin-servicio-de-mapas-sigue-como-siempre", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, script: TAKE, messages: askedAddress("Calle Inventada 1234"),
+    expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: [ASK_COVERAGE_TEXT], geoSent: [], order: { noteIncludes: ["Dirección: recibida"], noteExcludes: ["Envío:", "Recorrido"] } } },
+  { name: "geo-envio-sin-zonas-cargadas-no-llama", group: "geolocalizacion", knowledge: "servicios", state: GEO_ON, geo: GEO, script: TAKE, messages: askedAddress("Calle Inventada 1234"),
+    expect: { action: "reply", reason: "ORDER_QUESTION", geoSent: [], geoRoutes: 0, order: { noteExcludes: ["Envío:"] } } },
+  // Servicios: la sucursal más cercana que tiene el servicio, en línea recta.
+  { name: "geo-servicios-la-mas-cercana", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: {}, messages: [...askedService("¿toman la presión?"), c(2, "estoy cerca del Hospital Inventado")],
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", topic: "servicios", modelCalls: 0, geoSent: ["Hospital Inventado"], geoRoutes: 0,
+      textIncludes: ["La sucursal más cercana donde tomamos la presión es TKL Inventada B. TKL Inventada B queda en Avenida Ficticia 200, Ciudad Inventada. Hoy TKL Inventada B abre de 9 a 13."], textExcludes: ["Inventada A", "km"] } },
+  { name: "geo-servicios-la-mas-cercana-que-tiene-el-servicio", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: {}, messages: [...askedService("¿Aplican vacunas?"), c(2, "estoy cerca del Hospital Inventado")],
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", modelCalls: 0, geoSent: ["Hospital Inventado"], textIncludes: ["La sucursal más cercana donde aplicamos vacunas es TKL Inventada A.", "Con orden médica."], textExcludes: ["Inventada B"] } },
+  { name: "geo-servicios-dos-casi-igual-de-cerca", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: {}, messages: [...askedService("¿toman la presión?"), c(2, "por la Plaza Imaginaria")],
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", modelCalls: 0, geoSent: ["Plaza Imaginaria"], textIncludes: ["Las sucursales más cercanas donde tomamos la presión son TKL Inventada A y TKL Inventada B."] } },
+  { name: "geo-servicios-con-una-direccion-y-datos-personales", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: {}, messages: [...askedService("¿toman la presión?"), c(2, "Calle Inventada 1234, 2 A")],
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", modelCalls: 0, geoSent: ["Calle Inventada 1234"], textIncludes: ["La sucursal más cercana donde tomamos la presión es TKL Inventada A."], textExcludes: ["1234"] } },
+  { name: "geo-servicios-sin-resultado-vale-la-lectura-de-siempre", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: {}, messages: [...askedService("¿toman la presión?"), c(2, "vivo en Barrio Desconocido")],
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", modelCalls: 0, geoSent: ["Barrio Desconocido"], textIncludes: ["Tomamos la presión en TKL Inventada A y TKL Inventada B, en el horario de cada sucursal."] } },
+  { name: "geo-servicios-nombra-la-sucursal-no-llama", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: {}, messages: [...askedService("¿toman la presión?"), c(2, "Inventada B")],
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", modelCalls: 0, geoSent: [], textIncludes: ["Sí, en TKL Inventada B tomamos la presión."] } },
+  { name: "geo-servicios-apagada-no-sale-nada", group: "geolocalizacion", knowledge: "geo", geo: GEO, script: {}, messages: [...askedService("¿toman la presión?"), c(2, "vivo en Barrio Desconocido")],
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", modelCalls: 0, geoSent: [], textIncludes: ["Tomamos la presión en TKL Inventada A y TKL Inventada B, en el horario de cada sucursal."] } },
+  // Retiro: sugiere la más cercana, y el cliente la confirma.
+  { name: "geo-retiro-sugiere-la-mas-cercana", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: TAKE, messages: [...ASKED_PICKUP, c(4, "estoy cerca del Hospital Inventado")],
+    expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: ["La sucursal más cercana es TKL Inventada B. ¿Lo retirás ahí?"], textExcludes: ["km"], geoSent: ["Hospital Inventado"], geoRoutes: 0 } },
+  { name: "geo-retiro-acepta-la-sugerida", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: TAKE, messages: [...ASKED_PICKUP, c(4, "estoy cerca del Hospital Inventado"), agente(5, "La sucursal más cercana es TKL Inventada B. ¿Lo retirás ahí?"), c(6, "sí, dale")],
+    expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: [ASK_COVERAGE_TEXT], geoSent: [], order: { noteIncludes: ["Sucursal: Inventada B"] } } },
+  { name: "geo-retiro-dos-casi-igual-de-cerca", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: TAKE, messages: [...ASKED_PICKUP, c(4, "por la Plaza Imaginaria")],
+    expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: ["Las sucursales más cercanas son TKL Inventada A y TKL Inventada B. ¿En cuál lo retirás?"], geoSent: ["Plaza Imaginaria"] } },
+  { name: "geo-retiro-elige-entre-las-dos", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: TAKE, messages: [...ASKED_PICKUP, c(4, "por la Plaza Imaginaria"), agente(5, "Las sucursales más cercanas son TKL Inventada A y TKL Inventada B. ¿En cuál lo retirás?"), c(6, "en la Inventada B")],
+    expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: [ASK_COVERAGE_TEXT], geoSent: [], order: { noteIncludes: ["Sucursal: Inventada B"] } } },
+  // Sin poder ubicarlo no se sugiere nada: sigue el camino de siempre, que con esta respuesta es una persona.
+  { name: "geo-retiro-lugar-que-no-se-ubica-no-decide", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: TAKE, messages: [...ASKED_PICKUP, c(4, "vivo en Barrio Desconocido")],
+    expect: { action: "derive", reason: "NO_CLEAR_TOPIC", geoSent: ["Barrio Desconocido"], textExcludes: ["más cercana"] } },
+  { name: "geo-retiro-apagada-sigue-como-siempre", group: "geolocalizacion", knowledge: "geo", state: NO_BRANCH, geo: GEO, script: TAKE, messages: [...ASKED_PICKUP, c(4, "estoy cerca del Hospital Inventado")],
+    expect: { action: "derive", reason: "NO_CLEAR_TOPIC", geoSent: [], geoRoutes: 0, textExcludes: ["más cercana"] } },
+  // Por reloj no hay ningún mensaje nuevo: no sale nada.
+  { name: "geo-por-reloj-no-sale-nada", group: "geolocalizacion", knowledge: "geo", state: { ...GEO_ON, clock: true, nowMinute: 30 }, geo: GEO, script: TAKE, messages: [...ASKED_PICKUP, c(4, "estoy cerca del Hospital Inventado")],
+    expect: { action: "silent", reason: "NO_CUSTOMER_MESSAGE", geoRoutes: 0 } },
+  // Una dirección suelta, sin pedido de envío: no sale nada.
+  { name: "geo-direccion-sin-pedido-no-sale-nada", group: "geolocalizacion", knowledge: "geo", state: { ...A, geolocation: true }, geo: GEO, messages: [c(0, "Hola, vivo en Calle Inventada 1234")],
+    expect: { action: "reply", reason: "GREETING", geoSent: [], geoRoutes: 0, textExcludes: ["más cercana", "Calle"] } },
 ];

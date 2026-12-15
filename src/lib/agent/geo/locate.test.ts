@@ -1,0 +1,135 @@
+/**
+ * La geolocalización como la usa el agente: qué sale al servicio de mapas y qué queda. PURO, con
+ * un servicio guionado. Todos los datos son inventados.
+ *
+ *   npx tsx src/lib/agent/geo/locate.test.ts
+ */
+import assert from "node:assert/strict";
+import { emptyForm, parseOrderForm, renderFormNote } from "../core/order-form";
+import type { GeoClient } from "../core/geo";
+import { deliveryFor, geoFor, locateMessage, nearestToMessage } from "../core/geo-locate";
+import { scriptedGeoClient } from "./scripted";
+
+let passed = 0;
+const failures: string[] = [];
+const pending: Promise<void>[] = [];
+function test(name: string, fn: () => Promise<void> | void) {
+  pending.push(Promise.resolve().then(fn).then(
+    () => { passed++; console.log(`  ✓ ${name}`); },
+    (e) => { failures.push(name); console.error(`  ✗ ${name}: ${e instanceof Error ? e.message : String(e)}`); },
+  ));
+}
+
+const HOME = { ok: true as const, point: { lat: -34.61, lng: -58.41 }, precise: true, areas: ["Buenos Aires", "Ciudad Autónoma de Buenos Aires"] };
+const ZONES = [{ name: "Capital", originBranchId: "suc-a", localities: ["CABA"], fare: { limitKm: 5, upTo: 6000, beyond: 8000 } }];
+const KNOWLEDGE = { zones: ZONES, branchPoint: (id: string) => (id === "suc-a" ? { lat: -34.6, lng: -58.4 } : null) };
+const sentTo = (calls: ReturnType<typeof scriptedGeoClient>["calls"]) => calls.flatMap((c) => (c.kind === "locate" ? [c.text] : []));
+
+test("el interruptor: apagada o sin servicio de mapas, no hay a quién llamar", () => {
+  const { client } = scriptedGeoClient({});
+  assert.equal(geoFor({}, client), null);
+  assert.equal(geoFor({ geolocation: false }, client), null);
+  assert.equal(geoFor({ geolocation: true }, undefined), null);
+  assert.equal(geoFor({ geolocation: true }, client), client);
+});
+
+test("al servicio de mapas sale solo el lugar: ni el nombre, ni el teléfono, ni el DNI, ni el afiliado, ni el piso", async () => {
+  const messages = [
+    "Calle Inventada 1234, piso 3 depto B, soy Juan Inventado, tel 11 5555-0000",
+    "Hola! mi nombre es Ana Ficticia\nDNI 30.111.222\nCalle Inventada 1234\nafiliado 998877665544",
+    "mandalo a Calle Inventada 1234 timbre 2, mi mail es ana@correo.invalid y mi cel 1155550000",
+    "Calle Inventada 1234 5to A, credencial 12345678901",
+  ];
+  for (const message of messages) {
+    const { client, calls } = scriptedGeoClient({ places: { "Calle Inventada 1234": HOME } });
+    const found = await locateMessage(client, message);
+    assert.deepEqual(sentTo(calls), ["Calle Inventada 1234"], message);
+    assert.equal(found?.ok, true);
+  }
+  // Un mensaje que no nombra un lugar no sale.
+  for (const message of ["Soy Juan Inventado, DNI 30111222", "mi teléfono es 1155550000", "¿hacen envíos?", "ana@correo.invalid", ""]) {
+    const { client, calls } = scriptedGeoClient({});
+    assert.equal(await locateMessage(client, message), null, message);
+    assert.deepEqual(calls, [], message);
+  }
+});
+
+test("el envío: de la respuesta quedan la zona, la sucursal de salida, la distancia y la tarifa; las coordenadas del cliente no", async () => {
+  const { client, calls } = scriptedGeoClient({ places: { "Calle Inventada 1234": HOME }, km: { "-34.61,-58.41": 3.24 } });
+  const info = await deliveryFor(client, "Calle Inventada 1234, piso 3", KNOWLEDGE);
+  assert.deepEqual(info, { result: "ok", zone: "Capital", originBranchId: "suc-a", km: 3.2, fare: 6000 });
+  assert.deepEqual(calls.map((c) => c.kind), ["locate", "route"]);
+  assert.doesNotMatch(JSON.stringify(info), /34\.61|58\.41|Inventada 1234/);
+  // En la ficha entra eso y nada más, y vuelve entera de la pantalla de Probar.
+  const form = { ...emptyForm("conv", 0), delivery: { ...info!, messageId: "m5" } };
+  assert.deepEqual(parseOrderForm(JSON.parse(JSON.stringify(form))), form);
+  assert.equal(parseOrderForm({ ...form, delivery: { ...form.delivery, address: "Calle Inventada 1234" } }), null);
+  assert.equal(parseOrderForm({ ...form, delivery: { ...form.delivery, result: "otra cosa" } }), null);
+  // Una ficha de antes, sin el dato, sigue valiendo.
+  assert.deepEqual(parseOrderForm(JSON.parse(JSON.stringify(emptyForm("conv", 0)))), emptyForm("conv", 0));
+});
+
+test("el envío no decide: sin zonas no llama; un barrio, una dirección sin ubicar o fuera de zona quedan dichos y nada más", async () => {
+  const none = scriptedGeoClient({ places: { "Calle Inventada 1234": HOME } });
+  assert.equal(await deliveryFor(none.client, "Calle Inventada 1234", { ...KNOWLEDGE, zones: [] }), null);
+  assert.deepEqual(none.calls, []);
+  const area = scriptedGeoClient({});
+  assert.equal((await deliveryFor(area.client, "vivo en Barrio Imaginario", KNOWLEDGE))?.result, "no_ubicada");
+  assert.deepEqual(area.calls, []);
+  const cases: Array<[Parameters<typeof scriptedGeoClient>[0], string]> = [
+    [{}, "no_ubicada"],
+    [{ places: { "Calle Inventada 1234": { ok: false, reason: "ambiguous" } } }, "no_ubicada"],
+    [{ places: { "Calle Inventada 1234": { ok: false, reason: "error" } } }, "no_ubicada"],
+    [{ places: { "Calle Inventada 1234": { ...HOME, precise: false } } }, "no_ubicada"],
+    [{ places: { "Calle Inventada 1234": { ok: false, reason: "outside" } } }, "fuera_de_zona"],
+    [{ places: { "Calle Inventada 1234": { ...HOME, areas: ["Otra Localidad", "Otro Partido"] } } }, "fuera_de_zona"],
+    [{ places: { "Calle Inventada 1234": HOME } }, "sin_distancia"],
+    [{ places: { "Calle Inventada 1234": HOME }, km: { "-34.61,-58.41": 4.8 } }, "duda"],
+    [{ places: { "Calle Inventada 1234": HOME }, km: { "-34.61,-58.41": 7 } }, "ok"],
+  ];
+  for (const [script, result] of cases) {
+    const { client, calls } = scriptedGeoClient(script);
+    const info = await deliveryFor(client, "Calle Inventada 1234", KNOWLEDGE);
+    assert.equal(info?.result, result, JSON.stringify(script));
+    if (result === "no_ubicada" || result === "fuera_de_zona") {
+      assert.deepEqual([info?.zone, info?.km, info?.fare], [null, null, null]);
+      assert.equal(calls.some((c) => c.kind === "route"), false, "no se pide la distancia de una dirección sin zona");
+    }
+  }
+});
+
+test("un servicio de mapas que falla no rompe: no hay resultado", async () => {
+  const broken: GeoClient = { locate: async () => { throw new Error("Calle Inventada 1234"); }, drivingKm: async () => { throw new Error("sin red"); } };
+  assert.deepEqual(await locateMessage(broken, "Calle Inventada 1234"), { ok: false, reason: "error" });
+  assert.deepEqual(await nearestToMessage(broken, "Calle Inventada 1234", [{ id: "suc-a", point: { lat: -34.6, lng: -58.4 } }]), []);
+  assert.equal((await deliveryFor(broken, "Calle Inventada 1234", KNOWLEDGE))?.result, "no_ubicada");
+  const halfBroken: GeoClient = { locate: async () => HOME, drivingKm: broken.drivingKm };
+  assert.equal((await deliveryFor(halfBroken, "Calle Inventada 1234", KNOWLEDGE))?.result, "sin_distancia");
+});
+
+test("la más cercana: sin coordenadas cargadas en ninguna sucursal no se llama", async () => {
+  const { client, calls } = scriptedGeoClient({ places: { "Hospital Inventado": { ...HOME, precise: false } } });
+  assert.deepEqual(await nearestToMessage(client, "cerca del Hospital Inventado", [{ id: "suc-a", point: null }]), []);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(await nearestToMessage(client, "cerca del Hospital Inventado", [{ id: "suc-a", point: { lat: -34.6, lng: -58.4 } }, { id: "suc-b", point: { lat: -34.2, lng: -58.9 } }]), ["suc-a"]);
+});
+
+test("la nota del operador: zona, sucursal de salida, distancia y tarifa; al cambiar a retiro, lo del envío se va", () => {
+  const deps = { insurerName: () => null, branchName: (id: string) => (id === "suc-a" ? "TKL Inventada A" : null), route: () => "https://mapa.invalid/recorrido" };
+  const form = emptyForm("conv", 0);
+  form.mode.value = "delivery";
+  form.billing.address = true;
+  form.delivery = { result: "ok", zone: "Capital", originBranchId: "suc-a", km: 12, fare: 8000, messageId: "m5" };
+  const note = renderFormNote(form, deps);
+  assert.match(note, /Envío: zona Capital, sale de TKL Inventada A\. Distancia en auto: 12 km\. Tarifa de la planilla: \$8\.000, a confirmar por el operador\.\nRecorrido: https:\/\/mapa\.invalid\/recorrido/);
+  form.delivery = { result: "fuera_de_zona", zone: null, originBranchId: null, km: null, fare: null, messageId: "m5" };
+  assert.match(renderFormNote(form, deps), /Envío: la dirección está fuera de zona de envío\./);
+  assert.doesNotMatch(renderFormNote(form, deps), /Recorrido|Distancia/);
+  form.mode.value = "pickup";
+  assert.doesNotMatch(renderFormNote(form, deps), /Envío:/);
+});
+
+void Promise.all(pending).then(() => {
+  console.log(`\ngeo/locate: ${passed} ok, ${failures.length} fail`);
+  if (failures.length) process.exit(1);
+});

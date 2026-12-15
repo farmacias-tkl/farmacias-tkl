@@ -4,8 +4,8 @@
  *   npx tsx src/lib/agent/geo/geo.test.ts
  */
 import assert from "node:assert/strict";
-import { deliveryQuote, haversineKm, mapLink, nearestBranches, zoneOf, type DeliveryZone } from "./geo";
-import { placeText } from "./place-text";
+import { deliveryQuote, haversineKm, mapLink, nearestBranches, zoneOf, type DeliveryZone } from "../core/geo";
+import { placeText } from "../core/geo-place";
 
 let passed = 0;
 const failures: string[] = [];

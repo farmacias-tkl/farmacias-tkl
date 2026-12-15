@@ -126,6 +126,7 @@ export default function TryChat({ options, initialBudget, blockedBy, serverNow }
   const [coverage, setCoverage] = useState("sin_contestar");
   const [order, setOrder] = useState("");
   const [waiting, setWaiting] = useState(false);
+  const [geolocation, setGeolocation] = useState(false);
 
   const [session, setSession] = useState<{ startedAt: number; scenario: TryScenario } | null>(null);
   const [entries, setEntries] = useState<Entry[]>([]);
@@ -141,11 +142,13 @@ export default function TryChat({ options, initialBudget, blockedBy, serverNow }
 
   const scenario: TryScenario | null = useMemo(() => {
     const cov: TryCoverage = coverage === "sin_contestar" || kind === "nueva" ? { type: "sin_contestar" } : coverage === "particular" ? { type: "particular" } : { type: "obra_social", insurerId: coverage };
-    if (kind === "nueva") return { kind, branchId: branchId || null, coverage: cov, order: null };
+    // La geolocalización va solo si se prendió: apagada, el pedido es el de siempre.
+    const geo = geolocation ? { geolocation: true } : {};
+    if (kind === "nueva") return { kind, branchId: branchId || null, coverage: cov, order: null, ...geo };
     if (order.trim() === "") return null;
-    if (kind === "retiro") return branchId ? { kind, branchId, coverage: cov, order, waiting } : null;
-    return { kind, branchId: null, coverage: cov, order, waiting };
-  }, [kind, branchId, coverage, order, waiting]);
+    if (kind === "retiro") return branchId ? { kind, branchId, coverage: cov, order, waiting, ...geo } : null;
+    return { kind, branchId: null, coverage: cov, order, waiting, ...geo };
+  }, [kind, branchId, coverage, order, waiting, geolocation]);
 
   const chatCount = entries.filter((e) => e.type === "cliente" || e.type === "agente").length;
 
@@ -295,6 +298,10 @@ export default function TryChat({ options, initialBudget, blockedBy, serverNow }
               <span><span className="font-medium">Esperando operador:</span> el menú cerró hace más de 15 minutos y nadie tomó el pedido.</span>
             </label>
           )}
+          <label className="mt-3 flex items-start gap-2 text-xs text-gray-700">
+            <input type="checkbox" className="mt-0.5" checked={geolocation} onChange={(e) => setGeolocation(e.target.checked)} />
+            <span><span className="font-medium">Geolocalización:</span> ubica en el mapa la dirección, el barrio o la referencia que escriba el cliente. A Google Maps va solo ese texto. Hace falta la clave cargada en el servidor; sin ella, no cambia nada.</span>
+          </label>
           {kind === "nueva" && <p className="mt-3 text-xs text-gray-500">Sin sucursal, el agente pregunta una vez de qué sucursal se trata cuando la consulta depende de eso (horarios, por ejemplo), igual que en una conversación real.</p>}
           {kind !== "nueva" && <p className="mt-3 text-xs text-gray-500">Se arma el recorrido del menú hasta su cierre, con las frases que el agente reconoce. Los textos del menú son aproximados.</p>}
           <button type="button" disabled={disabled || scenario === null || busy} onClick={start} className="mt-4 rounded-md bg-[#1E2D5A] px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50">
@@ -306,7 +313,7 @@ export default function TryChat({ options, initialBudget, blockedBy, serverNow }
       ) : (
         <section className="mt-4 rounded-lg border border-gray-200 bg-white p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-gray-800">{TRY_KIND_LABELS[session.scenario.kind]}{session.scenario.waiting ? " · esperando operador" : ""}</h2>
+            <h2 className="text-sm font-semibold text-gray-800">{TRY_KIND_LABELS[session.scenario.kind]}{session.scenario.geolocation ? " · con geolocalización" : ""}{session.scenario.waiting ? " · esperando operador" : ""}</h2>
             <button type="button" onClick={reset} disabled={busy} className="rounded-md border border-red-300 px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50">
               Borrar la prueba
             </button>

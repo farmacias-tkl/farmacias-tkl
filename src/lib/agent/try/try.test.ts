@@ -14,6 +14,9 @@ import { knowledgeSource } from "../knowledge/source";
 import { anthropicModel } from "../model/anthropic";
 import { API_KEY_ENV, buildAgentClientForTest } from "../model/client";
 import { fakeTransport, type FakeReply, type FakeRequest } from "../model/fake-transport";
+import { SERVICE_ASK_TEXT } from "../core/service-flow";
+import { buildGoogleGeoClient, GOOGLE_MAPS_KEY_ENV } from "../geo/google";
+import { scriptedGeoClient } from "../geo/scripted";
 import { KNOWLEDGE } from "../sim/cases";
 import { canRecordModelCalls, modelCallRecorder, type ModelCallData } from "../usage/record";
 import { tryPost, type TryPostDeps } from "./handler";
@@ -847,6 +850,46 @@ test("espera · lo que manda la pantalla lleva el adelanto del reloj y si es una
   assert.deepEqual([payload.advancedMs, payload.tick, payload.messages.length], [CLOCK_STEP_MS, true, 1]);
   assert.deepEqual([chatPayload(STARTED, scenario, []).advancedMs, chatPayload(STARTED, scenario, []).tick], [0, false]);
   assert.equal(CLOCK_STEP_MS, 15 * 60_000);
+});
+
+// ── Geolocalización (15/12) ──────────────────────────────────────────────────────────
+
+test("la geolocalización arranca apagada: con la casilla y un servicio de mapas, sale solo el lugar; sin alguno de los dos, nada", async () => {
+  const geoKnowledge = KNOWLEDGE.geo();
+  const options = tryOptionsOf(geoKnowledge);
+  const near = { ok: true as const, point: { lat: -34.551, lng: -58.501 }, precise: false, areas: ["Villa Ficticia"] };
+  const chat = [
+    msg("¿toman la presión?", { at: STARTED + 10_000 }), { from: "agente", text: SERVICE_ASK_TEXT, attachment: null, at: STARTED + 20_000 },
+    msg("estoy cerca del Hospital Inventado, soy Juan Inventado, cel 1155550000"),
+  ];
+  const scenarioOf = (geolocation?: unknown) => ({ kind: "nueva", branchId: null, coverage: { type: "sin_contestar" }, order: null, ...(geolocation === undefined ? {} : { geolocation }) });
+  const run = async (geolocation: unknown, withClient: boolean) => {
+    const { deps, transport } = setup();
+    const maps = scriptedGeoClient({ places: { "Hospital Inventado": near } });
+    const turn = turnOf(await runTryTurn(request(scenarioOf(geolocation), chat), { ...deps, knowledge: geoKnowledge, options, ...(withClient ? { geo: maps.client } : {}) }));
+    return { turn, calls: maps.calls, transport };
+  };
+  const on = await run(true, true);
+  assert.deepEqual(on.calls, [{ kind: "locate", text: "Hospital Inventado", as: "area" }]);
+  assert.match(on.turn.reply ?? "", /La sucursal más cercana donde tomamos la presión es TKL Inventada B\./);
+  assert.equal(on.turn.writtenBy, "codigo");
+  // Al modelo no le llega nada de esto: la respuesta la arma el código.
+  assert.equal(on.transport.requests.length, 0);
+  // Sin la casilla, o sin la clave en el servidor (no hay servicio de mapas): no sale nada, y contesta como siempre.
+  for (const [geolocation, withClient] of [[undefined, true], [false, true], [true, false]] as const) {
+    const off = await run(geolocation, withClient);
+    assert.deepEqual(off.calls, []);
+    assert.doesNotMatch(off.turn.reply ?? "", /más cercana/);
+  }
+  // La casilla es un sí o un no.
+  assert.deepEqual(parseTryRequest(request(scenarioOf("si"), chat), options, NOW), { ok: false, code: "invalid" });
+  assert.deepEqual(chatPayload(STARTED, { kind: "nueva", branchId: null, coverage: { type: "sin_contestar" }, order: null, geolocation: true }, []).scenario.geolocation, true);
+});
+
+test("el servicio de mapas se arma solo con la clave del servidor", () => {
+  assert.equal(buildGoogleGeoClient({}), null);
+  assert.equal(buildGoogleGeoClient({ [GOOGLE_MAPS_KEY_ENV]: "   " }), null);
+  assert.notEqual(buildGoogleGeoClient({ [GOOGLE_MAPS_KEY_ENV]: "clave-de-prueba" }), null);
 });
 
 chain.then(() => {

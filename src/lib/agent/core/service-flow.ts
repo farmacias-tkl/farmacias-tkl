@@ -120,6 +120,8 @@ export function asksSpecificApplication(text: string, inServices: boolean): bool
 export type Place =
   | { kind: "any" }
   | { kind: "branches"; ids: string[]; by: "name" | "zone" }
+  /** Las más cercanas al lugar que dio el cliente, según el servicio de mapas (15/12). Una, o dos si están casi igual de cerca. */
+  | { kind: "nearest"; ids: string[] }
   /** Un barrio o una localidad donde no hay sucursal. */
   | { kind: "elsewhere" }
   | { kind: "none" };
@@ -287,7 +289,12 @@ export function serviceAnswer(input: ServiceAnswerInput): ServiceAnswer | null {
   const everywhere = () => { offering.forEach((b) => cite(b.id)); return `en ${list(offering.map((b) => label(b.id)))}, en el horario de cada sucursal.`; };
   const sentences: string[] = [];
   if (place.kind === "any" || place.kind === "elsewhere") sentences.push(`${capital(offer(service))} ${everywhere()}`);
-  else if (place.by === "name" && place.ids.length === 1) {
+  else if (place.kind === "nearest") {
+    const near = place.ids.filter((id) => rowOf.get(id)?.available === true);
+    if (near.length === 0) return null;
+    near.forEach(cite);
+    sentences.push(near.length === 1 ? `La sucursal más cercana donde ${offer(service)} es ${label(near[0])}.` : `Las sucursales más cercanas donde ${offer(service)} son ${list(near.map(label))}.`, ...near.flatMap((id) => details(id, true)));
+  } else if (place.by === "name" && place.ids.length === 1) {
     const id = place.ids[0];
     const row = rowOf.get(id);
     // Sin fila para esa sucursal no se sabe: no se dice ni que sí ni que no.

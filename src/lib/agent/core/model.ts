@@ -12,7 +12,7 @@ import type { CallCenterDay, CallCenterWeekRow } from "./call-center-hours";
 import type { HoursDay } from "./hours-text";
 import type { SafeText } from "./pii-filter";
 import type { ServiceRow } from "./service-flow";
-import type { DeliveryZone, GeoPoint } from "../geo/geo";
+import type { DeliveryZone, GeoPoint } from "./geo";
 
 // ── Listas cerradas ──────────────────────────────────────────────────────────────────
 
