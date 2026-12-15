@@ -44,9 +44,15 @@ export const BOARD_CLAIM_PATTERNS = {
     {
       all: [
         "(no (me )?(lleg[oó]|llegaron)|sigo esperando|nunca (vino|lleg[oó])|todav[ií]a no (lleg[oó]|vino|lo recib))",
-        "\\m(pedido|env[ií]o|medicamentos?|remedios?|moto|cadete|repartidor|delivery)\\M",
+        "\\m(pedido|env[ií]o|medicamentos?|remedios?|moto|cadete|repartidor|delivery|pastillas?|comprimidos?|productos?|compras?|paquetes?|cosas|ampollas?|cajas?|insulinas?|leches?|pañales|lo que ped[ií])\\M",
       ],
       none: ["mail|correo|confirmaci[oó]n|n[uú]mero de pedido|no llego a|si lleg[oó]"],
+    },
+    // Sin decir qué, pero diciendo cuándo: "no me llegaron hoy", "todavía no llegó" (15/12). Una pregunta no es un
+    // reclamo, y lo que no llegó puede ser la factura o una devolución, que tienen su motivo.
+    {
+      all: ["(no (me )?(lleg[oó]|llegaron) (hoy|ayer|todav[ií]a|a[uú]n|nunca)|(hoy|ayer|todav[ií]a|a[uú]n) no (me )?(lleg[oó]|llegaron))"],
+      none: ["mail|correo|confirmaci[oó]n|n[uú]mero de pedido|no llego a|si lleg[oó]|\\?|factura|devoluci[oó]n|reintegro|reembolso"],
     },
     { all: ["\\mnunca vino\\M"] },
   ],
