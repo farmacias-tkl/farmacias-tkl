@@ -28,6 +28,7 @@ import type { AgentModel, ModelResult, ModelTask } from "../core/model";
 import { ASSISTANT_IDENTITY_PREFIX } from "../core/tone-rules";
 import { DEFAULT_TASKS, MAX_REQUEST_BYTES, anthropicModel, type ParseClient } from "../model/anthropic";
 import { runSnapshot, type SimKnowledge } from "../sim/runner";
+import { placeLabel } from "../try/display";
 import { MODEL_PRICES, type ModelPrice } from "../usage/pricing";
 import { modelCallRecorder, modelCallRow, type ModelCallRecord } from "../usage/record";
 import type { PiiFilterInsurer } from "../core/pii-filter";
@@ -152,6 +153,10 @@ export interface StoredDecision {
 /** Lo que escribió el modelo. Se vacía a los 30 días. */
 export interface StoredOutput {
   reply: string | null;
+  /** El servicio y el lugar que eligió el modelo de las listas de la planilla (16/12). Va acá y no en la decisión: puede ser el barrio del cliente. Las corridas de antes no lo tienen. */
+  choice?: { services: string[]; place: string | null } | null;
+  /** La sucursal con la que se contestó. */
+  branch?: string | null;
   note: string | null;
   /** Lo que redactó cada modelo, antes de las reglas del código. */
   draft: { base: string | null; alternative: string | null };
@@ -246,6 +251,8 @@ async function runCase(row: { id: string; conversationId: string; cutAt: Date; f
   const summaryCodes = summary === null ? [] : summary.ok ? summary.summary.leakCodes : summary.reason === "FINAL_CHECK" ? summary.leakCodes : [];
   const output: StoredOutput = {
     reply: reaches ? keep("reply", decision.text) : null,
+    choice: decision.choice === null ? null : { services: [...decision.choice.services], place: decision.choice.place === null ? null : placeLabel(decision.choice.place) },
+    branch: decision.answerBranchId !== null && Object.hasOwn(deps.knowledge.branchNames, decision.answerBranchId) ? deps.knowledge.branchNames[decision.answerBranchId] : null,
     note: keep("note", result.note),
     draft: { base: keep("draft", outputs.draft?.ok ? outputs.draft.value.text : null), alternative: keep("draft:otro", alternatives.draft?.ok ? alternatives.draft.value.text : null) },
     extract: { base: lines("extract", outputs.extract), alternative: lines("extract:otro", alternatives.extract) },

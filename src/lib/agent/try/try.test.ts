@@ -22,7 +22,7 @@ import { canRecordModelCalls, modelCallRecorder, type ModelCallData } from "../u
 import { tryPost, type TryPostDeps } from "./handler";
 import { tryAccess } from "./access";
 import { TRY_DAILY_CAP_MICRO_USD, arDayStart, loadTrySpend, tryBudget, worstCallMicroUsd, worstSingleCallMicroUsd, worstTurnMicroUsd, type TrySpend } from "./budget";
-import { REASON_LABELS } from "./display";
+import { choiceLabel, REASON_LABELS } from "./display";
 import { ASK_COVERAGE_TEXT, ASK_ITEMS_TEXT, ASK_MODE_PRESCRIPTION_TEXT, ASK_MODE_TEXT, ORDER_TAKEN_TEXT, ORDER_UPDATED_TEXT, TOKEN_REMINDER_TEXT, WAIT_TEXT } from "../core/order-texts";
 import { emptyForm } from "../core/order-form";
 import { CLOCK_STEP_MS, MAX_CHAT_MESSAGES, MAX_MESSAGE_CHARS, MAX_SESSION_MS, MENU_TEXTS, chatPayload, parseTryRequest, presetMessages, type TryOptions, type TryScenario } from "./scenario";
@@ -62,8 +62,30 @@ const goodReply = (q: FakeRequest): FakeReply => {
   return { output: { items: first ? [{ message: first.n, span: "una crema hidratante", product: "crema hidratante", presentation: null, concentration: null, quantity: "una", kind: "item" }] : [] } };
 };
 
+/** Al clasificar, el modelo elige además de las listas de servicios y de lugares que recibe. Si la prueba no dice nada, "ninguno". */
+const choosing = (reply: (q: FakeRequest) => FakeReply) => (q: FakeRequest): FakeReply => {
+  const r = reply(q) as { output?: Record<string, unknown> };
+  if (q.task !== "classify" || r.output === undefined) return r as FakeReply;
+  const data = JSON.parse(String((q.body.messages as Array<{ content: string }>)[0].content));
+  return { ...r, output: { ...(data.servicios ? { services: ["ninguno"] } : {}), ...(data.lugares ? { place: "ninguno" } : {}), ...r.output } } as FakeReply;
+};
+
+/** El modelo falso con otra clasificación; lo demás, como `goodReply`. */
+const classifying = (output: Record<string, unknown>, draft?: (entry: { clave: string; campos: Record<string, string> }) => string) => (q: FakeRequest): FakeReply => {
+  if (q.task === "classify") return { output: { topic: null, intent: "consulta", clear: false, matter: null, ...output } };
+  if (q.task === "draft" && draft) {
+    const data = JSON.parse(String((q.body.messages as Array<{ content: string }>)[0].content));
+    return { output: { text: draft(data.entradas[0]), citations: [data.entradas[0].clave] } };
+  }
+  return goodReply(q);
+};
+
+/** Los medios de pago los redacta el modelo: el horario ya no (16/12). */
+const PAY = { topic: "medios_de_pago", clear: true };
+const payReply = classifying(PAY, () => "Aceptamos tarjeta de débito.");
+
 function setup(reply: (q: FakeRequest) => FakeReply = goodReply, spend: TrySpend = { pricedMicroUsd: 0, unpricedCalls: 0 }) {
-  const transport = fakeTransport(reply);
+  const transport = fakeTransport(choosing(reply));
   const built = buildAgentClientForTest({ VERCEL_ENV: "production", [API_KEY_ENV]: FAKE_KEY }, transport.fetch);
   assert.ok(built.ok);
   const rows: ModelCallData[] = [];
@@ -140,17 +162,17 @@ test("la situación de partida arma el recorrido del menú con las frases que el
 
 // ── Un mensaje entero ────────────────────────────────────────────────────────────────
 
-test("una consulta de horarios: el modelo real clasifica, redacta y verifica, y el detalle dice qué pasó", async () => {
-  const { transport, rows, deps } = setup();
-  const r = await runTryTurn(request(NEW, [msg("Hola, ¿a qué hora cierran hoy?")]), deps);
+test("una consulta que redacta el modelo: el modelo real clasifica, redacta y verifica, y el detalle dice qué pasó", async () => {
+  const { transport, rows, deps } = setup(payReply);
+  const r = await runTryTurn(request(NEW, [msg("Hola, ¿aceptan tarjeta de débito?")]), deps);
   const turn = turnOf(r);
   assert.equal(turn.action, "reply");
   assert.equal(turn.reason, "ANSWERED");
-  assert.equal(turn.topic, "horarios");
-  assert.match(turn.reply ?? "", /08:00 a 20:00/);
+  assert.equal(turn.topic, "medios_de_pago");
+  assert.equal(turn.reply, "Aceptamos tarjeta de débito.");
   assert.equal(turn.suggestion, null);
   assert.equal(turn.writtenBy, "modelo");
-  assert.deepEqual(turn.usedKeys, [`horarios/${BRANCH_A}/2`]);
+  assert.equal(turn.usedKeys.length, 1);
   assert.deepEqual(transport.requests.map((q) => q.task), ["classify", "draft", "verify"]);
   assert.deepEqual(turn.modelCalls.map((c) => [c.task, c.ok]), [["classify", true], ["draft", true], ["verify", true]]);
   assert.ok(turn.modelCalls.every((c) => (c.costMicroUsd ?? 0) > 0));
@@ -228,13 +250,13 @@ test("sin sucursal elegida: pregunta cuál con el texto del código, y con la re
   assert.equal(asked.action, "reply");
   assert.equal(asked.reason, "BRANCH_ASKED");
   assert.equal(asked.writtenBy, "codigo");
-  assert.equal(asked.reply, "¿De qué sucursal? Tenemos TKL Inventada A y TKL Inventada B.");
+  assert.equal(asked.reply, "¿Por qué sucursal consultás? Tenemos TKL Inventada A y TKL Inventada B.");
   // La pantalla manda de vuelta lo que el agente contestó: con la respuesta del cliente, sigue con el horario.
   const second = setup();
   const chat = [msg("Hola, ¿a qué hora cierran hoy?"), msg(asked.reply, { from: "agente", at: STARTED + 31_000 }), msg("la inventada b", { at: STARTED + 32_000 })];
   const answered = turnOf(await runTryTurn(request(NO_BRANCH, chat), second.deps));
-  assert.equal(answered.reason, "ANSWERED");
-  assert.match(answered.reply ?? "", /09:00 a 13:00/);
+  assert.equal(answered.reason, "ANSWERED_BY_CODE");
+  assert.match(answered.reply ?? "", /de 9 a 13/);
   assert.deepEqual(answered.usedKeys, [`horarios/${BRANCH_B}/2`]);
   // Si contesta algo que no es una sucursal, pasa a una persona sin llamar al modelo.
   const third = setup();
@@ -253,16 +275,6 @@ test("en una conversación nueva (sin bot) un saludo solo recibe el saludo del c
 
 // ── Decisiones del 12/12, de punta a punta: lo que escribe el cliente, el modelo (falso) y lo que se muestra ──
 
-/** El modelo falso con otra clasificación; lo demás, como `goodReply`. */
-const classifying = (output: Record<string, unknown>, draft?: (entry: { clave: string; campos: Record<string, string> }) => string) => (q: FakeRequest): FakeReply => {
-  if (q.task === "classify") return { output: { topic: null, intent: "consulta", clear: false, matter: null, ...output } };
-  if (q.task === "draft" && draft) {
-    const data = JSON.parse(String((q.body.messages as Array<{ content: string }>)[0].content));
-    return { output: { text: draft(data.entradas[0]), citations: [data.entradas[0].clave] } };
-  }
-  return goodReply(q);
-};
-
 test("12/12 · obra social sin saber si retira o es con envío: responde con la regla de la consulta, no deriva", async () => {
   const { deps } = setup(classifying({ topic: "obras_sociales", clear: true }));
   const chosen = turnOf(await runTryTurn(request(NEW, [msg("¿Atienden Obra Social Alfa?")]), deps));
@@ -271,20 +283,18 @@ test("12/12 · obra social sin saber si retira o es con envío: responde con la 
   assert.deepEqual([none.action, none.reply], ["reply", "Sí, trabajamos con Obra Social Alfa en todas nuestras sucursales."]);
 });
 
-test("12/12 · el horario siempre nombra la sucursal: si el modelo no la nombra, sale la oración del código", async () => {
+test("12/12 · el horario siempre nombra la sucursal: la oración la escribe siempre el código", async () => {
   const { transport, deps } = setup(classifying({ topic: "horarios", clear: true }, (entry) => `Sí, ${entry.campos.franjas}.`));
   const turn = turnOf(await runTryTurn(request(NEW, [msg("¿Están atendiendo hoy?")]), deps));
   assert.deepEqual([turn.action, turn.reason, turn.writtenBy, turn.reply], ["reply", "ANSWERED_BY_CODE", "codigo", "Hoy TKL Inventada A abre de 8 a 20."]);
-  // Clasificó y redactó; no hay segunda lectura porque el texto no es del modelo.
-  assert.deepEqual(transport.requests.map((q) => q.task), ["classify", "draft"]);
-  // Al modelo le llega el nombre de la sucursal con cada día.
-  assert.ok(sent(transport).includes("TKL Inventada A"));
+  // Solo clasificó: el texto no es del modelo (16/12).
+  assert.deepEqual(transport.requests.map((q) => q.task), ["classify"]);
 });
 
 test("12/12 · una pregunta que empuja al final de la respuesta del modelo no le llega al cliente", async () => {
-  const { deps } = setup(classifying({ topic: "horarios", clear: true }, (entry) => `Hoy ${entry.campos.sucursal} abre ${entry.campos.franjas}. ¿Pasás por la farmacia?`));
-  const turn = turnOf(await runTryTurn(request(NEW, [msg("¿A qué hora cierran hoy?")]), deps));
-  assert.deepEqual([turn.action, turn.reason, turn.reply], ["reply", "ANSWERED", "Hoy TKL Inventada A abre de 08:00 a 20:00."]);
+  const { deps } = setup(classifying(PAY, () => "Aceptamos tarjeta de débito. ¿Pasás por la farmacia?"));
+  const turn = turnOf(await runTryTurn(request(NEW, [msg("¿Aceptan tarjeta de débito?")]), deps));
+  assert.deepEqual([turn.action, turn.reason, turn.reply], ["reply", "ANSWERED", "Aceptamos tarjeta de débito."]);
 });
 
 test("12/12 · dice que pagó: pide el comprobante, queda marcada para el operador y nunca confirma el pago", async () => {
@@ -530,14 +540,40 @@ test("una sucursal dada de baja no se ofrece ni se acepta, aunque siga en el con
   assert.deepEqual(parseTryRequest(request(NEW, [msg("hola")]), options, NOW), { ok: false, code: "invalid" });
 });
 
-test("si el conocimiento cambió mientras se armaba la respuesta, la decisión no vale: ni texto ni nota", async () => {
-  const { deps } = setup();
-  const newer = { ...knowledge, source: knowledgeSource(sampleContent(), (knowledge.source?.version ?? 0) + 1) };
-  const turn = turnOf(await runTryTurn(request(NEW, [msg("Hola, ¿a qué hora cierran hoy?")]), { ...deps, reloadKnowledge: async () => newer }));
-  assert.equal(turn.expired, "KNOWLEDGE_VERSION_CHANGED");
-  assert.deepEqual([turn.reply, turn.note], [null, null]);
-  const unread = turnOf(await runTryTurn(request(NEW, [msg("Hola, ¿a qué hora cierran hoy?")]), { ...setup().deps, reloadKnowledge: async () => null }));
-  assert.equal(unread.expired, "KNOWLEDGE_NOT_LOADED");
+test("si algo cambió mientras se armaba la respuesta, decide de nuevo en el mismo turno con lo nuevo; si vuelve a cambiar, pasa a una persona (16/12)", async () => {
+  const ask = request(NEW, [msg("Hola, ¿a qué hora cierran hoy?")]);
+  const version = (n: number) => ({ ...knowledge, source: knowledgeSource(sampleContent(), (knowledge.source?.version ?? 0) + n) });
+  // Se cargó otra versión, una vez: la segunda vuelta contesta con esa.
+  const once = setup();
+  const turn = turnOf(await runTryTurn(ask, { ...once.deps, reloadKnowledge: async () => version(1) }));
+  assert.deepEqual([turn.redecided, turn.expired, turn.reply, turn.repeated], ["KNOWLEDGE_VERSION_CHANGED", null, "Hoy TKL Inventada A abre de 8 a 20.", []]);
+  assert.deepEqual([once.transport.requests.map((q) => q.task), turn.modelCalls.length], [["classify", "classify"], 2]);
+  // Cambia cada vez que se mira: pasa a una persona, sin texto y sin una tercera vuelta.
+  let n = 0;
+  const always = setup();
+  const given = turnOf(await runTryTurn(ask, { ...always.deps, reloadKnowledge: async () => version(++n) }));
+  assert.deepEqual([given.action, given.reason, given.reply, given.needsHuman, always.transport.requests.length], ["derive", "DECISION_EXPIRED", null, true, 2]);
+  // Lo que no se llegó a mandar no cambia la ficha: no se muestra una nota que diga otra cosa.
+  assert.deepEqual([given.note, given.orderNotice, given.noteState], [null, null, "La respuesta no se llegó a mandar: no hay nota"]);
+  // No se pudo leer el conocimiento: no hay con qué decidir de nuevo.
+  const unread = setup();
+  const blind = turnOf(await runTryTurn(ask, { ...unread.deps, reloadKnowledge: async () => null }));
+  assert.deepEqual([blind.action, blind.reply, blind.needsHuman, unread.transport.requests.length], ["derive", null, true, 1]);
+  // Ya no queda margen en el tope del día para otra vuelta: tampoco se queda en silencio.
+  const poor = setup();
+  let looks = 0;
+  const capped = turnOf(await runTryTurn(ask, { ...poor.deps, reloadKnowledge: async () => version(1), loadSpend: async () => ({ pricedMicroUsd: ++looks === 1 ? 0 : 1_999_999, unpricedCalls: 0 }) }));
+  assert.deepEqual([capped.action, capped.reason, capped.reply, poor.transport.requests.length], ["derive", "DECISION_EXPIRED", null, 1]);
+});
+
+test("el detalle muestra el servicio y la sucursal que eligió el modelo, y la sucursal con la que se contestó (16/12)", async () => {
+  const { deps } = setup(classifying({ topic: "horarios", clear: true, place: "sucursal_inventada_b" }));
+  const turn = turnOf(await runTryTurn(request(NEW, [msg("¿A qué hora cierra hoy Inventada B?")]), deps));
+  assert.deepEqual([turn.reply, turn.choice, turn.branch], ["Hoy TKL Inventada B abre de 9 a 13.", { services: [], place: "Inventada B (sucursal)" }, "Inventada B"]);
+  assert.equal(turn.choice && choiceLabel(turn.choice), "Servicio: ninguno · Sucursal o zona: Inventada B (sucursal)");
+  // Sin llamar al modelo no hay nada elegido.
+  const hello = turnOf(await runTryTurn(request(NEW, [msg("Quiero hablar con una persona, tengo un reclamo")]), setup().deps));
+  assert.equal(hello.choice, null);
 });
 
 test("un link de una plataforma de recetas conocida deriva sin llamar al modelo; uno de otro sitio no se reconoce como receta", async () => {
@@ -750,21 +786,21 @@ test("revisión 13/12 (M8): el mensaje tiene un plazo total; una llamada que no 
   assert.equal(TRY_CALL_MAX_MS, MODEL_CALL_TIMEOUT_MS);
   // Queda margen dentro de los 60 segundos de la función para registrar, revalidar y derivar.
   assert.ok(TRY_TURN_BUDGET_MS <= 60_000 - MODEL_CALL_TIMEOUT_MS);
-  const { deps, transport, rows } = setup();
+  const { deps, transport, rows } = setup(payReply);
   // Cada vez que se mira la hora pasaron 20 segundos: la primera llamada entra, la segunda ya no.
   let looks = 0;
-  const r = await runTryTurn(request(NEW, [msg("¿A qué hora cierran hoy?")]), { ...deps, clock: () => new Date(NOW.getTime() + ++looks * 20_000) });
+  const r = await runTryTurn(request(NEW, [msg("¿Aceptan tarjeta de débito?")]), { ...deps, clock: () => new Date(NOW.getTime() + ++looks * 20_000) });
   assert.ok(r.ok, JSON.stringify(r));
   assert.deepEqual([transport.requests.length, rows.length, r.turn.outOfTime], [1, 1, ["draft"]]);
   assert.equal(r.turn.action, "derive");
   // El plazo cuenta desde que el pedido entró a la función: si antes de llegar acá ya se fueron 30 segundos, ni la primera llamada entra.
-  const late = setup();
-  const slow = await runTryTurn(request(NEW, [msg("¿A qué hora cierran hoy?")]), { ...late.deps, enteredAt: new Date(NOW.getTime() - 30_000), clock: () => new Date(NOW.getTime() + 5_000) });
+  const late = setup(payReply);
+  const slow = await runTryTurn(request(NEW, [msg("¿Aceptan tarjeta de débito?")]), { ...late.deps, enteredAt: new Date(NOW.getTime() - 30_000), clock: () => new Date(NOW.getTime() + 5_000) });
   assert.ok(slow.ok);
   assert.deepEqual([late.transport.requests.length, slow.turn.outOfTime, slow.turn.action], [0, ["classify"], "derive"]);
   // Con tiempo de sobra no cambia nada.
-  const calm = setup();
-  const ok = await runTryTurn(request(NEW, [msg("¿A qué hora cierran hoy?")]), { ...calm.deps, clock: () => new Date(NOW.getTime() + 1000) });
+  const calm = setup(payReply);
+  const ok = await runTryTurn(request(NEW, [msg("¿Aceptan tarjeta de débito?")]), { ...calm.deps, clock: () => new Date(NOW.getTime() + 1000) });
   assert.ok(ok.ok);
   assert.deepEqual([ok.turn.outOfTime, ok.turn.action], [[], "reply"]);
 });
@@ -873,8 +909,9 @@ test("la geolocalización arranca apagada: con la casilla y un servicio de mapas
   assert.deepEqual(on.calls, [{ kind: "locate", text: "Hospital Inventado", as: "area" }]);
   assert.match(on.turn.reply ?? "", /La sucursal más cercana donde tomamos la presión es TKL Inventada B\./);
   assert.equal(on.turn.writtenBy, "codigo");
-  // Al modelo no le llega nada de esto: la respuesta la arma el código.
-  assert.equal(on.transport.requests.length, 0);
+  // Al modelo solo se le pregunta de qué servicio hablaba, con lo que el cliente escribió antes de la pregunta (16/12): la zona no le llega.
+  assert.deepEqual(on.transport.requests.map((q) => q.task), ["classify"]);
+  for (const hidden of ["Hospital", "Juan", "1155550000"]) assert.ok(!sent(on.transport).includes(hidden), hidden);
   // Sin la casilla, o sin la clave en el servidor (no hay servicio de mapas): no sale nada, y contesta como siempre.
   for (const [geolocation, withClient] of [[undefined, true], [false, true], [true, false]] as const) {
     const off = await run(geolocation, withClient);

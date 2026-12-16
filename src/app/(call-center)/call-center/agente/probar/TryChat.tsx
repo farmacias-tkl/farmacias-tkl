@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { TryBudget } from "@/lib/agent/try/budget";
-import { TASK_LABELS } from "@/lib/agent/try/display";
+import { TASK_LABELS, choiceLabel } from "@/lib/agent/try/display";
 import {
   CLOCK_STEP_MS, MAX_CHAT_MESSAGES, MAX_MESSAGE_CHARS, MAX_SESSION_MS, TRY_KINDS, TRY_KIND_LABELS, chatPayload, presetMessages,
   type ChatEntry, type LocalFile, type TryCoverage, type TryKind, type TryOptions, type TryScenario,
@@ -52,8 +52,11 @@ function Detail({ turn }: { turn: TryTurn }) {
         {row("Qué decidió", <>{turn.actionLabel}{turn.needsHuman ? " · queda marcada para una persona" : ""}{turn.priority ? " · prioridad para el operador" : ""}</>)}
         {row("Por qué", <>{turn.reasonLabel} <span className="text-gray-400">({turn.reason}{turn.gate !== null ? `, compuerta ${turn.gate}` : ""})</span></>)}
         {row("Qué clasificó", turn.topic === null && turn.intent === null ? "No llegó a clasificar" : <>Tema: {turn.topic ?? "ninguno"} · Intención: {turn.intent ?? "—"}</>)}
+        {row("Qué eligió el modelo", turn.choice === null ? "Nada: no llegó a elegir" : choiceLabel(turn.choice))}
+        {row("Sucursal de la respuesta", turn.branch ?? "Ninguna")}
         {row("Texto para el cliente", turn.reply ?? "Ninguno")}
-        {turn.expired !== null && row("Revalidación", `La decisión dejó de valer mientras se armaba (${turn.expired}). En una conversación real no se manda y se decide de nuevo.`)}
+        {turn.redecided !== null && row("Revalidación", `La primera decisión dejó de valer mientras se armaba (${turn.redecided}). Se decidió de nuevo en el mismo turno, como en una conversación real.`)}
+        {turn.expired !== null && row("Freno", `Apareció un freno mientras se armaba (${turn.expired}). No se manda nada.`)}
         {turn.suggestion !== null && row("Sugerencia interna", turn.suggestion)}
         {row("Quién lo escribió", turn.writtenBy === null ? "—" : WRITTEN_BY[turn.writtenBy])}
         {row("Conocimiento usado", turn.usedKeys.length > 0 ? turn.usedKeys.join(", ") : "Ninguna entrada")}
@@ -99,7 +102,7 @@ function Detail({ turn }: { turn: TryTurn }) {
       )}
       {turn.repeated.length > 0 && (
         <p className="mt-2 text-xs text-amber-800">
-          El agente pidió dos veces la misma tarea ({turn.repeated.map((t) => TASK_LABELS[t] ?? t).join(", ")}) y la segunda no salió: el tope del día cuenta una llamada de cada tarea por mensaje. No gastó nada de más.
+          El agente pidió dos veces la misma tarea ({turn.repeated.map((t) => TASK_LABELS[t] ?? t).join(", ")}) y la segunda no salió: el tope del día cuenta una llamada de cada tarea por decisión. No gastó nada de más.
         </p>
       )}
       {turn.outOfTime.length > 0 && (

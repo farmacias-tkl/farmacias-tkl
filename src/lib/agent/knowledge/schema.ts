@@ -11,6 +11,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { AREA_BOUNDS, localityKey } from "../core/geo";
+import { isPlainName } from "../core/insurer-reply";
 import { serviceKindOf } from "../core/service-flow";
 
 export const KNOWLEDGE_SCHEMA_VERSION = 1;
@@ -136,6 +137,8 @@ const rowSchemas = {
     direccion: shortText.nullable(),
     localidad: shortText.nullable(),
     referencia: shortText.nullable(),
+    /** Cómo se le dice al cliente esta sucursal (16/12), con sus tildes. Sin el dato, el nombre de la plataforma. */
+    nombreCliente: shortText.optional(),
     /** Los barrios cercanos (15/12): el agente reconoce la zona por la localidad y por estos. */
     barriosCercanos: z.array(shortText).max(30).optional(),
     /** Dónde está la sucursal (15/12), en grados decimales. Van las dos o ninguna, y dentro del área que se atiende. */
@@ -428,7 +431,7 @@ export type FieldDestination = "modelo" | "codigo" | "personas";
 
 export const FIELD_DESTINATIONS: { [S in SectionName]: { [F in keyof Row<S>]-?: FieldDestination } } = {
   // La dirección de un local es pública, pero tiene forma de dato personal: la inserta el código.
-  sucursales: { branchId: "codigo", atiendePublico: "codigo", direccion: "codigo", localidad: "codigo", referencia: "codigo", barriosCercanos: "codigo", latitud: "codigo", longitud: "codigo" },
+  sucursales: { branchId: "codigo", atiendePublico: "codigo", direccion: "codigo", localidad: "codigo", referencia: "codigo", nombreCliente: "codigo", barriosCercanos: "codigo", latitud: "codigo", longitud: "codigo" },
   horarios: { branchId: "codigo", dia: "modelo", franjas: "modelo" },
   feriados: { fecha: "modelo", branchId: "codigo", franjas: "modelo" },
   // La obra social del cliente no va al modelo: la respuesta sobre obras sociales la arma el código.
@@ -478,6 +481,14 @@ const contentShape = z
 
 export type ParseContentResult = { ok: true; content: KnowledgeContent } | { ok: false; errors: string[] };
 
+/**
+ * Cómo nombra el agente cada sucursal activa: el "nombre para el cliente" de la hoja Direcciones
+ * y, si no está cargado, el nombre de la plataforma. No agrega ninguna: la lista es la de quien llama.
+ */
+export function customerBranchNames(content: KnowledgeContent, names: Readonly<Record<string, string>>): Record<string, string> {
+  return Object.fromEntries(Object.entries(names).map(([id, name]) => [id, content.sucursales.find((s) => s.branchId === id)?.nombreCliente ?? name]));
+}
+
 /** Un pedido de sucursal y obra social: de dónde sale y qué dice. */
 interface PairSource { path: string; branchId: string; obraSocialId: string; seTrabaja: boolean }
 
@@ -506,6 +517,17 @@ function crossChecks(c: KnowledgeContent, checkPrograms: boolean): string[] {
     const all = c[section] as Array<{ branchId: string }>;
     for (const row of rows) if (!branches.has(row.branchId)) errors.push(`${section}.${all.indexOf(row)}.branchId: la sucursal no está en la sección de sucursales`);
   }
+
+  // El nombre para el cliente va en las respuestas: un nombre y nada más, y no el mismo en dos sucursales.
+  const customerNames = new Set<string>();
+  c.sucursales.forEach((row, i) => {
+    if (row.nombreCliente === undefined) return;
+    const path = `sucursales.${i}.nombreCliente`;
+    const key = normalizeName(row.nombreCliente);
+    if (!isPlainName(row.nombreCliente)) errors.push(`${path}: tiene que ser el nombre de la sucursal, sin otros signos ni una frase`);
+    else if (customerNames.has(key)) errors.push(`${path}: otra sucursal tiene el mismo nombre`);
+    customerNames.add(key);
+  });
 
   // Servicios: la sucursal alternativa va solo en una fila con disponible = no, y tiene que ser
   // otra sucursal que atienda público y tenga ese mismo servicio disponible.

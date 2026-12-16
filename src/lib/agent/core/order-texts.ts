@@ -11,6 +11,7 @@
  *
  * PURO.
  */
+import { branchesAsSentences, type ListedBranch } from "./branch-list";
 import { OUT_OF_HOURS_PREFIX } from "./call-center-hours";
 import type { OrderForm, QuestionKind } from "./order-form";
 
@@ -22,8 +23,9 @@ export const ASK_ITEMS_TEXT = "¿Qué necesitás? Podés escribirnos los product
 export const ASK_MODE_TEXT = "¿Lo retirás o te lo enviamos?";
 /** Con una receta sola (12/12). */
 export const ASK_MODE_PRESCRIPTION_TEXT = "Recibimos tu receta. ¿Te la enviamos o preferís retirarla en alguna sucursal?";
-export const ASK_PICKUP_BRANCH_START = "¿En qué sucursal lo retirás? Tenemos";
-export const askPickupBranchText = (names: readonly string[]) => `${ASK_PICKUP_BRANCH_START} ${and(names.map(tkl))}.`;
+export const ASK_PICKUP_BRANCH_START = "¿En qué sucursal lo retirás?";
+/** Con la lista agrupada por zona (16/12). */
+export const askPickupBranchText = (branches: readonly ListedBranch[]) => `${ASK_PICKUP_BRANCH_START} ${branchesAsSentences(branches)}`;
 /** La sugerencia de dónde retirar, cuando el cliente dijo dónde está (15/12). Termina en una pregunta que se reconoce. */
 export const SUGGEST_PICKUP_ONE_END = "¿Lo retirás ahí?";
 export const SUGGEST_PICKUP_TWO_END = "¿En cuál lo retirás?";

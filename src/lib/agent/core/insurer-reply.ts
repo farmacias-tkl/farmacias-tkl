@@ -30,6 +30,7 @@
  *
  * PURO.
  */
+import { branchesInText } from "./branch-list";
 import type { InsurerAtBranch, KnowledgeSource } from "./model";
 import type { OrderMode } from "./types";
 
@@ -59,27 +60,27 @@ const OPERATOR_CONFIRMS = "Un operador te confirma la cobertura de tu receta.";
 
 /** "TKL Centro", venga el nombre con o sin "TKL" adelante. */
 const tkl = (name: string) => `TKL ${name.trim().replace(/^tkl\s+/i, "")}`;
-const list = (items: string[], last = "o") => (items.length === 1 ? items[0] : `${items.slice(0, -1).join(", ")} ${last} ${items[items.length - 1]}`);
 
+/** `where`: las sucursales ya escritas, agrupadas por zona (branch-list.ts): "en CABA: …, y en Provincia: …", o "en TKL X". */
 export const insurerTexts = {
   pickup: (branch: string, insurer: string) => `Sí, en ${tkl(branch)} trabajamos con ${insurer}. ${OPERATOR_CONFIRMS}`,
-  otherBranches: (branches: string[], insurer: string) =>
-    `Con ${insurer} podés retirar en ${list(branches.map(tkl))}. ${branches.length === 1 ? "¿Te queda cómodo?" : "¿Alguna te queda cómoda?"}`,
+  otherBranches: (where: string, insurer: string, single: boolean) =>
+    `Con ${insurer} podés retirar ${where}. ${single ? "¿Te queda cómodo?" : "¿Alguna te queda cómoda?"}`,
   delivery: (insurer: string) => `Sí, trabajamos con ${insurer}. ${OPERATOR_CONFIRMS}`,
-  someBranches: (branches: string[], insurer: string) => `Sí, trabajamos con ${insurer} en ${list(branches.map(tkl), "y")}.`,
+  someBranches: (where: string, insurer: string) => `Sí, trabajamos con ${insurer} ${where}.`,
   allBranches: (insurer: string) => `Sí, trabajamos con ${insurer} en todas nuestras sucursales.`,
   // Consulta con una sucursal elegida (12/12): además se dice si esa sucursal la trabaja.
   hereAndAll: (branch: string, insurer: string) => `Sí, en ${tkl(branch)} trabajamos con ${insurer}, como en todas nuestras sucursales.`,
-  hereAndOthers: (branch: string, others: string[], insurer: string) =>
-    (others.length === 0 ? `Sí, en ${tkl(branch)} trabajamos con ${insurer}.` : `Sí, en ${tkl(branch)} trabajamos con ${insurer}. También en ${list(others.map(tkl), "y")}.`),
+  hereAndOthers: (branch: string, others: string | null, insurer: string) =>
+    (others === null ? `Sí, en ${tkl(branch)} trabajamos con ${insurer}.` : `Sí, en ${tkl(branch)} trabajamos con ${insurer}. También ${others}.`),
   /** La sucursal elegida no la trabaja: se dice dónde sí, sin negar nada. */
-  elsewhere: (branches: string[], insurer: string) => `Trabajamos con ${insurer} en ${list(branches.map(tkl), "y")}.`,
+  elsewhere: (where: string, insurer: string) => `Trabajamos con ${insurer} ${where}.`,
 };
 
 const PROGRAM_VALIDATES = "Al armar tu pedido validamos el descuento y te lo confirmamos.";
 export const programTexts = {
   accepted: (program: string) => `Sí, trabajamos con ${program}. ${PROGRAM_VALIDATES}`,
-  someBranches: (branches: string[], program: string) => `Sí, trabajamos con ${program} en ${list(branches.map(tkl), "y")}. ${PROGRAM_VALIDATES}`,
+  someBranches: (where: string, program: string) => `Sí, trabajamos con ${program} ${where}. ${PROGRAM_VALIDATES}`,
 };
 
 /**
@@ -99,6 +100,8 @@ export interface InsurerContext {
   mode: InsurerMode | null;
   /** La sucursal de retiro. */
   branchId: string | null;
+  /** El cliente nombró una localidad o un barrio con varias sucursales: cuáles. Vale en una consulta. */
+  zoneIds?: readonly string[];
   /**
    * Nombre de cada sucursal, por su id. Lo pasa quien llama, con TODAS las sucursales activas:
    * el conocimiento no tiene los nombres, y puede no tener una sucursal que quedó sin cargar.
@@ -122,6 +125,13 @@ export function isProgramName(name: string): boolean {
  */
 export const STATES_AN_AMOUNT = /%|\$|(?<!\p{L})(?:por\s+ciento|mitad|medio\s+precio|gratis|gratuit[oa]s?|pesos?)(?!\p{L})/iu;
 
+/** Esas sucursales, escritas para el texto. `null`: alguna no tiene un nombre que se pueda escribir. */
+function placesText(ids: readonly string[], c: InsurerContext, last: "y" | "o" = "y"): string | null {
+  const nameOf = (id: string) => (Object.hasOwn(c.branchNames, id) && isPlainName(String(c.branchNames[id])) ? String(c.branchNames[id]) : null);
+  const listed = (id: string) => ({ id, name: nameOf(id) ?? "", locality: c.knowledge.branchLocality?.(id) ?? null });
+  return ids.some((id) => nameOf(id) === null) ? null : branchesInText(ids.map(listed), c.knowledge.publicBranchIds.map(listed), last);
+}
+
 export function insurerOutcome(insurerId: string, c: InsurerContext): InsurerOutcome {
   const insurer = c.knowledge.insurers.find((i) => i.id === insurerId);
   return insurer?.kind === "programa" ? programOutcome(insurerId, c) : coverageOutcome(insurerId, c);
@@ -137,7 +147,6 @@ function programOutcome(insurerId: string, c: InsurerContext): InsurerOutcome {
   const name = c.knowledge.insurerDisplayName(insurerId);
   if (!insurer || !name || !isProgramName(name)) return { ok: false, reason: "INSURER_NO_DATA" };
   if (insurer.status !== "se_trabaja") return { ok: false, reason: "INSURER_NOT_ACCEPTED" };
-  const branchName = (id: string) => (Object.hasOwn(c.branchNames, id) && isPlainName(String(c.branchNames[id])) ? c.branchNames[id] : null);
   const accepted = (branchIds: string[]): InsurerOutcome => ({ ok: true, template: "PROGRAM_ACCEPTED", text: programTexts.accepted(name), branchIds, named: [], all: false });
   const none = (states: InsurerAtBranch[]): InsurerOutcome => ({ ok: false, reason: states.every((state) => state === "no_se_trabaja") ? "INSURER_NOT_ACCEPTED" : "INSURER_NO_DATA" });
 
@@ -149,9 +158,9 @@ function programOutcome(insurerId: string, c: InsurerContext): InsurerOutcome {
     // La sucursal de retiro no lo tiene: la misma regla de ofrecer las otras.
     const others = c.knowledge.branchesAccepting(insurerId).filter((id) => id !== c.branchId);
     if (others.length === 0) return { ok: false, reason: "INSURER_NOT_ACCEPTED" };
-    const names = others.map(branchName);
-    if (names.some((n) => n === null)) return { ok: false, reason: "INSURER_NO_DATA" };
-    return { ok: true, template: "INSURER_OTHER_BRANCHES", text: insurerTexts.otherBranches(names as string[], name), branchIds: others, named: others, all: false };
+    const where = placesText(others, c, "o");
+    if (where === null) return { ok: false, reason: "INSURER_NO_DATA" };
+    return { ok: true, template: "INSURER_OTHER_BRANCHES", text: insurerTexts.otherBranches(where, name, others.length === 1), branchIds: others, named: others, all: false };
   }
 
   // Envío: las sucursales de despacho. Consulta, o sin modalidad: todas las que atienden público.
@@ -162,9 +171,9 @@ function programOutcome(insurerId: string, c: InsurerContext): InsurerOutcome {
   if (accepting.length === 0) return none(states);
   if (c.mode === "delivery" || accepting.length === branches.length) return accepted(accepting);
   // Una consulta y no están todas: se dice en cuáles.
-  const names = accepting.map(branchName);
-  if (names.some((n) => n === null)) return { ok: false, reason: "INSURER_NO_DATA" };
-  return { ok: true, template: "PROGRAM_ACCEPTED", text: programTexts.someBranches(names as string[], name), branchIds: accepting, named: accepting, all: false };
+  const where = placesText(accepting, c);
+  if (where === null) return { ok: false, reason: "INSURER_NO_DATA" };
+  return { ok: true, template: "PROGRAM_ACCEPTED", text: programTexts.someBranches(where, name), branchIds: accepting, named: accepting, all: false };
 }
 
 function coverageOutcome(insurerId: string, c: InsurerContext): InsurerOutcome {
@@ -193,25 +202,36 @@ function coverageOutcome(insurerId: string, c: InsurerContext): InsurerOutcome {
       const others = accepting.filter((id) => id !== here);
       if (!accepting.includes(here)) {
         // No la trabaja, o no hay dato: se dice dónde sí. Nunca que no.
-        const names = others.map(branchName);
-        if (names.some((n) => n === null)) return { ok: false, reason: "INSURER_NO_DATA" };
-        return { ok: true, template: "INSURER_OTHER_BRANCHES", text: insurerTexts.elsewhere(names as string[], name), branchIds: others, named: others, all: false };
+        const where = placesText(others, c);
+        if (where === null) return { ok: false, reason: "INSURER_NO_DATA" };
+        return { ok: true, template: "INSURER_OTHER_BRANCHES", text: insurerTexts.elsewhere(where, name), branchIds: others, named: others, all: false };
       }
       const own = branchName(here);
       if (own === null) return { ok: false, reason: "INSURER_NO_DATA" };
       if (complete && accepting.length === all.length) {
         return { ok: true, template: "INSURER_ACCEPTED_CHAIN", text: insurerTexts.hereAndAll(own, name), branchIds: accepting, named: [here], all: true };
       }
-      const names = others.map(branchName);
-      if (names.some((n) => n === null)) return { ok: false, reason: "INSURER_NO_DATA" };
-      return { ok: true, template: "INSURER_ACCEPTED_CHAIN", text: insurerTexts.hereAndOthers(own, names as string[], name), branchIds: accepting, named: [here, ...others], all: false };
+      const where = others.length === 0 ? null : placesText(others, c);
+      if (others.length > 0 && where === null) return { ok: false, reason: "INSURER_NO_DATA" };
+      return { ok: true, template: "INSURER_ACCEPTED_CHAIN", text: insurerTexts.hereAndOthers(own, where, name), branchIds: accepting, named: [here, ...others], all: false };
+    }
+    // Nombró una zona con varias sucursales (16/12): las de ahí que la trabajan. Si ninguna, dónde sí, sin negar nada.
+    const zone = (c.zoneIds ?? []).filter((id) => all.includes(id));
+    if (zone.length > 0) {
+      const there = zone.filter((id) => accepting.includes(id));
+      const shown = there.length > 0 ? there : accepting;
+      const where = placesText(shown, c);
+      if (where === null) return { ok: false, reason: "INSURER_NO_DATA" };
+      return there.length > 0
+        ? { ok: true, template: "INSURER_ACCEPTED_CHAIN", text: insurerTexts.someBranches(where, name), branchIds: there, named: there, all: false }
+        : { ok: true, template: "INSURER_OTHER_BRANCHES", text: insurerTexts.elsewhere(where, name), branchIds: accepting, named: accepting, all: false };
     }
     if (complete && accepting.length === all.length) {
       return { ok: true, template: "INSURER_ACCEPTED_CHAIN", text: insurerTexts.allBranches(name), branchIds: accepting, named: [], all: true };
     }
-    const names = accepting.map(branchName);
-    if (names.some((n) => n === null)) return { ok: false, reason: "INSURER_NO_DATA" };
-    return { ok: true, template: "INSURER_ACCEPTED_CHAIN", text: insurerTexts.someBranches(names as string[], name), branchIds: accepting, named: accepting, all: false };
+    const where = placesText(accepting, c);
+    if (where === null) return { ok: false, reason: "INSURER_NO_DATA" };
+    return { ok: true, template: "INSURER_ACCEPTED_CHAIN", text: insurerTexts.someBranches(where, name), branchIds: accepting, named: accepting, all: false };
   }
 
   if (c.mode === "delivery") {
@@ -233,7 +253,7 @@ function coverageOutcome(insurerId: string, c: InsurerContext): InsurerOutcome {
   }
   const others = c.knowledge.branchesAccepting(insurerId).filter((id) => id !== c.branchId);
   if (others.length === 0) return { ok: false, reason: "INSURER_NOT_ACCEPTED" };
-  const names = others.map(branchName);
-  if (names.some((n) => n === null)) return { ok: false, reason: "INSURER_NO_DATA" };
-  return { ok: true, template: "INSURER_OTHER_BRANCHES", text: insurerTexts.otherBranches(names as string[], name), branchIds: others, named: others, all: false };
+  const where = placesText(others, c, "o");
+  if (where === null) return { ok: false, reason: "INSURER_NO_DATA" };
+  return { ok: true, template: "INSURER_OTHER_BRANCHES", text: insurerTexts.otherBranches(where, name, others.length === 1), branchIds: others, named: others, all: false };
 }

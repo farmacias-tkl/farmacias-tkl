@@ -347,9 +347,9 @@ test("la pregunta por la sucursal: se mantiene si nada cambió, y se rehace si c
 test("una respuesta dada con la sucursal que contestó el cliente se mantiene: la sucursal sale de la conversación", async () => {
   const names = { [BRANCH_A]: "Inventada A", [BRANCH_B]: "Inventada B" };
   const none = { branchId: null };
-  const messages = [msg("customer", 0, "¿A qué hora cierran hoy?"), msg("agent", 1, "¿De qué sucursal? Tenemos TKL Inventada A y TKL Inventada B."), msg("customer", 2, "la inventada a")];
+  const messages = [msg("customer", 0, "¿A qué hora cierran hoy?"), msg("agent", 1, "¿Por qué sucursal consultás? Tenemos TKL Inventada A y TKL Inventada B."), msg("customer", 2, "la inventada a")];
   const decision = await decide(snap(messages, none), { model: scriptedModel(HOURS), knowledge: KNOWLEDGE, branchNames: names });
-  assert.deepEqual([`${decision.action}:${decision.reason}`, decision.branchId], ["reply:ANSWERED", BRANCH_A]);
+  assert.deepEqual([`${decision.action}:${decision.reason}`, decision.branchId], ["reply:ANSWERED_BY_CODE", BRANCH_A]);
   const r = (s: ConversationSnapshot, branchNames: Record<string, string> = names) => { const v = revalidate(decision, s, { knowledge: KNOWLEDGE, branchNames }); return `${v.action}:${v.reason}`; };
   assert.equal(r(snap(messages, none)), "keep:UNCHANGED");
   // Si la sucursal cambia de nombre, lo que dijo el cliente ya no la identifica: se decide de nuevo.
@@ -417,7 +417,7 @@ test("rama 2 · el aviso de fuera de horario se mantiene mientras siga cerrado; 
 test("adjunto con pregunta (15/12): la respuesta se mantiene con la compuerta 13 por detrás; una respuesta común no vale si después aparece un adjunto", async () => {
   const withFile: SnapshotMessage[] = [{ ...msg("customer", 0, "¿A qué hora cierran hoy?"), attachment: "image" }];
   const decision = await decide(snap(withFile), { model: scriptedModel(HOURS), knowledge: KNOWLEDGE, branchNames: BN });
-  assert.deepEqual([decision.action, decision.reason, decision.gate, decision.needsHuman], ["reply", "ANSWERED", 13, true]);
+  assert.deepEqual([decision.action, decision.reason, decision.gate, decision.needsHuman], ["reply", "ANSWERED_BY_CODE", 13, true]);
   assert.equal(check(decision, snap(withFile, { now: at(2) })), "keep:UNCHANGED");
   // El tema se apagó, o el modo ya no deja responder: no se descarta, porque el adjunto tiene que quedar para una persona. Se decide de nuevo.
   assert.equal(check(decision, snap(withFile, { now: at(2), config: { ...CONFIG, enabledTopics: ["promociones"] } })), "recalculate:MODE_NO_LONGER_ALLOWS");

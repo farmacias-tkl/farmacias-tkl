@@ -16,7 +16,7 @@
 import { mapLink } from "./geo";
 import { knownPlaces } from "./geo-locate";
 import { placeText } from "./geo-place";
-import { decideWithForm, type DecideDeps, type Decision } from "./decide";
+import { decideWithForm, effectiveBranchId, type DecideDeps, type Decision } from "./decide";
 import type { LeakCode } from "./final-check";
 import type { ModelUsage } from "./model";
 import type { PiiCounts } from "./pii-filter";
@@ -61,7 +61,12 @@ export function withOrderForm(s: ConversationSnapshot, form: OrderForm | null): 
 export async function decideWithOrder(s: ConversationSnapshot, deps: DecideDeps, prior: OrderForm | null): Promise<{ decision: Decision; order: OrderOutcome }> {
   const intake = await advanceOrderForm(prior, s, deps);
   const form = intake.form;
-  const decision = await decideWithForm(withOrderForm(s, form), deps, { form, consumed: intake.consumed, suggested: intake.suggested });
+  const made = await decideWithForm(withOrderForm(s, form), deps, { form, consumed: intake.consumed, suggested: intake.suggested });
+  // Si al decidir se abrió el pedido ("quiero hacer un pedido para retirar en X"), la sucursal y la
+  // modalidad que trae la ficha ya son parte de la conversación: la decisión se tomó con ellas, y al
+  // revalidar no son un cambio (16/12).
+  const seen = withOrderForm(s, form);
+  const decision: Decision = { ...made, branchId: effectiveBranchId(seen, deps), orderMode: seen.orderMode === "pickup" || seen.orderMode === "delivery" ? seen.orderMode : null };
   const names = deps.branchNames ?? {};
   // La nota que acompaña al aviso "ya le pasamos tu pedido al equipo" dice que el pedido pasó. La
   // ficha cambia de estado recién cuando ese aviso figura en la conversación: si no sale, no pasó.

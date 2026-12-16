@@ -22,7 +22,7 @@
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import * as z from "zod/v4";
 import {
-  INTENTS, MATTERS, TOPICS, type AgentModel, type ModelFailure, type ClassifyOutput, type DraftOutput, type ExtractOutput, type ModelEntry, type ModelMessage, type ModelResult, type ModelTask,
+  INTENTS, MATTERS, TOPICS, type AgentModel, type ModelFailure, type ClassifyOutput, type DraftOutput, type ExtractOutput, type ModelEntry, type ModelMessage, type ModelOption, type ModelResult, type ModelTask,
   type VerifyOutput,
 } from "../core/model";
 import { finalCheck } from "../core/final-check";
@@ -134,6 +134,12 @@ export const SYSTEM_PROMPTS: Record<ModelTask, string> = {
     "tope_obra_social si pregunta por un tope o un cupo de su cobertura (\"supera el tope\", \"cuántas cajas me cubren por año\"). " +
     "Si pregunta por el horario de atención de este chat o de la toma de pedidos, el tema es atencion_por_chat, no horarios. " +
     "Si pregunta por un bono o un programa de descuento de un laboratorio, el tema es obras_sociales, no promociones. " +
+    "Si pregunta si hacen, aplican, colocan o ponen algo de la lista servicios, aunque lo diga con otras palabras o con errores, el tema es servicios, no horarios ni sucursales. " +
+    "En services poné las opciones de la lista servicios por las que pregunta la última consulta, por su opcion, o ninguno. " +
+    "Si pregunta por aplicaciones, o si le aplican o le ponen algo, sin decir qué, usá la opción de aplicaciones en general; si dice cuál (una vacuna, una inyección, un inyectable), usá la de ese servicio. " +
+    "En place poné la opción de la lista lugares que nombra la última consulta, por su opcion, aunque esté escrita con errores: la sucursal si nombra una sucursal; si no, la localidad o el barrio. " +
+    "Si la última consulta no nombra ninguno pero sigue hablando de un lugar que el cliente nombró antes (\"¿y mañana?\"), poné ese. Si no nombró ninguno, o el que nombró no está en la lista, poné ninguno: no elijas uno parecido ni cercano. " +
+    "Nombrar una sucursal o un servicio no hace que haya más de un tema. " +
     "Si no hay un tema claro, o hay más de uno, devolvé el tema vacío y clear en falso. No respondas la consulta. " + DATA_NOTE,
   draft:
     "Sos el asistente del chat de una cadena de farmacias. Respondé la última consulta del cliente usando SOLO lo que dicen las entradas. " +
@@ -167,6 +173,14 @@ const SCHEMAS = {
   }),
 } as const;
 
+/** Lo que se devuelve cuando no es ninguna de las opciones: con una opción más no hace falta un campo que pueda venir vacío. */
+const NO_OPTION = "ninguno";
+/** El esquema de la clasificación lleva las opciones de ese pedido: no se puede devolver otra cosa. Sin las listas, es el de siempre. */
+function classifySchema(services: readonly ModelOption[] | undefined, places: readonly ModelOption[] | undefined) {
+  const ids = (options: readonly ModelOption[]) => z.enum([...options.map((o) => o.id), NO_OPTION]);
+  return SCHEMAS.classify.extend({ ...(services === undefined ? {} : { services: z.array(ids(services)) }), ...(places === undefined ? {} : { place: ids(places) }) });
+}
+
 const messagesData = (messages: readonly ModelMessage[]) => messages.map((m) => ({ n: m.n, autor: m.author, texto: readSafeText(m.text) }));
 const entriesData = (entries: readonly ModelEntry[]) =>
   entries.map((e) => ({ clave: e.key, campos: Object.fromEntries(Object.entries(e.fields).map(([name, value]) => [name, readSafeText(value)])) }));
@@ -190,12 +204,11 @@ export function anthropicModel(config: AnthropicModelConfig): AgentModel {
   if (typeof config.record !== "function") throw new Error("anthropicModel: falta dónde registrar las llamadas (record)");
   const now = config.now ?? (() => Date.now());
 
-  async function run<T>(task: ModelTask, texts: SafeText[], build: () => unknown): Promise<ModelResult<T>> {
+  async function run<T>(task: ModelTask, texts: SafeText[], build: () => unknown, schema: z.ZodType = SCHEMAS[task]): Promise<ModelResult<T>> {
     // El control final corre también acá, sobre lo que este pedido lleva: si algo tiene forma de dato, no sale.
     if (!finalCheck(texts).ok) return { ok: false, failure: "error", usage: null };
     const data = build();
     const settings = { ...DEFAULT_TASKS[task], ...config.tasks?.[task] };
-    const schema = SCHEMAS[task];
     const started = now();
     /** Se llamó al servicio: queda anotado, haya salido bien o mal. Un error al anotar no cambia el resultado. */
     const log = async (call: Pick<ModelCallRecord, "result" | "failure" | "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWriteTokens" | "ms" | "tokensUnknown">) => {
@@ -242,7 +255,17 @@ export function anthropicModel(config: AnthropicModelConfig): AgentModel {
   }
 
   return {
-    classify: ({ messages, topics, matters }) => run<ClassifyOutput>("classify", messages.map((m) => m.text), () => ({ temas: topics, asuntos: matters ?? MATTERS, mensajes: messagesData(messages) })),
+    classify: async ({ messages, topics, matters, services, places }) => {
+      const r = await run<ClassifyOutput>("classify", [...messages.map((m) => m.text), ...[...(services ?? []), ...(places ?? [])].map((o) => o.name)], () => ({
+        temas: topics, asuntos: matters ?? MATTERS,
+        ...(services === undefined ? {} : { servicios: services.map((o) => ({ opcion: o.id, nombre: readSafeText(o.name) })) }),
+        ...(places === undefined ? {} : { lugares: places.map((o) => ({ opcion: o.id, tipo: o.kind, nombre: readSafeText(o.name) })) }),
+        mensajes: messagesData(messages),
+      }), classifySchema(services, places));
+      if (!r.ok) return r;
+      const { services: chosen, place, ...rest } = r.value;
+      return { ...r, value: { ...rest, ...(chosen === undefined ? {} : { services: chosen.filter((id) => id !== NO_OPTION) }), ...(place === undefined ? {} : { place: place === NO_OPTION ? null : place }) } };
+    },
     draft: ({ messages, topic, entries }) =>
       run<DraftOutput>("draft", [...messages.map((m) => m.text), ...entryTexts(entries)], () => ({ tema: topic, mensajes: messagesData(messages), entradas: entriesData(entries) })),
     extract: ({ messages }) => run<ExtractOutput>("extract", messages.map((m) => m.text), () => ({ mensajes: messagesData(messages) })),

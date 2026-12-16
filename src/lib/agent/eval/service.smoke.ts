@@ -239,13 +239,14 @@ async function main() {
     const { loadCurrentKnowledge } = await import("../knowledge/service");
     const FAKE_KEY = "zq9-KLAVEFALSADEPRUEBA-0123456789-abcdefXYZ77";
     const transport = fakeTransport((q) => {
-      if (q.task === "classify") return { output: { topic: "horarios", intent: "consulta", clear: true } };
-      if (q.task === "verify") return { output: { supported: true } };
       const data = JSON.parse(String((q.body.messages as Array<{ content: string }>)[0].content));
+      // Los medios de pago los redacta el modelo: el horario lo escribe el código (16/12). Elige la primera opción de cada lista.
+      if (q.task === "classify") return { output: { topic: "medios_de_pago", intent: "consulta", clear: true, matter: null, ...(data.servicios ? { services: data.servicios.slice(0, 1).map((o: { opcion: string }) => o.opcion) } : {}), ...(data.lugares ? { place: data.lugares[0]?.opcion ?? "ninguno" } : {}) } };
+      if (q.task === "verify") return { output: { supported: true } };
       if (q.task === "draft") {
-        const entry = data.entradas.find((e: { campos: Record<string, string> }) => typeof e.campos.franjas === "string") ?? data.entradas[0];
+        const entry = data.entradas[0];
         // Cada modelo redacta distinto: así hay dos redacciones para comparar.
-        return { output: { text: `${String(q.body.model).includes("haiku") ? "Abrimos" : "Hoy abrimos"} de ${entry.campos.franjas}.`, citations: [entry.clave] } };
+        return { output: { text: `${String(q.body.model).includes("haiku") ? "Aceptamos" : "Sí, aceptamos"} ${entry.campos.medio}.`, citations: [entry.clave] } };
       }
       const first = data.mensajes.find((m: { texto: string }) => m.texto.includes("crema"));
       return { output: { items: first ? [{ message: first.n, span: "una crema", product: "crema", presentation: null, concentration: null, quantity: "una", kind: "item" }] : [] } };
@@ -341,8 +342,11 @@ async function main() {
         const decision = k.decision as unknown as import("./run").StoredDecision;
         const output = k.output as unknown as import("./run").StoredOutput;
         assert.ok(typeof output.reply === "string" && output.reply.length > 0);
-        assert.deepEqual([decision.classify.base?.topic, decision.classify.alternative?.topic, decision.draft.base, decision.draft.alternative], ["horarios", "horarios", true, true]);
+        assert.deepEqual([decision.classify.base?.topic, decision.classify.alternative?.topic, decision.draft.base, decision.draft.alternative], ["medios_de_pago", "medios_de_pago", true, true]);
         assert.ok(typeof output.draft.alternative === "string");
+        // Lo que eligió el modelo de las listas de la planilla va con el texto, que se vacía: puede ser el barrio del cliente.
+        assert.ok(output.choice?.place && output.choice.services.length === 1 && output.branch, JSON.stringify(output.choice));
+        assert.ok(!JSON.stringify(decision).includes(output.choice.place));
         assert.ok(decision.calls.some((call) => call.alternative) && decision.calls.every((call) => call.ok));
       }
       const order = done.find((k) => k.group === "pedido_envio")!;
@@ -391,6 +395,7 @@ async function main() {
       const after = (await view(replyCase.id, ana.id))!;
       assert.deepEqual([after.next, after.mine], [{ do: "judge", reading: "FIRST" }, EXPECTED]);
       assert.ok(typeof after.agent?.reply === "string" && after.after !== null && after.reference?.operatorReplied === true);
+      assert.ok(after.agent.choice?.place && after.agent.branch);
       // Las dos redacciones van en un orden que depende solo del caso.
       const output = replyCase.output as unknown as import("./run").StoredOutput;
       assert.deepEqual(after.agent?.drafts, blindOrder(replyCase.id) ? [output.draft.alternative, output.draft.base] : [output.draft.base, output.draft.alternative]);

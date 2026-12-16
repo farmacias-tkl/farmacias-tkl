@@ -99,6 +99,14 @@ test("promociones: solo las vigentes, sin fechas ni código de barras, con las c
   assert.equal(keys(source.select("promociones", null, TUESDAY)), "NO_BRANCH");
 });
 
+test("promociones sin sucursal (16/12): si todas tienen las de la cadena, van esas; si alguna no, o no hay dato, depende de la sucursal", () => {
+  const content = sampleContent();
+  content.promocionesPorSucursal = content.promocionesPorSucursal.map((p) => ({ ...p, tienePromociones: true, texto: null }));
+  assert.deepEqual(keys(knowledgeSource(content, 3).select("promociones", null, TUESDAY)), ["promociones/2026-12-a", "promociones/2026-12-b"]);
+  content.promocionesPorSucursal = content.promocionesPorSucursal.slice(1);
+  assert.equal(keys(knowledgeSource(content, 3).select("promociones", null, TUESDAY)), "NO_BRANCH");
+});
+
 test("promociones: una sucursal sin las de la cadena da su texto aprobado; sin definir, deriva", () => {
   const key = `promocionesPorSucursal/${BRANCH_B}`;
   assert.deepEqual(keys(source.select("promociones", BRANCH_B, TUESDAY)), [key]);

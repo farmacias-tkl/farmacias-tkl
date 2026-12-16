@@ -109,6 +109,9 @@ export interface AgentView {
   /** Textos que no se guardaron porque el control final les encontró algo con forma de dato. */
   withheld: string[];
   reply: string | null;
+  /** Lo que eligió el modelo de las listas de la planilla, y la sucursal con la que se contestó. `null`: no eligió, la corrida es de antes, o el texto ya se vació. */
+  choice: { services: string[]; place: string | null } | null;
+  branch: string | null;
   note: string | null;
   /** Las dos redacciones y las dos lecturas del pedido, en un orden que no dice de qué modelo es cada una. */
   drafts: [string, string] | null;
@@ -155,7 +158,7 @@ export async function loadEvalCase(prisma: PrismaClient, input: { caseId: string
     needsHuman: d?.needsHuman === true,
     writtenBy: d?.writtenBy ?? null, failedRule: d?.failedRule ?? null, secondReading: d?.secondReading ?? null, noteState: d?.note ?? null,
     withheld: d?.withheld ?? [],
-    reply: output?.reply ?? null, note: output?.note ?? null,
+    reply: output?.reply ?? null, choice: output?.choice ?? null, branch: output?.branch ?? null, note: output?.note ?? null,
     drafts: needs.drafts && output?.draft.base != null && output.draft.alternative != null ? pairOf(row.id, output.draft.base, output.draft.alternative) : null,
     extracts: needs.extracts && output?.extract.base != null && output.extract.alternative != null ? pairOf(row.id, output.extract.base, output.extract.alternative) : null,
   };

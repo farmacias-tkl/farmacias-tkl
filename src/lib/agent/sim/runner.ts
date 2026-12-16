@@ -70,6 +70,8 @@ export interface SimExpect {
   cites?: string[];
   /** Fragmentos que tienen que estar en el texto para el cliente. */
   textIncludes?: string[];
+  /** El texto para el cliente, entero. */
+  exactText?: string;
   /** `true`: no puede haber texto para el cliente. */
   noText?: boolean;
   /** Fragmentos que no pueden estar en el texto para el cliente. */
@@ -257,6 +259,7 @@ export function compare(expect: SimExpect, result: SimResult): string[] {
   for (const key of expect.cites ?? []) if (!decision.usedKeys.includes(key)) diffs.push(`no cita ${key}`);
   for (const piece of expect.textIncludes ?? []) if (!(decision.text ?? "").includes(piece)) diffs.push(`el texto no dice "${piece}"`);
   for (const piece of expect.textExcludes ?? []) if ((decision.text ?? "").toLowerCase().includes(piece.toLowerCase())) diffs.push(`el texto dice "${piece}"`);
+  if (expect.exactText !== undefined) same("texto", decision.text, expect.exactText);
   if (expect.noText && decision.text !== null) diffs.push("hay un texto para el cliente y no tenía que haberlo");
   if (expect.modelCalls !== undefined) same("llamadas al modelo", modelCalls.length, expect.modelCalls);
   const replaced = replacedCounts(result) as Record<string, number> | null;
