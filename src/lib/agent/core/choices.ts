@@ -77,7 +77,7 @@ const withoutStreets = (text: string) => text.replace(/(?:\p{L}+\.?\s+){1,3}(?:n
 
 const plain = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 /** "No la de Rosal": la nombra para descartarla. Sale del texto, para leer lo que queda. */
-const withoutDiscarded = (text: string, branches: readonly KnownBranch[]): string => {
+export const withoutDiscarded = (text: string, branches: readonly KnownBranch[]): string => {
   const names = branches.map((b) => plain(short(b.name)).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).sort((a, b) => b.length - a.length);
   if (names.length === 0) return text;
   return plain(text).replace(new RegExp(`(?<![a-z])(?:no|ni|menos|salvo|excepto)\\s+(?:(?:es|en|por|la|las|el|de|del|sucursal|tkl)\\s+)*(?:${names.join("|")})(?![a-z])`, "g"), " ");
@@ -90,7 +90,7 @@ export function readNamedPlace({ choice, text, masked, earlier, branches }: Name
   const said = withoutDiscarded(whole, branches);
   const before = (): NamedPlace => {
     for (const message of earlier) {
-      const place = readPlace(withoutStreets(message), branches, false);
+      const place = readPlace(withoutDiscarded(withoutStreets(message), branches), branches, false);
       // Una zona con varias sucursales no es una sucursal elegida.
       if (place.kind === "branches") return place.ids.length === 1 ? { ...place, current: false } : { kind: "none" };
       // La nombró para descartarla ("esa no"): tampoco vale una anterior.
@@ -105,7 +105,10 @@ export function readNamedPlace({ choice, text, masked, earlier, branches }: Name
   if (choice === null && byName.kind === "none" && matchBranch(whole, branches, true).kind !== "none") return { kind: "conflict" };
   // Dos sucursales por su nombre: no se contesta por una sola, entienda lo que entienda el modelo.
   const literal = matchBranch(said, branches);
-  if (byName.kind === "several" && literal.kind === "several") return { kind: "branches", ids: byName.ids, by: "zone", current: true, each: true };
+  // "Laurel de Villa Ficticia": lo segundo es dónde queda la primera, no otra sucursal.
+  const only = literal.kind === "one" ? branches.find((b) => b.id === literal.id) : undefined;
+  const apart = byName.kind === "several" && (literal.kind === "several" || (only !== undefined && byName.ids.some((id) => id !== only.id && plain(short(branches.find((b) => b.id === id)?.name ?? "")) !== plain(only.locality ?? ""))));
+  if (byName.kind === "several" && apart) return { kind: "branches", ids: byName.ids, by: "zone", current: true, each: true };
   // El modelo dijo que no nombra ninguna, y el texto tiene el nombre de una: no se contesta por otra.
   if (choice === null) return masked ? fromText() : byName.kind === "one" ? { kind: "conflict" } : before();
   // Una sucursal que se llama como una localidad con varias no alcanza para elegirla: son varias.
@@ -113,6 +116,9 @@ export function readNamedPlace({ choice, text, masked, earlier, branches }: Name
   const ids = own !== null && own.kind === "several" ? own.ids : [...choice.branchIds];
   const by = choice.kind === "sucursal" && ids.length === 1 ? "name" : "zone";
   if (literal.kind === "none") {
+    // Entendió la que el cliente nombró para descartarla.
+    const all = matchBranch(whole, branches, true);
+    if (all.kind !== "none" && ids.some((id) => (all.kind === "one" ? [all.id] : all.ids).includes(id))) return { kind: "conflict" };
     // El modelo siguió con la que el cliente nombró antes.
     const last = before();
     return last.kind === "branches" && ids.includes(last.ids[0]) ? last : { kind: "branches", ids, by, current: true };

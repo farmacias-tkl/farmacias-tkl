@@ -61,7 +61,7 @@ export function serviceKindOf(name: string): ServiceKind | null {
   return KIND_NAMES.find(([, rx]) => rx.test(plain))?.[0] ?? null;
 }
 /** Un trámite alrededor del servicio (el carnet, un certificado) no es el servicio. */
-const PAPERWORK = /(?<!\p{L})(?:carnet|certificad\p{L}*|constancia|copia|libreta|comprobante|factura)(?!\p{L})/u;
+const PAPERWORK = /(?<!\p{L})(?:carnets?|certificad\p{L}*|constancias?|copias?|libretas?|comprobantes?|facturas?)(?!\p{L})/u;
 
 export interface AskedService { kind: ServiceKind; rows: ServiceRow[] }
 
@@ -70,8 +70,8 @@ export const asksPaperwork = (text: string): boolean => PAPERWORK.test(fold(text
 /** Pregunta con un verbo si lo hacen ("¿aplican vacunas?"), y no por el producto, el precio o un turno ("¿tienen stock de vacunas?"). */
 export const asksIfDone = (text: string): boolean => {
   const said = fold(text);
-  return /(?<!\p{L})(?:aplic\p{L}*|coloc\p{L}*|inyect(?:an|ar|arme)|pon(?:en|er|erme|es)|dan|toma(?:n|r|rme)|mid(?:en|an)|medir|control\p{L}*|hac(?:en|er|es)|realiz\p{L}*)(?!\p{L})/u.test(said)
-    && !/(?<!\p{L})(?:stock|queda\p{L}*|precio\p{L}*|cuanto\p{L}*|cuesta\p{L}*|sale|valor|turnos?|vend\p{L}*|compr\p{L}*|consegu\p{L}*|entr(?:o|aron)|llegaron)(?!\p{L})/u.test(said);
+  return /(?<!\p{L})(?:aplic\p{L}*|coloc\p{L}*|inyect(?:an|ar|arme)|pon(?:en|er|erme|es)|dan|toma(?:n|r|rme)|mid(?:en|an)|medir|control(?:an|ar|arme)|hac(?:en|er|es)|realiz\p{L}*)(?!\p{L})/u.test(said)
+    && !/(?<!\p{L})(?:stock|descuent\p{L}*|promo\p{L}*|queda\p{L}*|precio\p{L}*|cuanto\p{L}*|cuesta\p{L}*|sale|valor|turnos?|vend\p{L}*|compr\p{L}*|consegu\p{L}*|entr(?:o|aron)|llegaron)(?!\p{L})/u.test(said);
 };
 
 /** En este orden se los nombra: "aplicamos inyecciones y vacunas". */

@@ -72,7 +72,7 @@ import { checkDraft, INSURER_DENIAL, MAX_REPLY_CHARS, type PostRule } from "./po
 import { asksForProduct, orderedInSegment, type ClaimSignals } from "./text-rules";
 import { ASSISTANT_IDENTITY_PREFIX, ASSISTANT_IDENTITY_TEXT, asksIdentity, dropClosingQuestion, isIdentityQuestion, statesIdentity } from "./tone-rules";
 import { SERVICE_ASK_TEXT, SERVICE_PRODUCT_TEXT, asksIfDone, asksPaperwork, asksSpecificApplication, readPlace, readServiceDialog, serviceAnswer, serviceConditions, servicesAsked, servicesOf, type Place, type ServicesAsked } from "./service-flow";
-import { GENERAL_APPLICATIONS, placeOptions, readNamedPlace, serviceOptions, type NamedPlace, type PlaceOption, type ServiceOption } from "./choices";
+import { GENERAL_APPLICATIONS, placeOptions, readNamedPlace, serviceOptions, withoutDiscarded, type NamedPlace, type PlaceOption, type ServiceOption } from "./choices";
 import type { AgentMode, ConversationSnapshot, OrderMode, SnapshotMessage } from "./types";
 
 export type DecisionAction = "reply" | "suggest" | "derive" | "silent";
@@ -797,10 +797,11 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   };
 
   const outcomes = new Map<string, Extract<InsurerOutcome, { ok: true }>>();
-  const insurerAt = (id: string, at: string | null, zoneIds: readonly string[]): InsurerOutcome => {
+  const insurerAt = (id: string, at: string | null, zoneIds: readonly string[], asMode: InsurerMode | null = null): InsurerOutcome => {
     if (knowledgeOrNull === null) return { ok: false, reason: "INSURER_NO_DATA" };
     // Con un envío en marcha, si pregunta por una sucursal o una zona, la respuesta es por esa y no por las que despachan.
-    const about: InsurerMode = insurerMode === "delivery" && spoken.kind === "branches" && spoken.current ? "inquiry" : insurerMode;
+    // "¿Para el envío a X?": X es a dónde va, y la respuesta es la del envío.
+    const about: InsurerMode = asMode ?? (insurerMode === "delivery" && spoken.kind === "branches" && spoken.current && !/env[ií]|domicilio|mand(?:an|en|ar)|llev(?:an|en|ar)/i.test(turnQuery) ? "inquiry" : insurerMode);
     // En una consulta por una zona se contesta con todas las de ahí, aunque se sepa la sucursal.
     const outcome = insurerOutcome(id, { knowledge: knowledgeOrNull, mode: about, branchId: about === "inquiry" && zoneIds.length > 1 ? null : at, zoneIds, branchNames });
     // Los nombres los carga una persona: el texto armado se mira igual que cualquier texto que sale.
@@ -819,12 +820,14 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     const worthAsking = asked.insurerIds.length > 0 && asked.insurerIds.every((id) => knowledgeOrNull.insurers.find((i) => i.id === id)?.status === "se_trabaja");
     askPickup = () => (insurerMode === "pickup" && here === null && worthAsking ? askBranch("obras_sociales", { gate: 15, needsHuman: orderInProgress }) : null);
     // Si lo que escribió nombra una sucursal o una zona, no se pregunta todavía: se resuelve después de clasificar.
-    const ask = readNamedPlace({ ...placeInput, choice: undefined }).kind === "branches" ? null : askPickup();
+    // Si insiste ("¿hay alguien?"), tampoco: pasa a una persona, con prioridad.
+    const readsPlace = readNamedPlace({ ...placeInput, choice: undefined }).kind === "branches";
+    const ask = readsPlace || unanswered.some((m) => m.text !== null && insistsInText(m.text)) ? null : askPickup();
     if (ask) return ask;
     // Si no se puede decir nada de alguna con ninguna sucursal, deriva acá, antes de llamar al modelo.
     for (const id of namedInsurers) {
       const own = insurerAt(id, branchId, []);
-      if (!own.ok && [null, ...knowledgeOrNull.publicBranchIds].every((b) => !insurerAt(id, b, []).ok)) return derive(own.reason, { gate: 15, topic: "obras_sociales" });
+      if (!own.ok && [null, ...knowledgeOrNull.publicBranchIds].every((b) => !insurerAt(id, b, []).ok && !(readsPlace && insurerAt(id, b, [], "inquiry").ok))) return derive(own.reason, { gate: 15, topic: "obras_sociales" });
     }
   }
   /** Lo que se puede decir de cada obra social nombrada, con la sucursal que vale. Si de alguna no se puede decir nada, deriva. */
@@ -907,7 +910,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     const chosen = again?.ok ? servicesChosen(again.value?.services) : undefined;
     if (chosen !== undefined) base.choice = { services: chosen.options.map((o) => o.name), place: null };
     base.modelUsage = usage;
-    const service = chosen?.asked ?? servicesAsked(serviceDialog.query, serviceRows);
+    const service = asksPaperwork(serviceDialog.query) ? null : chosen?.asked ?? servicesAsked(serviceDialog.query, serviceRows);
     let place: Place = service === null || branches === null ? { kind: "none" } : readPlace(answerText, branches, true);
     // Un lugar que la planilla no conoce (una dirección, un barrio sin sucursal, una referencia): la más cercana que tenga el servicio.
     // Si el servicio de mapas no lo ubica, vale la lectura de siempre.
@@ -919,7 +922,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
       const near = await nearestToMessage(geo, answerText, offering, knownPlaces(knowledge));
       if (near.length > 0) place = { kind: "nearest", ids: near };
     }
-    if (place.kind !== "none" && "ids" in place && place.ids.length === 1) base.answerBranchId = place.ids[0];
+    if (place.kind !== "none") base.answerBranchId = "ids" in place && place.ids.length === 1 ? place.ids[0] : null;
     const reply = service === null || place.kind === "none" ? null : serviceReply(service, place, {});
     return reply ?? derive("BRANCH_NOT_IDENTIFIED", { topic: "servicios", intent: "consulta", topicEnabled: enabledTopics.includes("servicios") });
   }
@@ -1042,6 +1045,10 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   // La pregunta que vino con un adjunto, de un tema que no está habilitado: deriva por el adjunto, sin redactar nada.
   if (attachmentAside && action !== "reply") return derive("ATTACHMENT", { ...known, gate: 13 });
 
+  // Nombra una sucursal que existe y de la que la planilla no tiene nada: no se contesta con otra.
+  const unknownBranch = !answered && spoken.kind !== "branches" && Object.entries(branchNames).some(([id, name]) => !knowledge.allBranchIds.includes(id) && mentionsBranch(turnQuery, String(name)));
+  if (unknownBranch && (topic === "servicios" || topic === "obras_sociales" || TOPICS_THAT_ASK_BRANCH.includes(topic))) return derive("NO_ENTRY", known);
+
   // Servicios (14/12): si pregunta por vacunas, inyecciones o toma de presión, responde el código.
   // Con la sucursal sabida, o nombrada en la consulta, va la respuesta; si no, pregunta una vez
   // qué sucursal le queda cómoda. Otro servicio, o una consulta que no dice cuál, sigue como siempre.
@@ -1101,7 +1108,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   // Solo eso: un listado de sucursales u otra pregunta sobre el local pasa a una persona, como antes.
   if (topic === "sucursales") {
     // Solo la de la sucursal de la conversación: si nombra otra, o pide las de todas, no se contesta con esta.
-    const otherBranch = Object.entries(branchNames).some(([id, name]) => id !== here && unansweredSays((t) => mentionsBranch(t, String(name))));
+    const otherBranch = Object.entries(branchNames).some(([id, name]) => id !== here && unansweredSays((t) => mentionsBranch(withoutDiscarded(t, branches ?? []), String(name))));
     const askedSeveral = matchBranch(turnQuery, branches ?? [], true).kind === "several";
     if (!unansweredSays(asksAddress) || (zone.length === 0 ? otherBranch : askedSeveral) || unansweredSays(asksSeveralBranches)) return derive("TOPIC_NOT_DRAFTED", known);
     if (here === null) return askBranch(topic, { ...known, ...handoff }) ?? derive("NO_BRANCH", known);
@@ -1209,6 +1216,8 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     const corrected = answered && !resumes ? askedDays(answerText) : null;
     // Solo si nombró un día: "…, paso a retirar" no corrige nada.
     const correction = corrected !== null && corrected.length > 0 ? corrected : null;
+    // La semana que viene, o una con fechas: de esa no hay dato.
+    if (correction === null && unanswered.some((m) => m.text !== null && asksOtherWeek(m.text))) return derive("NO_ENTRY", known);
     const askedFor = correction ?? askedDays(unanswered.map((m) => m.text ?? "").join("\n"));
     if (askedFor !== null) {
       const days = resolveDays(askedFor, knownDays);
@@ -1218,8 +1227,6 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
       const texts = days.map((d) => hoursOf.get(d.alias));
       return hoursReply(texts.some((d) => d === undefined) ? null : joinHoursTexts(texts.map((d) => hoursText(d as HoursDay, hoursBranchName as string))), days.map((d) => d.alias));
     }
-    // La semana que viene, o una con fechas: de esa no hay dato.
-    if (unanswered.some((m) => m.text !== null && asksOtherWeek(m.text))) return derive("NO_ENTRY", known);
     // "De lunes a viernes", "todos los días": la semana entera. Con un feriado o un día sin dato, la redacta el modelo con lo que hay.
     const week = unanswered.some((m) => m.text !== null && asksWeek(m.text)) ? hoursWeekText([...hoursOf.values()], hoursBranchName as string) : null;
     if (week !== null) return hoursReply(week, [...hoursOf.keys()]);
