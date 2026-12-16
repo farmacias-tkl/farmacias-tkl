@@ -20,13 +20,14 @@ import type { AgentModel } from "../core/model";
 import type { GeoClient } from "../core/geo";
 import { withOrderForm } from "../core/order-agent";
 import { hasOrder, type OrderForm } from "../core/order-form";
-import { revalidate } from "../core/revalidate";
+import { revalidate, type Revalidation } from "../core/revalidate";
+import { runTurn } from "../core/turn";
 import { PLACEHOLDER_KINDS, PLACEHOLDER_LABELS } from "../core/pii-filter";
 import { ASSISTANT_IDENTITY_PREFIX } from "../core/tone-rules";
-import { buildSnapshot, replacedCounts, runSnapshot, type SimKnowledge } from "../sim/runner";
+import { buildSnapshot, replacedCounts, runSnapshot, type SimKnowledge, type SimResult } from "../sim/runner";
 import { modelCallRow, type ModelCallRecord, type ModelCallRecorder } from "../usage/record";
 import { tryBudget, type TryBudget, type TrySpend } from "./budget";
-import { ACTION_LABELS, REASON_LABELS, SECOND_READING_LABELS, SUMMARY_REASON_LABELS } from "./display";
+import { ACTION_LABELS, REASON_LABELS, SECOND_READING_LABELS, SUMMARY_REASON_LABELS, placeLabel } from "./display";
 import { buildTryConversation, parseTryRequest, type ParseFailure, type TryOptions } from "./scenario";
 
 export interface TryModelCall {
@@ -54,7 +55,13 @@ export interface TryTurn {
   intent: string | null;
   /** Lo que le llegaría al cliente: la respuesta, o el aviso que acompaña a una derivación. `null` si el agente no le escribe. */
   reply: string | null;
-  /** La decisión dejó de valer mientras se armaba (cambió la hora, por ejemplo): por qué. En una conversación real no se manda. */
+  /** Los servicios y el lugar que eligió el modelo al clasificar, de las listas de la planilla. `null`: no llegó a elegir. */
+  choice: { services: string[]; place: string | null } | null;
+  /** La sucursal con la que se contestó. */
+  branch: string | null;
+  /** Por qué hubo que decidir de nuevo en el mismo turno (cambió la hora, por ejemplo). `null`: alcanzó con una vez. */
+  redecided: string | null;
+  /** Un freno apareció mientras se armaba: cuál. No se manda nada. */
   expired: string | null;
   /** Lo que quedaría como sugerencia interna, sin mandarse. */
   suggestion: string | null;
@@ -87,7 +94,7 @@ export interface TryTurn {
   notSent: string[];
   /** Tareas que no arrancaron porque ya no entraban en el plazo del mensaje: no gastaron nada. */
   outOfTime: string[];
-  /** Tareas que el mensaje pidió por segunda vez: el tope del día cuenta una llamada de cada tarea por mensaje, y la segunda no sale. */
+  /** Tareas que el mensaje pidió por segunda vez sin haber decidido de nuevo: el tope del día cuenta una llamada de cada tarea por decisión, y la segunda no sale. */
   repeated: string[];
 }
 
@@ -162,15 +169,16 @@ export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResul
     try { await deps.record(call); } catch { recordFailed = true; }
   };
   // Si una llamada no se pudo registrar, no se hace ninguna más: no se gasta sin dejar registro.
-  const notSent: string[] = [];
-  const inner = deps.model(record, (task) => { notSent.push(task); });
-  const outOfTime: string[] = [];
-  const repeated: string[] = [];
-  const started = new Set<string>();
+  // Lo de cada vuelta por separado: si hay que decidir de nuevo (core/turn.ts), cada tarea puede salir otra vez.
+  const newRound = () => ({ notSent: [] as string[], outOfTime: [] as string[], repeated: [] as string[], started: new Set<string>(), result: null as SimResult | null });
+  const rounds = [newRound()];
+  const current = () => rounds[rounds.length - 1];
+  const inner = deps.model(record, (task) => { current().notSent.push(task); });
   const deadline = (deps.enteredAt ?? deps.now).getTime() + TRY_TURN_BUDGET_MS;
   const guarded = <I, O>(task: string, call: (input: I) => Promise<O>) => async (input: I): Promise<O> => {
     if (recordFailed) throw new RecordFailed();
-    // El tope del día reserva una llamada de cada tarea por mensaje (budget.ts): la segunda no sale. Pasa
+    const { started, repeated, outOfTime } = current();
+    // El tope del día reserva una llamada de cada tarea por decisión (budget.ts): la segunda no sale. Pasa
     // si la pantalla no mandó la ficha y hay que leer la conversación entera de nuevo.
     if (started.has(task)) { if (!repeated.includes(task)) repeated.push(task); return { ok: false, failure: "error", usage: null } as O; }
     // Sin tiempo para terminar dentro del plazo, la llamada no arranca: para el agente es una falla del modelo, y deriva.
@@ -187,21 +195,37 @@ export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResul
     verify: guarded("verify", (i: Parameters<AgentModel["verify"]>[0]) => inner.verify(i)),
     extract: guarded("extract", (i: Parameters<AgentModel["extract"]>[0]) => inner.extract(i)),
   };
-  let result;
-  try { result = await runSnapshot(snapshot, deps.knowledge, model, parsed.request.form, deps.geo ? { client: deps.geo, calls: [] } : null); }
-  catch (e) { if (e instanceof RecordFailed) return { ok: false, code: "record_failed" }; throw e; }
-  // El agente toma una llamada frenada como una falla del modelo y sigue: acá el mensaje se corta.
-  if (recordFailed) return { ok: false, code: "record_failed" };
-  const { decision, summary, order } = result;
-
-  // Como en una conversación real: antes de mandar, la decisión se revalida con la hora de ahora.
-  // y el conocimiento vigente en ese momento.
-  let fresh: SimKnowledge | null = deps.knowledge;
-  if (deps.reloadKnowledge) { try { fresh = await deps.reloadKnowledge(); } catch { fresh = null; } }
-  const later = buildTryConversation(parsed.request, deps.options, deps.clock?.() ?? deps.now);
-  const check = fresh === null ? { action: "discard", reason: "KNOWLEDGE_NOT_LOADED" } as const
-    : revalidate(decision, withOrderForm(buildSnapshot(later.messages, later.state, later.base), order.form), { knowledge: fresh.source, branchNames: fresh.branchNames }, order.form);
-  const expired = check.action === "keep" ? null : check.reason;
+  // Como en una conversación real (core/turn.ts): antes de mandar, la decisión se revalida con la hora de ahora y el
+  // conocimiento vigente en ese momento. Si algo cambió, se decide de nuevo en el mismo turno, una vez.
+  let fresh: SimKnowledge = deps.knowledge;
+  const snapshotNow = () => { const later = buildTryConversation(parsed.request, deps.options, deps.clock?.() ?? deps.now); return buildSnapshot(later.messages, later.state, later.base); };
+  let made;
+  try {
+    made = await runTurn<SimResult>({
+      decide: async (round) => {
+        if (round === 2) rounds.push(newRound());
+        const result = await runSnapshot(round === 1 ? snapshot : snapshotNow(), fresh, model, parsed.request.form, deps.geo ? { client: deps.geo, calls: [] } : null);
+        // El agente toma una llamada frenada como una falla del modelo y sigue: acá el mensaje se corta.
+        if (recordFailed) throw new RecordFailed();
+        current().result = result;
+        return { decision: result.decision, form: result.order.form, value: result };
+      },
+      check: async (decision, form): Promise<Revalidation> => {
+        if (deps.reloadKnowledge) {
+          let loaded: SimKnowledge | null = null;
+          try { loaded = await deps.reloadKnowledge(); } catch { /* no se pudo leer */ }
+          if (loaded === null) return { action: "derive", reason: "KNOWLEDGE_NOT_LOADED" };
+          fresh = loaded;
+        }
+        return revalidate(decision, withOrderForm(snapshotNow(), form), { knowledge: fresh.source, branchNames: fresh.branchNames }, form);
+      },
+      // La reserva de antes fue para una decisión: para otra, se vuelve a mirar el tope con lo ya gastado.
+      mayDecideAgain: async () => { try { return tryBudget(await deps.loadSpend()).canRun; } catch { return false; } },
+    });
+  } catch (e) { if (e instanceof RecordFailed) return { ok: false, code: "record_failed" }; throw e; }
+  const { decision, value: result, check, redecided } = made;
+  const { summary, order } = result;
+  const expired = check.action === "discard" ? check.reason : null;
   // Una decisión que dejó de valer no deja nota: habría que decidir de nuevo. La nota es una
   // sola, la de la ficha; la del resumen queda para un pedido del menú que no llegó a la ficha.
   const note = expired === null ? order.note ?? result.note : null;
@@ -210,7 +234,8 @@ export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResul
   const text = decision.text;
   const byCode = decision.template !== null || decision.reason === "ANSWERED_BY_CODE";
   // Lo que recibió el modelo: sin los pedidos que no llegaron a salir.
-  const received = sentCalls(result.modelCalls, repeated).filter((c) => !notSent.includes(c.task) && !outOfTime.includes(c.task)).map((c) => ({ task: c.task, texts: [...c.received] }));
+  const received = rounds.flatMap((r) => sentCalls(r.result?.modelCalls ?? [], r.repeated).filter((c) => !r.notSent.includes(c.task) && !r.outOfTime.includes(c.task)).map((c) => ({ task: c.task, texts: [...c.received] })));
+  const tasksOf = (list: "notSent" | "outOfTime" | "repeated") => [...new Set(rounds.flatMap((r) => r[list]))];
   // El control final de la decisión y el del resumen del pedido, haya salido el resumen o no.
   const summaryCodes = summary === null ? [] : summary.ok ? summary.summary.leakCodes : summary.reason === "FINAL_CHECK" ? summary.leakCodes : [];
   const stopped = [...new Set([...decision.leakCodes, ...summaryCodes, ...order.leakCodes])];
@@ -222,7 +247,10 @@ export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResul
     action: decision.action, actionLabel: ACTION_LABELS[decision.action],
     reason: decision.reason, reasonLabel: REASON_LABELS[decision.reason] ?? decision.reason,
     gate: decision.gate, needsHuman: decision.needsHuman, priority: decision.priority, topic: decision.topic, intent: decision.intent,
+    choice: decision.choice === null ? null : { services: [...decision.choice.services], place: decision.choice.place === null ? null : placeLabel(decision.choice.place) },
+    branch: decision.answerBranchId !== null && Object.hasOwn(fresh.branchNames, decision.answerBranchId) ? fresh.branchNames[decision.answerBranchId] : null,
     reply: reaches ? text : null,
+    redecided,
     expired,
     suggestion: decision.action === "suggest" ? text : null,
     writtenBy: text === null ? null : byCode ? "codigo" : text.startsWith(ASSISTANT_IDENTITY_PREFIX) ? "modelo_con_comienzo_del_codigo" : "modelo",
@@ -243,9 +271,9 @@ export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResul
       return { task: row.task, model: row.model, ok: row.result === "ok", inputTokens: row.inputTokens, outputTokens: row.outputTokens, costMicroUsd: row.costMicroUsd, ms: row.ms };
     }),
     modelInput: inputHasData ? null : received,
-    notSent,
-    outOfTime,
-    repeated,
+    notSent: tasksOf("notSent"),
+    outOfTime: tasksOf("outOfTime"),
+    repeated: tasksOf("repeated"),
   };
   // El gasto de después se lee de nuevo: es lo que quedó registrado. Si la lectura falla, se informa el de antes.
   let budget = before;
