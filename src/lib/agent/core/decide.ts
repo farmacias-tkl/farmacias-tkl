@@ -1231,6 +1231,9 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
       if (d.ranges.length > 0 || date === undefined) return own[i];
       const open = near.others.flatMap(({ id, name }) => {
         const found = knowledge.rangesOn?.(id, date) ?? null;
+        // La que el cliente nombró para descartarla no se le ofrece.
+        const its = String(branchNames[id]);
+        if (mentionsBranch(turnQuery, its) && !mentionsBranch(withoutDiscarded(turnQuery, branches as KnownBranch[]), its)) return [];
         if (found === null || found.ranges.length === 0 || (d.when === "today" && found.ranges.every((r) => r.to <= time))) return [];
         keys.push(found.key); ids.push(id);
         return [{ name, ranges: found.ranges }];

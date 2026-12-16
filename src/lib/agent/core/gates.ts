@@ -71,7 +71,22 @@ export type GateOutcome =
 
 const silent = (gate: GateNumber | 0, reason: SilentReason, needsHuman = false): GateOutcome => ({ action: "silent", gate, reason, needsHuman });
 
-const SHIPPING_COST_REGEXES = () => SHIPPING_QUERY_PATTERNS.COSTO.map(compiled);
+/**
+ * ¿La consulta de envío es por el costo? Solo cambia el motivo que ve el operador, no si deriva.
+ * Se lee oración por oración: el precio de un producto al lado de "¿hacen envíos?" no es el del envío,
+ * y "¿y cuánto sale?", sin decir qué, después de hablar del envío, sí.
+ */
+const SAYS_PRICE = /cu[aá]nto\s+(?:me\s+|nos\s+)?(?:sale|saldr[ií]a|cuesta|cobran|est[aá]|es|ser[ií]a)(?!\p{L})|(?<!\p{L})(?:costo|precio|valor|gratis|sin cargo|bonificado)(?!\p{L})/iu;
+const SAYS_SHIPPING = /(?<!\p{L})(?:env[ií]os?|delivery|cadete|moto|reparto)(?!\p{L})/iu;
+const ONLY_PRICE = /^\s*(?:y\s+)?cu[aá]nto\s+(?:me\s+|nos\s+)?(?:sale|saldr[ií]a|cuesta|cobran|es|ser[ií]a)(?:\s+(?:a|hasta)\s.*)?\s*$/iu;
+function asksShippingCost(texts: readonly string[]): boolean {
+  let cost = false;
+  for (const sentence of texts.flatMap((t) => t.split(/[.,;?!¿¡\n]+/))) {
+    if (ONLY_PRICE.test(sentence) || (SAYS_PRICE.test(sentence) && SAYS_SHIPPING.test(sentence))) cost = true;
+    else if (SHIPPING_REGEXES().some((rx) => rx.test(sentence))) cost = false;
+  }
+  return cost;
+}
 const SHIPPING_REGEXES = () => Object.values(SHIPPING_QUERY_PATTERNS).flat().map(compiled);
 
 const normalizeLabel = (label: string) => label.trim().toLowerCase();
@@ -220,11 +235,10 @@ export function runGates(s: ConversationSnapshot, attachmentAside = false): Gate
   // que el agente ya contestó "te derivo" sigue siendo de una persona ("¿y el envío?").
   const shipping = SHIPPING_REGEXES();
   const segmentStart = s.segmentStartAt;
-  const asksShipping = s.messages.filter((m) =>
-    m.author === "customer" && !m.isInternalNote && m.text !== null && (segmentStart === null || m.at >= segmentStart) && shipping.some((rx) => rx.test(m.text as string)));
-  // El motivo lo da la última: cuánto sale, o si llegan y cuándo.
-  const lastAsked = asksShipping[asksShipping.length - 1]?.text ?? null;
-  if (lastAsked !== null) return { action: "derive", gate: 14, reason: SHIPPING_COST_REGEXES().some((rx) => rx.test(lastAsked)) ? "SHIPPING_COST" : "SHIPPING_QUERY", orderSummaryAllowed: true };
+  const said = s.messages.flatMap((m) => (m.author === "customer" && !m.isInternalNote && m.text !== null && (segmentStart === null || m.at >= segmentStart) ? [m.text] : []));
+  const first = said.findIndex((text) => shipping.some((rx) => rx.test(text)));
+  // El motivo lo da lo último que preguntó del envío: cuánto sale, o si llegan y cuándo.
+  if (first >= 0) return { action: "derive", gate: 14, reason: asksShippingCost(said.slice(first)) ? "SHIPPING_COST" : "SHIPPING_QUERY", orderSummaryAllowed: true };
 
   return { action: "pass" };
 }

@@ -1433,6 +1433,8 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: "El domingo TKL Ámbar no abre." } },
   { name: "horario-dia-cerrado-hoy-no-ofrece-una-que-ya-cerro", group: "horario", knowledge: "zonas_domingo", base: "2026-12-20T17:00:00.000Z", messages: [c(0, "¿Ámbar abre hoy?")], script: picks("horarios", { place: "sucursal_ambar" }),
     expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: "Hoy TKL Ámbar no abre." } },
+  { name: "horario-dia-cerrado-no-ofrece-la-que-descarto", group: "horario", knowledge: "zonas_domingo", messages: [c(0, "No la de Jazmín, ¿Ámbar abre el domingo?")], script: picks("horarios", { place: "sucursal_ambar" }),
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: "El domingo TKL Ámbar no abre." } },
   { name: "horario-dia-abierto-no-suma-otras", group: "horario", knowledge: "zonas_domingo", messages: [c(0, "¿Jazmín abre el domingo?")], script: picks("horarios", { place: "sucursal_jazmin" }),
     expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: "El domingo TKL Jazmín abre de 9 a 13." } },
 

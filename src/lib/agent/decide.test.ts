@@ -241,6 +241,9 @@ test("14 · una consulta de envío deriva sin llamar al modelo, ni para clasific
   // El motivo es el de la última consulta de envío: el costo, o si llegan y cuándo.
   const why = async (...texts: string[]) => (await run(texts.map((t, i) => c(i, t)), {})).decision.reason;
   assert.deepEqual([await why("¿Hacen envíos?"), await why("¿Hacen envíos?", "¿Cuánto cuesta el delivery?"), await why("¿Cuánto cuesta el delivery?", "¿Llegan hasta Barrio Imaginario?")], ["SHIPPING_QUERY", "SHIPPING_COST", "SHIPPING_QUERY"]);
+  for (const texts of [["¿El envío a domicilio cuánto sale?"], ["¿Hacen envíos?", "¿Y cuánto sale?"], ["¿Cuánto sale el envío a Barrio Imaginario?"], ["¿El envío es gratis?"], ["costo del envío"]]) assert.equal(await why(...texts), "SHIPPING_COST", texts.join(" | "));
+  // El precio que pregunta es el de un producto.
+  for (const texts of [["¿Cuánto sale el ibuprofeno? ¿Hacen envíos?"], ["¿Hacen envíos?", "¿Cuánto sale el ibuprofeno?"]]) assert.equal(await why(...texts), "SHIPPING_QUERY", texts.join(" | "));
 });
 
 test("14 · 'quiero X a domicilio' frena la respuesta al cliente y deja armar el resumen interno", async () => {
