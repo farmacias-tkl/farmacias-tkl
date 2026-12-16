@@ -7,7 +7,7 @@ import { MARK_LABELS, MARK_TOPICS } from "@/lib/agent/eval/review";
 import { loadEvalCase, loadEvalRun } from "@/lib/agent/eval/review-service";
 import { agentDecisionLabel } from "@/lib/agent/eval/display";
 import { AUTHOR_LABELS } from "@/lib/agent/leak-test/display";
-import { REASON_LABELS, SECOND_READING_LABELS, SUMMARY_REASON_LABELS } from "@/lib/agent/try/display";
+import { REASON_LABELS, SECOND_READING_LABELS, SUMMARY_REASON_LABELS, choiceLabel } from "@/lib/agent/try/display";
 import CaseForm from "./CaseForm";
 
 export const metadata = { title: "Call Center — Evaluación del agente" };
@@ -77,6 +77,8 @@ export default async function EvalCasePage({ params }: { params: { runId: string
               <div><dt className="inline font-medium">Decisión: </dt><dd className="inline">{agentDecisionLabel(d.action, d.reason, d.needsHuman)}</dd></div>
               <div><dt className="inline font-medium">Por qué: </dt><dd className="inline">{(REASON_LABELS as Record<string, string>)[d.reason ?? ""] ?? d.reason}{d.gate === null ? "" : d.action === "reply" ? ` (con la compuerta ${d.gate} por detrás)` : ` (compuerta ${d.gate}, en código)`}</dd></div>
               {d.topic && <div><dt className="inline font-medium">Tema que clasificó: </dt><dd className="inline">{topicLabel(d.topic)}{d.intent ? ` · ${d.intent}` : ""}</dd></div>}
+              {d.choice && <div><dt className="inline font-medium">Lo que eligió el modelo: </dt><dd className="inline">{choiceLabel(d.choice)}</dd></div>}
+              {d.branch && <div><dt className="inline font-medium">Sucursal de la respuesta: </dt><dd className="inline">{d.branch}</dd></div>}
               {d.failedRule && <div><dt className="inline font-medium">Regla del texto que no pasó: </dt><dd className="inline">{d.failedRule}</dd></div>}
               {d.secondReading && d.secondReading !== "not_run" && <div><dt className="inline font-medium">Verificación: </dt><dd className="inline">{SECOND_READING_LABELS[d.secondReading] ?? d.secondReading}</dd></div>}
             </dl>
