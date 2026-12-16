@@ -1216,7 +1216,7 @@ test("una clave que arma el código no se descarta por parecer un dato: una huel
     classify: { value: { topic: "medios_de_pago", intent: "consulta", clear: true } },
     draft: { value: { text: "Sí, aceptamos tarjeta de débito.", citations: ["e1"] } }, verify: SUPPORTED,
   }, { config: { ...CONFIG, enabledTopics: ["medios_de_pago"] } });
-  assert.equal(short(pay.decision), "reply:ANSWERED_BY_CODE");
+  assert.equal(short(pay.decision), "reply:ANSWERED");
   // Un id de sucursal como los de la base, con cifras seguidas.
   const realId = "cm4x00012345abcde";
   const content = JSON.parse(JSON.stringify(sampleContent()).split(BRANCH_A).join(realId)) as ReturnType<typeof sampleContent>;
