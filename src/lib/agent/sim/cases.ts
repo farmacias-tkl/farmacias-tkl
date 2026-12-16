@@ -120,6 +120,13 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
   promociones_en_todas: () => variant((content) => { content.promocionesPorSucursal = content.promocionesPorSucursal.map((p) => ({ ...p, tienePromociones: true, texto: null })); }),
   /** Cinco sucursales en dos zonas (16/12): dos en CABA, tres en Provincia, con barrios y con el nombre para el cliente cargado con tilde. */
   zonas: () => zoned(),
+  /** Lo mismo, y los domingos abren Jazmín (de 9 a 13), Rosal y Villa Ficticia (de 10 a 18). */
+  zonas_domingo: () => zoned((content) => {
+    const sunday: Record<string, { from: string; to: string }> = { "s-jazmin": { from: "09:00", to: "13:00" }, "s-rosal": { from: "10:00", to: "18:00" }, "s-villa": { from: "10:00", to: "18:00" } };
+    content.horarios = content.horarios.map((h) => (h.dia === 7 && sunday[h.branchId] ? { ...h, franjas: [sunday[h.branchId]] } : h));
+  }),
+  /** Vacunas sin condiciones cargadas: la única condición es la de inyecciones. */
+  zonas_una_condicion: () => zoned((content) => { content.servicios = content.servicios.map((r) => (r.servicio === "Aplicación de vacunas" ? { ...r, condiciones: null } : r)); }),
   /** Lo mismo, con una sucursal activa en el sistema que no está en la planilla. */
   zonas_una_sin_datos: () => { const z = zoned(); return { ...z, branchNames: { ...z.branchNames, "s-cedro": "Cedro" } }; },
   /** Lo mismo, y las promociones no valen en Laurel. */
@@ -320,7 +327,7 @@ export const CASES: readonly SimCase[] = [
   { name: "compuerta-14-consulta-de-envio", group: "compuertas", state: A, messages: [c(0, "¿Hacen envíos?")],
     expect: { action: "derive", reason: "SHIPPING_QUERY", gate: 14, noText: true, summary: "none", order: "none" } },
   { name: "compuerta-14-costo-de-envio-sin-direccion", group: "compuertas", state: A, messages: [c(0, "¿Cuánto sale el envío?")],
-    expect: { action: "derive", reason: "SHIPPING_QUERY", gate: 14, noText: true, forbidden: ["1000"] } },
+    expect: { action: "derive", reason: "SHIPPING_COST", gate: 14, noText: true, forbidden: ["1000"] } },
 
   // ── La pregunta por la sucursal (12/12) ───────────────────────────────────────────────
   { name: "sucursal-pregunta-una-sola-cosa", group: "sucursal", state: NO_BRANCH, messages: [c(0, HOURS_QUESTION)],
@@ -1412,6 +1419,22 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "derive", reason: "BRANCH_NOT_IDENTIFIED", noText: true } },
   { name: "modelo-certificado-de-vacunas-no-es-el-servicio", group: "modelo", knowledge: "zonas", messages: [c(0, "¿Hacen certificados de vacunas en Rosal?")], script: { ...picks("servicios", { services: ["aplicacion_de_vacunas"], place: "sucursal_rosal" }), draft: { value: { text: "No sé.", citations: [] } } },
     expect: { action: "derive", reason: "DRAFT_REJECTED", noText: true } },
+
+  // Prueba en Probar del 16/12, segunda vuelta.
+  { name: "texto-una-sola-condicion-va-sin-prefijo", group: "modelo", knowledge: "zonas_una_condicion", messages: [c(0, "¿Hacen aplicaciones en Rosal?")], script: picks("servicios", { services: ["aplicaciones_en_general"], place: "sucursal_rosal" }),
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: `Sí, en TKL Rosal aplicamos inyecciones y vacunas. Hoy TKL Rosal abre de 9 a 21. ${INJECTION_NOTE}` } },
+  { name: "costo-de-envio-a-un-barrio-dice-costo", group: "compuertas", state: NO_BRANCH, messages: [c(0, "¿Cuánto sale el envío a Barrio Imaginario?")],
+    expect: { action: "derive", reason: "SHIPPING_COST", gate: 14, noText: true, modelCalls: 0 } },
+  { name: "horario-dia-cerrado-suma-la-de-la-zona-que-abre", group: "horario", knowledge: "zonas_domingo", messages: [c(0, "¿Ámbar abre el domingo?")], script: picks("horarios", { place: "sucursal_ambar" }),
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: "El domingo TKL Ámbar no abre. En CABA sí abre TKL Jazmín, de 9 a 13." } },
+  { name: "horario-dia-cerrado-en-provincia-suma-las-que-abren", group: "horario", knowledge: "zonas_domingo", messages: [c(0, "¿Laurel abre el domingo?")], script: picks("horarios", { place: "sucursal_laurel" }),
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: "El domingo TKL Laurel no abre. En Provincia sí abren TKL Rosal (Pueblo Inventado) y TKL Villa Ficticia, de 10 a 18." } },
+  { name: "horario-dia-cerrado-y-en-la-zona-no-abre-ninguna", group: "horario", knowledge: "zonas", messages: [c(0, "¿Ámbar abre el domingo?")], script: picks("horarios", { place: "sucursal_ambar" }),
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: "El domingo TKL Ámbar no abre." } },
+  { name: "horario-dia-cerrado-hoy-no-ofrece-una-que-ya-cerro", group: "horario", knowledge: "zonas_domingo", base: "2026-12-20T17:00:00.000Z", messages: [c(0, "¿Ámbar abre hoy?")], script: picks("horarios", { place: "sucursal_ambar" }),
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: "Hoy TKL Ámbar no abre." } },
+  { name: "horario-dia-abierto-no-suma-otras", group: "horario", knowledge: "zonas_domingo", messages: [c(0, "¿Jazmín abre el domingo?")], script: picks("horarios", { place: "sucursal_jazmin" }),
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: "El domingo TKL Jazmín abre de 9 a 13." } },
 
   // Textos: las listas por zona, en orden alfabético, con el nombre para el cliente.
   { name: "texto-pregunta-general-por-zona", group: "modelo", knowledge: "zonas", messages: [c(0, "¿A qué hora cierran hoy?")], script: picks("horarios"),

@@ -237,7 +237,10 @@ test("una compuerta que frena no llama al modelo", async () => {
 
 test("14 · una consulta de envío deriva sin llamar al modelo, ni para clasificar", async () => {
   const { decision: d, tasks } = await run([c(0, "¿cuánto sale el envío?")], {});
-  assert.deepEqual([short(d), d.gate, d.needsHuman, tasks.length], ["derive:SHIPPING_QUERY", 14, true, 0]);
+  assert.deepEqual([short(d), d.gate, d.needsHuman, tasks.length], ["derive:SHIPPING_COST", 14, true, 0]);
+  // El motivo es el de la última consulta de envío: el costo, o si llegan y cuándo.
+  const why = async (...texts: string[]) => (await run(texts.map((t, i) => c(i, t)), {})).decision.reason;
+  assert.deepEqual([await why("¿Hacen envíos?"), await why("¿Hacen envíos?", "¿Cuánto cuesta el delivery?"), await why("¿Cuánto cuesta el delivery?", "¿Llegan hasta Barrio Imaginario?")], ["SHIPPING_QUERY", "SHIPPING_COST", "SHIPPING_QUERY"]);
 });
 
 test("14 · 'quiero X a domicilio' frena la respuesta al cliente y deja armar el resumen interno", async () => {
@@ -955,9 +958,10 @@ test("un feriado sin fila para la sucursal deriva; con fila, se manda la del fer
   assert.equal(short(missing.decision), "derive:HOLIDAY_WITHOUT_ROW");
   const key = `feriados/2026-12-25/${BRANCH_A}`;
   const present = await run(messages(), { classify: CLASSIFY_HOURS }, christmas);
-  assert.deepEqual([short(present.decision), present.decision.template, present.decision.text], ["reply:ANSWERED_BY_CODE", "HOURS", "Hoy, feriado, TKL Inventada A no abre."]);
+  assert.deepEqual([short(present.decision), present.decision.template, present.decision.text], ["reply:ANSWERED_BY_CODE", "HOURS", "Hoy, feriado, TKL Inventada A no abre. En Provincia sí abre TKL Inventada B (Ciudad Inventada), de 9 a 13."]);
   assert.deepEqual(present.tasks, ["classify"]);
-  assert.deepEqual(present.decision.usedKeys, [key]);
+  assert.deepEqual(present.decision.usedKeys, [key, `feriados/2026-12-25/${BRANCH_B}`]);
+  assert.deepEqual(Object.keys(present.decision.usedBranchNames).sort(), [BRANCH_A, BRANCH_B].sort());
 });
 
 test("una fecha de un año sin calendario de feriados deriva", async () => {

@@ -65,12 +65,13 @@ export type GateOutcome =
   | { action: "derive"; gate: 9; reason: "CLAIM"; claim: ClaimSignals }
   | { action: "derive"; gate: GateNumber; reason: DeriveReason }
   /** Se deriva la respuesta al cliente. El resumen interno de un pedido no se frena. */
-  | { action: "derive"; gate: 14; reason: "SHIPPING_QUERY"; orderSummaryAllowed: true }
+  | { action: "derive"; gate: 14; reason: "SHIPPING_QUERY" | "SHIPPING_COST"; orderSummaryAllowed: true }
   /** No se le responde al cliente; se arma el resumen del pedido en una nota interna, atada al mensaje de cierre. */
   | { action: "order_summary"; gate: 11; reason: "ORDER_FLOW_CLOSED"; closingMessageId: string };
 
 const silent = (gate: GateNumber | 0, reason: SilentReason, needsHuman = false): GateOutcome => ({ action: "silent", gate, reason, needsHuman });
 
+const SHIPPING_COST_REGEXES = () => SHIPPING_QUERY_PATTERNS.COSTO.map(compiled);
 const SHIPPING_REGEXES = () => Object.values(SHIPPING_QUERY_PATTERNS).flat().map(compiled);
 
 const normalizeLabel = (label: string) => label.trim().toLowerCase();
@@ -219,9 +220,11 @@ export function runGates(s: ConversationSnapshot, attachmentAside = false): Gate
   // que el agente ya contestó "te derivo" sigue siendo de una persona ("¿y el envío?").
   const shipping = SHIPPING_REGEXES();
   const segmentStart = s.segmentStartAt;
-  const asksShipping = s.messages.some((m) =>
+  const asksShipping = s.messages.filter((m) =>
     m.author === "customer" && !m.isInternalNote && m.text !== null && (segmentStart === null || m.at >= segmentStart) && shipping.some((rx) => rx.test(m.text as string)));
-  if (asksShipping) return { action: "derive", gate: 14, reason: "SHIPPING_QUERY", orderSummaryAllowed: true };
+  // El motivo lo da la última: cuánto sale, o si llegan y cuándo.
+  const lastAsked = asksShipping[asksShipping.length - 1]?.text ?? null;
+  if (lastAsked !== null) return { action: "derive", gate: 14, reason: SHIPPING_COST_REGEXES().some((rx) => rx.test(lastAsked)) ? "SHIPPING_COST" : "SHIPPING_QUERY", orderSummaryAllowed: true };
 
   return { action: "pass" };
 }

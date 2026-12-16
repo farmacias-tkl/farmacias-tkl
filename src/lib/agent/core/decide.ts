@@ -46,7 +46,8 @@ import { askedDays, asksOtherWeek, asksWeek, resolveDays, type KnownDay } from "
 import { FAREWELL_START, farewellText, isClosingOnly } from "./closing";
 import { finalCheck, finalCheckMessages, leakCodes, type LeakCode } from "./final-check";
 import { GREETING_TEXT, isGreetingOnly } from "./greeting";
-import { branchLabel, hoursText, hoursWeekText, joinHoursTexts, namesOnlyBranch, type HoursDay } from "./hours-text";
+import { branchLabel, hoursText, hoursWeekText, joinHoursTexts, namesOnlyBranch, openElsewhereText, type HoursDay } from "./hours-text";
+import { othersInZone } from "./branch-list";
 import { ORDER_HOURS_PREFIX, OUT_OF_HOURS_PREFIX, chatDayText, chatWeekText, isOpenAt, nextOpening, orderHoursText, outOfHoursText, resumesText, type CallCenterDay } from "./call-center-hours";
 import { asksAddress, asksSeveralBranches, branchAddressText, mentionsBranch, withoutStreetWord } from "./branch-address";
 import { relevantPromotions } from "./promo-relevance";
@@ -78,7 +79,7 @@ import type { AgentMode, ConversationSnapshot, OrderMode, SnapshotMessage } from
 export type DecisionAction = "reply" | "suggest" | "derive" | "silent";
 
 export type DecisionReason =
-  | SilentReason | DeriveReason | "CLAIM" | "ORDER_FLOW_CLOSED" | "SHIPPING_QUERY"
+  | SilentReason | DeriveReason | "CLAIM" | "ORDER_FLOW_CLOSED" | "SHIPPING_QUERY" | "SHIPPING_COST"
   // Compuerta 15
   | "INSURER_NOT_LISTED" | "INSURER_NO_DATA" | "INSURER_NOT_ACCEPTED" | "INSURER_MODE_UNKNOWN" | "PROGRAM_AMOUNT_ASKED"
   // Antes del modelo
@@ -1212,6 +1213,37 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   const hoursReply = (text: string | null, aliases: readonly string[]): Decision => (text === null || text.length > MAX_REPLY_CHARS || leakCodes(text).length > 0 || mentionsContact(text, contactNames)
     ? derive("NO_ENTRY", known)
     : { ...base, ...known, ...handoff, ...hoursNames, action, reason: "ANSWERED_BY_CODE", template: "HOURS", text: withIdentity(text), usedKeys: aliases.map((alias) => realKey.get(alias) as string) });
+  /**
+   * El horario de esos días, en orden. De un día que no abre (16/12), también las de la misma zona
+   * (CABA o Provincia) que sí, con su horario. Una sin dato, o que hoy ya cerró, no se nombra.
+   */
+  const daysReply = (aliases: readonly string[]): Decision => {
+    const days = aliases.map((alias) => hoursOf.get(alias));
+    if (days.some((d) => d === undefined)) return derive("NO_ENTRY", known);
+    const own = (days as HoursDay[]).map((d) => hoursText(d, hoursBranchName as string));
+    const plain = hoursReply(joinHoursTexts(own), aliases);
+    const near = here === null || branches === null ? null : othersInZone(here, branches);
+    if (near === null || plain.action === "derive") return plain;
+    const time = new Date(now.getTime() - 3 * 3_600_000).toISOString().slice(11, 16);
+    const keys: string[] = [], ids: string[] = [];
+    const texts = (days as HoursDay[]).map((d, i) => {
+      const date = knownDays.find((k) => k.alias === aliases[i])?.date;
+      if (d.ranges.length > 0 || date === undefined) return own[i];
+      const open = near.others.flatMap(({ id, name }) => {
+        const found = knowledge.rangesOn?.(id, date) ?? null;
+        if (found === null || found.ranges.length === 0 || (d.when === "today" && found.ranges.every((r) => r.to <= time))) return [];
+        keys.push(found.key); ids.push(id);
+        return [{ name, ranges: found.ranges }];
+      });
+      const more = openElsewhereText(near.zone, open);
+      return more === null ? own[i] : `${own[i]} ${more}`;
+    });
+    if (ids.length === 0) return plain;
+    const full = hoursReply(joinHoursTexts(texts), aliases);
+    // Si con las otras no entra, o algo de esos nombres no puede salir, va lo que se preguntó.
+    if (full.action === "derive") return plain;
+    return { ...full, usedKeys: [...new Set([...full.usedKeys, ...keys])], usedBranchNames: { ...full.usedBranchNames, ...named((branches as KnownBranch[]).filter((b) => ids.includes(b.id))) } };
+  };
   if (knownDays.length > 0) {
     // Si al contestar la sucursal corrigió el día ("…, mejor para mañana"), vale el corregido y no el de la consulta original.
     const corrected = answered && !resumes ? askedDays(answerText) : null;
@@ -1225,8 +1257,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
       if (days === null || days.some((d) => noData.has(d.alias))) return derive("NO_ENTRY", known);
       // Más días de los que entran en una respuesta: no se contesta con algunos. Pasa a una persona.
       if (days.length > MAX_CODE_ENTRIES) return derive("TOPIC_NOT_DRAFTED", known);
-      const texts = days.map((d) => hoursOf.get(d.alias));
-      return hoursReply(texts.some((d) => d === undefined) ? null : joinHoursTexts(texts.map((d) => hoursText(d as HoursDay, hoursBranchName as string))), days.map((d) => d.alias));
+      return daysReply(days.map((d) => d.alias));
     }
     // "De lunes a viernes", "todos los días": la semana entera. Con un feriado o un día sin dato, la redacta el modelo con lo que hay.
     const week = unanswered.some((m) => m.text !== null && asksWeek(m.text)) ? hoursWeekText([...hoursOf.values()], hoursBranchName as string) : null;
@@ -1277,7 +1308,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     if (draft.citations.length > MAX_CODE_ENTRIES) return rejected("TOO_LONG");
     // Los días van en orden (hoy, mañana…), los haya citado como los haya citado.
     const days = sentKeys.filter((key) => draft.citations.includes(key));
-    return hoursReply(joinHoursTexts(days.map((key) => hoursText(hoursOf.get(key) as HoursDay, hoursBranchName as string))), days);
+    return daysReply(days);
   }
   // El texto vuelve a entrar al modelo para la segunda lectura: pasa por el filtro y por el control final, como todo lo que sale.
   const safeDraft = filterKnowledgeText(draft.text, filterConfig);

@@ -62,6 +62,9 @@ test("los dos servicios juntos, con las condiciones de cada uno", () => {
   const both = servicesOf(["vacunas", "inyecciones"], rows({}, (_, s) => ({ conditions: s === VAC ? "Con orden médica." : "Con receta." })))!;
   assert.equal(answer(both, at("tilo"))?.text, "Sí, en TKL Tilo aplicamos inyecciones y vacunas. Hoy TKL Tilo abre de 8:30 a 20:30. Inyecciones: Con receta. Vacunas: Con orden médica.");
   assert.deepEqual(answer(both, at("tilo"))?.usedKeys, ["horarios/tilo/2", `servicios/tilo/${VAC}`, `servicios/tilo/${INY}`]);
+  // Una sola condición va tal cual, sin decir de qué servicio es (16/12).
+  const one = servicesOf(["vacunas", "inyecciones"], rows({}, (_, s) => ({ conditions: s === VAC ? null : "Tené en cuenta esto." })))!;
+  assert.ok(answer(one, at("tilo"))?.text.endsWith("20:30. Tené en cuenta esto."));
   const same = servicesOf(["vacunas", "inyecciones"], rows({}, () => ({ conditions: "Con receta." })))!;
   assert.ok(answer(same, at("tilo"))?.text.endsWith("20:30. Con receta."));
 });

@@ -314,11 +314,13 @@ export function serviceAnswer(input: ServiceAnswerInput): ServiceAnswer | null {
     const kinds = parts.flatMap((p) => [...p.conditions]).map(([kind, byBranch]) => {
       // Si todas dicen lo mismo, va una vez, tal cual. Si difieren, cada una con su sucursal.
       const distinct = new Set([...byBranch.values()].filter((text) => text !== ""));
+      const single = distinct.size === 1;
       const text = distinct.size <= 1 ? [...distinct].join("") : [...byBranch].filter(([, t]) => t !== "").map(([id, t]) => `En ${label(id)}: ${t}`).join(" ");
-      return { kind, text };
+      return { kind, text, single };
     });
     const said = kinds.filter((k) => k.text !== "");
-    if (kinds.length <= 1 || (said.length === kinds.length && new Set(said.map((k) => k.text)).size === 1)) return said[0]?.text ?? "";
+    // Una sola condición en toda la respuesta va tal cual, sin "Inyecciones:" adelante (16/12).
+    if (kinds.length <= 1 || (said.every((k) => k.single) && new Set(said.map((k) => k.text)).size <= 1)) return said[0]?.text ?? "";
     return said.map((k) => `${KIND_LABEL[k.kind]}: ${k.text}`).join(" ");
   };
   // Juntos, si en cada sucursal están todos o no está ninguno. Si no, cada servicio con lo suyo.

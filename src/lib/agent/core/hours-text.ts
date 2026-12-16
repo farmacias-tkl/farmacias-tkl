@@ -9,6 +9,8 @@
  * PURO.
  */
 
+import { joinNames } from "./branch-list";
+
 const fold = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/\s+/g, " ");
 
 /** ¿El texto nombra a la sucursal ("TKL Inventada A")? Sin mirar mayúsculas ni acentos. */
@@ -58,11 +60,24 @@ function hour(hhmm: string): string {
 
 const allDay = (ranges: HoursDay["ranges"]) => ranges.length === 1 && ranges[0].from === "00:00" && ranges[0].to === "24:00";
 
+const rangesSaid = (ranges: HoursDay["ranges"]) => (allDay(ranges) ? "las 24 horas" : ranges.map((r) => `de ${hour(r.from)} a ${hour(r.to)}`).join(" y "));
+
+/**
+ * Después de "ese día no abre" (16/12): las de la misma zona que sí, con su horario. "En CABA sí
+ * abren TKL X y TKL Z, de 9 a 13; TKL W, las 24 horas." Las del mismo horario van juntas. `null`: ninguna.
+ */
+export function openElsewhereText(zone: string, open: ReadonlyArray<{ name: string; ranges: HoursDay["ranges"] }>): string | null {
+  if (open.length === 0) return null;
+  const groups = new Map<string, string[]>();
+  for (const b of open) { const said = rangesSaid(b.ranges); groups.set(said, [...(groups.get(said) ?? []), b.name]); }
+  return `En ${zone} sí ${open.length === 1 ? "abre" : "abren"} ${[...groups].map(([said, names]) => `${joinNames(names)}, ${said}`).join("; ")}.`;
+}
+
 export const hoursText = (day: HoursDay, branchName: string): string => sentence(day, `${tkl(branchName)} `);
 function sentence(day: HoursDay, who: string): string {
   const holiday = day.holiday ? ", feriado," : "";
   const when = day.when === "today" ? `Hoy${holiday}` : day.when === "tomorrow" ? `Mañana, ${day.dayName}${holiday || ","}` : `El ${day.dayName}${holiday}`;
-  const opens = day.ranges.length === 0 ? "no abre" : allDay(day.ranges) ? "abre las 24 horas" : `abre ${day.ranges.map((r) => `de ${hour(r.from)} a ${hour(r.to)}`).join(" y ")}`;
+  const opens = day.ranges.length === 0 ? "no abre" : `abre ${rangesSaid(day.ranges)}`;
   return `${when} ${who}${opens}.`;
 }
 

@@ -4,7 +4,7 @@
  *   npx tsx src/lib/agent/core/hours-text.test.ts
  */
 import assert from "node:assert/strict";
-import { hoursWeekText, hoursText, joinHoursTexts, namesBranch, namesOnlyBranch } from "./hours-text";
+import { hoursWeekText, openElsewhereText, hoursText, joinHoursTexts, namesBranch, namesOnlyBranch } from "./hours-text";
 
 let passed = 0;
 const failures: string[] = [];
@@ -72,6 +72,12 @@ test("nombrar otra sucursal no alcanza: ni una de nombre más largo que empieza 
 
 const weekOf = (ranges: (i: number) => Array<[string, string]>, holiday = -1) => ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
   .map((dayName, i) => ({ when: "next" as const, dayName, holiday: i === holiday, ranges: ranges(i).map(([from, to]) => ({ from, to })) }));
+test("las que sí abren ese día, juntando las del mismo horario (16/12)", () => {
+  const r = (from: string, to: string) => [{ from, to }];
+  assert.equal(openElsewhereText("CABA", [{ name: "TKL Tilo", ranges: r("09:00", "13:00") }]), "En CABA sí abre TKL Tilo, de 9 a 13.");
+  assert.equal(openElsewhereText("CABA", [{ name: "TKL Ceibo", ranges: r("09:00", "13:00") }, { name: "TKL Sauce", ranges: r("00:00", "24:00") }, { name: "TKL Tilo", ranges: r("09:00", "13:00") }]), "En CABA sí abren TKL Ceibo y TKL Tilo, de 9 a 13; TKL Sauce, las 24 horas.");
+  assert.equal(openElsewhereText("CABA", []), null);
+});
 test("la semana: junta los días seguidos con el mismo horario y dice cuáles no abre (16/12)", () => {
   assert.equal(hoursWeekText(weekOf((i) => (i < 5 ? [["08:00", "20:00"]] : i === 5 ? [["09:00", "13:00"]] : [])), "Inventada"), "TKL Inventada abre de lunes a viernes de 8 a 20 y los sábados de 9 a 13. Los domingos no abre.");
   assert.equal(hoursWeekText(weekOf(() => [["08:30", "20:30"]]), "Inventada"), "TKL Inventada abre todos los días de 8:30 a 20:30.");

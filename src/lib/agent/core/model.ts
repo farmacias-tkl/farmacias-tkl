@@ -240,6 +240,8 @@ export interface KnowledgeSource {
   services?(): ServiceRow[];
   /** El horario de hoy de una sucursal (hojas Horarios y Feriados), con la clave de la fila. `null`: sin dato para hoy. */
   hoursToday?(branchId: string, at: Date): { key: string; day: HoursDay } | null;
+  /** Las franjas de una sucursal en una fecha ("2026-12-20"), con la clave de la fila. Vacías: no abre. `null`: sin dato. */
+  rangesOn?(branchId: string, date: string): { key: string; ranges: HoursDay["ranges"] } | null;
   /** Las sucursales de las que salen los envíos (dato de la planilla). Vacío si no está cargado. */
   dispatchBranchIds: readonly string[];
   select(topic: Topic, branchId: string | null, at: Date): SelectResult;
