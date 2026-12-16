@@ -237,7 +237,15 @@ test("una compuerta que frena no llama al modelo", async () => {
 
 test("14 · una consulta de envío deriva sin llamar al modelo, ni para clasificar", async () => {
   const { decision: d, tasks } = await run([c(0, "¿cuánto sale el envío?")], {});
-  assert.deepEqual([short(d), d.gate, d.needsHuman, tasks.length], ["derive:SHIPPING_QUERY", 14, true, 0]);
+  assert.deepEqual([short(d), d.gate, d.needsHuman, tasks.length], ["derive:SHIPPING_COST", 14, true, 0]);
+  // El motivo es el de la última consulta de envío: el costo (o si llegan, que es la misma consulta), o cuándo.
+  const why = async (...texts: string[]) => (await run(texts.map((t, i) => c(i, t)), {})).decision.reason;
+  assert.deepEqual([await why("¿Hacen envíos?"), await why("¿Hacen envíos?", "¿Cuánto cuesta el delivery?"), await why("¿Cuánto cuesta el delivery?", "¿Llegan hasta Barrio Imaginario?")], ["SHIPPING_COST", "SHIPPING_COST", "SHIPPING_COST"]);
+  // "Envío en curso" es solo de un pedido ya hecho (17/12).
+  assert.deepEqual([await why("¿Cuándo llega mi pedido?"), await why("¿Cuándo llega mi pedido?", "¿Cuánto sale el envío?"), await why("¿En cuánto entregan?")], ["SHIPPING_IN_PROGRESS", "SHIPPING_COST", "SHIPPING_QUERY"]);
+  for (const texts of [["¿El envío a domicilio cuánto sale?"], ["¿Hacen envíos?", "¿Y cuánto sale?"], ["¿Cuánto sale el envío a Barrio Imaginario?"], ["¿El envío es gratis?"], ["costo del envío"]]) assert.equal(await why(...texts), "SHIPPING_COST", texts.join(" | "));
+  // El precio que pregunta es el de un producto.
+  assert.equal(await why("¿Aplican vacunas a domicilio?", "¿Cuánto sale el ibuprofeno?"), "SHIPPING_QUERY");
 });
 
 test("14 · 'quiero X a domicilio' frena la respuesta al cliente y deja armar el resumen interno", async () => {
@@ -931,7 +939,7 @@ test("una pregunta por la sucursal de un tramo anterior no captura la consulta q
   assert.deepEqual([short(after.decision), after.decision.branchId, after.decision.answerBranchId, after.decision.text], ["reply:ANSWERED_BY_CODE", null, BRANCH_B, "Hoy TKL Inventada B abre de 9 a 13."]);
   // Si la sucursal aparece por la etiqueta y el cliente escribe otra cosa, eso es lo que se contesta: no la consulta vieja.
   const labelled = await run([c(0, "¿A qué hora cierran hoy?"), msg("agent", 1, ASK), c(2, "¿Hacen envíos?")], { classify: { value: { topic: null, intent: "consulta", clear: false } } });
-  assert.equal(short(labelled.decision), "derive:SHIPPING_QUERY");
+  assert.equal(short(labelled.decision), "derive:SHIPPING_COST");
   // Un saludo de antes de una reapertura no se contesta.
   const oldHello = [c(0, "Hola")];
   const stale = await run(oldHello, { classify: { value: { topic: null, intent: "saludo", clear: false } } }, { segmentStartAt: new Date(oldHello[0].at.getTime() + 60_000) });
@@ -955,9 +963,10 @@ test("un feriado sin fila para la sucursal deriva; con fila, se manda la del fer
   assert.equal(short(missing.decision), "derive:HOLIDAY_WITHOUT_ROW");
   const key = `feriados/2026-12-25/${BRANCH_A}`;
   const present = await run(messages(), { classify: CLASSIFY_HOURS }, christmas);
-  assert.deepEqual([short(present.decision), present.decision.template, present.decision.text], ["reply:ANSWERED_BY_CODE", "HOURS", "Hoy, feriado, TKL Inventada A no abre."]);
+  assert.deepEqual([short(present.decision), present.decision.template, present.decision.text], ["reply:ANSWERED_BY_CODE", "HOURS", "Hoy, feriado, TKL Inventada A no abre. En Provincia sí abre TKL Inventada B (Ciudad Inventada), de 9 a 13."]);
   assert.deepEqual(present.tasks, ["classify"]);
-  assert.deepEqual(present.decision.usedKeys, [key]);
+  assert.deepEqual(present.decision.usedKeys, [key, `feriados/2026-12-25/${BRANCH_B}`]);
+  assert.deepEqual(Object.keys(present.decision.usedBranchNames).sort(), [BRANCH_A, BRANCH_B].sort());
 });
 
 test("una fecha de un año sin calendario de feriados deriva", async () => {

@@ -120,6 +120,13 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
   promociones_en_todas: () => variant((content) => { content.promocionesPorSucursal = content.promocionesPorSucursal.map((p) => ({ ...p, tienePromociones: true, texto: null })); }),
   /** Cinco sucursales en dos zonas (16/12): dos en CABA, tres en Provincia, con barrios y con el nombre para el cliente cargado con tilde. */
   zonas: () => zoned(),
+  /** Lo mismo, y los domingos abren Jazmín (de 9 a 13), Rosal y Villa Ficticia (de 10 a 18). */
+  zonas_domingo: () => zoned((content) => {
+    const sunday: Record<string, { from: string; to: string }> = { "s-jazmin": { from: "09:00", to: "13:00" }, "s-rosal": { from: "10:00", to: "18:00" }, "s-villa": { from: "10:00", to: "18:00" } };
+    content.horarios = content.horarios.map((h) => (h.dia === 7 && sunday[h.branchId] ? { ...h, franjas: [sunday[h.branchId]] } : h));
+  }),
+  /** Vacunas sin condiciones cargadas: la única condición es la de inyecciones. */
+  zonas_una_condicion: () => zoned((content) => { content.servicios = content.servicios.map((r) => (r.servicio === "Aplicación de vacunas" ? { ...r, condiciones: null } : r)); }),
   /** Lo mismo, con una sucursal activa en el sistema que no está en la planilla. */
   zonas_una_sin_datos: () => { const z = zoned(); return { ...z, branchNames: { ...z.branchNames, "s-cedro": "Cedro" } }; },
   /** Lo mismo, y las promociones no valen en Laurel. */
@@ -263,6 +270,7 @@ const GEO: GeoScript = {
 };
 const ASKED_PICKUP = [c(0, "Quiero un jarabe inventado"), agente(1, ASK_MODE_TEXT), c(2, "lo retiro"), agente(3, ASK_PICKUP_AB)];
 const askedAddress = (answer: string): SimMessage[] => [c(0, "Quiero un jarabe inventado"), agente(1, ASK_MODE_TEXT), c(2, "envío a domicilio"), agente(3, ASK_ADDRESS_TEXT), c(4, answer)];
+const SHIPPING_TEXT = "Sí, hacemos envíos a domicilio en CABA, Munro y San Miguel. Pasame tu dirección y un compañero te confirma el costo en breve.";
 const GREETING = "¡Hola! ¿En qué te puedo ayudar?";
 const HOURS_SCRIPT = { classify: classify("horarios"), draft: hoursReply((ranges) => `Hoy TKL Inventada A abre de ${ranges}.`), verify: SUPPORTED };
 const HOURS_SCRIPT_B = { classify: classify("horarios"), draft: hoursReply((ranges) => `Hoy TKL Inventada B abre de ${ranges}.`), verify: SUPPORTED };
@@ -308,6 +316,19 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "silent", reason: "MENU_ACTIVE", gate: 11, modelCalls: 0 } },
   { name: "compuerta-11-cierre-por-asesor-sin-pedido", group: "compuertas", state: A, messages: [c(0, "Asesor"), menu(1, CLOSING)],
     expect: { action: "silent", reason: "MENU_ACTIVE", gate: 11, modelCalls: 0, summary: "none" } },
+  // 17/12: el menú sigue con la palabra, pero lo que escribió es para una persona: queda marcado con prioridad y no se le escribe.
+  { name: "menu-activo-con-un-pago-de-la-tienda-marca-prioridad", group: "compuertas", state: { ...A, status: "pending" }, messages: [c(0, "Hola"), menu(1, "Elegí una opción"), c(2, "Compré en la tienda online y ya pagué"), menu(3, "Elegí una opción")],
+    expect: { action: "derive", reason: "PAYMENT_IN_MENU", gate: 11, needsHuman: true, priority: true, noText: true, modelCalls: 0, summary: "none", order: "none" } },
+  { name: "menu-activo-con-un-pago-fuera-de-horario-no-le-escribe", group: "compuertas", knowledge: "con_call_center", base: "2026-12-15T23:30:00.000Z", state: A, messages: [c(0, "No me deja pagar con la tarjeta en la web"), menu(1, "Elegí una opción")],
+    expect: { action: "derive", reason: "PAYMENT_IN_MENU", gate: 11, priority: true, noText: true, modelCalls: 0 } },
+  { name: "menu-activo-con-una-devolucion-marca-prioridad", group: "compuertas", state: { ...A, status: "pending" }, messages: [c(0, "Hola"), menu(1, "Elegí una opción"), c(2, "Quiero pedir una devolución")],
+    expect: { action: "derive", reason: "CLAIM", gate: 9, priority: true, noText: true, modelCalls: 0 } },
+  { name: "menu-activo-con-un-reclamo-fuera-de-horario-no-le-escribe", group: "compuertas", knowledge: "con_call_center", base: "2026-12-15T23:30:00.000Z", state: A, messages: [c(0, "Quiero hacer un reclamo"), menu(1, "Elegí una opción")],
+    expect: { action: "derive", reason: "CLAIM", gate: 9, priority: true, noText: true, modelCalls: 0 } },
+  { name: "menu-activo-con-una-urgencia-marca-prioridad", group: "compuertas", state: { ...A, status: "pending" }, messages: [c(0, "Es urgente"), menu(1, "Elegí una opción")],
+    expect: { action: "derive", reason: "URGENT", gate: 10, priority: true, noText: true, modelCalls: 0 } },
+  { name: "menu-activo-con-los-medios-de-pago-no-marca", group: "compuertas", state: { ...A, status: "pending" }, messages: [c(0, "¿Qué medios de pago tienen?"), menu(1, "Elegí una opción")],
+    expect: { action: "silent", reason: "MENU_ACTIVE", gate: 11, needsHuman: false, priority: false, modelCalls: 0 } },
   { name: "compuerta-12-sin-mensaje-del-cliente", group: "compuertas", state: A, messages: [agente(0, "Hola, ¿en qué te ayudo?")],
     expect: { action: "silent", reason: "NO_CUSTOMER_MESSAGE", gate: 12, modelCalls: 0 } },
   { name: "compuerta-12-ventana-cerrada", group: "compuertas", state: { ...A, nowMinute: 25 * 60 }, messages: [c(0, HOURS_QUESTION)],
@@ -318,9 +339,59 @@ export const CASES: readonly SimCase[] = [
   { name: "compuerta-13-adjunto-sin-identificar", group: "compuertas", state: A, messages: [c(0, null, { attachment: "image" })],
     expect: { action: "derive", reason: "ATTACHMENT", gate: 13, modelCalls: 0 } },
   { name: "compuerta-14-consulta-de-envio", group: "compuertas", state: A, messages: [c(0, "¿Hacen envíos?")],
-    expect: { action: "derive", reason: "SHIPPING_QUERY", gate: 14, noText: true, summary: "none", order: "none" } },
+    expect: { action: "reply", reason: "SHIPPING_INFO", gate: 14, topic: "envios", needsHuman: false, exactText: SHIPPING_TEXT, modelCalls: 0, summary: "none", order: "none" } },
   { name: "compuerta-14-costo-de-envio-sin-direccion", group: "compuertas", state: A, messages: [c(0, "¿Cuánto sale el envío?")],
-    expect: { action: "derive", reason: "SHIPPING_QUERY", gate: 14, noText: true, forbidden: ["1000"] } },
+    expect: { action: "reply", reason: "SHIPPING_INFO", gate: 14, exactText: SHIPPING_TEXT, forbidden: ["1000"] } },
+  // Envíos (17/12): la consulta general la contesta el código; con la dirección, pasa a una persona con su nota.
+  { name: "envio-hacen-y-cuanto-valen", group: "envios", state: A, messages: [c(0, "¿Hacen envíos? ¿Cuánto valen?")],
+    expect: { action: "reply", reason: "SHIPPING_INFO", exactText: SHIPPING_TEXT, needsHuman: false, modelCalls: 0 } },
+  { name: "envio-las-zonas-salen-de-la-planilla", group: "envios", knowledge: "geo", state: A, messages: [c(0, "Hola, ¿hasta dónde hacen envíos?")],
+    expect: { action: "reply", reason: "SHIPPING_INFO", exactText: "Sí, hacemos envíos a domicilio en Capital y Villa Ficticia. Pasame tu dirección y un compañero te confirma el costo en breve." } },
+  { name: "envio-en-horario-sin-aviso", group: "envios", knowledge: "con_call_center", state: A, messages: [c(0, "¿Hacen envíos?")],
+    expect: { action: "reply", reason: "SHIPPING_INFO", exactText: SHIPPING_TEXT } },
+  { name: "envio-fuera-de-horario-dice-cuando-retoma", group: "envios", knowledge: "con_call_center", base: "2026-12-15T23:30:00.000Z", state: A, messages: [c(0, "¿Hacen envíos?")],
+    expect: { action: "reply", reason: "SHIPPING_INFO", exactText: `${SHIPPING_TEXT} En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9.` } },
+  { name: "envio-el-domingo-dice-que-no-hay", group: "envios", knowledge: "con_call_center", base: "2026-12-20T15:00:00.000Z", state: A, messages: [c(0, "¿Cuánto sale el envío a Palermo?")],
+    expect: { action: "reply", reason: "SHIPPING_INFO", exactText: `${SHIPPING_TEXT} Domingos y feriados no hay envíos. En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9.` } },
+  { name: "envio-un-feriado-dice-que-no-hay", group: "envios", knowledge: "con_call_center", base: "2026-12-25T15:00:00.000Z", state: A, messages: [c(0, "¿Hacen envíos?")],
+    expect: { action: "reply", reason: "SHIPPING_INFO", textIncludes: [SHIPPING_TEXT, "Domingos y feriados no hay envíos."] } },
+  { name: "envio-pasa-la-direccion-deriva-con-nota", group: "envios", state: A, messages: [c(0, "¿Hacen envíos? ¿Cuánto valen?"), agente(1, SHIPPING_TEXT), c(2, "Calle Inventada 1234")],
+    expect: { action: "derive", reason: "SHIPPING_COST", gate: 14, needsHuman: true, priority: false, noText: true, modelNeverSees: ["1234"], order: { noteIncludes: ["Consulta de costo de envío.", "Dirección: recibida"], noteExcludes: ["1234", "Inventada"] } } },
+  { name: "envio-pasa-la-direccion-fuera-de-horario-no-repite-el-aviso", group: "envios", knowledge: "con_call_center", base: "2026-12-15T23:30:00.000Z", state: A,
+    messages: [c(0, "¿Hacen envíos?"), agente(1, `${SHIPPING_TEXT} En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9.`), c(2, "Los Inventados 742, Munro")],
+    expect: { action: "derive", reason: "SHIPPING_COST", noText: true, priority: false } },
+  { name: "envio-pasa-solo-el-barrio-deriva", group: "envios", state: A, messages: [c(0, "¿Hacen envíos?"), agente(1, SHIPPING_TEXT), c(2, "Palermo")],
+    expect: { action: "derive", reason: "SHIPPING_COST", noText: true, order: { noteIncludes: ["Consulta de costo de envío.", "Dirección: falta"] } } },
+  { name: "envio-la-direccion-en-la-misma-consulta-deriva", group: "envios", state: A, messages: [c(0, "¿Cuánto sale el envío a Calle Inventada 1234?")],
+    expect: { action: "derive", reason: "SHIPPING_COST", noText: true, order: { noteIncludes: ["Consulta de costo de envío.", "Dirección: recibida"] } } },
+  { name: "envio-con-mapas-la-nota-lleva-distancia-y-tarifa", group: "envios", knowledge: "geo", state: GEO_ON, geo: GEO,
+    messages: [c(0, "¿Cuánto sale el envío?"), agente(1, "Sí, hacemos envíos a domicilio en Capital y Villa Ficticia. Pasame tu dirección y un compañero te confirma el costo en breve."), c(2, "Calle Inventada 1234")],
+    expect: { action: "derive", reason: "SHIPPING_COST", noText: true, geoSent: ["Calle Inventada 1234"], geoRoutes: 1,
+      order: { noteIncludes: ["Consulta de costo de envío.", "zona Capital", "Distancia en auto: 3,2 km.", "Tarifa de la planilla: $6.000"] } } },
+  { name: "envio-vuelve-a-preguntar-deriva", group: "envios", state: A, messages: [c(0, "¿Hacen envíos?"), agente(1, SHIPPING_TEXT), c(2, "¿Pero cuánto sale el envío a Palermo?")],
+    expect: { action: "derive", reason: "SHIPPING_COST", noText: true } },
+  { name: "envio-agradece-y-se-despide", group: "envios", state: A, messages: [c(0, "¿Hacen envíos?"), agente(1, SHIPPING_TEXT), c(2, "gracias")],
+    expect: { action: "reply", reason: "FAREWELL", needsHuman: false } },
+  { name: "envio-cuando-llega-mi-pedido-es-envio-en-curso", group: "envios", state: A, messages: [c(0, "¿Cuándo llega mi pedido?")],
+    expect: { action: "derive", reason: "SHIPPING_IN_PROGRESS", gate: 14, noText: true, modelCalls: 0 } },
+  { name: "envio-cuando-entregan-no-es-un-pedido-en-curso", group: "envios", state: A, messages: [c(0, "¿En cuánto entregan?")],
+    expect: { action: "derive", reason: "SHIPPING_QUERY", noText: true } },
+  { name: "envio-los-domingos-no-dice-que-si", group: "envios", state: A, messages: [c(0, "¿Hacen envíos los domingos?")],
+    expect: { action: "derive", reason: "SHIPPING_COST", gate: 14, noText: true } },
+  { name: "envio-al-interior-no-dice-que-si", group: "envios", state: A, messages: [c(0, "¿Hacen envíos al interior?")],
+    expect: { action: "derive", reason: "SHIPPING_COST", noText: true } },
+  { name: "envio-es-gratis-no-dice-que-si", group: "envios", state: A, messages: [c(0, "¿El envío es gratis?")],
+    expect: { action: "derive", reason: "SHIPPING_COST", noText: true } },
+  { name: "envio-con-otra-pregunta-deriva", group: "envios", state: A, messages: [c(0, "¿Hacen envíos? ¿Tienen descuento con débito?")],
+    expect: { action: "derive", reason: "SHIPPING_COST", gate: 14, noText: true } },
+  { name: "envio-un-servicio-a-domicilio-no-es-un-envio", group: "envios", state: A, messages: [c(0, "¿Aplican vacunas a domicilio?")],
+    expect: { action: "derive", reason: "SHIPPING_QUERY", gate: 14, noText: true } },
+  { name: "envio-con-un-pedido-en-curso-deriva", group: "envios", state: NO_BRANCH, script: TAKE, messages: [c(0, "Quiero un jarabe inventado"), agente(1, ASK_MODE_TEXT), c(2, "¿Cuánto sale el envío?")],
+    expect: { action: "derive", reason: "SHIPPING_COST", noText: true, order: { items: ["jarabe inventado | ?"] } } },
+  { name: "envio-en-modo-sugerir-es-una-sugerencia", group: "envios", state: { ...A, mode: "suggest" }, messages: [c(0, "¿Hacen envíos?")],
+    expect: { action: "suggest", reason: "SHIPPING_INFO", needsHuman: true, textIncludes: [SHIPPING_TEXT] } },
+  { name: "envio-con-el-tema-apagado-deriva", group: "envios", state: { ...A, enabledTopics: ["horarios"] }, messages: [c(0, "¿Hacen envíos?")],
+    expect: { action: "derive", reason: "SHIPPING_COST", noText: true, needsHuman: true } },
 
   // ── La pregunta por la sucursal (12/12) ───────────────────────────────────────────────
   { name: "sucursal-pregunta-una-sola-cosa", group: "sucursal", state: NO_BRANCH, messages: [c(0, HOURS_QUESTION)],
@@ -393,7 +464,7 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "reply", reason: "INSURER_ACCEPTED", topic: "obras_sociales", textIncludes: ["TKL Inventada B", "Obra Social Alfa"] } },
   // Lo que no depende de una sucursal no pregunta.
   { name: "sucursal-envios-no-pregunta", group: "sucursal", state: NO_BRANCH, messages: [c(0, "¿Hacen envíos a domicilio?")], script: { classify: classify("envios") },
-    expect: { action: "derive", reason: "SHIPPING_QUERY", textExcludes: ["sucursal"] } },
+    expect: { action: "reply", reason: "SHIPPING_INFO", textExcludes: ["sucursal"] } },
   { name: "sucursal-obra-social-en-general-no-pregunta", group: "sucursal", state: NO_BRANCH, messages: [c(0, "¿Trabajan con Obra Social Alfa?")], script: { classify: classify("obras_sociales") },
     expect: { action: "reply", reason: "INSURER_ACCEPTED", topic: "obras_sociales", textExcludes: ["¿De qué sucursal"] } },
   { name: "sucursal-promociones-pregunta-una-vez", group: "sucursal", state: NO_BRANCH, messages: [c(0, "¿Tienen alguna promo?")],
@@ -1412,6 +1483,24 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "derive", reason: "BRANCH_NOT_IDENTIFIED", noText: true } },
   { name: "modelo-certificado-de-vacunas-no-es-el-servicio", group: "modelo", knowledge: "zonas", messages: [c(0, "¿Hacen certificados de vacunas en Rosal?")], script: { ...picks("servicios", { services: ["aplicacion_de_vacunas"], place: "sucursal_rosal" }), draft: { value: { text: "No sé.", citations: [] } } },
     expect: { action: "derive", reason: "DRAFT_REJECTED", noText: true } },
+
+  // Prueba en Probar del 16/12, segunda vuelta.
+  { name: "texto-una-sola-condicion-va-sin-prefijo", group: "modelo", knowledge: "zonas_una_condicion", messages: [c(0, "¿Hacen aplicaciones en Rosal?")], script: picks("servicios", { services: ["aplicaciones_en_general"], place: "sucursal_rosal" }),
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: `Sí, en TKL Rosal aplicamos inyecciones y vacunas. Hoy TKL Rosal abre de 9 a 21. ${INJECTION_NOTE}` } },
+  { name: "costo-de-envio-a-un-barrio-dice-costo", group: "compuertas", state: NO_BRANCH, messages: [c(0, "¿Cuánto sale el envío a Barrio Imaginario?")],
+    expect: { action: "reply", reason: "SHIPPING_INFO", gate: 14, textIncludes: ["Pasame tu dirección"], modelCalls: 0 } },
+  { name: "horario-dia-cerrado-suma-la-de-la-zona-que-abre", group: "horario", knowledge: "zonas_domingo", messages: [c(0, "¿Ámbar abre el domingo?")], script: picks("horarios", { place: "sucursal_ambar" }),
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: "El domingo TKL Ámbar no abre. En CABA sí abre TKL Jazmín, de 9 a 13." } },
+  { name: "horario-dia-cerrado-en-provincia-suma-las-que-abren", group: "horario", knowledge: "zonas_domingo", messages: [c(0, "¿Laurel abre el domingo?")], script: picks("horarios", { place: "sucursal_laurel" }),
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: "El domingo TKL Laurel no abre. En Provincia sí abren TKL Rosal (Pueblo Inventado) y TKL Villa Ficticia, de 10 a 18." } },
+  { name: "horario-dia-cerrado-y-en-la-zona-no-abre-ninguna", group: "horario", knowledge: "zonas", messages: [c(0, "¿Ámbar abre el domingo?")], script: picks("horarios", { place: "sucursal_ambar" }),
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: "El domingo TKL Ámbar no abre." } },
+  { name: "horario-dia-cerrado-hoy-no-ofrece-una-que-ya-cerro", group: "horario", knowledge: "zonas_domingo", base: "2026-12-20T17:00:00.000Z", messages: [c(0, "¿Ámbar abre hoy?")], script: picks("horarios", { place: "sucursal_ambar" }),
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: "Hoy TKL Ámbar no abre." } },
+  { name: "horario-dia-cerrado-no-ofrece-la-que-descarto", group: "horario", knowledge: "zonas_domingo", messages: [c(0, "No la de Jazmín, ¿Ámbar abre el domingo?")], script: picks("horarios", { place: "sucursal_ambar" }),
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: "El domingo TKL Ámbar no abre." } },
+  { name: "horario-dia-abierto-no-suma-otras", group: "horario", knowledge: "zonas_domingo", messages: [c(0, "¿Jazmín abre el domingo?")], script: picks("horarios", { place: "sucursal_jazmin" }),
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: "El domingo TKL Jazmín abre de 9 a 13." } },
 
   // Textos: las listas por zona, en orden alfabético, con el nombre para el cliente.
   { name: "texto-pregunta-general-por-zona", group: "modelo", knowledge: "zonas", messages: [c(0, "¿A qué hora cierran hoy?")], script: picks("horarios"),

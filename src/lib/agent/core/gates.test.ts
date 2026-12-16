@@ -255,16 +255,32 @@ test("13 · los dominios de receta salen de la configuración", () => {
   assert.equal(short(runGates(snap([c(0, "https://sitio-inventado.example/")], { config: { ...CONFIG, prescriptionDomains: [] } }))), "pass");
 });
 
+test("11 · con el menú activo, un pago es para una persona (17/12)", () => {
+  const menu = (text: string, extra = {}) => short(runGates(snap([c(0, text), msg("bot", 1, "Elegí una opción")], extra)));
+  for (const text of ["ya pagué", "Hice el pago en la tienda online", "Me rechazó la tarjeta", "el pago me figura pendiente", "Tengo un problema con el pago", "Me cobraron y no tengo el pedido", "te paso el comprobante", "no me llegó el link de pago", "No se acreditó la transferencia", "no les figura mi transferencia"]) {
+    assert.equal(menu(text), "derive:11:PAYMENT_IN_MENU", text);
+  }
+  for (const text of ["¿Qué medios de pago tienen?", "¿Puedo pagar con tarjeta?", "¿Aceptan transferencia?", "Todavía no pagué", "Pedir medicamentos", "Tienda online"]) assert.equal(menu(text), "silent:11:MENU_ACTIVE", text);
+  // Lo de un tramo anterior, o lo que ya contestó el agente, no marca otra vez.
+  assert.equal(menu("ya pagué", { segmentStartAt: at(0.5) }), "silent:11:MENU_ACTIVE");
+  assert.equal(short(runGates(snap([c(0, "ya pagué"), msg("agent", 1, "¿Me pasás el comprobante?"), c(2, "Hola"), msg("bot", 3, "Elegí una opción")]))), "silent:11:MENU_ACTIVE");
+  // Con el menú sin la palabra sigue el camino de siempre.
+  assert.equal(short(runGates(snap([c(0, "ya pagué")]))), "pass");
+});
+
 // ── 14 ───────────────────────────────────────────────────────────────────────────────
 
 const SHIPPING = { action: "derive", gate: 14, reason: "SHIPPING_QUERY", orderSummaryAllowed: true } as const;
 
 test("14 · una consulta de envío que depende del recorrido deriva la respuesta", () => {
-  for (const t of [
-    "¿cuánto sale el envío?", "Cuanto cobran el delivery a mi zona", "el costo del envío cuál es", "¿el envío es gratis?",
-    "¿hacen envíos?", "¿Llegan a Villa Inventada?", "¿cuál es la zona de reparto?", "¿mandan a domicilio?",
-    "¿cuándo llega?", "a qué hora lo traen", "¿en cuánto llega?", "¿llega hoy?",
-  ]) assert.deepEqual(runGates(snap([c(0, t)])), SHIPPING, t);
+  for (const t of ["¿cuánto sale el envío?", "Cuanto cobran el delivery a mi zona", "el costo del envío cuál es", "¿el envío es gratis?", "¿hacen envíos?", "¿Llegan a Villa Inventada?", "¿cuál es la zona de reparto?", "¿mandan a domicilio?", "¿cuánto valen los envíos?"]) {
+    assert.deepEqual(runGates(snap([c(0, t)])), { ...SHIPPING, reason: "SHIPPING_COST" }, t);
+  }
+  // Cuándo llega lo que ya pidió: "envío en curso" (17/12).
+  for (const t of ["¿cuándo llega?", "a qué hora lo traen", "¿en cuánto llega?", "¿llega hoy?", "¿Cuándo llega mi pedido?"]) {
+    assert.deepEqual(runGates(snap([c(0, t)])), { ...SHIPPING, reason: "SHIPPING_IN_PROGRESS" }, t);
+  }
+  for (const t of ["¿en cuánto entregan?", "envío a domicilio", "¿aplican vacunas a domicilio?"]) assert.deepEqual(runGates(snap([c(0, t)])), SHIPPING, t);
 });
 
 test("14 · lo que no es una consulta de envío pasa", () => {
@@ -286,7 +302,7 @@ test("14 · 'quiero X a domicilio' frena la respuesta, pero no el resumen intern
 
 test("14 · una consulta de envío sigue frenando en todo el tramo; en un tramo nuevo, no", () => {
   const answered = [c(0, "¿Llegan a mi zona?"), msg("agent", 1, "Lo reviso."), c(2, "¿Y el envío?")];
-  assert.deepEqual(runGates(snap(answered)), SHIPPING);
+  assert.deepEqual(runGates(snap(answered)), { ...SHIPPING, reason: "SHIPPING_COST" });
   assert.deepEqual(runGates(snap(answered, { segmentStartAt: at(2) })), { action: "pass" });
 });
 

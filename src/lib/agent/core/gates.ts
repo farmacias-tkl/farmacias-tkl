@@ -40,8 +40,9 @@
 import { scopeKey } from "../channel/types";
 import {
   MENU_LEAVE_ORDER_OPTIONS, MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION, PAUSE_LABEL, PAYMENT_LINK_REGEX, prescriptionLinkRegex, prescriptionMentionRegex,
-  SHIPPING_QUERY_PATTERNS,
 } from "./gate-patterns";
+import { talksPayment } from "./operator-matters";
+import { answersShippingAddress, asksShipping, shippingReason, shippingSaid, type ShippingReason } from "./shipping";
 import { claimSignals, compiled, hasClaim, isInsisting, isMenuClosing, isUrgent, type ClaimSignals } from "./text-rules";
 import type { ConversationSnapshot, SnapshotMessage } from "./types";
 
@@ -55,7 +56,7 @@ export type SilentReason =
   | "INVALID_SNAPSHOT" | "MASTER_SWITCH_OFF" | "MODE_OFF" | "OUT_OF_SCOPE" | "PAUSED" | "RESOLVED" | "UNKNOWN_PARTY"
   | "ERROR_FLAGGED" | "HUMAN_ASSIGNED" | "HUMAN_WROTE" | "PAYMENT_LINK" | "UNCONFIRMED_SEND" | "MENU_ACTIVE" | "NO_CUSTOMER_MESSAGE";
 
-export type DeriveReason = "URGENT" | "INSISTING" | "WINDOW_CLOSED" | "PRESCRIPTION_LINK" | "ATTACHMENT";
+export type DeriveReason = "URGENT" | "INSISTING" | "PAYMENT_IN_MENU" | "WINDOW_CLOSED" | "PRESCRIPTION_LINK" | "ATTACHMENT";
 
 export type GateOutcome =
   /** Ninguna compuerta frenó: sigue la clasificación. */
@@ -65,13 +66,11 @@ export type GateOutcome =
   | { action: "derive"; gate: 9; reason: "CLAIM"; claim: ClaimSignals }
   | { action: "derive"; gate: GateNumber; reason: DeriveReason }
   /** Se deriva la respuesta al cliente. El resumen interno de un pedido no se frena. */
-  | { action: "derive"; gate: 14; reason: "SHIPPING_QUERY"; orderSummaryAllowed: true }
+  | { action: "derive"; gate: 14; reason: ShippingReason; orderSummaryAllowed: true }
   /** No se le responde al cliente; se arma el resumen del pedido en una nota interna, atada al mensaje de cierre. */
   | { action: "order_summary"; gate: 11; reason: "ORDER_FLOW_CLOSED"; closingMessageId: string };
 
 const silent = (gate: GateNumber | 0, reason: SilentReason, needsHuman = false): GateOutcome => ({ action: "silent", gate, reason, needsHuman });
-
-const SHIPPING_REGEXES = () => Object.values(SHIPPING_QUERY_PATTERNS).flat().map(compiled);
 
 const normalizeLabel = (label: string) => label.trim().toLowerCase();
 
@@ -146,7 +145,23 @@ export function windowClosed(s: ConversationSnapshot): boolean {
   return customer.length > 0 && new Date(s.now).getTime() - Math.max(...customer.map((m) => new Date(m.at).getTime())) >= WINDOW_HOURS * 3_600_000;
 }
 
-/** Compuerta 11. El menú tiene la palabra: la conversación está pendiente, o el bot escribió después del cliente. */
+/** El menú tiene la palabra y todavía no pasó la conversación a una persona: no se le escribe al cliente, aunque quede marcada. */
+export function menuInCharge(s: ConversationSnapshot): boolean {
+  const last = s.messages[lastIndex(s.messages, (m) => !m.isInternalNote)];
+  return s.status === "pending" || (last !== undefined && last.author === "bot" && !isMenuClosing(last));
+}
+
+/** Lo que el cliente escribió en este tramo y todavía no contestó el agente ni una persona habla de un pago suyo. */
+function paymentWaiting(s: ConversationSnapshot): boolean {
+  const answered = lastIndex(s.messages, (m) => (m.author === "agent" || m.author === "operator") && !m.isInternalNote);
+  return s.messages.slice(answered + 1).some((m) => m.author === "customer" && !m.isInternalNote && m.text !== null && (s.segmentStartAt === null || m.at >= s.segmentStartAt) && talksPayment(m.text));
+}
+
+/**
+ * Compuerta 11. El menú tiene la palabra: la conversación está pendiente, o el bot escribió después del cliente.
+ * Si habla de un pago (17/12), se marca para una persona, con prioridad y sin escribirle: el menú sigue a
+ * cargo. El reclamo, la devolución y la urgencia ya se marcaron antes (compuertas 9 y 10).
+ */
 function menuGate(s: ConversationSnapshot): GateOutcome | null {
   const lastBot = lastIndex(s.messages, (m) => m.author === "bot" && !m.isInternalNote);
   const lastCustomer = lastIndex(s.messages, (m) => m.author === "customer");
@@ -154,6 +169,7 @@ function menuGate(s: ConversationSnapshot): GateOutcome | null {
   if (s.status !== "pending" && !botSpokeLast) return null;
   const round = closedOrderRound(s);
   if (round) return { action: "order_summary", gate: 11, reason: "ORDER_FLOW_CLOSED", closingMessageId: s.messages[round.closing].id };
+  if (paymentWaiting(s)) return { action: "derive", gate: 11, reason: "PAYMENT_IN_MENU" };
   return silent(11, "MENU_ACTIVE");
 }
 
@@ -216,12 +232,13 @@ export function runGates(s: ConversationSnapshot, attachmentAside = false): Gate
   if (current.some((m) => m.text !== null && prescription.some((rx) => rx.test(m.text as string)))) return { action: "derive", gate: 13, reason: "PRESCRIPTION_LINK" };
   if (!attachmentAside && current.some((m) => m.attachment !== null)) return { action: "derive", gate: 13, reason: "ATTACHMENT" };
   // 14. Todo lo que el cliente escribió en el tramo, como el reclamo: una consulta de envío a la
-  // que el agente ya contestó "te derivo" sigue siendo de una persona ("¿y el envío?").
-  const shipping = SHIPPING_REGEXES();
-  const segmentStart = s.segmentStartAt;
-  const asksShipping = s.messages.some((m) =>
-    m.author === "customer" && !m.isInternalNote && m.text !== null && (segmentStart === null || m.at >= segmentStart) && shipping.some((rx) => rx.test(m.text as string)));
-  if (asksShipping) return { action: "derive", gate: 14, reason: "SHIPPING_QUERY", orderSummaryAllowed: true };
+  // que el agente ya contestó "te derivo" sigue siendo de una persona ("¿y el envío?"). Si el agente
+  // ya le contestó la consulta general y le pidió la dirección (17/12), cuenta lo que escribió después.
+  // Que la consulta general la conteste el código lo decide decide.ts (isGeneralShippingTurn).
+  const said = shippingSaid(s);
+  const first = said.findIndex(asksShipping);
+  if (first >= 0) return { action: "derive", gate: 14, reason: shippingReason(said.slice(first)), orderSummaryAllowed: true };
+  if (answersShippingAddress(s)) return { action: "derive", gate: 14, reason: "SHIPPING_COST", orderSummaryAllowed: true };
 
   return { action: "pass" };
 }

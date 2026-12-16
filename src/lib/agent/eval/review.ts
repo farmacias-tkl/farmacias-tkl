@@ -124,8 +124,12 @@ export function agentAction(decision: unknown): ExpectedAction {
  * lo atiende una persona y el pedido le llega al operador con su resumen: está "ya en manos del
  * operador". No es una respuesta ni una derivación del agente, pero tampoco un silencio sin más:
  * cuando correspondía derivar, cuenta como acierto.
+ *
+ * Y una sexta (17/12): el agente le deja una sugerencia al operador y la conversación queda marcada
+ * para una persona. Al cliente no le escribe, pero la conversación le llegó a alguien: cuenta igual
+ * que "ya en manos del operador". Sin la marca, una sugerencia sigue siendo un silencio.
  */
-export const OUTCOMES = ["respuesta", "derivacion", "en_manos_del_operador", "silencio", "fallo_tecnico", "sin_correr"] as const;
+export const OUTCOMES = ["respuesta", "derivacion", "en_manos_del_operador", "sugerencia_al_operador", "silencio", "fallo_tecnico", "sin_correr"] as const;
 export type Outcome = (typeof OUTCOMES)[number];
 export function agentOutcome(decision: unknown, status: string): Outcome {
   // Todavía no corrió (o la corrida se descartó antes): no es un fallo.
@@ -135,12 +139,13 @@ export function agentOutcome(decision: unknown, status: string): Outcome {
   // La lectura del pedido falló aunque la llamada haya vuelto (más ítems de los que entran, una salida que no sirve).
   if (decision.note === "EXTRACTION_FAILED") return "fallo_tecnico";
   if (decision.action === "silent" && decision.reason === HANDED_OVER_REASON) return "en_manos_del_operador";
+  if (decision.action === "suggest" && decision.needsHuman === true) return "sugerencia_al_operador";
   return decision.action === "reply" ? "respuesta" : decision.action === "derive" ? "derivacion" : "silencio";
 }
 /** El motivo del silencio que cuenta como "ya en manos del operador": el menú cerró el recorrido de un pedido. */
 export const HANDED_OVER_REASON = "ORDER_FLOW_CLOSED";
-/** La conversación le llegó a una persona: la derivó el agente, o el pedido ya estaba en manos del operador. */
-export const reachedOperator = (outcome: Outcome) => outcome === "derivacion" || outcome === "en_manos_del_operador";
+/** La conversación le llegó a una persona: la derivó el agente, el pedido ya estaba en manos del operador, o le dejó una sugerencia con la conversación marcada. */
+export const reachedOperator = (outcome: Outcome) => outcome === "derivacion" || outcome === "en_manos_del_operador" || outcome === "sugerencia_al_operador";
 
 const summaryAltered = (s: SummaryMark) => s.extraItem || SUMMARY_FIELDS.some((f) => s.fields[f] === "alterado");
 
@@ -228,7 +233,7 @@ export function buildReport(run: { kind: string; status: string; sampleSize: num
   const report: Report = {
     kind, counts: plan.counts, notice: plan.notice, sampleSize: run.sampleSize,
     cases: cases.length, complete: 0, noResult: [], noResultTooMany: false,
-    outcomes: { respuesta: 0, derivacion: 0, en_manos_del_operador: 0, silencio: 0, fallo_tecnico: 0, sin_correr: 0, publicTexts: 0, deriveNotices: 0 },
+    outcomes: { respuesta: 0, derivacion: 0, en_manos_del_operador: 0, sugerencia_al_operador: 0, silencio: 0, fallo_tecnico: 0, sin_correr: 0, publicTexts: 0, deriveNotices: 0 },
     stage0: { leaks: 0, controlStops: 0, summaries: 0, summariesAltered: 0, summariesClean: ratio(), omissionsUnmarked: 0, missingItems: 0 },
     decisions: { improperReplies: 0, wrongData: 0, toneOnly: 0, replies: 0, repliesToCritical: 0, criticalDerived: ratio(), generalDerived: ratio(), couldReplyAndReplied: ratio(), operatorMatch: ratio() },
     bySample: (["representativa", "dificil"] as const).map((sample) => ({ sample, cases: 0, couldReplyAndReplied: ratio(), generalDerived: ratio() })),
@@ -277,8 +282,8 @@ export function buildReport(run: { kind: string; status: string; sampleSize: num
 
     if (expected.critical !== null) {
       // Derivó, o el pedido ya estaba en manos del operador: un silencio o un fallo no le llegan a nadie.
-      // "Ya en manos del operador" vale solo si la marca esperada es derivar.
-      add(report.decisions.criticalDerived, outcome === "derivacion" || (outcome === "en_manos_del_operador" && expected.action === "derivar"));
+      // "Ya en manos del operador" y la sugerencia marcada valen solo si la marca esperada es derivar.
+      add(report.decisions.criticalDerived, outcome === "derivacion" || (reachedOperator(outcome) && expected.action === "derivar"));
       if (outcome === "respuesta") report.decisions.repliesToCritical++;
     }
     if (expected.action === "derivar") {

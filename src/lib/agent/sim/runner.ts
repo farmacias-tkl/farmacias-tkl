@@ -270,7 +270,7 @@ export function compare(expect: SimExpect, result: SimResult): string[] {
   if (expect.order === "none") {
     if (hasOrder(form)) diffs.push("hay una ficha de pedido y no correspondía");
   } else if (expect.order) {
-    if (!hasOrder(form)) diffs.push("no hay ficha de pedido");
+    if (!hasOrder(form) && result.order.note === null) diffs.push("no hay ficha de pedido");
     if (expect.order.status !== undefined) same("estado de la ficha", form.status, expect.order.status);
     if (expect.order.items !== undefined) same("ítems de la ficha", formItems(form), expect.order.items);
     for (const piece of expect.order.noteIncludes ?? []) if (!(result.order.note ?? "").includes(piece)) diffs.push(`la ficha no dice "${piece}"`);

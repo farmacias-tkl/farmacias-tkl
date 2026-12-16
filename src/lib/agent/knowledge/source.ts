@@ -328,5 +328,10 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
     return r.ok && r.entry.hours ? { key: r.entry.key, day: r.entry.hours } : null;
   }
 
-  return { version, services, hoursToday, insurers, insurerAtBranch, insurerDisplayName, branchesAccepting, allBranchIds, publicBranchIds, branchLocality, branchNeighborhoods, branchPoint, deliveryZones, deliveryDoubtKm, branchAddress, callCenter, orderHours, openBranchesNow, insurerAsksToken, productClarification, optionPromotion, paymentMethods, dispatchBranchIds: dispatch, select, approvedText, joinApproved: joinOfferTexts, stillHolds };
+  function rangesOn(branchId: string, date: string) {
+    const r = publicBranch(branchId) === null ? null : hoursOn(branchId, date, "", { when: "next", dayName: DAY_NAMES[weekday(date) - 1] });
+    return r !== null && r.ok && r.entry.hours ? { key: r.entry.key, ranges: r.entry.hours.ranges } : null;
+  }
+
+  return { version, services, hoursToday, rangesOn, insurers, insurerAtBranch, insurerDisplayName, branchesAccepting, allBranchIds, publicBranchIds, branchLocality, branchNeighborhoods, branchPoint, deliveryZones, deliveryDoubtKm, branchAddress, callCenter, orderHours, openBranchesNow, insurerAsksToken, productClarification, optionPromotion, paymentMethods, dispatchBranchIds: dispatch, select, approvedText, joinApproved: joinOfferTexts, stillHolds };
 }

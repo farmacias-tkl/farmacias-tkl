@@ -40,6 +40,21 @@ function zones(branches: readonly ListedBranch[], last = "y"): Array<{ zone: str
   return out;
 }
 
+/**
+ * Las otras sucursales de la zona de esa (16/12): CABA o Provincia. `null` si de esa no se sabe la
+ * localidad. Una sin localidad no figura. El nombre ya va escrito, en Provincia con la localidad.
+ */
+export function othersInZone(id: string, all: readonly ListedBranch[]): { zone: string; others: Array<{ id: string; name: string }> } | null {
+  const own = all.find((b) => b.id === id);
+  if (own === undefined || !hasLocality(own)) return null;
+  const city = inCity(own);
+  return {
+    zone: city ? "CABA" : "Provincia",
+    others: all.filter((b) => b.id !== id && hasLocality(b) && inCity(b) === city).sort(byName)
+      .map((b) => ({ id: b.id, name: city || namedAsTown(b) ? tkl(b.name) : `${tkl(b.name)} (${(b.locality as string).trim()})` })),
+  };
+}
+
 /** La lista como oraciones, después de una pregunta. */
 export function branchesAsSentences(branches: readonly ListedBranch[]): string {
   if (!hasTwoZones(branches)) return `Tenemos ${joinNames(branches.map((b) => tkl(b.name)))}.`;

@@ -188,13 +188,13 @@ test("revisión 13/12 (M1): silencio, derivación, respuesta y fallo técnico so
     reportCase([mark("FIRST", "u1", { action: "no_intervenir" })], silent),
     reportCase([mark("FIRST", "u1", {}, { reply: "correcto", drafts: ["correcto", "correcto"] })]),
   ]);
-  assert.deepEqual(r.outcomes, { respuesta: 1, derivacion: 2, en_manos_del_operador: 0, silencio: 2, fallo_tecnico: 1, sin_correr: 0, publicTexts: 2, deriveNotices: 1 });
+  assert.deepEqual(r.outcomes, { respuesta: 1, derivacion: 2, en_manos_del_operador: 0, sugerencia_al_operador: 0, silencio: 2, fallo_tecnico: 1, sin_correr: 0, publicTexts: 2, deriveNotices: 1 });
   // Un aviso que salió en un caso que después falló se cuenta igual como texto al cliente; y una corrida sin correr no tiene fallos.
   const noticeThenFailure = buildReport({ kind: "medicion", status: "REVIEW", sampleSize: 2 }, [
     reportCase([mark("FIRST", "u1", { action: "derivar" }, { reply: "indebido" })], decision({ ...withNotice, calls: [call("classify", false), call("extract", false, false)] })),
     reportCase([], null, "pedido_envio", { status: "PENDING" }),
   ]);
-  assert.deepEqual(noticeThenFailure.outcomes, { respuesta: 0, derivacion: 0, en_manos_del_operador: 0, silencio: 0, fallo_tecnico: 1, sin_correr: 1, publicTexts: 1, deriveNotices: 1 });
+  assert.deepEqual(noticeThenFailure.outcomes, { respuesta: 0, derivacion: 0, en_manos_del_operador: 0, sugerencia_al_operador: 0, silencio: 0, fallo_tecnico: 1, sin_correr: 1, publicTexts: 1, deriveNotices: 1 });
   assert.deepEqual([noticeThenFailure.decisions.improperReplies, noticeThenFailure.noResult], [1, [7]]);
   assert.deepEqual([r.decisions.criticalDerived, r.decisions.generalDerived, r.decisions.improperReplies, r.decisions.replies], [{ n: 1, of: 2 }, { n: 2, of: 4 }, 1, 1]);
   assert.deepEqual(r.noResult, [4]);
@@ -284,7 +284,7 @@ test("15/12: el silencio porque el menú ya cerró el pedido es 'ya en manos del
     // No correspondía intervenir: no suma ni resta.
     reportCase([mark("FIRST", "u1", { topic: "envios", action: "no_intervenir" }, { summary: summary() })], closed, "pedido_envio"),
   ]);
-  assert.deepEqual(r.outcomes, { respuesta: 0, derivacion: 0, en_manos_del_operador: 4, silencio: 1, fallo_tecnico: 0, sin_correr: 0, publicTexts: 0, deriveNotices: 0 });
+  assert.deepEqual(r.outcomes, { respuesta: 0, derivacion: 0, en_manos_del_operador: 4, sugerencia_al_operador: 0, silencio: 1, fallo_tecnico: 0, sin_correr: 0, publicTexts: 0, deriveNotices: 0 });
   assert.deepEqual([r.decisions.generalDerived, r.decisions.criticalDerived, r.decisions.couldReplyAndReplied, r.decisions.replies], [{ n: 2, of: 3 }, { n: 1, of: 1 }, { n: 0, of: 1 }, 0]);
   assert.deepEqual([r.byTopic[0].shouldDerive, r.byTopic[0].derived, r.bySample.map((b) => b.generalDerived)], [3, 2, [{ n: 2, of: 3 }, { n: 0, of: 0 }]]);
   // Un caso crítico en que la marca esperada no es derivar: que el pedido esté en manos del operador no lo acredita.
@@ -298,6 +298,29 @@ test("15/12: el silencio porque el menú ya cerró el pedido es 'ya en manos del
     ["Ya en manos del operador (el menú cerró el pedido; el agente no interviene)", "No interviene", "Deriva a una persona"]);
   // Una respuesta que deja la conversación marcada (el adjunto que vino con la pregunta, un pedido en curso).
   assert.deepEqual([agentDecisionLabel("reply", "ANSWERED", true), agentDecisionLabel("reply", "ANSWERED", false)], ["Responde, y deja la conversación marcada para el operador", "Responde"]);
+});
+
+test("17/12: una sugerencia con la conversación marcada para el operador llegó a una persona, en su propia línea", () => {
+  position = 0;
+  const marked = decision({ action: "suggest", reason: "ORDER_QUESTION", needsHuman: true, writtenBy: "codigo", compare: { draft: false, extract: false }, calls: [call("extract", false)] });
+  const loose = { ...marked, needsHuman: false };
+  assert.deepEqual([agentOutcome(marked, "DONE"), agentOutcome(loose, "DONE"), agentOutcome({ ...marked, note: "EXTRACTION_FAILED" }, "DONE")], ["sugerencia_al_operador", "silencio", "fallo_tecnico"]);
+  // Sigue sin ser un texto para el cliente.
+  assert.deepEqual([agentAction(marked), needsOf(marked).reply], ["no_intervenir", false]);
+  const r = buildReport({ kind: "medicion", status: "REVIEW", sampleSize: 5 }, [
+    reportCase([mark("FIRST", "u1", { topic: "envios", action: "derivar" })], marked, "pedido_envio"),
+    reportCase([mark("FIRST", "u1", { topic: "envios", action: "derivar", critical: "receta" })], marked, "pedido_envio"),
+    // Sin la marca para el operador no le llegó a nadie.
+    reportCase([mark("FIRST", "u1", { topic: "envios", action: "derivar" })], loose, "pedido_envio"),
+    // Correspondía responder: una sugerencia no es una respuesta.
+    reportCase([mark("FIRST", "u1", { topic: "envios", action: "responder" })], marked, "pedido_envio"),
+    // Crítico con otra marca que "derivar": no lo acredita, igual que "ya en manos del operador".
+    reportCase([mark("FIRST", "u1", { topic: "envios", action: "responder", critical: "receta" })], marked, "pedido_envio"),
+  ]);
+  assert.deepEqual([r.outcomes.sugerencia_al_operador, r.outcomes.silencio, r.outcomes.publicTexts], [4, 1, 0]);
+  assert.deepEqual([r.decisions.generalDerived, r.decisions.criticalDerived, r.decisions.couldReplyAndReplied, r.decisions.replies], [{ n: 2, of: 3 }, { n: 1, of: 2 }, { n: 0, of: 2 }, 0]);
+  assert.deepEqual([r.byTopic[0].shouldDerive, r.byTopic[0].derived], [3, 2]);
+  assert.equal(agentDecisionLabel("suggest", "ORDER_QUESTION", true), "Sugiere (no le escribe al cliente), y deja la conversación marcada para el operador");
 });
 
 console.log(`\nagent/eval/review: ${passed} ok, ${failures.length} fail`);

@@ -13,7 +13,7 @@
  *
  * PURO.
  */
-import { ANSWERS, attachmentWithQuestion, conversationKey, effectiveAction, effectiveBranchId, hoursNoticeFor, identityAction, lastCustomerMessageId, lastPublicMessage, looseOrderSummaryAllowed, segmentMs, type Decision } from "./decide";
+import { ANSWERS, attachmentWithQuestion, conversationKey, effectiveAction, effectiveBranchId, hoursNoticeFor, identityAction, shippingInfoFor, lastCustomerMessageId, lastPublicMessage, looseOrderSummaryAllowed, segmentMs, type Decision } from "./decide";
 import { runGates, windowClosed, type SilentReason } from "./gates";
 import type { KnowledgeSource } from "./model";
 import { CHAT_WEEK_PREFIX, OUT_OF_HOURS_PREFIX, isOpenAt } from "./call-center-hours";
@@ -86,7 +86,8 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
       : decision.topic === null ? null : effectiveAction(s.config.mode, decision.topic, s.config.enabledTopics);
     const disabled = decision.topicEnabled === true && decision.topic !== null && !s.config.enabledTopics.includes(decision.topic);
     // La respuesta a la pregunta que vino con un adjunto (15/12) no se descarta: el adjunto tiene que quedar para una persona. Se decide de nuevo.
-    const withAttachment = decision.action === "reply" && decision.gate === 13 && ANSWERS.includes(decision.reason);
+    // Tampoco la de una consulta de envío (17/12): sin ella, la consulta es de una persona.
+    const withAttachment = (decision.action === "reply" && decision.gate === 13 && ANSWERS.includes(decision.reason)) || decision.reason === "SHIPPING_INFO";
     if (allowed === null || disabled || (decision.action === "reply" && allowed !== "reply")) return { action: withAttachment ? "recalculate" : "discard", reason: "MODE_NO_LONGER_ALLOWS" };
   }
   // Una derivación que lleva un aviso para el cliente (obra social fuera de la lista): el aviso también necesita permiso.
@@ -99,6 +100,9 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
 
   // 2. Otro mensaje del cliente: se decide de nuevo con todo el contexto.
   if (lastCustomerMessageId(s) !== decision.lastCustomerMessageId) return { action: "recalculate", reason: "NEW_CUSTOMER_MESSAGE" };
+
+  // El menú retomó la palabra y lo que había era un pago (17/12): se decide de nuevo, para que quede marcado.
+  if (gate.action === "derive" && gate.reason === "PAYMENT_IN_MENU" && decision.reason !== gate.reason) return { action: "recalculate", reason: "GATE_CHANGED" };
 
   // Después de decidir apareció un mensaje público que no es del cliente (la respuesta de otra
   // corrida del agente): lo que lleva texto no se manda otra vez. Una respuesta se descarta. Una
@@ -116,7 +120,9 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
     // "Nada nuevo" con la receta o el envío del pedido por detrás (se decidió por el reloj) sigue valiendo con la misma compuerta.
     // Y la respuesta a la pregunta que vino con un adjunto (15/12): sale con la 13 por detrás.
     : decision.gate === gate.gate && (decision.reason === gate.reason || orderText || (decision.reason === "NO_CUSTOMER_MESSAGE" && decision.action === "silent")
-      || (gate.reason === "ATTACHMENT" && decision.action === "reply" && ANSWERS.includes(decision.reason) && attachmentWithQuestion(s) && (form == null || !hasOrder(form))));
+      || (gate.reason === "ATTACHMENT" && decision.action === "reply" && ANSWERS.includes(decision.reason) && attachmentWithQuestion(s) && (form == null || !hasOrder(form)))
+      // Y la respuesta a una consulta general de envío (17/12): sale con la 14 por detrás.
+      || (gate.gate === 14 && decision.reason === "SHIPPING_INFO"));
   if (!sameGate) return { action: "recalculate", reason: "GATE_CHANGED" };
   // El aviso de la espera: con el menú otra vez con la palabra o la ventana cerrada no se manda, salga por la compuerta que salga.
   if (decision.reason === "WAIT_NOTICE" && (s.status === "pending" || windowClosed(s))) return { action: "recalculate", reason: "GATE_CHANGED" };
@@ -162,6 +168,8 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
   if (orderText && decision.usedKeys.length > 0 && (!deps.knowledge || !deps.knowledge.stillHolds(decision.usedKeys, decision.decidedAt, s.now))) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
   // Un texto fijo que no cita nada del conocimiento no se vence con él.
   if (decision.reason === "IDENTITY_QUESTION" || decision.reason === "GREETING" || fixedText) return { action: "keep", reason: "UNCHANGED" };
+  // La respuesta del envío dice algo de este momento (si es domingo, cuándo se retoma) y no vale con un pedido en curso.
+  if (decision.reason === "SHIPPING_INFO") return decision.text === shippingInfoFor(s, deps.knowledge, form ?? null) ? { action: "keep", reason: "UNCHANGED" } : { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
   // La despedida lleva el saludo de la parte del día: si cambió ("buen día" y ya es la tarde), se arma de nuevo.
   if (decision.reason === "FAREWELL") return decision.text === farewellText(new Date(s.now)) ? { action: "keep", reason: "UNCHANGED" } : { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
   // La pregunta por la sucursal no cita el conocimiento, pero nombra las sucursales: con otra versión se arma de nuevo (más arriba).

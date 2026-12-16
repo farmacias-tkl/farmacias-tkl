@@ -1,0 +1,66 @@
+/** Las consultas de envío (17/12): cuáles contesta el código y cuáles no. Datos inventados. */
+import assert from "node:assert/strict";
+import { answersShippingAddress, isGeneralShippingTurn, shippingInfoText, shippingReason } from "./shipping";
+import type { ConversationSnapshot } from "./types";
+
+let passed = 0;
+const failures: string[] = [];
+const test = (name: string, fn: () => void) => { try { fn(); passed++; console.log(`  ✓ ${name}`); } catch (e) { failures.push(name); console.log(`  ✗ ${name}: ${(e as Error).message}`); } };
+
+const snap = (...said: Array<string | { agent: string }>) => ({
+  segmentStartAt: null,
+  messages: said.map((m, i) => ({ id: `m${i}`, at: new Date(i * 60_000), author: typeof m === "string" ? "customer" : "agent", text: typeof m === "string" ? m : m.agent, attachment: null, isInternalNote: false })),
+}) as unknown as ConversationSnapshot;
+const INFO = { agent: shippingInfoText(["CABA", "Munro", "San Miguel"]) };
+
+test("el texto, con una, dos o tres zonas", () => {
+  assert.equal(shippingInfoText(["CABA"]), "Sí, hacemos envíos a domicilio en CABA. Pasame tu dirección y un compañero te confirma el costo en breve.");
+  assert.ok(shippingInfoText(["CABA", "Munro"]).startsWith("Sí, hacemos envíos a domicilio en CABA y Munro."));
+  assert.ok(INFO.agent.startsWith("Sí, hacemos envíos a domicilio en CABA, Munro y San Miguel."));
+});
+
+test("es una consulta general", () => {
+  for (const said of [
+    ["¿Hacen envíos? ¿Cuánto valen?"], ["hacen envios"], ["Hola buenas tardes, hacen envíos a domicilio?"], ["Hola, quería saber si hacen envíos"], ["¿Hacen envíos?", "¿y cuánto sale?"],
+    ["¿Cuánto sale el envío a Palermo?"], ["cuanto cuesta el envio"], ["Soy de Palermo. ¿Hacen envíos?"], ["Hola, soy de Villa Inventada, ¿llegan hasta acá?"], ["¿Llegan a Palermo, CABA?"],
+    ["costo de envío"], ["¿El envío cuánto sale?"], ["¿Hasta dónde llegan?"], ["¿Cuál es la zona de envío?"], ["¿a qué zonas hacen envíos?"], ["¿Envían a domicilio? Gracias"], ["¿cuánto valen los envíos?"],
+    ["¿Hacen envíos de medicamentos?"], ["¿Hacen envíos y cuánto salen?"], ["¿Hacen envíos a Munro y San Miguel?"], ["¿Envían a mi casa?"], ["¿Cuánto cobran el envío?"], ["¿Tienen delivery?"],
+  ]) assert.equal(isGeneralShippingTurn(snap(...said)), true, said.join(" | "));
+});
+
+test("no lo es: pide otra cosa, o algo que el texto no contesta", () => {
+  for (const said of [
+    ["¿Hacen envíos los domingos?"], ["¿El envío es gratis?"], ["¿Hacen envíos sin cargo?"], ["¿El envío tiene costo?"], ["¿Hacen envíos hoy?"], ["¿Hacen envíos al interior?"], ["¿Hacen envíos? ¿Tienen descuento?"], ["¿Aplican vacunas a domicilio?"], ["¿Cuánto sale el ibuprofeno con envío?"],
+    ["¿Cuánto sale el ibuprofeno? ¿Hacen envíos?"], ["¿Cuándo llega mi pedido?"], ["¿Cuánto sale?"], ["¿Mandan por mail la factura?"], ["¿Cuánto sale el envío a Calle Inventada 1234?"], ["Envío a domicilio"], ["¿Envían a mi correo?"], ["¿Envían a mi email la factura?"],
+    ["¿Hacen envíos y qué dosis le doy a mi bebé?"], ["¿Hacen envíos y tienen ibuprofeno?"], ["Busco un jarabe, soy de Palermo. ¿Hacen envíos?"], ["¿Hacen envíos o tengo que ir yo a buscarlo con la orden?"],
+    ["¿Hacen envíos de psicotrópicos?"], ["No hacen envíos?"], ["Te envío el precio"], ["¿Hacen envíos y a qué hora cierran?"], ["¿Cuánto tardan los envíos?"], ["¿Cuándo llega?", "¿Hacen envíos?"],
+    ["¿Cuándo llega mi pedido?", { agent: "Te derivo." }, "¿Cuánto sale el envío?"], ["¿Hacen envíos?", INFO, "¿Y cuánto sale el envío?"],
+  ]) assert.equal(isGeneralShippingTurn(snap(...said)), false, JSON.stringify(said));
+});
+
+test("después de pedirle la dirección: qué cuenta como que la pasó", () => {
+  for (const text of ["Calle Inventada 1234", "Los Inventados 742, Munro", "Av. Falsa y Calle Imaginaria", "Palermo", "vivo en Villa Inventada"]) {
+    assert.equal(answersShippingAddress(snap("¿Hacen envíos?", INFO, text)), true, text);
+  }
+  for (const text of ["gracias", "ok, dale", "¿a qué hora cierran?", "a que hora cierran", "ya pagué", "después te la paso", "Quiero un jarabe inventado", "Hola"]) {
+    assert.equal(answersShippingAddress(snap("¿Hacen envíos?", INFO, text)), false, text);
+  }
+  assert.equal(answersShippingAddress(snap("Calle Inventada 1234")), false);
+  // Una vez que la pasó, la consulta sigue siendo de una persona. Y si la pasa después de otra cosa, también.
+  assert.equal(answersShippingAddress(snap("¿Hacen envíos?", INFO, "Calle Inventada 1234", { agent: "Te derivo." }, "gracias")), true);
+  assert.equal(answersShippingAddress(snap("¿Hacen envíos?", INFO, "gracias", { agent: "De nada." }, "Calle Inventada 1234")), true);
+  assert.equal(answersShippingAddress(snap("¿Hacen envíos?", INFO, "gracias", { agent: "De nada." }, "Los Inventados 742, ¿llegan?")), true);
+  assert.equal(answersShippingAddress(snap("¿Hacen envíos?", INFO, "gracias", { agent: "De nada." }, "Hola de nuevo amigos")), false);
+});
+
+test("el motivo lo da lo último que preguntó del envío", () => {
+  assert.equal(shippingReason(["¿Cuándo llega mi pedido?"]), "SHIPPING_IN_PROGRESS");
+  assert.equal(shippingReason(["¿Cuándo llega mi pedido?", "¿y cuánto sale el envío?"]), "SHIPPING_COST");
+  assert.equal(shippingReason(["Si lo compro mañana, ¿cuándo llega?"]), "SHIPPING_QUERY");
+  assert.equal(shippingReason(["¿Hacen envíos?"]), "SHIPPING_COST");
+  assert.equal(shippingReason(["¿A qué hora lo traen?"]), "SHIPPING_IN_PROGRESS");
+  assert.equal(shippingReason(["Quiero un jarabe inventado a domicilio"]), "SHIPPING_QUERY");
+});
+
+console.log(`\nshipping: ${passed} ok, ${failures.length} fail`);
+if (failures.length > 0) process.exit(1);

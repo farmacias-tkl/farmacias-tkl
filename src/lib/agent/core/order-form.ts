@@ -518,6 +518,12 @@ function deliveryLines(d: NonNullable<OrderForm["delivery"]>, deps: NoteDeps): s
   return route === null ? [line] : [line, `Recorrido: ${route}`];
 }
 
+/** La nota de una consulta por el costo de un envío, sin un pedido (17/12). La dirección no se copia: está en la conversación. */
+export function renderShippingNote(f: OrderForm, deps: NoteDeps): string {
+  return ["Consulta de costo de envío.", `Dirección: ${f.billing.address ? "recibida, en la conversación" : "falta confirmarla con el cliente"}`,
+    ...(f.billing.address && f.delivery ? deliveryLines(f.delivery, deps) : [])].join("\n");
+}
+
 /** La ficha, como una sola nota para el operador. Misma ficha, mismo texto. */
 export function renderFormNote(f: OrderForm, deps: NoteDeps): string {
   const text = (x: FormField<string>) => (x.state === "confirmado" && x.value !== null ? x.value

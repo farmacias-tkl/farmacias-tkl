@@ -36,6 +36,7 @@ import { deliveryFor, geoFor, knownPlaces, nearestToMessage } from "./geo-locate
 import { placeText } from "./geo-place";
 import { NONE_OPEN_TODAY_TEXT, OPEN_TODAY_START, ORDER_TAKEN_TEXT, SUGGEST_PICKUP_ONE_END, SUGGEST_PICKUP_TWO_END, TOKEN_REMINDER_TEXT, askedIn, isWaitNotice, optionPromotionText } from "./order-texts";
 import { DEFAULT_PII_FILTER_CONFIG, PLACEHOLDER_LABELS, filterConversation, readSafeText, type FilteredMessage, type PiiCounts, type PiiFilterConfig } from "./pii-filter";
+import { asksShippingAddress, bringsAddress } from "./shipping";
 import { asksForProduct, compiled, isMenuClosing } from "./text-rules";
 import type { ConversationSnapshot, OrderMode, SnapshotMessage } from "./types";
 
@@ -337,18 +338,21 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
     // Si se lo pidió una persona o el agente, la respuesta entera queda tapada: vale como recibido si trae un número.
     // El recordatorio del token nombra la credencial, pero no pide ningún número.
     const asked = previous !== null && previous.text !== null && previous.author !== "bot" ? previous.text.replace(TOKEN_REMINDER_TEXT, "") : "";
+    // Contestó a "Pasame tu dirección" de una consulta de envío, o la escribió en la misma consulta (17/12).
+    const shippingQuery = !hasOrder(form) && gate.action === "derive" && gate.gate === 14 && gate.reason === "SHIPPING_COST";
+    const gaveForShipping = shippingQuery && previous !== null && asksShippingAddress(previous) && !asks && bringsAddress(raw);
     const gave = !asks && /\d{5,}/.test(raw);
     if (safe.includes(mark("DNI")) || (gave && ASKS_DNI.test(asked))) took(setField(form, "dni", true, "cliente", meta));
     if (safe.includes(mark("AFILIADO")) || (gave && ASKS_AFFILIATE.test(asked))) took(setField(form, "affiliate", true, "cliente", meta));
     // Otra dirección después de la que ya se ubicó, la haya marcado el filtro o no.
     const another = form.delivery !== undefined && form.delivery.messageId !== meta.messageId && !asks && (safe.includes(mark("DIRECCION")) || placeText(raw, knownPlaces(knowledge))?.kind === "address");
-    if (form.mode.value !== "pickup" && (another || safe.includes(mark("DIRECCION")) || (q?.kind === "address" && !modeChanged && raw !== "" && !asks && !isClosingOnly(raw) && !NOT_YET.test(raw)))) {
+    if (form.mode.value !== "pickup" && (another || gaveForShipping || safe.includes(mark("DIRECCION")) || (q?.kind === "address" && !modeChanged && raw !== "" && !asks && !isClosingOnly(raw) && !NOT_YET.test(raw)))) {
       const first = took(setField(form, "address", true, "cliente", meta));
       // Otra dirección después: lo que se había calculado para la anterior deja de valer, haya o no servicio de mapas.
       if (another) Reflect.deleteProperty(form, "delivery");
       // La zona, la distancia y la tarifa del envío, para la nota del operador. Solo con un pedido de envío
-      // armado, y solo en la tanda que disparó esta vuelta: una vuelta, una búsqueda.
-      if (geo !== null && knowledge !== null && readingLatest && form.mode.value === "delivery" && hasOrder(form) && (first || another)) {
+      // armado o una consulta por el costo del envío, y solo en la tanda que disparó esta vuelta: una vuelta, una búsqueda.
+      if (geo !== null && knowledge !== null && readingLatest && ((form.mode.value === "delivery" && hasOrder(form)) || shippingQuery) && (first || another)) {
         const info = await deliveryFor(geo, raw, { zones: knowledge.deliveryZones?.() ?? [], doubtKm: knowledge.deliveryDoubtKm?.(), branchPoint: (id) => knowledge.branchPoint?.(id) ?? null, known: places });
         if (info !== null) form.delivery = { ...info, messageId: meta.messageId };
       }
