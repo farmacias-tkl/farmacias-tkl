@@ -42,6 +42,7 @@ import {
   MENU_LEAVE_ORDER_OPTIONS, MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION, PAUSE_LABEL, PAYMENT_LINK_REGEX, prescriptionLinkRegex, prescriptionMentionRegex,
   SHIPPING_QUERY_PATTERNS,
 } from "./gate-patterns";
+import { talksPayment } from "./operator-matters";
 import { claimSignals, compiled, hasClaim, isInsisting, isMenuClosing, isUrgent, type ClaimSignals } from "./text-rules";
 import type { ConversationSnapshot, SnapshotMessage } from "./types";
 
@@ -55,7 +56,7 @@ export type SilentReason =
   | "INVALID_SNAPSHOT" | "MASTER_SWITCH_OFF" | "MODE_OFF" | "OUT_OF_SCOPE" | "PAUSED" | "RESOLVED" | "UNKNOWN_PARTY"
   | "ERROR_FLAGGED" | "HUMAN_ASSIGNED" | "HUMAN_WROTE" | "PAYMENT_LINK" | "UNCONFIRMED_SEND" | "MENU_ACTIVE" | "NO_CUSTOMER_MESSAGE";
 
-export type DeriveReason = "URGENT" | "INSISTING" | "WINDOW_CLOSED" | "PRESCRIPTION_LINK" | "ATTACHMENT";
+export type DeriveReason = "URGENT" | "INSISTING" | "PAYMENT_IN_MENU" | "WINDOW_CLOSED" | "PRESCRIPTION_LINK" | "ATTACHMENT";
 
 export type GateOutcome =
   /** Ninguna compuerta frenó: sigue la clasificación. */
@@ -162,7 +163,23 @@ export function windowClosed(s: ConversationSnapshot): boolean {
   return customer.length > 0 && new Date(s.now).getTime() - Math.max(...customer.map((m) => new Date(m.at).getTime())) >= WINDOW_HOURS * 3_600_000;
 }
 
-/** Compuerta 11. El menú tiene la palabra: la conversación está pendiente, o el bot escribió después del cliente. */
+/** El menú tiene la palabra y todavía no pasó la conversación a una persona: no se le escribe al cliente, aunque quede marcada. */
+export function menuInCharge(s: ConversationSnapshot): boolean {
+  const last = s.messages[lastIndex(s.messages, (m) => !m.isInternalNote)];
+  return s.status === "pending" || (last !== undefined && last.author === "bot" && !isMenuClosing(last));
+}
+
+/** Lo que el cliente escribió en este tramo y todavía no contestó el agente ni una persona habla de un pago suyo. */
+function paymentWaiting(s: ConversationSnapshot): boolean {
+  const answered = lastIndex(s.messages, (m) => (m.author === "agent" || m.author === "operator") && !m.isInternalNote);
+  return s.messages.slice(answered + 1).some((m) => m.author === "customer" && !m.isInternalNote && m.text !== null && (s.segmentStartAt === null || m.at >= s.segmentStartAt) && talksPayment(m.text));
+}
+
+/**
+ * Compuerta 11. El menú tiene la palabra: la conversación está pendiente, o el bot escribió después del cliente.
+ * Si habla de un pago (17/12), se marca para una persona, con prioridad y sin escribirle: el menú sigue a
+ * cargo. El reclamo, la devolución y la urgencia ya se marcaron antes (compuertas 9 y 10).
+ */
 function menuGate(s: ConversationSnapshot): GateOutcome | null {
   const lastBot = lastIndex(s.messages, (m) => m.author === "bot" && !m.isInternalNote);
   const lastCustomer = lastIndex(s.messages, (m) => m.author === "customer");
@@ -170,6 +187,7 @@ function menuGate(s: ConversationSnapshot): GateOutcome | null {
   if (s.status !== "pending" && !botSpokeLast) return null;
   const round = closedOrderRound(s);
   if (round) return { action: "order_summary", gate: 11, reason: "ORDER_FLOW_CLOSED", closingMessageId: s.messages[round.closing].id };
+  if (paymentWaiting(s)) return { action: "derive", gate: 11, reason: "PAYMENT_IN_MENU" };
   return silent(11, "MENU_ACTIVE");
 }
 

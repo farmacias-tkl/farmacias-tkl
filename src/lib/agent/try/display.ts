@@ -29,6 +29,7 @@ export const REASON_LABELS: Readonly<Record<DecisionReason, string>> = {
   NO_CUSTOMER_MESSAGE: "No hay un mensaje del cliente para responder",
   URGENT: "El cliente dice que es urgente o pide por una persona",
   INSISTING: "El cliente está insistiendo",
+  PAYMENT_IN_MENU: "Habla de un pago mientras el menú del bot sigue en curso: se marca para el operador, sin escribirle",
   WINDOW_CLOSED: "La ventana de WhatsApp está cerrada",
   PRESCRIPTION_LINK: "Mandó un link de receta electrónica",
   ATTACHMENT: "Mandó un adjunto",

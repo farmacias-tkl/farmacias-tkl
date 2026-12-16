@@ -98,6 +98,19 @@ export const asksCapClearly = (text: string): boolean => CAP_CLEAR.test(text);
 
 /** El asunto que nombra ese texto, por palabras; `null` si ninguno. */
 export const matterInText = (text: string): Matter | null => MATTER_WORDS.find(([, rx]) => rx.test(text))?.[0] ?? null;
+/**
+ * ¿Ese texto habla de un pago propio: dice que pagó, o que tuvo un problema para pagar? (17/12)
+ * Más ancho que el asunto "pago realizado", que es decir que ya pagó: acá solo se marca la
+ * conversación para una persona. Preguntar con qué se puede pagar no es esto.
+ */
+const PAYMENT_TALK = word(
+  "problemas? (?:con|en|para|al) (?:el |la |los |mi |un )?(?:pagos?|pagar|transferencia|tarjeta)"
+  + "|(?:pago|tarjeta|transferencia)(?: (?:me|me la|me lo|no|fue|sale|figura|aparece|est[aá]|qued[oó]|todav[ií]a)){0,3} (?:rechazad[oa]|pendiente|acreditad[oa]|rechaz(?:a|[oó]|aron))"
+  + "|(?:me |nos )?rechaz(?:a|[oó]|aron) (?:el |la |mi )?(?:pago|tarjeta|transferencia)"
+  + "|no (?:me |nos )?(?:deja|dejan|puedo|pude|puede|logro|toma|acepta) (?:el |la |mi |hacer el |realizar el )?(?:pagar|pago|tarjeta)"
+  + `|mi pago|${NOT}hice (?:mi|los) pagos?|me (?:lo |la )?(?:cobr[oó]|cobraron|debit[oó]|debitaron)`
+  + "|(?:el|un|mi) comprobante|link de pago");
+export const talksPayment = (text: string): boolean => matterInText(text) === "pago_realizado" || PAYMENT_TALK.test(text);
 /** ¿Ese texto insiste, por palabras? */
 export const insistsInText = (text: string): boolean => INSISTS.test(text);
 

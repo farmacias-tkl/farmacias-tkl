@@ -52,7 +52,7 @@ import { ORDER_HOURS_PREFIX, OUT_OF_HOURS_PREFIX, chatDayText, chatWeekText, isO
 import { asksAddress, asksSeveralBranches, branchAddressText, mentionsBranch, withoutStreetWord } from "./branch-address";
 import { relevantPromotions } from "./promo-relevance";
 import { asksCap, asksCapClearly, asksClinical, COMPOUNDED_TEXT, insistsInText, MATTER_RULES, matterAction, matterInText, PAYMENT_RECEIPT_TEXT, saysCancellation, type MatterReason, type MatterTemplate } from "./operator-matters";
-import { runGates, windowClosed, type DeriveReason, type SilentReason } from "./gates";
+import { menuInCharge, runGates, windowClosed, type DeriveReason, type SilentReason } from "./gates";
 import type { GeoClient } from "./geo";
 import { geoFor, knownPlaces, nearestToMessage } from "./geo-locate";
 import { isWaiting, nextOrderStep, WAIT_MINUTES, waitNoticeText, type OrderReason, type OrderTemplate } from "./order-flow";
@@ -409,7 +409,7 @@ async function decideOnClock(s: ConversationSnapshot, deps: DecideDeps, order: O
   // Tampoco al servicio de mapas: no hay ningún mensaje nuevo que ubicar.
   const d = await decideTurn(s, { ...deps, model: NO_MODEL, geo: undefined }, order);
   if (d.action === "silent") return d;
-  if (d.action === "derive" && (d.gate === 9 || d.gate === 10 || d.gate === 12)) return d;
+  if (d.action === "derive" && (d.gate === 9 || d.gate === 10 || d.gate === 11 || d.gate === 12)) return d;
   return { ...d, action: "silent", reason: "NO_CUSTOMER_MESSAGE", text: null, template: null, usedKeys: [], usedBranchNames: {}, branchSet: null, priority: false, modelUsage: [] };
 }
 
@@ -437,7 +437,7 @@ export function hoursNoticeFor(d: Decision, s: ConversationSnapshot, deps: Pick<
   const knowledge = deps.knowledge;
   // No se le escribe al cliente con el menú todavía a cargo, ni con la ventana de 24 horas vencida.
   const lastCustomer = [...s.messages].reverse().find((m) => m.author === "customer" && !m.isInternalNote);
-  if (s.status === "pending" || d.reason === "WINDOW_CLOSED" || lastCustomer === undefined || now.getTime() - new Date(lastCustomer.at).getTime() >= NOTICE_WINDOW_MS) return null;
+  if (menuInCharge(s) || d.reason === "PAYMENT_IN_MENU" || d.reason === "WINDOW_CLOSED" || lastCustomer === undefined || now.getTime() - new Date(lastCustomer.at).getTime() >= NOTICE_WINDOW_MS) return null;
   const said = (prefix: string) => noticeAlreadySaid(s, knowledge, prefix, now);
   const withNotice = (template: DecisionTemplate, text: string) => (text.length > MAX_REPLY_CHARS || leakCodes(text).length > 0 ? null : { template, text });
   const callCenter = knowledge.callCenter?.(now) ?? null;
@@ -570,8 +570,8 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   if (gate.action === "derive") {
     return derive(gate.reason, {
       gate: gate.gate,
-      // Un reclamo, una urgencia o un cliente que insiste: prioridad para el operador.
-      priority: gate.reason === "CLAIM" || gate.reason === "URGENT" || gate.reason === "INSISTING",
+      // Un reclamo, una urgencia, un cliente que insiste o un pago mientras el menú sigue a cargo: prioridad para el operador.
+      priority: gate.reason === "CLAIM" || gate.reason === "URGENT" || gate.reason === "INSISTING" || gate.reason === "PAYMENT_IN_MENU",
       claim: "claim" in gate ? gate.claim : null,
       // La 14 no frena el resumen interno. Si hay un pedido que resumir lo decide el 7b; sin tramo conocido no hay resumen.
       orderSummaryAllowed: "orderSummaryAllowed" in gate && s.segmentStartAt !== null,

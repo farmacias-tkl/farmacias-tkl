@@ -255,6 +255,19 @@ test("13 · los dominios de receta salen de la configuración", () => {
   assert.equal(short(runGates(snap([c(0, "https://sitio-inventado.example/")], { config: { ...CONFIG, prescriptionDomains: [] } }))), "pass");
 });
 
+test("11 · con el menú activo, un pago es para una persona (17/12)", () => {
+  const menu = (text: string, extra = {}) => short(runGates(snap([c(0, text), msg("bot", 1, "Elegí una opción")], extra)));
+  for (const text of ["ya pagué", "Hice el pago en la tienda online", "Me rechazó la tarjeta", "el pago me figura pendiente", "Tengo un problema con el pago", "Me cobraron y no tengo el pedido", "te paso el comprobante", "no me llegó el link de pago"]) {
+    assert.equal(menu(text), "derive:11:PAYMENT_IN_MENU", text);
+  }
+  for (const text of ["¿Qué medios de pago tienen?", "¿Puedo pagar con tarjeta?", "¿Aceptan transferencia?", "Todavía no pagué", "Pedir medicamentos", "Tienda online"]) assert.equal(menu(text), "silent:11:MENU_ACTIVE", text);
+  // Lo de un tramo anterior, o lo que ya contestó el agente, no marca otra vez.
+  assert.equal(menu("ya pagué", { segmentStartAt: at(0.5) }), "silent:11:MENU_ACTIVE");
+  assert.equal(short(runGates(snap([c(0, "ya pagué"), msg("agent", 1, "¿Me pasás el comprobante?"), c(2, "Hola"), msg("bot", 3, "Elegí una opción")]))), "silent:11:MENU_ACTIVE");
+  // Con el menú sin la palabra sigue el camino de siempre.
+  assert.equal(short(runGates(snap([c(0, "ya pagué")]))), "pass");
+});
+
 // ── 14 ───────────────────────────────────────────────────────────────────────────────
 
 const SHIPPING = { action: "derive", gate: 14, reason: "SHIPPING_QUERY", orderSummaryAllowed: true } as const;
