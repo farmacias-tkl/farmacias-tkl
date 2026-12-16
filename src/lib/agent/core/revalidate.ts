@@ -101,6 +101,9 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
   // 2. Otro mensaje del cliente: se decide de nuevo con todo el contexto.
   if (lastCustomerMessageId(s) !== decision.lastCustomerMessageId) return { action: "recalculate", reason: "NEW_CUSTOMER_MESSAGE" };
 
+  // El menú retomó la palabra y lo que había era un pago (17/12): se decide de nuevo, para que quede marcado.
+  if (gate.action === "derive" && gate.reason === "PAYMENT_IN_MENU" && decision.reason !== gate.reason) return { action: "recalculate", reason: "GATE_CHANGED" };
+
   // Después de decidir apareció un mensaje público que no es del cliente (la respuesta de otra
   // corrida del agente): lo que lleva texto no se manda otra vez. Una respuesta se descarta. Una
   // derivación con aviso se decide de nuevo: el pase a una persona sigue haciendo falta, sin el aviso.

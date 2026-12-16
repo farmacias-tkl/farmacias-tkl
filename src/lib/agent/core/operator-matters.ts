@@ -109,6 +109,7 @@ const PAYMENT_TALK = word(
   + "|(?:me |nos )?rechaz(?:a|[oó]|aron) (?:el |la |mi )?(?:pago|tarjeta|transferencia)"
   + "|no (?:me |nos )?(?:deja|dejan|puedo|pude|puede|logro|toma|acepta) (?:el |la |mi |hacer el |realizar el )?(?:pagar|pago|tarjeta)"
   + `|mi pago|${NOT}hice (?:mi|los) pagos?|me (?:lo |la )?(?:cobr[oó]|cobraron|debit[oó]|debitaron)`
+  + "|no (?:se |me |les |te )*(?:acredit[oó]|acredita|figura|aparece|impact[oó]|impacta|entr[oó]|tom[oó]) (?:el |la |mi )?(?:pago|transferencia|dep[oó]sito)"
   + "|(?:el|un|mi) comprobante|link de pago");
 export const talksPayment = (text: string): boolean => matterInText(text) === "pago_realizado" || PAYMENT_TALK.test(text);
 /** ¿Ese texto insiste, por palabras? */

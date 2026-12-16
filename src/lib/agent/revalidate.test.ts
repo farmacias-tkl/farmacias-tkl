@@ -179,6 +179,15 @@ test("una derivación se mantiene si nada cambió, y se recalcula si una compuer
   assert.equal(check(decision, snap(messages, { now: at(3), segmentStartAt: at(1) })), "recalculate:SEGMENT_CHANGED");
 });
 
+test("17/12 · si el menú retoma la palabra después de un pago, se decide de nuevo para que quede marcado", async () => {
+  const messages = [msg("customer", 0, "Ya pagué")];
+  const config = { ...CONFIG, enabledTopics: ["pedidos_y_pagos"] };
+  const model = scriptedModel({ classify: { value: { topic: null, intent: "otro", clear: false, matter: "pago_realizado" } } });
+  const decision = await decide(snap(messages, { config }), { model, knowledge: KNOWLEDGE, branchNames: BN });
+  assert.deepEqual([decision.action, decision.reason], ["reply", "PAYMENT_REPORTED"]);
+  assert.equal(check(decision, snap([...messages, msg("bot", 1, "Elegí una opción")], { config, now: at(2) })), "recalculate:GATE_CHANGED");
+});
+
 test("17/12 · la respuesta a una consulta de envío vale mientras diga lo de ese momento y el tema siga habilitado", async () => {
   const config = { ...CONFIG, enabledTopics: ["envios"] };
   const messages = [msg("customer", 0, "¿Hacen envíos?")];

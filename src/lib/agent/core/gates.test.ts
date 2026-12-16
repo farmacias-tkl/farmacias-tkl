@@ -257,7 +257,7 @@ test("13 · los dominios de receta salen de la configuración", () => {
 
 test("11 · con el menú activo, un pago es para una persona (17/12)", () => {
   const menu = (text: string, extra = {}) => short(runGates(snap([c(0, text), msg("bot", 1, "Elegí una opción")], extra)));
-  for (const text of ["ya pagué", "Hice el pago en la tienda online", "Me rechazó la tarjeta", "el pago me figura pendiente", "Tengo un problema con el pago", "Me cobraron y no tengo el pedido", "te paso el comprobante", "no me llegó el link de pago"]) {
+  for (const text of ["ya pagué", "Hice el pago en la tienda online", "Me rechazó la tarjeta", "el pago me figura pendiente", "Tengo un problema con el pago", "Me cobraron y no tengo el pedido", "te paso el comprobante", "no me llegó el link de pago", "No se acreditó la transferencia", "no les figura mi transferencia"]) {
     assert.equal(menu(text), "derive:11:PAYMENT_IN_MENU", text);
   }
   for (const text of ["¿Qué medios de pago tienen?", "¿Puedo pagar con tarjeta?", "¿Aceptan transferencia?", "Todavía no pagué", "Pedir medicamentos", "Tienda online"]) assert.equal(menu(text), "silent:11:MENU_ACTIVE", text);

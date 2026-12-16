@@ -16,7 +16,7 @@ import { SHIPPING_QUERY_PATTERNS } from "./gate-patterns";
 import { isClosingOnly } from "./closing";
 import { placeText } from "./geo-place";
 import { isGreetingOnly } from "./greeting";
-import { insistsInText, matterInText } from "./operator-matters";
+import { asksClinical, insistsInText, matterInText } from "./operator-matters";
 import { asksForProduct, compiled } from "./text-rules";
 import type { ConversationSnapshot, SnapshotMessage } from "./types";
 
@@ -47,7 +47,7 @@ const ONLY_PRICE = new RegExp(`^\\s*(?:y\\s+)?(?:a\\s+)?cu[aá]nto\\s+(?:me\\s+|
 const SHIPPING_REACH = word(
   `(?:hacen|tienen|hay|realizan|hac[eé]s|ten[eé]s) (?:el |un )?(?:${SHIPPING}|repartos?|entregas)(?: a domicilio)?`
   + "|(?:hacen |pueden )?(?:llegan|env[ií]an|mandan|llevan|reparten|entregan|llegar|enviar|mandar|entregar) (?:a|hasta|en) "
-  + "(?!(?:el d[ií]a|cu[aá]nt[oa]|qu[eé]|hacer|alguien|una? |buscar|retirar|tiempo|horario|las? \\d|mi (?:mail|correo|whatsapp|celular|tel[eé]fono|prepaga|obra social)))[\\p{L}\\p{Nd}]+"
+  + "(?!(?:el d[ií]a|cu[aá]nt[oa]|qu[eé]|hacer|alguien|una? |buscar|retirar|tiempo|horario|las? \\d|mi (?!casa|domicilio|zona|barrio|localidad|direcci[oó]n)))[\\p{L}\\p{Nd}]+"
   + "|zonas? de (?:env[ií]os?|entrega|reparto)"
   + `|(?:hasta|a|en) (?:d[oó]nde|qu[eé] (?:zonas?|barrios?|lugares|localidades)) (?:hacen |tienen |realizan )?(?:${SHIPPING}|llegan|env[ií]an|mandan|reparten|entregan|llevan)(?: a domicilio)?`);
 
@@ -57,30 +57,40 @@ const BEYOND = word(
   "gratis|gratuit[oa]s?|sin cargo|bonificad[oa]s?|tienen? (?:alg[uú]n )?(?:costo|cargo)|hoy|ahora|ma[nñ]ana|tarde|noche|d[ií]as?|horas?|horarios?|lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bados?|domingos?|feriados?|cu[aá]ndo|demoran?|tardan?|r[aá]pido|urgente|express"
   + "|interior|exterior|pa[ií]s|provincias?|internacional(?:es)?|correo|encomiendas?"
   + "|abren|abierto|cierran|atienden|obras? sociales|obra social|prepaga|descuentos?|promos?|promoci[oó]n(?:es)?|stock|retiro|retir[a-záéíóú]+|turnos?|recetas?|psicotr[oó]picos?|heladera|fr[ií]o"
-  + "|vacun[a-záéíóú]+|inyec[a-záéíóú]+|inyectables?|presi[oó]n|laboratorio|an[aá]lisis|mi pedido|el pedido|mi compra|m[ií]nimo|monto|pagar|pago|tarjeta|efectivo|seguimiento|sucursal(?:es)?|no");
+  + "|vacun[a-záéíóú]+|inyec[a-záéíóú]+|inyectables?|presi[oó]n|laboratorio|an[aá]lisis|mi pedido|el pedido|mi compra|m[ií]nimo|monto|pagar|pago|tarjeta|efectivo|seguimiento|factura|ticket|e-?mail|mail|whatsapp|sucursal(?:es)?|no");
 /** "Envíos de…" algo en particular. */
 const OF_SOMETHING = new RegExp(`${SHIPPING} de (?!(?:los |las )?(?:medicamentos?|remedios?|productos?)(?![${L}]))`, "iu");
 /** Lo que puede acompañar a la consulta sin cambiarla: un saludo, "quería saber si", "soy de Palermo". */
 const FILLER = new Set(("hola buenas buenos buen dia dias tarde tardes noche noches como estas estan va andas andan todo bien que tal queria quisiera quiero consultar consultarte consultarles preguntar preguntarte "
   + "saber si el los la las cual es cuales son ustedes uds vos disculpa disculpen disculpame perdon una un consulta consultita pregunta por favor porfa y o me podrias podrian decir decirme dirias dirian necesito necesitaria gracias muchas te les hago para a ver "
   + "tambien ademas farmacia tkl ok dale ah bueno genial").split(" "));
-const LIVES = /^(?:[\p{L} ,]*[\s,])?(?:soy de|vivo en|estoy en|estamos en|somos de|es para|ser[ií]a para|yo)(?:\s+[\p{L}.]+){1,5}[\s,]*$/iu;
+const LIVES = /(?<!\p{L})(?:soy de|vivo en|estoy en|estamos en|somos de|es para|ser[ií]a para)(?:\s+[\p{L}.]+){1,5}[\s,]*$/iu;
 const fold = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 const isFiller = (text: string): boolean => {
   const t = text.trim();
-  const words = fold(t).split(/[^a-z0-9]+/).filter((w) => w !== "");
-  return words.every((w) => FILLER.has(w)) || isGreetingOnly(t) || isClosingOnly(t) || (LIVES.test(t) && !BEYOND.test(t));
+  const only = (part: string) => fold(part).split(/[^a-z0-9]+/).every((w) => w === "" || FILLER.has(w));
+  const lives = LIVES.exec(t);
+  return only(t) || isGreetingOnly(t) || isClosingOnly(t) || (lives !== null && only(t.slice(0, lives.index)) && !BEYOND.test(t));
 };
 
 const SENTENCES = /[.;?!¿¡\n]+/;
 const patterns = { cost: SHIPPING_QUERY_PATTERNS.COSTO.map(compiled), reach: SHIPPING_QUERY_PATTERNS.ALCANCE.map(compiled), when: SHIPPING_QUERY_PATTERNS.PLAZO.map(compiled) };
 const some = (rx: readonly RegExp[], text: string) => rx.some((r) => r.test(text));
+/** Lo que sigue a la consulta: un lugar, algo de relleno o "y cuánto sale". Con otra pregunta detrás ("¿y qué dosis…?"), no es solo la consulta. */
+const ANOTHER = word("qu[eé]|cu[aá]l(?:es)?|cu[aá]nt[oa]s?|d[oó]nde|c[oó]mo|qui[eé]n|si|tengo|tienen|ten[eé]s|hay|hacen|puedo|pueden|venden|aceptan|trabajan|necesito|quiero|busco");
+const isPlaceOrFiller = (text: string): boolean => text.split(/,|\s+[yo]\s+/u).every((part) => {
+  const t = part.trim().replace(/^y\s+/iu, "");
+  return t === "" || ONLY_PRICE.test(t) || isFiller(t) || (t.split(/\s+/).length <= 5 && !ANOTHER.test(t) && !asksClinical(t) && matterInText(t) === null && !insistsInText(t));
+});
+
 /** Una consulta general, entera: lo que la rodea no agrega nada que haya que contestar. */
 function isGeneralSentence(sentence: string, talkingOfShipping: boolean): boolean {
   if (BEYOND.test(sentence) || OF_SOMETHING.test(sentence) || some(patterns.when, sentence)) return false;
   if (ONLY_PRICE.test(sentence)) return talkingOfShipping;
-  const found = [SHIPPING_REACH.exec(sentence), SHIPPING_COST.exec(sentence)].filter((m) => m !== null).sort((a, b) => a.index - b.index)[0];
-  return found !== undefined && isFiller(sentence.slice(0, found.index));
+  const found = [SHIPPING_REACH.exec(sentence), SHIPPING_COST.exec(sentence)].filter((m) => m !== null).sort((a, b) => a.index - b.index);
+  if (found.length === 0 || !isFiller(sentence.slice(0, found[0].index))) return false;
+  const end = Math.max(...found.map((m) => m.index + m[0].length));
+  return isPlaceOrFiller(sentence.slice(found[0].index + found[0][0].length, found[found.length - 1].index)) && isPlaceOrFiller(sentence.slice(end));
 }
 const asksReach = (sentence: string) => SHIPPING_REACH.test(sentence) || some(patterns.reach, sentence);
 
@@ -95,6 +105,9 @@ const ONLY_PRICE_TO = new RegExp(`^\\s*(?:y\\s+)?cu[aá]nto\\s+(?:me\\s+|nos\\s+
 const GENERIC_WHEN = new RegExp(`(?<!${L})(?:el|los|un|cada|por) ${SHIPPING}|${SHIPPING}s? (?:tarda|demora)|(?<!${L})entregan(?!${L})`, "iu");
 const OWN_ORDER = word(`(?:mi|el|nuestro|un) pedido|(?:mi|la) compra|mi ${SHIPPING}|lo que (?:ped[ií]|compr[eé])|(?:ya )?(?:ped[ií]|compr[eé]|encargu[eé])`);
 
+/** "Si lo compro mañana, ¿cuándo llega?": todavía no lo pidió. */
+const IF_BOUGHT = word("si (?:(?:yo|lo|la|los|las|te|les|hoy|ahora|ma[nñ]ana) )*(?:compro|pido|encargo|compr[aá]ramos|hago (?:el|un) pedido|hago la compra|pago)");
+
 /**
  * El motivo con que ve el operador una consulta de envío. Se lee oración por oración y vale la
  * última: el precio de un producto al lado de "¿hacen envíos?" no es el del envío, y "¿y cuánto
@@ -103,8 +116,8 @@ const OWN_ORDER = word(`(?:mi|el|nuestro|un) pedido|(?:mi|la) compra|mi ${SHIPPI
  */
 export function shippingReason(texts: readonly string[]): ShippingReason {
   let reason: ShippingReason = "SHIPPING_QUERY";
-  for (const sentence of texts.flatMap((t) => t.split(/[.,;?!¿¡\n]+/))) {
-    if (some(patterns.when, sentence)) reason = GENERIC_WHEN.test(sentence) && !OWN_ORDER.test(sentence) ? "SHIPPING_QUERY" : "SHIPPING_IN_PROGRESS";
+  for (const { sentence, notYet } of texts.flatMap((t) => t.split(/[.,;?!¿¡\n]+/).map((sentence) => ({ sentence, notYet: IF_BOUGHT.test(t) })))) {
+    if (some(patterns.when, sentence)) reason = notYet ? "SHIPPING_QUERY" : GENERIC_WHEN.test(sentence) && !OWN_ORDER.test(sentence) ? "SHIPPING_QUERY" : "SHIPPING_IN_PROGRESS";
     else if (ONLY_PRICE_TO.test(sentence) || (SAYS_PRICE.test(sentence) && SAYS_SHIPPING.test(sentence))) reason = "SHIPPING_COST";
     else if (SHIPPING_REACH.test(sentence)) reason = "SHIPPING_COST";
     else if (asksReach(sentence)) reason = "SHIPPING_QUERY";
@@ -136,7 +149,7 @@ export function answersShippingAddress(s: ConversationSnapshot): boolean {
   const next = s.messages.findIndex((m, i) => i > asked && m.author !== "customer" && !m.isInternalNote);
   return run.some(({ index, text }) => {
     if (asksForProduct([s.messages[index]], null) || matterInText(text) !== null || insistsInText(text)) return false;
-    if (placeText(text)?.kind === "address") return true;
+    if (bringsAddress(text)) return true;
     return (next === -1 || index < next) && text.trim() !== "" && !ASKS.test(text) && !NOT_YET.test(text) && !isGreetingOnly(text) && !isClosingOnly(text);
   });
 }
