@@ -801,7 +801,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     if (knowledgeOrNull === null) return { ok: false, reason: "INSURER_NO_DATA" };
     // Con un envío en marcha, si pregunta por una sucursal o una zona, la respuesta es por esa y no por las que despachan.
     // "¿Para el envío a X?": X es a dónde va, y la respuesta es la del envío.
-    const about: InsurerMode = asMode ?? (insurerMode === "delivery" && spoken.kind === "branches" && spoken.current && !/env[ií]|domicilio|mand(?:an|en|ar)|llev(?:an|en|ar)/i.test(turnQuery) ? "inquiry" : insurerMode);
+    const about: InsurerMode = asMode ?? (insurerMode === "delivery" && spoken.kind === "branches" && spoken.current && !/env[ií]|delivery|reparto|domicilio|mand(?:an|en|ar)|llev(?:an|en|ar)/i.test(turnQuery) ? "inquiry" : insurerMode);
     // En una consulta por una zona se contesta con todas las de ahí, aunque se sepa la sucursal.
     const outcome = insurerOutcome(id, { knowledge: knowledgeOrNull, mode: about, branchId: about === "inquiry" && zoneIds.length > 1 ? null : at, zoneIds, branchNames });
     // Los nombres los carga una persona: el texto armado se mira igual que cualquier texto que sale.
@@ -822,12 +822,13 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     // Si lo que escribió nombra una sucursal o una zona, no se pregunta todavía: se resuelve después de clasificar.
     // Si insiste ("¿hay alguien?"), tampoco: pasa a una persona, con prioridad.
     const readsPlace = readNamedPlace({ ...placeInput, choice: undefined }).kind === "branches";
-    const ask = readsPlace || unanswered.some((m) => m.text !== null && insistsInText(m.text)) ? null : askPickup();
+    const insists = unanswered.some((m) => m.text !== null && insistsInText(m.text));
+    const ask = readsPlace || insists ? null : askPickup();
     if (ask) return ask;
     // Si no se puede decir nada de alguna con ninguna sucursal, deriva acá, antes de llamar al modelo.
     for (const id of namedInsurers) {
       const own = insurerAt(id, branchId, []);
-      if (!own.ok && [null, ...knowledgeOrNull.publicBranchIds].every((b) => !insurerAt(id, b, []).ok && !(readsPlace && insurerAt(id, b, [], "inquiry").ok))) return derive(own.reason, { gate: 15, topic: "obras_sociales" });
+      if (!own.ok && [null, ...knowledgeOrNull.publicBranchIds].every((b) => !insurerAt(id, b, []).ok && !(readsPlace && insurerAt(id, b, [], "inquiry").ok))) return derive(own.reason, { gate: 15, topic: "obras_sociales", priority: insists });
     }
   }
   /** Lo que se puede decir de cada obra social nombrada, con la sucursal que vale. Si de alguna no se puede decir nada, deriva. */
@@ -1046,7 +1047,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   if (attachmentAside && action !== "reply") return derive("ATTACHMENT", { ...known, gate: 13 });
 
   // Nombra una sucursal que existe y de la que la planilla no tiene nada: no se contesta con otra.
-  const unknownBranch = !answered && spoken.kind !== "branches" && Object.entries(branchNames).some(([id, name]) => !knowledge.allBranchIds.includes(id) && mentionsBranch(turnQuery, String(name)));
+  const unknownBranch = !answered && Object.entries(branchNames).some(([id, name]) => !knowledge.allBranchIds.includes(id) && mentionsBranch(turnQuery, String(name)));
   if (unknownBranch && (topic === "servicios" || topic === "obras_sociales" || TOPICS_THAT_ASK_BRANCH.includes(topic))) return derive("NO_ENTRY", known);
 
   // Servicios (14/12): si pregunta por vacunas, inyecciones o toma de presión, responde el código.
