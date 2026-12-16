@@ -260,8 +260,10 @@ test("13 · los dominios de receta salen de la configuración", () => {
 const SHIPPING = { action: "derive", gate: 14, reason: "SHIPPING_QUERY", orderSummaryAllowed: true } as const;
 
 test("14 · una consulta de envío que depende del recorrido deriva la respuesta", () => {
+  for (const t of ["¿cuánto sale el envío?", "Cuanto cobran el delivery a mi zona", "el costo del envío cuál es", "¿el envío es gratis?"]) {
+    assert.deepEqual(runGates(snap([c(0, t)])), { ...SHIPPING, reason: "SHIPPING_COST" }, t);
+  }
   for (const t of [
-    "¿cuánto sale el envío?", "Cuanto cobran el delivery a mi zona", "el costo del envío cuál es", "¿el envío es gratis?",
     "¿hacen envíos?", "¿Llegan a Villa Inventada?", "¿cuál es la zona de reparto?", "¿mandan a domicilio?",
     "¿cuándo llega?", "a qué hora lo traen", "¿en cuánto llega?", "¿llega hoy?",
   ]) assert.deepEqual(runGates(snap([c(0, t)])), SHIPPING, t);
