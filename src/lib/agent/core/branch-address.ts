@@ -17,9 +17,18 @@ export const asksAddress = (text: string): boolean => ASKS_ADDRESS.test(text);
 
 /** "TKL Centro queda en Calle Inventada 100, Ciudad Inventada." La localidad va si la dirección no la trae ya. */
 export function branchAddressText(name: string, address: string, locality: string | null): string {
+  const { place, town } = addressParts(address, locality);
+  return `TKL ${name.trim().replace(/^tkl\s+/i, "")} queda en ${place}${town === null ? "" : `, ${town}`}.`;
+}
+/** "Calle Inventada 100 (Ciudad Inventada)", para cuando el nombre de la sucursal ya está dicho al lado. */
+export function addressWithTown(address: string, locality: string | null): string {
+  const { place, town } = addressParts(address, locality);
+  return `${place}${town === null ? "" : ` (${town})`}`;
+}
+function addressParts(address: string, locality: string | null): { place: string; town: string | null } {
   const place = address.trim().replace(/[.\s]+$/, "");
-  const town = locality !== null && locality.trim() !== "" && !place.toLowerCase().includes(locality.trim().toLowerCase()) ? `, ${locality.trim()}` : "";
-  return `TKL ${name.trim().replace(/^tkl\s+/i, "")} queda en ${place}${town}.`;
+  const town = locality?.trim() ?? "";
+  return { place, town: town !== "" && !place.toLowerCase().includes(town.toLowerCase()) ? town : null };
 }
 
 /** "Todas las sucursales", "¿dónde quedan los locales?": pide más de una dirección. */

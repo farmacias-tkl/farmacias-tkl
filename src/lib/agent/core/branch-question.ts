@@ -12,9 +12,13 @@
  *
  * PURO.
  */
+import { branchesAsSentences, type ListedBranch } from "./branch-list";
 import type { SnapshotMessage } from "./types";
 
-export const ASK_BRANCH_START = "¿De qué sucursal? Tenemos";
+/** El texto del 16/12: la lista va agrupada por zona (branch-list.ts). */
+export const ASK_BRANCH_START = "¿Por qué sucursal consultás?";
+/** El de antes: sigue en las conversaciones ya empezadas, y se lee igual. */
+export const OLD_ASK_BRANCH_START = "¿De qué sucursal? Tenemos";
 export const ASK_BRANCH_AMONG_START = "¿Cuál de ellas? Tenemos";
 
 export interface KnownBranch {
@@ -28,11 +32,12 @@ const tkl = (name: string) => `TKL ${name.trim().replace(/^tkl\s+/i, "")}`;
 const list = (items: string[]) => (items.length === 1 ? items[0] : `${items.slice(0, -1).join(", ")} y ${items[items.length - 1]}`);
 
 /** Una sola pregunta, sin otra al lado. */
-export const askBranchText = (names: readonly string[]) => `${ASK_BRANCH_START} ${list(names.map(tkl))}.`;
+export const askBranchText = (branches: readonly ListedBranch[]) => `${ASK_BRANCH_START} ${branchesAsSentences(branches)}`;
 export const askBranchAmongText = (names: readonly string[]) => `${ASK_BRANCH_AMONG_START} ${list(names.map(tkl))}.`;
 
 // La pregunta es el mensaje entero del agente: la misma frase citada adentro de otro texto no lo es.
-const isAsk = (text: string | null) => text !== null && text.trimStart().startsWith(ASK_BRANCH_START);
+const ASK_STARTS = [ASK_BRANCH_START, OLD_ASK_BRANCH_START];
+const isAsk = (text: string | null) => text !== null && ASK_STARTS.some((start) => text.trimStart().startsWith(start));
 const isAskAmong = (text: string | null) => text !== null && text.trimStart().startsWith(ASK_BRANCH_AMONG_START);
 
 /** Una respuesta más larga que esto, o que trae otra pregunta, es más que el nombre de una sucursal: la lee una persona. */
@@ -49,7 +54,7 @@ const ANOTHER_MATTER = /[%$]/;
  */
 const outsideQuestions = (text: string) => text.replace(/¿[^?]*\?+/g, " ").replace(/[^,.;\n]*\?/g, " ").replace(/¿[\s\S]*/, " ");
 // Copiar la pregunta del agente (que nombra a todas) no es elegir.
-const isPlainAnswer = (text: string) => text.length <= BRANCH_ANSWER_MAX_CHARS && !text.includes(ASK_BRANCH_START) && !text.includes(ASK_BRANCH_AMONG_START) && !ANOTHER_MATTER.test(text)
+const isPlainAnswer = (text: string) => text.length <= BRANCH_ANSWER_MAX_CHARS && ![...ASK_STARTS, ASK_BRANCH_AMONG_START].some((start) => text.includes(start)) && !ANOTHER_MATTER.test(text)
   // La negación se mira en lo que elige: "Rosal, ¿no abren los domingos?" eligió Rosal; "No la de Rosal, ¿abren mañana?" no.
   && !NOT_A_CHOICE.test(outsideQuestions(text)) && words(outsideQuestions(text)).length <= BRANCH_ANSWER_MAX_WORDS;
 
@@ -155,8 +160,17 @@ export function readBranchDialog(
   const fromAgent = (i: number) => publicMessages[i].author === "agent";
   let ask = -1;
   for (let i = publicMessages.length - 1; i >= 0 && ask === -1; i--) if (fromAgent(i) && isAsk(publicMessages[i].text)) ask = i;
+  // "¿Cuál de ellas?" sola (16/12): el cliente nombró una zona con varias sucursales en su consulta, y se le
+  // preguntó entre esas sin la pregunta general antes. Las que se le ofrecieron son las que nombra esa pregunta.
+  let alone = -1;
+  for (let i = publicMessages.length - 1; i > ask && alone === -1; i--) if (fromAgent(i) && isAskAmong(publicMessages[i].text)) alone = i;
+  if (alone !== -1 && ask !== -1) {
+    let reply = ask + 1;
+    while (reply < alone && publicMessages[reply].author === "customer") reply++;
+    if (reply === alone) alone = -1;
+  }
   const none: BranchDialog = { asked: false, branchId: null, among: null, pending: false, pendingFrom: null };
-  if (ask === -1) return none;
+  if (ask === -1 && alone === -1) return none;
 
   let lastReply = -1;
   for (let i = publicMessages.length - 1; i >= 0 && lastReply === -1; i--) if (publicMessages[i].author !== "customer") lastReply = i;
@@ -167,6 +181,13 @@ export function readBranchDialog(
     if (chosen !== text && !answersOnlyBranch(chosen, among)) return { kind: "none" };
     return matchBranch(chosen, among, byNameOnly);
   };
+  if (alone !== -1) {
+    const offered = matchBranch((publicMessages[alone].text ?? "").slice(ASK_BRANCH_AMONG_START.length), branches, true);
+    const ids = offered.kind === "several" ? offered.ids : offered.kind === "one" ? [offered.id] : [];
+    const answer = read(answerTo(alone), branches.filter((b) => ids.includes(b.id)), true);
+    const pending = !before(alone) && lastReply === alone;
+    return { asked: true, branchId: answer.kind === "one" ? answer.id : null, among: null, pending, pendingFrom: pending ? alone : null };
+  }
   const first = read(answerTo(ask), branches);
   // La segunda pregunta, si la hubo: el primer mensaje que no es del cliente después de la respuesta.
   let next = ask + 1;

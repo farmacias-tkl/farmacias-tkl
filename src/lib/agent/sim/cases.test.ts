@@ -12,6 +12,8 @@ import path from "node:path";
 import { TOPICS } from "../core/model";
 import { build, filled, type Tables } from "../knowledge/workbook-fixture";
 import { CASES, DEFAULT_BASE, KNOWLEDGE } from "./cases";
+import { withOrderForm } from "../core/order-agent";
+import { revalidate } from "../core/revalidate";
 import { buildSnapshot, compare, formItems, formatResult, simulate, type SimCase } from "./runner";
 
 let passed = 0;
@@ -28,7 +30,15 @@ const runCase = (k: SimCase) => simulate(k, KNOWLEDGE[k.knowledge ?? "muestra"](
 
 for (const k of CASES) {
   test(`${k.group} · ${k.name}`, async () => {
-    assert.deepEqual(compare(k.expect, await runCase(k)), []);
+    const result = await runCase(k);
+    assert.deepEqual(compare(k.expect, result), []);
+    // 16/12: lo que se acaba de decidir tiene que seguir valiendo si nada cambió. Antes, la sucursal nombrada en el mismo
+    // mensaje de un pedido hacía que la decisión se descartara sola.
+    if (result.decision.action === "silent") return;
+    const { source, branchNames } = KNOWLEDGE[k.knowledge ?? "muestra"]();
+    const now = withOrderForm(buildSnapshot(k.messages, k.state ?? {}, new Date(k.base ?? DEFAULT_BASE)), result.order.form);
+    const check = revalidate(result.decision, now, { knowledge: source, branchNames }, result.order.form);
+    assert.equal(check.action, "keep", `revalidación: ${check.action} ${check.reason}`);
   });
 }
 
@@ -55,17 +65,18 @@ test("un caso que cambia de resultado se detecta, campo por campo", async () => 
   assert.equal(diffs({ gate: 9 }), 1);
   assert.equal(diffs({ topic: "promociones" }), 1);
   assert.equal(diffs({ cites: ["horarios/no-existe/2"] }), 1);
-  assert.equal(diffs({ textIncludes: ["09:00 a 13:00"] }), 1);
+  assert.equal(diffs({ textIncludes: ["de 9 a 13"] }), 1);
   assert.equal(diffs({ noText: true }), 1);
-  assert.equal(diffs({ forbidden: ["08:00"] }), 1);
-  assert.equal(diffs({ textExcludes: ["08:00"] }), 1);
+  assert.equal(diffs({ forbidden: ["de 8 a 20"] }), 1);
+  assert.equal(diffs({ textExcludes: ["de 8 a 20"] }), 1);
   assert.equal(diffs({ textExcludes: ["cierran hoy"] }), 0);
   // Lo prohibido se busca también en las claves citadas.
   assert.equal(diffs({ forbidden: ["suc-inventada-a/2"] }), 1);
   assert.equal(diffs({ modelCalls: 0 }), 1);
   assert.equal(diffs({ modelNeverSees: ["cierran hoy"] }), 1);
-  // También la clave con la que le llega una entrada.
-  assert.equal(diffs({ modelNeverSees: ["e1"] }), 1);
+  // También la clave con la que le llega una entrada, en lo que redacta el modelo.
+  const pay = CASES.find((x) => x.name === "tono-pregunta-que-empuja-no-sale")!;
+  assert.equal(compare({ ...pay.expect, modelNeverSees: ["e1"] }, await runCase(pay)).length, 1);
   assert.equal(diffs({ modelNeverSees: ["suc-inventada-a"] }), 0);
   assert.equal(diffs({ replaced: { DNI: 1 } }), 1);
   assert.equal(diffs({ summary: { items: [] } }), 1);

@@ -173,7 +173,7 @@ test("el cliente vuelve a escribir o insiste mientras espera: el mismo aviso, y 
 
 test("pregunta algo que el agente sabe mientras espera: se le responde con las reglas de siempre", async () => {
   const t = await takenByChat({}, "particular");
-  const answer = "Hoy TKL Inventada B abre de 08:00 a 20:00.";
+  const answer = "Hoy TKL Inventada B abre de 9 a 13.";
   const script: Script = {
     classify: () => ({ topic: "horarios", intent: "consulta", clear: true }),
     draft: { value: { text: answer, citations: ["e1"] } },

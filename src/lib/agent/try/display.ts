@@ -64,6 +64,7 @@ export const REASON_LABELS: Readonly<Record<DecisionReason, string>> = {
   NO_CLEAR_TOPIC: "No hay un tema claro, o hay más de uno",
   INTENT_NOT_HANDLED: "No es una consulta que el agente responda",
   GREETING: "Solo saluda, sin decir qué necesita: el agente saluda y pregunta en qué puede ayudar, una sola vez",
+  DECISION_EXPIRED: "La respuesta dejó de valer dos veces antes de mandarse: pasa a una persona",
   NO_BRANCH: "El tema depende de la sucursal y no se sabe cuál es",
   SERVICE_PRODUCT_ASKED: "Pregunta si le aplican un medicamento o producto puntual: lo confirma una persona",
   BRANCH_ASKED: "El tema depende de la sucursal y no se sabe cuál es: le pregunta al cliente, una sola vez",
@@ -100,3 +101,9 @@ export const SECOND_READING_LABELS: Readonly<Record<string, string>> = {
 };
 
 export const TASK_LABELS: Readonly<Record<string, string>> = { classify: "Clasificar", draft: "Redactar", verify: "Verificar", extract: "Leer el pedido" };
+
+/** El lugar que eligió el modelo, con qué es: "Inventada A (sucursal)". */
+export const placeLabel = (place: { kind: "sucursal" | "localidad" | "barrio"; name: string }): string => `${place.name} (${place.kind})`;
+/** Una línea con lo que eligió el modelo de las listas de la planilla, para Probar y para Evaluación. */
+export const choiceLabel = (choice: { services: readonly string[]; place: string | null }): string =>
+  `Servicio: ${choice.services.length > 0 ? choice.services.join(", ") : "ninguno"} · Sucursal o zona: ${choice.place ?? "ninguna"}`;

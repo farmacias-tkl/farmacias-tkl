@@ -104,7 +104,7 @@ export function nextOrderStep(form: OrderForm, ctx: OrderStepContext): OrderStep
     const all = ctx.branches;
     const near = (ctx.suggested ?? []).flatMap((id) => all.filter((b) => b.id === id));
     named(near.length > 0 ? near : all);
-    text = near.length > 0 ? suggestPickupText(near.map((b) => b.name)) : askPickupBranchText(all.map((b) => b.name));
+    text = near.length > 0 ? suggestPickupText(near.map((b) => b.name)) : askPickupBranchText(all);
     template = "ORDER_ASK_BRANCH";
   } else if (step.kind === "address") { text = ASK_ADDRESS_TEXT; template = "ORDER_ASK_ADDRESS"; }
   else if (step.kind === "coverage") { text = ASK_COVERAGE_TEXT; template = "ORDER_ASK_COVERAGE"; }

@@ -25,10 +25,10 @@ const BRANCHES: KnownBranch[] = [
 ];
 const one = (id: string) => ({ kind: "one", id });
 const msg = (author: "customer" | "agent" | "bot" | "operator", text: string | null) => ({ author, text });
-const ASK = askBranchText(BRANCHES.map((b) => b.name));
+const ASK = askBranchText(BRANCHES);
 
 test("el texto es una sola pregunta, con las sucursales y con TKL adelante una sola vez", () => {
-  assert.equal(askBranchText(["Rosal", "TKL San Agustín", "Ombú"]), "¿De qué sucursal? Tenemos TKL Rosal, TKL San Agustín y TKL Ombú.");
+  assert.equal(askBranchText(BRANCHES.slice(0, 3)), "¿Por qué sucursal consultás? Tenemos TKL Rosal, TKL San Agustín y TKL Ombú.");
   assert.equal(askBranchAmongText(["Villa Ficticia", "Laurel"]), "¿Cuál de ellas? Tenemos TKL Villa Ficticia y TKL Laurel.");
   assert.equal((ASK.match(/\?/g) ?? []).length, 1);
   assert.ok(ASK.startsWith(ASK_BRANCH_START));

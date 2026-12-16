@@ -4,7 +4,7 @@
  *   npx tsx src/lib/agent/core/hours-text.test.ts
  */
 import assert from "node:assert/strict";
-import { hoursText, joinHoursTexts, namesBranch, namesOnlyBranch } from "./hours-text";
+import { hoursWeekText, hoursText, joinHoursTexts, namesBranch, namesOnlyBranch } from "./hours-text";
 
 let passed = 0;
 const failures: string[] = [];
@@ -68,6 +68,20 @@ test("nombrar otra sucursal no alcanza: ni una de nombre más largo que empieza 
   // "TKL Centro Norte" trae adentro "TKL Centro": para la de nombre largo eso no es otra sucursal.
   assert.equal(namesOnlyBranch("Hoy TKL Centro Norte abre de 8 a 20.", "Centro Norte", all), true);
   assert.equal(namesOnlyBranch("Hoy abrimos de 8 a 20.", "Centro", all), false);
+});
+
+const weekOf = (ranges: (i: number) => Array<[string, string]>, holiday = -1) => ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+  .map((dayName, i) => ({ when: "next" as const, dayName, holiday: i === holiday, ranges: ranges(i).map(([from, to]) => ({ from, to })) }));
+test("la semana: junta los días seguidos con el mismo horario y dice cuáles no abre (16/12)", () => {
+  assert.equal(hoursWeekText(weekOf((i) => (i < 5 ? [["08:00", "20:00"]] : i === 5 ? [["09:00", "13:00"]] : [])), "Inventada"), "TKL Inventada abre de lunes a viernes de 8 a 20 y los sábados de 9 a 13. Los domingos no abre.");
+  assert.equal(hoursWeekText(weekOf(() => [["08:30", "20:30"]]), "Inventada"), "TKL Inventada abre todos los días de 8:30 a 20:30.");
+  // Empiece por el día que empiece la lista, el orden es el de la semana.
+  assert.equal(hoursWeekText(weekOf((i) => (i < 5 ? [["08:00", "20:00"]] : [])).reverse(), "Inventada"), "TKL Inventada abre de lunes a viernes de 8 a 20. Los sábados y domingos no abre.");
+});
+test("la semana con un feriado, con un día sin dato o sin ningún día abierto no la escribe el código", () => {
+  assert.equal(hoursWeekText(weekOf(() => [["08:00", "20:00"]], 4), "Inventada"), null);
+  assert.equal(hoursWeekText(weekOf(() => [["08:00", "20:00"]]).slice(1), "Inventada"), null);
+  assert.equal(hoursWeekText(weekOf(() => []), "Inventada"), null);
 });
 
 console.log(`\n${passed} ok, ${failures.length} con error`);

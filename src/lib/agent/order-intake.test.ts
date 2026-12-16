@@ -99,7 +99,7 @@ test("la respuesta a cada pregunta del agente la lee el código: modalidad, sucu
   const t = chat().c(0, "quiero un jarabe inventado").a(1, ASK_MODE_TEXT).c(2, "Retiro");
   let r = await advance(null, t.snap());
   assert.deepEqual([r.form.mode.value, r.form.mode.source, r.form.mode.messageId, r.form.asked], ["pickup", "cliente", "m3", null]);
-  t.a(3, askPickupBranchText(Object.values(NAMES))).c(4, "en la Inventada B, gracias");
+  t.a(3, askPickupBranchText(Object.entries(NAMES).map(([id, name]) => ({ id, name, locality: null })))).c(4, "en la Inventada B, gracias");
   r = await advance(r.form, t.snap());
   assert.deepEqual([r.form.branch.value, r.form.branch.state, r.consumed], [BRANCH_B, "confirmado", true]);
   t.a(5, ASK_COVERAGE_TEXT).c(6, "Obra Social Alfa");

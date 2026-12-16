@@ -73,9 +73,16 @@ export type ModelResult<T> =
   | { ok: true; value: T; usage: ModelUsage }
   | { ok: false; failure: ModelFailure; usage: ModelUsage | null };
 
-export interface ClassifyInput { messages: readonly ModelMessage[]; topics: readonly Topic[]; matters?: readonly Matter[] }
-/** `matter`: uno de los asuntos de `MATTERS`, o `null` si no es ninguno. Sin el campo vale como `null`. */
-export interface ClassifyOutput { topic: string | null; intent: string; clear: boolean; matter?: string | null }
+/** Una opción de una lista cerrada que arma el código con la planilla (choices.ts): el modelo devuelve su `id` y nada más. */
+export interface ModelOption { id: string; name: SafeText }
+export interface ModelPlaceOption extends ModelOption { kind: "sucursal" | "localidad" | "barrio" }
+export interface ClassifyInput { messages: readonly ModelMessage[]; topics: readonly Topic[]; matters?: readonly Matter[]; services?: readonly ModelOption[]; places?: readonly ModelPlaceOption[] }
+/**
+ * `matter`: uno de los asuntos de `MATTERS`, o `null` si no es ninguno. Sin el campo vale como `null`.
+ * `services` y `place` (16/12): los `id` de las opciones de servicio por las que pregunta y de la
+ * sucursal, la localidad o el barrio que nombra. Vacío o `null`: ninguno. Sin el campo: no se sabe.
+ */
+export interface ClassifyOutput { topic: string | null; intent: string; clear: boolean; matter?: string | null; services?: string[]; place?: string | null }
 
 export interface DraftInput { messages: readonly ModelMessage[]; topic: Topic; entries: readonly ModelEntry[] }
 /** `citations`: las claves de las entradas que respaldan lo que dice el texto. */

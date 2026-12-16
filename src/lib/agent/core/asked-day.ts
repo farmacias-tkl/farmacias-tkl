@@ -42,6 +42,9 @@ const RANGE = new RegExp(`${B}(?:${DAY} (?:a|al|hasta|hasta el) (?:el )?${DAY}|t
 const TOMORROW = new RegExp(`(?<!${B}(?:la|esta|a|de|por|media) )${B}manana${E}`);
 const TODAY = new RegExp(`${B}(?:hoy|ahora|esta (?:manana|tarde|noche)|en este momento)${E}`);
 
+/** "De lunes a viernes", "todos los días": pregunta por la semana. La que viene puede tener otro horario: esa no. */
+export const asksWeek = (text: string): boolean => { const t = fold(text); return RANGE.test(t) && !/semana que viene|proxima semana/.test(t); };
+
 /** Los días por los que pregunta ese texto. Vacío: ninguno nombrado (es por hoy). `null`: no son días sueltos. */
 export function askedDays(text: string): AskedDay[] | null {
   let t = fold(text);

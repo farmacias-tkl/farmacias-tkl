@@ -20,9 +20,10 @@
  *
  * PURO.
  */
-import { branchAddressText } from "./branch-address";
+import { addressWithTown, branchAddressText } from "./branch-address";
+import { branchesInText, joinNames } from "./branch-list";
 import { matchBranch, near as nearWord, type KnownBranch } from "./branch-question";
-import { branchLabel, hoursText, type HoursDay } from "./hours-text";
+import { branchLabel, hoursText, hoursTextUnnamed, type HoursDay } from "./hours-text";
 import type { SnapshotMessage } from "./types";
 
 export const SERVICE_ASK_TEXT = "¿Qué sucursal te queda más cómoda para pasar?";
@@ -64,19 +65,41 @@ const PAPERWORK = /(?<!\p{L})(?:carnet|certificad\p{L}*|constancia|copia|libreta
 
 export interface AskedService { kind: ServiceKind; rows: ServiceRow[] }
 
+/** En este orden se los nombra: "aplicamos inyecciones y vacunas". */
+const KIND_ORDER: readonly ServiceKind[] = ["inyecciones", "vacunas", "presion"];
+/** Preguntar por "aplicaciones" sin decir cuál es preguntar por estos dos. */
+export const APPLICATION_KINDS: readonly ServiceKind[] = ["inyecciones", "vacunas"];
+
 /**
- * Por cuál de los tres servicios pregunta ese texto. Tiene que nombrar uno solo, y en la hoja
- * tiene que haber un solo servicio de esa clase (dos nombres distintos no se eligen).
+ * Las filas de la hoja de esos servicios. Para cada clase tiene que haber un solo servicio (dos
+ * filas de la misma clase para una sucursal no se eligen). `null`: de ninguno hay dato, o falta
+ * el de alguno que se preguntó por su nombre.
  */
-export function serviceAsked(text: string, rows: readonly ServiceRow[]): AskedService | null {
+export function servicesOf(kinds: readonly ServiceKind[], rows: readonly ServiceRow[], general = false): AskedService[] | null {
+  const wanted = KIND_ORDER.filter((kind) => kinds.includes(kind));
+  const found = wanted.flatMap((kind) => {
+    const mine = rows.filter((r) => serviceKindOf(r.service) === kind);
+    return mine.length === 0 || new Set(mine.map((r) => r.branchId)).size !== mine.length ? [] : [{ kind, rows: mine }];
+  });
+  return found.length === 0 || (!general && found.length < wanted.length) ? null : found;
+}
+
+/** "Aplicaciones", "¿me pueden aplicar?", sin decir qué. */
+const APPLICATIONS = /(?<!\p{L})aplic(?:acion(?:es)?|an|ar|arme|arse|a)(?!\p{L})/u;
+
+export interface ServicesAsked { services: AskedService[]; general: boolean }
+/**
+ * Por cuáles de los tres servicios pregunta ese texto, leído por palabras. Es el RESGUARDO para
+ * cuando falla la clasificación (16/12): normalmente el servicio lo dice el modelo, eligiendo de
+ * la lista que arma el código con la hoja.
+ */
+export function servicesAsked(text: string, rows: readonly ServiceRow[]): ServicesAsked | null {
   const said = fold(text);
   if (PAPERWORK.test(said)) return null;
   const kinds = KIND_WORDS.filter(([, rx]) => rx.test(said)).map(([kind]) => kind);
-  if (kinds.length !== 1) return null;
-  const mine = rows.filter((r) => serviceKindOf(r.service) === kinds[0]);
-  // Dos filas de la misma clase para una sucursal: no se sabe cuál vale.
-  if (mine.length === 0 || new Set(mine.map((r) => r.branchId)).size !== mine.length) return null;
-  return { kind: kinds[0], rows: mine };
+  const general = kinds.length === 0 && APPLICATIONS.test(said);
+  const services = servicesOf(general ? APPLICATION_KINDS : kinds, rows, general);
+  return services === null ? null : { services, general };
 }
 
 // ── Un medicamento o producto puntual para aplicar ──────────────────────────────────────
@@ -103,6 +126,9 @@ export function asksSpecificApplication(text: string, inServices: boolean): bool
   if (!inServices) return false;
   for (const m of said.matchAll(new RegExp(`(?<![a-z])(?:${APPLY})(?![a-z])((?:\\s+[a-z0-9]+){1,5})`, "g"))) {
     const after = m[1].trim().split(" ").filter((w) => !ARTICLES.has(w));
+    // "¿Hacen aplicaciones de X?": lo que se aplica viene después del "de".
+    const of = /^aplicacion(?:es)?$/.test(m[0].trim().split(" ")[0]) && /^(?:de|del)$/.test(after[0] ?? "");
+    if (of && after[1] !== undefined && !NOT_A_PRODUCT.test(after[1]) && !WHEN.test(after[1])) return true;
     const object = after[0];
     if (object === undefined) continue;
     if (!NOT_A_PRODUCT.test(object)) return true;
@@ -162,9 +188,8 @@ export function readPlace(text: string, branches: readonly KnownBranch[], answer
   // Por el nombre o por la localidad. Una sucursal que se llama como una localidad con varias
   // ("San Miguel") no queda elegida sola: es la zona, con todas las de ahí.
   const found = matchBranch(text, branches);
-  const byName = matchBranch(text, branches, true);
   if (found.kind !== "none" && answer && !onlyPlace()) return { kind: "none" };
-  if (found.kind === "one") return { kind: "branches", ids: [found.id], by: byName.kind === "one" && byName.id === found.id ? "name" : "zone" };
+  if (found.kind === "one") return { kind: "branches", ids: [found.id], by: matchBranch(text, branches.filter((b) => b.id === found.id), true).kind === "one" ? "name" : "zone" };
   if (found.kind === "several") return { kind: "branches", ids: found.ids, by: "zone" };
   if (!answer) return { kind: "none" };
   // Un barrio o una localidad donde no hay sucursal: dice dónde está ("vivo en…"), o es el nombre solo, de hasta tres palabras.
@@ -184,13 +209,15 @@ export interface ServiceDialog {
   query: string;
   /** Lo que el cliente contestó a la pregunta en este tramo, ya atendido: el lugar que eligió vale para otra consulta de servicios. */
   chosen: string;
+  /** El lugar de la pregunta que está pendiente: la consulta original es lo de antes. */
+  pendingFrom: number | null;
 }
 
 export function readServiceDialog(publicMessages: ReadonlyArray<Pick<SnapshotMessage, "author" | "text"> & { at?: Date | string }>, segmentStart: number | null): ServiceDialog {
   const isAsk = (i: number) => publicMessages[i].author === "agent" && (publicMessages[i].text ?? "").trim() === SERVICE_ASK_TEXT;
   let ask = -1;
   for (let i = publicMessages.length - 1; i >= 0 && ask === -1; i--) if (isAsk(i)) ask = i;
-  if (ask === -1) return { asked: false, pending: false, query: "", chosen: "" };
+  if (ask === -1) return { asked: false, pending: false, query: "", chosen: "", pendingFrom: null };
   let lastReply = -1;
   for (let i = publicMessages.length - 1; i >= 0 && lastReply === -1; i--) if (publicMessages[i].author !== "customer") lastReply = i;
   const at = publicMessages[ask].at;
@@ -202,18 +229,23 @@ export function readServiceDialog(publicMessages: ReadonlyArray<Pick<SnapshotMes
   for (; end < publicMessages.length && publicMessages[end].author === "customer"; end++) after.push(publicMessages[end].text ?? "");
   // Vale si después de lo que contestó hubo una respuesta: si no, todavía está pendiente.
   const answered = inSegment && end < publicMessages.length;
-  return { asked: true, pending: inSegment && lastReply === ask, query: before.join("\n"), chosen: answered ? after.join("\n") : "" };
+  const pending = inSegment && lastReply === ask;
+  return { asked: true, pending, pendingFrom: pending ? ask : null, query: before.join("\n"), chosen: answered ? after.join("\n") : "" };
 }
 
 // ── La respuesta ────────────────────────────────────────────────────────────────────────
 
-const list = (items: string[]) => (items.length === 1 ? items[0] : `${items.slice(0, -1).join(", ")} y ${items[items.length - 1]}`);
+const list = (items: readonly string[], last = "y") => joinNames(items, last);
 /**
  * Cómo se le dice al cliente, fijo por servicio: el nombre de la hoja puede venir como
- * "Aplicación de vacunas", y "aplicamos aplicación de vacunas" no se dice.
+ * "Aplicación de vacunas", y "aplicamos aplicación de vacunas" no se dice. Con varios, van juntos:
+ * "aplicamos inyecciones y vacunas".
  */
-const OFFER: Readonly<Record<ServiceKind, string>> = { vacunas: "aplicamos vacunas", inyecciones: "aplicamos inyecciones", presion: "tomamos la presión" };
-const offer = (service: AskedService) => OFFER[service.kind];
+function offerText(services: readonly AskedService[], last: "y" | "ni" = "y"): string {
+  const applied = services.filter((s) => s.kind !== "presion").map((s) => s.kind);
+  const parts = [...(applied.length > 0 ? [`aplicamos ${list(applied, last)}`] : []), ...(services.some((s) => s.kind === "presion") ? ["tomamos la presión"] : [])];
+  return parts.join(` ${last} `);
+}
 const capital = (text: string) => text.charAt(0).toLocaleUpperCase("es") + text.slice(1);
 
 const KIND_LABEL: Readonly<Record<ServiceKind, string>> = { vacunas: "Vacunas", inyecciones: "Inyecciones", presion: "Toma de presión" };
@@ -235,10 +267,15 @@ export function serviceConditions(rows: readonly ServiceRow[]): string {
 }
 
 export interface ServiceAnswerInput {
-  service: AskedService;
+  /** Uno, o varios que el cliente preguntó juntos. */
+  services: readonly AskedService[];
+  /** Preguntó por "aplicaciones" sin decir cuál: si de uno no hay dato, se contesta lo que se sabe del otro. */
+  general: boolean;
   place: Exclude<Place, { kind: "none" }>;
   /** Las sucursales que atienden público, con un nombre que se puede escribir. */
   branches: readonly KnownBranch[];
+  /** El conocimiento tiene todas las sucursales activas: sin eso no se dice "todas". */
+  allKnown: boolean;
   address(branchId: string): { address: string; locality: string | null } | null;
   hoursToday(branchId: string): { key: string; day: HoursDay } | null;
   /** El largo de una respuesta. Una zona con muchas sucursales no entra con la dirección y el horario de cada una: van solo los nombres. */
@@ -250,32 +287,76 @@ export interface ServiceAnswer {
   conditions: string;
   usedKeys: string[];
   usedBranchIds: string[];
+  /** El texto dice "todas": si aparece una sucursal nueva, deja de valer. */
+  all: boolean;
 }
+
+/** Con menos sucursales que estas, se las nombra: "todas menos una" dice poco. */
+const MIN_FOR_ALL = 3;
+/** Hasta cuántas se nombran como las que no ("en todas menos TKL X y TKL Z"). */
+const MAX_EXCEPT = 2;
+
+interface Part { sentences: string[]; keys: Set<string>; branchIds: Set<string>; conditions: Map<ServiceKind, Map<string, string>>; all: boolean }
 
 /** El texto de la respuesta. `null`: con lo cargado no se puede afirmar nada, y pasa a una persona. */
 export function serviceAnswer(input: ServiceAnswerInput): ServiceAnswer | null {
-  const { service, place, branches } = input;
+  const label = (id: string) => branchLabel(input.branches.find((b) => b.id === id)?.name ?? "");
+  const conditionsOf = (parts: readonly Part[]): string => {
+    const kinds = parts.flatMap((p) => [...p.conditions]).map(([kind, byBranch]) => {
+      // Si todas dicen lo mismo, va una vez, tal cual. Si difieren, cada una con su sucursal.
+      const distinct = new Set([...byBranch.values()].filter((text) => text !== ""));
+      const text = distinct.size <= 1 ? [...distinct].join("") : [...byBranch].filter(([, t]) => t !== "").map(([id, t]) => `En ${label(id)}: ${t}`).join(" ");
+      return { kind, text };
+    });
+    const said = kinds.filter((k) => k.text !== "");
+    if (kinds.length <= 1 || (said.length === kinds.length && new Set(said.map((k) => k.text)).size === 1)) return said[0]?.text ?? "";
+    return said.map((k) => `${KIND_LABEL[k.kind]}: ${k.text}`).join(" ");
+  };
+  // Juntos, si en cada sucursal están todos o no está ninguno. Si no, cada servicio con lo suyo.
+  const sameIn = (ids: readonly string[]) => ids.every((id) => {
+    const found = input.services.map((s) => s.rows.find((r) => r.branchId === id));
+    return found.every((r) => r === undefined) || (found.every((r) => r !== undefined) && new Set(found.map((r) => r?.available)).size === 1);
+  });
+  // Si la sucursal o la zona por la que pregunta los tiene, lo que pase en las otras no cambia la respuesta.
+  const asked = "ids" in input.place ? input.place.ids : [];
+  const offered = asked.some((id) => input.services.every((s) => s.rows.some((r) => r.branchId === id && r.available)));
+  const together = sameIn(offered ? asked : input.branches.map((b) => b.id));
+  const groups = together ? [input.services] : input.services.map((s) => [s]);
+  const parts = groups.map((services) => servicePart(services, input, (p) => conditionsOf([p])));
+  if (parts.some((p) => p === null) && !(input.general && parts.some((p) => p !== null))) return null;
+  const said = parts.filter((p): p is Part => p !== null);
+  const conditions = conditionsOf(said);
+  // Una oración repetida (el horario de la misma sucursal) va una vez.
+  const sentences = [...new Set(said.flatMap((p) => p.sentences))];
+  return {
+    text: [...sentences, ...(conditions === "" ? [] : [conditions])].join(" "), conditions,
+    usedKeys: [...new Set(said.flatMap((p) => [...p.keys]))].sort(), usedBranchIds: [...new Set(said.flatMap((p) => [...p.branchIds]))].sort(), all: said.some((p) => p.all),
+  };
+}
+
+/** Lo que se dice de esos servicios, que en cada sucursal están todos o ninguno. */
+function servicePart(services: readonly AskedService[], input: ServiceAnswerInput, conditionsText: (part: Part) => string): Part | null {
+  const { place, branches } = input;
   const branchOf = new Map(branches.map((b) => [b.id, b]));
-  const rowOf = new Map(service.rows.filter((r) => branchOf.has(r.branchId)).map((r) => [r.branchId, r]));
-  const offering = branches.filter((b) => rowOf.get(b.id)?.available === true);
+  const rowsOf = (id: string) => (branchOf.has(id) ? services.flatMap((s) => s.rows.filter((r) => r.branchId === id)) : []);
+  /** `undefined`: no hay fila, no se sabe. */
+  const available = (id: string): boolean | undefined => rowsOf(id)[0]?.available;
+  const offering = branches.filter((b) => available(b.id) === true);
   if (offering.length === 0) return null;
   const label = (id: string) => branchLabel((branchOf.get(id) as KnownBranch).name);
-  const usedKeys = new Set<string>();
-  const usedBranches = new Set<string>();
+  const part: Part = { sentences: [], keys: new Set(), branchIds: new Set(), conditions: new Map(services.map((s) => [s.kind, new Map<string, string>()])), all: false };
+  const { sentences, keys: usedKeys } = part;
+  const offers = offerText(services), offersNot = offerText(services, "ni");
   /** Alguna de las que se nombran tiene días y horarios propios para el servicio. */
   let ownSchedule = false;
-  /** Las condiciones de cada sucursal que se nombra como que lo tiene. */
-  const conditionOf = new Map<string, string>();
   const cite = (id: string) => {
-    usedBranches.add(id);
-    const row = rowOf.get(id);
-    if (row) { usedKeys.add(row.key); if (row.available) { conditionOf.set(id, row.conditions === null ? "" : row.conditions.trim()); ownSchedule ||= row.ownSchedule === true; } }
-  };
-  // Si todas dicen lo mismo, va una vez, tal cual. Si difieren, cada una con su sucursal.
-  const conditionsText = () => {
-    const distinct = new Set([...conditionOf.values()].filter((text) => text !== ""));
-    if (distinct.size <= 1) return [...distinct].join("");
-    return [...conditionOf].filter(([, text]) => text !== "").map(([id, text]) => `En ${label(id)}: ${text}`).join(" ");
+    part.branchIds.add(id);
+    for (const row of rowsOf(id)) {
+      usedKeys.add(row.key);
+      if (!row.available) continue;
+      part.conditions.get(serviceKindOf(row.service) as ServiceKind)?.set(id, row.conditions === null ? "" : row.conditions.trim());
+      ownSchedule ||= row.ownSchedule === true;
+    }
   };
   /** "TKL X queda en…" y "Hoy TKL X abre…", con lo que haya cargado. */
   const details = (id: string, withAddress: boolean): string[] => {
@@ -286,47 +367,64 @@ export function serviceAnswer(input: ServiceAnswerInput): ServiceAnswer | null {
     if (hours !== null) { out.push(hoursText(hours.day, (branchOf.get(id) as KnownBranch).name)); usedKeys.add(hours.key); }
     return out;
   };
-  const everywhere = () => { offering.forEach((b) => cite(b.id)); return `en ${list(offering.map((b) => label(b.id)))}, en el horario de cada sucursal.`; };
-  const sentences: string[] = [];
-  if (place.kind === "any" || place.kind === "elsewhere") sentences.push(`${capital(offer(service))} ${everywhere()}`);
+  /**
+   * Dónde está el servicio. Si la hoja dice que no en una o dos, se nombran esas (16/12): "en todas
+   * nuestras sucursales menos TKL X". Una sin fila no es un "no": ahí van los nombres. `already`: las
+   * que el texto ya dijo que no lo tienen.
+   */
+  const everywhere = (already: readonly string[] = []) => {
+    offering.forEach((b) => cite(b.id));
+    const others = branches.filter((b) => available(b.id) !== true);
+    const named = others.filter((b) => !already.includes(b.id));
+    if (input.allKnown && offering.length >= MIN_FOR_ALL && named.length <= MAX_EXCEPT && others.every((b) => available(b.id) === false)) {
+      others.forEach((b) => cite(b.id));
+      part.all = true;
+      return `${already.length > 0 ? "en todas las demás" : "en todas nuestras sucursales"}${named.length > 0 ? ` menos ${list(named.map((b) => label(b.id)))}` : ""}, en el horario de cada sucursal.`;
+    }
+    return `${branchesInText(offering, branches)}, en el horario de cada sucursal.`;
+  };
+  if (place.kind === "any" || place.kind === "elsewhere") sentences.push(`${capital(offers)} ${everywhere()}`);
   else if (place.kind === "nearest") {
-    const near = place.ids.filter((id) => rowOf.get(id)?.available === true);
+    const near = place.ids.filter((id) => available(id) === true);
     if (near.length === 0) return null;
     near.forEach(cite);
-    sentences.push(near.length === 1 ? `La sucursal más cercana donde ${offer(service)} es ${label(near[0])}.` : `Las sucursales más cercanas donde ${offer(service)} son ${list(near.map(label))}.`, ...near.flatMap((id) => details(id, true)));
+    sentences.push(near.length === 1 ? `La sucursal más cercana donde ${offers} es ${label(near[0])}.` : `Las sucursales más cercanas donde ${offers} son ${list(near.map(label))}.`, ...near.flatMap((id) => details(id, true)));
   } else if (place.by === "name" && place.ids.length === 1) {
     const id = place.ids[0];
-    const row = rowOf.get(id);
     // Sin fila para esa sucursal no se sabe: no se dice ni que sí ni que no.
-    if (!branchOf.has(id) || !row) return null;
+    if (available(id) === undefined) return null;
     cite(id);
-    if (row.available) sentences.push(`Sí, en ${label(id)} ${offer(service)}.`, ...details(id, false));
+    if (available(id)) sentences.push(`Sí, en ${label(id)} ${offers}.`, ...details(id, false));
     else {
-      sentences.push(`En ${label(id)} no ${offer(service)}.`);
-      const alternative = row.alternativeBranchId !== null && rowOf.get(row.alternativeBranchId)?.available === true ? row.alternativeBranchId : null;
-      if (alternative !== null) { cite(alternative); sentences.push(`Te recomendamos ${label(alternative)}.`, ...details(alternative, true)); }
-      else sentences.push(`Sí ${everywhere()}`);
+      sentences.push(`En ${label(id)} no ${offersNot}.`);
+      const alternative = rowsOf(id).map((r) => r.alternativeBranchId).find((other) => other !== null && available(other) === true) ?? null;
+      if (alternative !== null) {
+        // El nombre va una sola vez (16/12): "Te recomendamos TKL X, en Calle 100 (Localidad). Hoy abre de 8:30 a 20:30."
+        cite(alternative);
+        const address = input.address(alternative);
+        const hours = input.hoursToday(alternative);
+        if (address !== null) usedKeys.add(`sucursales/${alternative}`);
+        if (hours !== null) usedKeys.add(hours.key);
+        sentences.push(`Te recomendamos ${label(alternative)}${address === null ? "" : `, en ${addressWithTown(address.address, address.locality)}`}.`, ...(hours === null ? [] : [hoursTextUnnamed(hours.day)]));
+      } else sentences.push(`Sí ${everywhere([id])}`);
     }
   } else {
-    const there = place.ids.filter((id) => rowOf.get(id)?.available === true);
+    const there = place.ids.filter((id) => available(id) === true);
     // "En esa zona no": solo si todas las de la zona tienen su fila con "no". Si de alguna no hay fila, no se sabe.
-    if (there.length === 0 && place.ids.every((id) => rowOf.get(id)?.available === false)) sentences.push(`En esa zona no ${offer(service)}.`, `Sí ${everywhere()}`);
-    else if (there.length === 0) sentences.push(`${capital(offer(service))} ${everywhere()}`);
+    if (there.length === 0 && place.ids.every((id) => available(id) === false)) sentences.push(`En esa zona no ${offersNot}.`, `Sí ${everywhere(place.ids)}`);
+    else if (there.length === 0) sentences.push(`${capital(offers)} ${everywhere()}`);
     else {
       there.forEach(cite);
-      const full = [`${capital(offer(service))} en ${list(there.map(label))}.`, ...there.flatMap((id) => details(id, true))];
-      const fits = input.maxChars === undefined || [...full, conditionsText()].join(" ").length <= input.maxChars;
+      const full = [`${capital(offers)} en ${list(there.map(label))}.`, ...there.flatMap((id) => details(id, true))];
+      const fits = input.maxChars === undefined || [...full, conditionsText(part)].join(" ").length <= input.maxChars;
       if (fits) sentences.push(...full);
       else {
         // No entra: los nombres, en el horario de cada una. Lo que se había citado de más se saca.
         for (const key of [...usedKeys]) if (!key.startsWith("servicios/")) usedKeys.delete(key);
-        sentences.push(`${capital(offer(service))} en ${list(there.map(label))}, en el horario de cada sucursal.`);
+        sentences.push(`${capital(offers)} en ${list(there.map(label))}, en el horario de cada sucursal.`);
       }
     }
   }
-  // Las condiciones de la hoja, tal cual, al final.
   // Con días y horarios propios, ni "hoy abre de…" ni "en el horario de cada sucursal" son ciertos: lo contesta una persona.
-  if (ownSchedule) return null;
-  const conditions = conditionsText();
-  return { text: [...sentences, ...(conditions === "" ? [] : [conditions])].join(" "), conditions, usedKeys: [...usedKeys].sort(), usedBranchIds: [...usedBranches].sort() };
+  return ownSchedule ? null : part;
 }

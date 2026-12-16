@@ -41,12 +41,12 @@
  *
  * PURO, salvo el modelo, que se pasa desde afuera.
  */
-import { answersOnlyBranch, askBranchAmongText, askBranchText, readBranchDialog, type BranchDialog, type KnownBranch } from "./branch-question";
-import { askedDays, resolveDays, type KnownDay } from "./asked-day";
+import { answersOnlyBranch, askBranchAmongText, askBranchText, matchBranch, readBranchDialog, type BranchDialog, type KnownBranch } from "./branch-question";
+import { askedDays, asksWeek, resolveDays, type KnownDay } from "./asked-day";
 import { FAREWELL_START, farewellText, isClosingOnly } from "./closing";
 import { finalCheck, finalCheckMessages, leakCodes, type LeakCode } from "./final-check";
 import { GREETING_TEXT, isGreetingOnly } from "./greeting";
-import { branchLabel, hoursText, joinHoursTexts, namesOnlyBranch, type HoursDay } from "./hours-text";
+import { branchLabel, hoursText, hoursWeekText, joinHoursTexts, namesOnlyBranch, type HoursDay } from "./hours-text";
 import { ORDER_HOURS_PREFIX, OUT_OF_HOURS_PREFIX, chatDayText, chatWeekText, isOpenAt, nextOpening, orderHoursText, outOfHoursText, resumesText, type CallCenterDay } from "./call-center-hours";
 import { asksAddress, asksSeveralBranches, branchAddressText, mentionsBranch, withoutStreetWord } from "./branch-address";
 import { relevantPromotions } from "./promo-relevance";
@@ -57,7 +57,7 @@ import { geoFor, knownPlaces, nearestToMessage } from "./geo-locate";
 import { isWaiting, nextOrderStep, WAIT_MINUTES, waitNoticeText, type OrderReason, type OrderTemplate } from "./order-flow";
 import { hasOrder, isActive, type OrderForm } from "./order-form";
 import {
-  INTENTS, MATTERS, TOPICS, type AgentModel, type Intent, type KnowledgeSource, type Matter, type ModelEntry, type ModelFailure, type ModelMessage, type ModelResult,
+  INTENTS, MATTERS, TOPICS, type AgentModel, type ClassifyOutput, type Intent, type KnowledgeSource, type Matter, type ModelEntry, type ModelFailure, type ModelMessage, type ModelResult,
   type ModelUsage, type SelectFailure, type Topic,
 } from "./model";
 import {
@@ -71,7 +71,8 @@ import { INSURER_UNDER_REVIEW_ORDER_TEXT, INSURER_UNDER_REVIEW_TEXT, STATES_AN_A
 import { checkDraft, INSURER_DENIAL, MAX_REPLY_CHARS, type PostRule } from "./post-rules";
 import { asksForProduct, orderedInSegment, type ClaimSignals } from "./text-rules";
 import { ASSISTANT_IDENTITY_PREFIX, ASSISTANT_IDENTITY_TEXT, asksIdentity, dropClosingQuestion, isIdentityQuestion, statesIdentity } from "./tone-rules";
-import { SERVICE_ASK_TEXT, SERVICE_PRODUCT_TEXT, asksSpecificApplication, readPlace, readServiceDialog, serviceAnswer, serviceAsked, serviceConditions, type AskedService, type Place } from "./service-flow";
+import { SERVICE_ASK_TEXT, SERVICE_PRODUCT_TEXT, asksSpecificApplication, readPlace, readServiceDialog, serviceAnswer, serviceConditions, servicesAsked, servicesOf, type Place, type ServicesAsked } from "./service-flow";
+import { GENERAL_APPLICATIONS, placeOptions, readNamedPlace, serviceOptions, type NamedPlace, type PlaceOption, type ServiceOption } from "./choices";
 import type { AgentMode, ConversationSnapshot, OrderMode, SnapshotMessage } from "./types";
 
 export type DecisionAction = "reply" | "suggest" | "derive" | "silent";
@@ -104,7 +105,9 @@ export type DecisionReason =
   // La respuesta
   | "DRAFT_REJECTED" | "NOT_SUPPORTED" | "INSURER_ACCEPTED" | "INSURER_OTHER_BRANCHES" | "PROGRAM_ACCEPTED" | "ANSWERED" | "ANSWERED_BY_CODE"
   // Servicios (14/12): pregunta si le aplican un medicamento o producto puntual. Lo confirma una persona.
-  | "SERVICE_PRODUCT_ASKED";
+  | "SERVICE_PRODUCT_ASKED"
+  // La decisión dejó de valer dos veces seguidas antes de mandarse (turn.ts): pasa a una persona
+  | "DECISION_EXPIRED";
 
 /** Respuestas que arma el código con un texto fijo. El texto lo pone quien ejecuta la decisión, con la redacción aprobada. */
 export type DecisionTemplate = InsurerTemplate | "ASSISTANT_IDENTITY" | "GREETING" | "ASK_BRANCH" | "ASK_BRANCH_AMONG" | "ASK_SERVICE_BRANCH" | "SERVICE" | "SERVICE_PRODUCT" | "HOURS" | "BRANCH_ADDRESS" | "CHAT_HOURS" | "OUT_OF_HOURS" | "ORDER_HOURS" | "FAREWELL" | MatterTemplate | OrderTemplate;
@@ -147,6 +150,13 @@ export interface Decision {
   /** Con qué se decidió, para poder revalidar (revalidate.ts). */
   branchId: string | null;
   orderMode: OrderMode | null;
+  /**
+   * Con qué sucursal se contesta (16/12): la que nombra el cliente, si nombra una; si no,
+   * `branchId`. Sale de los mismos mensajes que la decisión: no hace falta revalidarla aparte.
+   */
+  answerBranchId: string | null;
+  /** Lo que eligió el modelo al clasificar, con el nombre que tiene en la planilla. `null`: no clasificó, o no devolvió las opciones. */
+  choice: { services: string[]; place: { kind: PlaceOption["kind"]; name: string } | null } | null;
   /** Los nombres de sucursal con los que se armó una respuesta sobre una obra social. */
   usedBranchNames: Readonly<Record<string, string>>;
   /** Si la respuesta dice "todas nuestras sucursales": los ids de las sucursales que existían. Si no, `null`. */
@@ -254,8 +264,8 @@ export function segmentMs(s: ConversationSnapshot): number | null {
 /** Un pedido escrito suelto que pasó las compuertas: deja armar el resumen. La revalidación lo vuelve a mirar. */
 export const looseOrderSummaryAllowed = (s: ConversationSnapshot): boolean => s.segmentStartAt !== null && asksForProduct(s.messages, s.segmentStartAt);
 
-/** Los temas en que, sin sucursal, el agente la pregunta. Las promociones y lo demás no dependen de eso o derivan como siempre. */
-export const TOPICS_THAT_ASK_BRANCH: readonly Topic[] = ["horarios", "servicios", "retiro", "obras_sociales", "sucursales"];
+/** Los temas en que, sin sucursal, el agente la pregunta. Las promociones, solo si no son las mismas en todas. Lo demás no depende de eso. */
+export const TOPICS_THAT_ASK_BRANCH: readonly Topic[] = ["horarios", "servicios", "retiro", "obras_sociales", "sucursales", "promociones"];
 
 /** Las sucursales que atienden público y tienen un nombre que el código puede escribir. `null` si falta el nombre de alguna: no se arma una lista a medias. */
 export function knownBranches(knowledge: KnowledgeSource | null, branchNames: Readonly<Record<string, string>>): KnownBranch[] | null {
@@ -438,7 +448,7 @@ export function hoursNoticeFor(d: Decision, s: ConversationSnapshot, deps: Pick<
     return resumes === null || said(OUT_OF_HOURS_PREFIX) ? null : withNotice("OUT_OF_HOURS", outOfHoursText(resumes));
   }
   // La sucursal de la decisión: puede ser la que el cliente eligió por chat, sin etiqueta todavía.
-  const branchId = d.branchId ?? (typeof s.branchId === "string" ? s.branchId : null);
+  const branchId = d.answerBranchId ?? d.branchId ?? (typeof s.branchId === "string" ? s.branchId : null);
   // Tiene que haber un pedido: una consulta por el costo del envío no lo es.
   const isOrder = d.intent === "pedido" || d.orderSummary !== null || (d.gate === 14 && asksForProduct(s.messages, s.segmentStartAt));
   const orderHours = branchId === null || !isOrder ? null : knowledge.orderHours?.(branchId) ?? null;
@@ -489,7 +499,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     action: "silent", reason: "MODE_OFF", gate: null, needsHuman: false, priority: false, topic: null, matter: null, intent: null, text: null, template: null, orderSummary: null,
     orderSummaryAllowed: false, claim: null, usedKeys: [], knowledgeVersion: knowledgeOrNull?.version ?? null,
     verification: { failedRule: null, secondReading: "not_run" }, modelUsage: [], replaced: null, leakCodes: [],
-    branchId, orderMode, usedBranchNames: {}, branchSet: null, conversationKey: conversationKey(s), segmentStartAt: segmentMs(s), topicEnabled: null, metricsConfigVersion: s.metricsConfigVersion ?? null, decidedAt: now, lastCustomerMessageId: lastCustomerMessageId(s),
+    branchId, orderMode, answerBranchId: branchId, choice: null, usedBranchNames: {}, branchSet: null, conversationKey: conversationKey(s), segmentStartAt: segmentMs(s), topicEnabled: null, metricsConfigVersion: s.metricsConfigVersion ?? null, decidedAt: now, lastCustomerMessageId: lastCustomerMessageId(s),
     lastPublicMessageId: lastPublicMessage(s)?.id ?? null,
   };
   const derive = (reason: DecisionReason, extra: Partial<Decision> = {}): Decision => ({ ...base, action: "derive", reason, needsHuman: true, ...extra });
@@ -680,7 +690,11 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   }
   // La pregunta por la sucursal. Va una vez por conversación, con todas las que atienden público;
   // sin sus nombres, o con una sola sucursal, no hay pregunta que hacer.
-  const mayAskBranch = branchId === null && !dialog.asked && branches !== null && branches.length > 1;
+  const mayAskBranch = !dialog.asked && branches !== null && branches.length > 1;
+  // Qué sucursal vale (16/12). Antes de clasificar, la de la conversación; después, la que nombra el cliente.
+  let here: string | null = branchId;
+  /** Nombró una localidad o un barrio con varias, o dos sucursales: cuáles. */
+  let zone: string[] = [];
   const named = (used: readonly KnownBranch[]) => Object.fromEntries(used.map((b) => [b.id, b.name]));
   const question = (text: string) => (text.length <= MAX_REPLY_CHARS && leakCodes(text).length === 0 && !mentionsContact(text, contactNames) ? text : null);
   // Contestó la pregunta y no se sabe qué sucursal es. Si nombró una localidad con varias, se le
@@ -697,11 +711,16 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   }
   /** La pregunta, si el modo deja decir algo de ese tema. `null`: no se pregunta, y sigue como siempre (deriva). */
   const askBranch = (topic: Topic, extra: Partial<Decision> = {}): Decision | null => {
-    if (!mayAskBranch || !TOPICS_THAT_ASK_BRANCH.includes(topic)) return null;
+    if (!mayAskBranch || here !== null || !TOPICS_THAT_ASK_BRANCH.includes(topic)) return null;
     const allowed = effectiveAction(mode, topic, enabledTopics);
-    const text = question(askBranchText((branches as KnownBranch[]).map((b) => b.name)));
+    // Si nombró una zona con varias, se pregunta entre esas.
+    const among = zone.length > 1 ? (branches as KnownBranch[]).filter((b) => zone.includes(b.id)) : null;
+    const text = question(among === null ? askBranchText(branches as KnownBranch[]) : askBranchAmongText(among.map((b) => b.name)));
     if (allowed === null || text === null) return null;
-    return { ...base, ...extra, action: allowed, reason: "BRANCH_ASKED", topic, template: "ASK_BRANCH", text, topicEnabled: enabledTopics.includes(topic), usedBranchNames: named(branches as KnownBranch[]) };
+    return {
+      ...base, ...extra, action: allowed, reason: "BRANCH_ASKED", topic, template: among === null ? "ASK_BRANCH" : "ASK_BRANCH_AMONG", text, topicEnabled: enabledTopics.includes(topic),
+      usedBranchNames: named(among ?? (branches as KnownBranch[])),
+    };
   };
   const underReview = () => derive("INSURER_NOT_LISTED", ordering
     ? { gate: 15, topic: "obras_sociales", template: "INSURER_UNDER_REVIEW_ORDER", text: notice(INSURER_UNDER_REVIEW_ORDER_TEXT) }
@@ -740,7 +759,53 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     const identity = identityAction(mode, enabledTopics);
     if (identity !== null) return { ...base, ...handoff, action: identity, reason: "IDENTITY_QUESTION", template: "ASSISTANT_IDENTITY", text: ASSISTANT_IDENTITY_TEXT };
   }
+  // Las listas cerradas para clasificar (16/12): los servicios y los lugares de la planilla. Un nombre que no
+  // pasa el filtro no va, y entonces lo que el cliente escribió se lee además por código.
+  const serviceRows = knowledgeOrNull?.services?.() ?? [];
+  const sendable = <T extends { id: string; name: string }>(options: readonly T[]) => options.flatMap((option) => {
+    const r = filterKnowledgeText(option.name, filterConfig);
+    return r.ok && finalCheck([r.text]).ok ? [{ option, name: r.text }] : [];
+  });
+  const allPlaces = placeOptions(branches ?? []);
+  const services = sendable(serviceOptions(serviceRows)), places = sendable(allPlaces);
+  // Lo que está sin contestar, de este tramo: una consulta de antes de la reapertura no se contesta ahora.
+  const turnQuery = unanswered.filter(inThisSegment).map((m) => m.text ?? "").join("\n");
+  const unansweredIds = new Set(unanswered.map((m) => m.id));
+  const placeInput = {
+    text: turnQuery, branches: branches ?? [],
+    // El filtro tapa una dirección entera, y también un barrio que tomó por un nombre: eso el modelo no lo vio.
+    masked: asked.counts.DIRECCION + asked.counts.NOMBRE + asked.counts.DATO_PERSONAL > 0 || places.length < allPlaces.length,
+    earlier: publicMessages.filter((m) => m.author === "customer" && m.text !== null && inThisSegment(m) && !unansweredIds.has(m.id)).map((m) => m.text as string).reverse(),
+  };
+  let spoken = { kind: "none" } as NamedPlace;
+  /** La sucursal que vale, con lo que entendió el modelo. `undefined`: no se sabe qué entendió, y se lee del texto. */
+  const settlePlace = (choice: PlaceOption | null | undefined) => {
+    // Acaba de contestar la pregunta por la sucursal: es esa.
+    if (answered) { here = dialog.branchId; zone = []; }
+    else {
+      const read = readNamedPlace({ ...placeInput, choice });
+      // En un pedido con la sucursal ya elegida, una nombrada antes no la cambia: solo la que nombra ahora.
+      const chosenInOrder = form !== null && hasOrder(form) && isActive(form) && form.branch.state === "confirmado" && branchId !== null;
+      spoken = read.kind === "branches" && !read.current && chosenInOrder ? { kind: "none" } : read;
+      if (spoken.kind === "conflict") { here = null; zone = []; }
+      else if (spoken.kind === "branches") {
+        here = spoken.ids.length === 1 ? spoken.ids[0] : branchId !== null && spoken.ids.includes(branchId) ? branchId : null;
+        zone = spoken.ids.length > 1 ? spoken.ids : [];
+      }
+    }
+    base.answerBranchId = here;
+  };
+
   const outcomes = new Map<string, Extract<InsurerOutcome, { ok: true }>>();
+  const insurerAt = (id: string, at: string | null, zoneIds: readonly string[]): InsurerOutcome => {
+    if (knowledgeOrNull === null) return { ok: false, reason: "INSURER_NO_DATA" };
+    // En una consulta por una zona se contesta con todas las de ahí, aunque se sepa la sucursal.
+    const outcome = insurerOutcome(id, { knowledge: knowledgeOrNull, mode: insurerMode, branchId: insurerMode === "inquiry" && zoneIds.length > 1 ? null : at, zoneIds, branchNames });
+    // Los nombres los carga una persona: el texto armado se mira igual que cualquier texto que sale.
+    return outcome.ok && (outcome.text.length > MAX_REPLY_CHARS || leakCodes(outcome.text).length > 0 || INSURER_DENIAL.test(outcome.text) || mentionsContact(outcome.text, contactNames))
+      ? { ok: false, reason: "INSURER_NO_DATA" } : outcome;
+  };
+  let askPickup: () => Decision | null = () => null;
   if (namedInsurers.length > 0) {
     if (!knowledgeOrNull) return derive("INSURER_NO_DATA", { gate: 15, topic: "obras_sociales" });
     // Nombra un programa y escribe de cuánto es el descuento: confirmar el programa se leería
@@ -750,20 +815,25 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     // Para retirar, lo que se puede decir de una obra social depende de la sucursal: sin sucursal, se pregunta.
     // Solo si la nombra lo que está sin contestar, y si con la sucursal se le puede decir algo: una suspendida deriva con cualquier sucursal.
     const worthAsking = asked.insurerIds.length > 0 && asked.insurerIds.every((id) => knowledgeOrNull.insurers.find((i) => i.id === id)?.status === "se_trabaja");
-    if (insurerMode === "pickup" && branchId === null && worthAsking) {
-      const ask = askBranch("obras_sociales", { gate: 15, needsHuman: orderInProgress });
-      if (ask) return ask;
-    }
+    askPickup = () => (insurerMode === "pickup" && here === null && worthAsking ? askBranch("obras_sociales", { gate: 15, needsHuman: orderInProgress }) : null);
+    // Si lo que escribió nombra una sucursal o una zona, no se pregunta todavía: se resuelve después de clasificar.
+    const ask = readNamedPlace({ ...placeInput, choice: undefined }).kind === "branches" ? null : askPickup();
+    if (ask) return ask;
+    // Si no se puede decir nada de alguna con ninguna sucursal, deriva acá, antes de llamar al modelo.
     for (const id of namedInsurers) {
-      const outcome = insurerOutcome(id, { knowledge: knowledgeOrNull, mode: insurerMode, branchId, branchNames });
-      if (!outcome.ok) return derive(outcome.reason, { gate: 15, topic: "obras_sociales" });
-      // Los nombres los carga una persona: el texto armado se mira igual que cualquier texto que sale.
-      if (outcome.text.length > MAX_REPLY_CHARS || leakCodes(outcome.text).length > 0 || INSURER_DENIAL.test(outcome.text) || mentionsContact(outcome.text, contactNames)) {
-        return derive("INSURER_NO_DATA", { gate: 15, topic: "obras_sociales" });
-      }
-      outcomes.set(id, outcome);
+      const own = insurerAt(id, branchId, []);
+      if (!own.ok && [null, ...knowledgeOrNull.publicBranchIds].every((b) => !insurerAt(id, b, []).ok)) return derive(own.reason, { gate: 15, topic: "obras_sociales" });
     }
   }
+  /** Lo que se puede decir de cada obra social nombrada, con la sucursal que vale. Si de alguna no se puede decir nada, deriva. */
+  const insurerStop = (extra: Partial<Decision> = {}): Decision | null => {
+    for (const id of namedInsurers) {
+      const outcome = insurerAt(id, here, zone);
+      if (!outcome.ok) return derive(outcome.reason, { gate: 15, topic: "obras_sociales", ...extra });
+      outcomes.set(id, outcome);
+    }
+    return null;
+  };
   if (!knowledgeOrNull) return derive("KNOWLEDGE_NOT_LOADED");
   const knowledge = knowledgeOrNull;
 
@@ -777,17 +847,18 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     if (form.status !== "en_armado" && closingOnly) return { ...base, action: "silent", reason: "ORDER_HANDED" };
     const plain = !unanswered.some((m) => m.text !== null && (/[?¿]/.test(m.text) || matterInText(m.text) !== null || insistsInText(m.text)));
     if (order?.consumed === true && plain) {
+      const stop = insurerStop();
+      if (stop !== null) return stop;
       const next = orderStep();
       if (next !== null) return next;
     }
   }
 
   // Servicios (14/12): vacunas, inyecciones y toma de presión los contesta el código con la planilla.
-  const serviceRows = knowledge.services?.() ?? [];
-  const serviceReply = (service: AskedService, place: Exclude<Place, { kind: "none" }>, extra: Partial<Decision>): Decision | null => {
+  const serviceReply = (service: ServicesAsked, place: Exclude<Place, { kind: "none" }>, extra: Partial<Decision>): Decision | null => {
     const allowed = effectiveAction(mode, "servicios", enabledTopics);
     if (allowed === null || branches === null) return null;
-    const answer = serviceAnswer({ service, place, branches, address: (id) => knowledge.branchAddress?.(id) ?? null, hoursToday: (id) => knowledge.hoursToday?.(id, now) ?? null, maxChars: MAX_REPLY_CHARS });
+    const answer = serviceAnswer({ ...service, place, branches, allKnown: Object.keys(branchNames).every((id) => knowledge.allBranchIds.includes(id)), address: (id) => knowledge.branchAddress?.(id) ?? null, hoursToday: (id) => knowledge.hoursToday?.(id, now) ?? null, maxChars: MAX_REPLY_CHARS });
     // Lo cargó una persona: el texto armado pasa el mismo control que cualquier texto que sale. La altura de una calle es lo único que se le perdona.
     // Las condiciones no tienen ese perdón: un domicilio escrito ahí no sale.
     if (answer === null || answer.text.length > MAX_REPLY_CHARS || mentionsContact(answer.text, contactNames)) return null;
@@ -796,18 +867,53 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     return {
       ...base, ...handoff, ...extra, action: allowed, reason: "ANSWERED_BY_CODE", topic: "servicios", intent: "consulta", template: "SERVICE", text: withIdentity(answer.text),
       topicEnabled: enabledTopics.includes("servicios"), usedKeys: answer.usedKeys, usedBranchNames: named(branches.filter((b) => answer.usedBranchIds.includes(b.id))),
+      branchSet: answer.all ? Object.keys(branchNames).sort().join("|") : null,
     };
   };
-  // El cliente contestó qué sucursal le queda cómoda: lo lee el código, sin llamar al modelo.
+  /** Los servicios que eligió el modelo, si los contesta el código. `null`: ninguno, es otro, o falta el dato. `undefined`: no devolvió la lista. */
+  const servicesChosen = (ids: unknown): { options: ServiceOption[]; asked: ServicesAsked | null } | undefined => {
+    if (!Array.isArray(ids)) return undefined;
+    const options = services.filter((o) => ids.includes(o.option.id)).map((o) => o.option);
+    const general = options.some((o) => o.id === GENERAL_APPLICATIONS);
+    const found = options.length === 0 || options.some((o) => o.kinds.length === 0) ? null : servicesOf(options.flatMap((o) => [...o.kinds]), serviceRows, general);
+    return { options, asked: found === null ? null : { services: found, general } };
+  };
+  const usage: ModelUsage[] = [];
+  /** El modelo es código de afuera: si tira o devuelve cualquier cosa, es un error más. */
+  const call = async <T>(task: ModelUsage["task"], run: () => Promise<ModelResult<T>>): Promise<{ ok: true; value: T } | { ok: false; failure: ModelFailure }> => {
+    let r: ModelResult<T>;
+    try { r = await run(); } catch { return { ok: false, failure: "error" }; }
+    if (!r || typeof r !== "object" || typeof r.ok !== "boolean") return { ok: false, failure: "error" };
+    const u = cleanUsage(r.usage, task);
+    if (u) usage.push(u);
+    if (r.ok) return { ok: true, value: r.value };
+    return { ok: false, failure: Object.hasOwn(FAILURE_REASON, r.failure) ? r.failure : "error" };
+  };
+  /** Con lo que se clasifica: los mensajes y las listas cerradas. */
+  const classify = (list: readonly ModelMessage[]) => call("classify", () => deps.model.classify({
+    messages: list.map((m) => ({ ...m })), topics: TOPICS, matters: MATTERS,
+    services: services.map((o) => ({ id: o.option.id, name: o.name })), places: places.map((o) => ({ id: o.option.id, kind: o.option.kind, name: o.name })),
+  }));
+
+  // El cliente contestó qué sucursal le queda cómoda: la sucursal la lee el código. El servicio es el de la
+  // consulta de antes de la pregunta: lo vuelve a decir el modelo y, si no puede, lo leen las palabras (16/12).
   // Si además trae un asunto para una persona o una insistencia, eso no se pierde: sigue el camino de siempre.
   if (serviceDialog.pending && sinceLastReply.length > 0 && !moreThanBranch) {
-    const service = serviceAsked(serviceDialog.query, serviceRows);
+    const beforeAsk = new Set(publicMessages.slice(0, serviceDialog.pendingFrom ?? 0).filter(inThisSegment).map((m) => m.id));
+    const query = filtered.messages.filter((m) => beforeAsk.has(m.id)).slice(-MAX_MODEL_MESSAGES);
+    const again = query.length > 0 && finalCheckMessages(query).ok ? await classify(query.map((m, i) => ({ n: i + 1, author: AUTHOR[m.author], text: m.text }))) : null;
+    const chosen = again?.ok ? servicesChosen(again.value?.services) : undefined;
+    if (chosen !== undefined) base.choice = { services: chosen.options.map((o) => o.name), place: null };
+    base.modelUsage = usage;
+    const service = chosen?.asked ?? servicesAsked(serviceDialog.query, serviceRows);
     let place: Place = service === null || branches === null ? { kind: "none" } : readPlace(answerText, branches, true);
     // Un lugar que la planilla no conoce (una dirección, un barrio sin sucursal, una referencia): la más cercana que tenga el servicio.
     // Si el servicio de mapas no lo ubica, vale la lectura de siempre.
     const geo = geoFor(s.config, deps.geo);
     if (geo !== null && service !== null && branches !== null && (place.kind === "elsewhere" || place.kind === "none")) {
-      const offering = branches.filter((b) => service.rows.some((r) => r.branchId === b.id && r.available)).map((b) => ({ id: b.id, point: knowledge.branchPoint?.(b.id) ?? null }));
+      const offers = (b: KnownBranch) => service.services.filter((asked) => asked.rows.some((r) => r.branchId === b.id && r.available)).length;
+      const all = branches.filter((b) => offers(b) === service.services.length);
+      const offering = (all.length > 0 || !service.general ? all : branches.filter((b) => offers(b) > 0)).map((b) => ({ id: b.id, point: knowledge.branchPoint?.(b.id) ?? null }));
       const near = await nearestToMessage(geo, answerText, offering, knownPlaces(knowledge));
       if (near.length > 0) place = { kind: "nearest", ids: near };
     }
@@ -830,27 +936,30 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   const check = finalCheckMessages(inSegment);
   if (!check.ok) return { ...base, action: "silent", reason: "FINAL_CHECK", needsHuman: true, leakCodes: check.codes };
 
-  const usage: ModelUsage[] = [];
-  /** El modelo es código de afuera: si tira o devuelve cualquier cosa, es un error más. */
-  const call = async <T>(task: ModelUsage["task"], run: () => Promise<ModelResult<T>>): Promise<{ ok: true; value: T } | { ok: false; failure: ModelFailure }> => {
-    let r: ModelResult<T>;
-    try { r = await run(); } catch { return { ok: false, failure: "error" }; }
-    if (!r || typeof r !== "object" || typeof r.ok !== "boolean") return { ok: false, failure: "error" };
-    const u = cleanUsage(r.usage, task);
-    if (u) usage.push(u);
-    if (r.ok) return { ok: true, value: r.value };
-    return { ok: false, failure: Object.hasOwn(FAILURE_REASON, r.failure) ? r.failure : "error" };
-  };
-
   // 5. Clasificar.
-  const classified = await call("classify", () => deps.model.classify({ messages: messages(), topics: TOPICS, matters: MATTERS }));
-  if (!classified.ok) return derive(FAILURE_REASON[classified.failure], { modelUsage: usage });
-  const c = classified.value;
+  // Si falla, las palabras rescatan solo una consulta de servicios: una oración clara, sin nada para una persona (16/12). Lo demás deriva.
+  const oneSentence = unanswered.length === 1 && unanswered[0].text !== null
+    && unanswered[0].text.split(/[.?!;,\n¿¡]+/).filter((part) => /\p{L}/u.test(part) && !GREETING_ONLY.test(part)).length === 1
+    && !/(?<!\p{L})(?:no|sin|ni|nunca|tampoco)(?!\p{L})/iu.test(unanswered[0].text);
+  const classified = await classify(sent);
+  const rescued = !classified.ok && oneSentence && namedInsurers.length === 0 && !orderInProgress && /[?¿]/.test(turnQuery) && matterInText(turnQuery) === null && !insistsInText(turnQuery)
+    && !asksSpecificApplication(turnQuery, true) && servicesAsked(turnQuery, serviceRows) !== null;
+  if (!classified.ok && !rescued) return derive(FAILURE_REASON[classified.failure], { modelUsage: usage });
+  const c: ClassifyOutput = classified.ok ? classified.value : { topic: "servicios", intent: "consulta", clear: true };
   const intent = (INTENTS as readonly string[]).includes(c?.intent) ? (c.intent as Intent) : null;
   const classifiedTopic = c?.topic === null ? null : (TOPICS as readonly string[]).includes(c?.topic as string) ? (c.topic as Topic) : undefined;
   // El asunto es opcional: sin el campo no hay ninguno. Uno que no es de la lista es una salida inválida.
   const modelMatter = c?.matter === undefined || c?.matter === null ? null : (MATTERS as readonly string[]).includes(c.matter) ? (c.matter as Matter) : undefined;
   if (intent === null || classifiedTopic === undefined || modelMatter === undefined || typeof c.clear !== "boolean") return derive("MODEL_INVALID_OUTPUT", { modelUsage: usage });
+  // El servicio y el lugar que eligió, de las listas que se le mandaron. Lo que no es una opción se ignora.
+  const chosenServices = servicesChosen(c.services);
+  const chosenPlace = c.place === null ? null : places.find((o) => o.option.id === c.place)?.option;
+  if (chosenServices !== undefined || c.place !== undefined) {
+    base.choice = { services: (chosenServices?.options ?? []).map((o) => o.name), place: chosenPlace ? { kind: chosenPlace.kind, name: chosenPlace.name } : null };
+  }
+  settlePlace(chosenPlace);
+  const stop = askPickup() ?? insurerStop();
+  if (stop !== null) return { ...stop, modelUsage: usage };
   // Resguardo, por palabras: una pregunta por el tope ("¿cuántas cajas me cubren por año?") que el
   // modelo leyó como una consulta por la obra social no recibe el "sí, trabajamos".
   const unansweredSays = (reads: (text: string) => boolean) => unanswered.some((m) => m.text !== null && reads(m.text));
@@ -908,17 +1017,12 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   // tengo el programa. ¿Qué promos hay?") no se sabe cuál de las dos cosas pide: ni el texto del
   // programa ni una oferta. Deriva.
   // Una coma también separa ("No tengo el programa, ¿qué promos hay?"); un saludo adelante no es otra frase; y un "no" o un "sin" cambian el sentido.
-  const oneSentence = unanswered.length === 1 && unanswered[0].text !== null
-    && unanswered[0].text.split(/[.?!;,\n¿¡]+/).filter((part) => /\p{L}/u.test(part) && !GREETING_ONLY.test(part)).length === 1
-    && !/(?<!\p{L})(?:no|sin|ni|nunca|tampoco)(?!\p{L})/iu.test(unanswered[0].text);
   if (classifiedTopic === "promociones" && namesProgram && !oneSentence) {
     return derive("TOPIC_NOT_DRAFTED", { topic, intent, modelUsage: usage, topicEnabled: topic === null ? null : enabledTopics.includes(topic) });
   }
   const known = { topic, intent, modelUsage: usage, topicEnabled: topic === null ? null : enabledTopics.includes(topic) };
   // Servicios (14/12): pregunta si le aplican un medicamento o producto puntual ("¿me aplican X?",
   // "lo compré en otro lado, ¿me lo aplican?"). No lo contesta el agente: un texto fijo, una vez, y pasa a una persona.
-  // Solo lo de este tramo: una consulta de antes de la reapertura no se contesta ahora.
-  const turnQuery = unanswered.filter(inThisSegment).map((m) => m.text ?? "").join("\n");
   if ((topic === "servicios" || topic === null) && matter === null && asksSpecificApplication(turnQuery, topic === "servicios" && c.clear)) {
     const said = publicMessages.some((m) => m.author === "agent" && m.text !== null && m.text.includes(SERVICE_PRODUCT_TEXT));
     const text = effectiveAction(mode, "servicios", enabledTopics) === "reply" && !said ? withIdentity(SERVICE_PRODUCT_TEXT) : null;
@@ -936,16 +1040,16 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   // Con la sucursal sabida, o nombrada en la consulta, va la respuesta; si no, pregunta una vez
   // qué sucursal le queda cómoda. Otro servicio, o una consulta que no dice cuál, sigue como siempre.
   if (topic === "servicios") {
-    const service = serviceAsked(turnQuery, serviceRows);
+    const service = chosenServices === undefined ? servicesAsked(turnQuery, serviceRows) : chosenServices.asked;
     if (service !== null && branches !== null) {
       // Trae además un asunto para una persona o una insistencia, o pregunta por otro día: el "sí" con el horario de hoy no lo contesta.
       const days = askedDays(turnQuery);
       if (operatorWords || days === null || days.some((d) => !(d.kind === "offset" && d.days === 0))) return derive("TOPIC_NOT_DRAFTED", known);
-      // La sucursal que nombra el cliente le gana a la de la conversación.
-      const said = readPlace(turnQuery, branches, false);
-      // Si no nombra ninguna, vale la de la conversación, o el lugar que ya eligió para otro servicio en este tramo (15/12).
-      const place: Place = said.kind !== "none" ? said : branchId !== null ? { kind: "branches", ids: [branchId], by: "name" }
-        : branches.length === 1 ? { kind: "branches", ids: [branches[0].id], by: "name" } : serviceDialog.chosen !== "" ? readPlace(serviceDialog.chosen, branches, true) : said;
+      // La sucursal que nombra el cliente le gana a la de la conversación. Si no nombra ninguna, vale esa, o el lugar
+      // que ya eligió para otro servicio en este tramo (15/12). Con una zona van todas las de ahí.
+      const place: Place = !answered && spoken.kind === "branches" ? { kind: "branches", ids: spoken.ids, by: spoken.by } : here !== null ? { kind: "branches", ids: [here], by: "name" }
+        : branches.length === 1 ? { kind: "branches", ids: [branches[0].id], by: "name" }
+        : spoken.kind === "none" && serviceDialog.chosen !== "" ? readPlace(serviceDialog.chosen, branches, true) : { kind: "none" };
       if (place.kind !== "none") return serviceReply(service, place, known) ?? derive("NO_ENTRY", known);
       // La pregunta va una vez por conversación, y no después de la otra pregunta por la sucursal.
       if (serviceDialog.asked || dialog.asked) return derive("NO_BRANCH", known);
@@ -991,22 +1095,23 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   // Solo eso: un listado de sucursales u otra pregunta sobre el local pasa a una persona, como antes.
   if (topic === "sucursales") {
     // Solo la de la sucursal de la conversación: si nombra otra, o pide las de todas, no se contesta con esta.
-    const otherBranch = Object.entries(branchNames).some(([id, name]) => id !== branchId && unansweredSays((t) => mentionsBranch(t, String(name))));
-    if (!unansweredSays(asksAddress) || otherBranch || unansweredSays(asksSeveralBranches)) return derive("TOPIC_NOT_DRAFTED", known);
-    if (branchId === null) return askBranch(topic, { ...known, ...handoff }) ?? derive("NO_BRANCH", known);
-    const name = Object.hasOwn(branchNames, branchId) && isPlainName(String(branchNames[branchId])) ? String(branchNames[branchId]) : null;
-    const address = knowledge.branchAddress?.(branchId) ?? null;
+    const otherBranch = Object.entries(branchNames).some(([id, name]) => id !== here && unansweredSays((t) => mentionsBranch(t, String(name))));
+    const askedSeveral = matchBranch(turnQuery, branches ?? [], true).kind === "several";
+    if (!unansweredSays(asksAddress) || (zone.length === 0 ? otherBranch : askedSeveral) || unansweredSays(asksSeveralBranches)) return derive("TOPIC_NOT_DRAFTED", known);
+    if (here === null) return askBranch(topic, { ...known, ...handoff }) ?? derive("NO_BRANCH", known);
+    const name = Object.hasOwn(branchNames, here) && isPlainName(String(branchNames[here])) ? String(branchNames[here]) : null;
+    const address = knowledge.branchAddress?.(here) ?? null;
     if (name === null || address === null) return derive("NO_ENTRY", known);
     const text = branchAddressText(name, address.address, address.locality);
     // Una dirección lleva un número: lo único que se le perdona al control es la altura después de "calle" o "piso". Todo lo demás pasa el control entero.
     if (text.length > MAX_REPLY_CHARS || leakCodes(withoutStreetWord(text)).length > 0 || mentionsContact(text, contactNames)) return derive("NO_ENTRY", known);
-    return { ...base, ...known, ...handoff, action, reason: "ANSWERED_BY_CODE", template: "BRANCH_ADDRESS", text: withIdentity(text), usedKeys: [`sucursales/${branchId}`], usedBranchNames: { [branchId]: name } };
+    return { ...base, ...known, ...handoff, action, reason: "ANSWERED_BY_CODE", template: "BRANCH_ADDRESS", text: withIdentity(text), usedKeys: [`sucursales/${here}`], usedBranchNames: { [here]: name } };
   }
 
   // 6. El conocimiento de ese tema, para esa sucursal y esa fecha.
   // "Hoy" es el día en que escribió el cliente: si ya es otro día, no se sabe a cuál se refiere.
   if (topic === "horarios" && unanswered.some((m) => arDay(m.at) !== arDay(now))) return derive("DAY_CHANGED", known);
-  const selected = knowledge.select(topic, branchId, now);
+  const selected = knowledge.select(topic, here, now);
   if (!selected.ok) {
     // Depende de la sucursal y no se sabe cuál es: se pregunta, una vez.
     const ask = selected.reason === "NO_BRANCH" ? askBranch(topic, { ...known, ...handoff }) : null;
@@ -1014,7 +1119,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   }
   if (selected.entries.length === 0) return derive("NO_ENTRY", known);
   // El horario siempre nombra la sucursal (12/12): al modelo le llega el nombre con cada día. Sin un nombre que se pueda escribir, no hay respuesta.
-  const hoursBranchName = branchId !== null && Object.hasOwn(branchNames, branchId) && isPlainName(String(branchNames[branchId])) ? branchNames[branchId] : null;
+  const hoursBranchName = here !== null && Object.hasOwn(branchNames, here) && isPlainName(String(branchNames[here])) ? branchNames[here] : null;
   if (selected.entries.some((e) => e.hours) && hoursBranchName === null) return derive("NO_BRANCH", known);
   const hoursOf = new Map<string, HoursDay>();
   // Al modelo no le llega la clave de la entrada, que la escribe quien carga: le llega un número de orden.
@@ -1085,7 +1190,11 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   // escribió ("hoy", "mañana", un día, "el feriado", una fecha), y no depende del que cite el
   // modelo. Un día que no está entre los próximos, o del que no hay dato, no se cambia por otro:
   // deriva. Si no son días sueltos ("de lunes a viernes"), o son demasiados, el código no elige.
-  let codeDays: string[] | null = null;
+  const hoursNames = here === null || hoursBranchName === null ? {} : { usedBranchNames: { [here]: hoursBranchName } };
+  /** El horario lo escribe siempre el código, con lo cargado (16/12): no hay nada que redactar. */
+  const hoursReply = (text: string | null, aliases: readonly string[]): Decision => (text === null || text.length > MAX_REPLY_CHARS || leakCodes(text).length > 0 || mentionsContact(text, contactNames)
+    ? derive("NO_ENTRY", known)
+    : { ...base, ...known, ...handoff, ...hoursNames, action, reason: "ANSWERED_BY_CODE", template: "HOURS", text: withIdentity(text), usedKeys: aliases.map((alias) => realKey.get(alias) as string) });
   if (knownDays.length > 0) {
     // Si al contestar la sucursal corrigió el día ("…, mejor para mañana"), vale el corregido y no el de la consulta original.
     const corrected = answered && !resumes ? askedDays(answerText) : null;
@@ -1097,8 +1206,12 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
       if (days === null || days.some((d) => noData.has(d.alias))) return derive("NO_ENTRY", known);
       // Más días de los que entran en una respuesta: no se contesta con algunos. Pasa a una persona.
       if (days.length > MAX_CODE_ENTRIES) return derive("TOPIC_NOT_DRAFTED", known);
-      codeDays = days.map((d) => d.alias);
+      const texts = days.map((d) => hoursOf.get(d.alias));
+      return hoursReply(texts.some((d) => d === undefined) ? null : joinHoursTexts(texts.map((d) => hoursText(d as HoursDay, hoursBranchName as string))), days.map((d) => d.alias));
     }
+    // "De lunes a viernes", "todos los días": la semana entera. Con un feriado o un día sin dato, la redacta el modelo con lo que hay.
+    const week = unanswered.some((m) => m.text !== null && asksWeek(m.text)) ? hoursWeekText([...hoursOf.values()], hoursBranchName as string) : null;
+    if (week !== null) return hoursReply(week, [...hoursOf.keys()]);
   }
 
   // 7. Redactar, y las reglas sobre el texto.
@@ -1113,7 +1226,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   // Una respuesta informativa no cierra con una pregunta que empuja (12/12): si la trae, se saca antes de revisar el texto.
   const draft = { text: selected.writtenByCode ? value.text : dropClosingQuestion(value.text), citations: [...new Set(value.citations as string[])] };
   // El modelo citó un día del que no hay dato: la consulta es sobre ese día.
-  if (codeDays === null && draft.citations.some((key) => noData.has(key))) return derive("NO_ENTRY", known);
+  if (draft.citations.some((key) => noData.has(key))) return derive("NO_ENTRY", known);
 
   // Una promoción la escribe el código: del modelo solo se toma qué entradas eligió.
   if (selected.writtenByCode) {
@@ -1140,21 +1253,12 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   // y dice, con sus citas, de qué días habla la consulta: el código escribe la oración con el
   // horario cargado de esos días y el nombre de la sucursal. Ese texto no pasa por la segunda
   // lectura: no lo redactó el modelo, sale del horario cargado.
-  const hoursNames = hoursOf.size > 0 && branchId !== null ? { usedBranchNames: { [branchId]: hoursBranchName as string } } : {};
-  // Y el texto del modelo vale solo si cita justo los días que resolvió el código.
-  // Y los días que nombra con palabras ("hoy", "mañana") tienen que ser esos mismos.
-  const sameSet = (keys: readonly string[]) => codeDays !== null && codeDays.length === keys.length && codeDays.every((key) => keys.includes(key));
-  const saidDays = codeDays === null ? null : askedDays(draft.text);
-  const saidKeys = saidDays === null ? null : resolveDays(saidDays, knownDays)?.map((d) => d.alias) ?? null;
-  const sameDays = codeDays === null || (sameSet(draft.citations) && saidKeys !== null && sameSet(saidKeys));
-  if (hoursOf.size > 0 && (!sameDays || !namesOnlyBranch(draft.text, hoursBranchName as string, Object.values(branchNames)))) {
-    if (codeDays === null && draft.citations.some((key) => !hoursOf.has(key))) return rejected("UNKNOWN_CITATION");
-    if (codeDays === null && draft.citations.length > MAX_CODE_ENTRIES) return rejected("TOO_LONG");
+  if (hoursOf.size > 0 && !namesOnlyBranch(draft.text, hoursBranchName as string, Object.values(branchNames))) {
+    if (draft.citations.some((key) => !hoursOf.has(key))) return rejected("UNKNOWN_CITATION");
+    if (draft.citations.length > MAX_CODE_ENTRIES) return rejected("TOO_LONG");
     // Los días van en orden (hoy, mañana…), los haya citado como los haya citado.
-    const days = codeDays ?? sentKeys.filter((key) => draft.citations.includes(key));
-    const text = joinHoursTexts(days.map((key) => hoursText(hoursOf.get(key) as HoursDay, hoursBranchName as string)));
-    if (text.length > MAX_REPLY_CHARS || leakCodes(text).length > 0 || mentionsContact(text, contactNames)) return rejected("PERSONAL_DATA_SHAPE");
-    return { ...base, ...known, ...handoff, ...hoursNames, action, reason: "ANSWERED_BY_CODE", template: "HOURS", text: withIdentity(text), usedKeys: days.map((key) => realKey.get(key) as string) };
+    const days = sentKeys.filter((key) => draft.citations.includes(key));
+    return hoursReply(joinHoursTexts(days.map((key) => hoursText(hoursOf.get(key) as HoursDay, hoursBranchName as string))), days);
   }
   // El texto vuelve a entrar al modelo para la segunda lectura: pasa por el filtro y por el control final, como todo lo que sale.
   const safeDraft = filterKnowledgeText(draft.text, filterConfig);

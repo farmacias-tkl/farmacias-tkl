@@ -163,9 +163,9 @@ test("los textos que arma el código no chocan con el control", () => {
   const texts = [
     INSURER_UNDER_REVIEW_TEXT, INSURER_UNDER_REVIEW_ORDER_TEXT, PRICE_DISCLAIMER,
     insurerTexts.pickup("Inventada A", "Obra Social Alfa"), insurerTexts.delivery("Obra Social Alfa"), insurerTexts.allBranches("Obra Social Alfa"),
-    insurerTexts.otherBranches(["Inventada A"], "Obra Social Alfa"), insurerTexts.otherBranches(["Inventada A", "Inventada B"], "Obra Social Alfa"),
-    insurerTexts.someBranches(["Inventada A", "Inventada B"], "Obra Social Alfa"),
-    programTexts.accepted("Programa Gamma"), programTexts.someBranches(["Inventada A", "Inventada B"], "Programa Gamma"),
+    insurerTexts.otherBranches("en TKL Inventada A", "Obra Social Alfa", true), insurerTexts.otherBranches("en TKL Inventada A o TKL Inventada B", "Obra Social Alfa", false),
+    insurerTexts.someBranches("en CABA: Inventada A y Inventada B", "Obra Social Alfa"),
+    programTexts.accepted("Programa Gamma"), programTexts.someBranches("en CABA: Inventada A y Inventada B", "Programa Gamma"),
   ];
   for (const t of texts) assert.equal(toneViolation(t), null, t);
 });

@@ -78,6 +78,32 @@ test("clasificar: arma el pedido con el texto ya filtrado, la lista de temas y s
   assert.ok(!("temperature" in req) && !("tools" in req) && !("tool_choice" in req));
 });
 
+test("clasificar con las listas cerradas: manda las opciones, y solo se puede devolver una de ellas (16/12)", async () => {
+  const services = [{ id: "aplicacion_de_vacunas", name: safe("Aplicación de vacunas") }, { id: "aplicaciones_en_general", name: safe("Aplicaciones en general, sin decir cuál") }];
+  const places = [{ id: "sucursal_tilo", kind: "sucursal" as const, name: safe("Tilo") }, { id: "zona_loma_falsa", kind: "barrio" as const, name: safe("Loma Falsa") }];
+  const base = { topic: "servicios", intent: "consulta", clear: true, matter: null };
+  const ask = async (value: unknown) => {
+    const { client, requests } = fakeClient(() => response(value));
+    const r = await anthropicModel({ ...NO_LOG, client }).classify({ messages: safeMessages("Hola, ¿hacen aplicaciones?"), topics: TOPICS, services, places });
+    return { r, request: requests[0] };
+  };
+  const { r, request } = await ask({ ...base, services: ["aplicaciones_en_general"], place: "sucursal_tilo" });
+  assert.deepEqual(r.ok && r.value, { ...base, services: ["aplicaciones_en_general"], place: "sucursal_tilo" });
+  const data = JSON.parse(request.messages[0].content);
+  assert.deepEqual(data.servicios, [{ opcion: "aplicacion_de_vacunas", nombre: "Aplicación de vacunas" }, { opcion: "aplicaciones_en_general", nombre: "Aplicaciones en general, sin decir cuál" }]);
+  assert.deepEqual(data.lugares, [{ opcion: "sucursal_tilo", tipo: "sucursal", nombre: "Tilo" }, { opcion: "zona_loma_falsa", tipo: "barrio", nombre: "Loma Falsa" }]);
+  // "Ninguno" es una opción más: al núcleo le llega como vacío.
+  const none = await ask({ ...base, services: ["ninguno"], place: "ninguno" });
+  assert.deepEqual(none.r.ok && none.r.value, { ...base, services: [], place: null });
+  // Fuera de la lista, o sin el dato, no es una salida válida.
+  for (const bad of [{ services: ["tatuajes"], place: "ninguno" }, { services: [], place: "Tilo" }, { services: [] }]) {
+    const res = await ask({ ...base, ...bad });
+    assert.deepEqual([res.r.ok, !res.r.ok && res.r.failure], [false, "invalid_output"], JSON.stringify(bad));
+  }
+  // Las instrucciones dicen cuándo va cada una, y no nombran ninguna sucursal ni servicio de la planilla.
+  assert.ok(SYSTEM_PROMPTS.classify.includes("services") && SYSTEM_PROMPTS.classify.includes("place") && !SYSTEM_PROMPTS.classify.includes("TKL"));
+});
+
 test("redactar y verificar: mandan las entradas con su clave; verificar no manda la conversación", async () => {
   const draft = fakeClient(() => response({ text: "Hoy TKL Inventada A abre de 08:00 a 20:00.", citations: [ENTRY.key] }));
   const d = await anthropicModel({ ...NO_LOG, client: draft.client }).draft({ messages: safeMessages("¿A qué hora cierran?"), topic: "horarios", entries: [ENTRY] });
@@ -223,7 +249,7 @@ test("reglas: clasifica por palabras, siempre igual", async () => {
 test("reglas: recorre el camino completo con el conocimiento de prueba", async () => {
   const knowledge = knowledgeSource(sampleContent(), 1);
   const hours = await decide(snapshot("¿A qué hora cierran hoy?"), { model: rulesModel(), knowledge, branchNames: { [BRANCH_A]: "Inventada A" } });
-  assert.deepEqual([hours.action, hours.reason, hours.text], ["reply", "ANSWERED", "hoy, martes. de 08:00 a 20:00. TKL Inventada A."]);
+  assert.deepEqual([hours.action, hours.reason, hours.text], ["reply", "ANSWERED_BY_CODE", "Hoy TKL Inventada A abre de 8 a 20."]);
   const pickup = await decide(snapshot("¿cómo retiro el pedido?"), { model: rulesModel(), knowledge });
   assert.deepEqual([pickup.action, pickup.text], ["reply", "Se retira en el mostrador con el número de pedido."]);
   const promo = await decide(snapshot("¿Tienen alguna promo?"), { model: rulesModel(), knowledge });
