@@ -11,7 +11,7 @@
  *
  * Límite conocido: la cuenta se hace antes de llamar y no hay una reserva guardada en la base.
  * Varias personas escribiendo en el mismo momento pueden pasar el tope, como mucho, por el costo
- * máximo de un mensaje cada una. Una reserva exacta necesita una tabla más (otro gate).
+ * máximo de una decisión cada una. Una reserva exacta necesita una tabla más (otro gate).
  *
  * Es una estimación propia con los precios de usage/pricing.ts. Lo que se factura es lo que dice
  * la consola de Anthropic, y el tope del workspace es la red de seguridad.
@@ -45,7 +45,7 @@ export function worstCallMicroUsd(task: ModelTask, prices: Readonly<Record<strin
 }
 
 const TASKS = Object.keys(DEFAULT_TASKS) as ModelTask[];
-/** Un mensaje puede llevar, como mucho, una llamada de cada tarea. */
+/** Una decisión puede llevar, como mucho, una llamada de cada tarea. Si hay que decidir de nuevo, el tope se vuelve a mirar antes (try/service.ts). */
 export const worstTurnMicroUsd = (prices?: Readonly<Record<string, ModelPrice>>) => TASKS.reduce((sum, t) => sum + worstCallMicroUsd(t, prices), 0);
 export const worstSingleCallMicroUsd = (prices?: Readonly<Record<string, ModelPrice>>) => Math.max(...TASKS.map((t) => worstCallMicroUsd(t, prices)));
 

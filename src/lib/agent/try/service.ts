@@ -226,9 +226,10 @@ export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResul
   const { decision, value: result, check, redecided } = made;
   const { summary, order } = result;
   const expired = check.action === "discard" ? check.reason : null;
-  // Una decisión que dejó de valer no deja nota: habría que decidir de nuevo. La nota es una
+  // Una decisión que dejó de valer no deja nota: dice cómo quedaría la ficha con algo que no se mandó. La nota es una
   // sola, la de la ficha; la del resumen queda para un pedido del menú que no llegó a la ficha.
-  const note = expired === null ? order.note ?? result.note : null;
+  const unsent = check.action !== "keep";
+  const note = unsent ? null : order.note ?? result.note;
 
   const replaced = replacedCounts(result);
   const text = decision.text;
@@ -260,11 +261,12 @@ export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResul
     stopped,
     note,
     noteState: expired !== null ? "La decisión dejó de valer: no hay nota"
+      : unsent ? "La respuesta no se llegó a mandar: no hay nota"
       : summary !== null && summary.ok && summary.summary.extraction === "FINAL_CHECK" ? "Hay ficha, sin leer los productos: el control final frenó el texto del pedido"
       : note !== null ? "Hay ficha del pedido"
       : summary !== null && !summary.ok ? SUMMARY_REASON_LABELS[summary.reason] ?? summary.reason
       : "No hay un pedido en la conversación",
-    orderNotice: expired === null ? order.notice : null,
+    orderNotice: unsent ? null : order.notice,
     form: order.form,
     modelCalls: calls.map((c) => {
       const row = modelCallRow(c, "probar");

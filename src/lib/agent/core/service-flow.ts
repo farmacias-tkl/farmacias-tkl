@@ -65,6 +65,15 @@ const PAPERWORK = /(?<!\p{L})(?:carnet|certificad\p{L}*|constancia|copia|libreta
 
 export interface AskedService { kind: ServiceKind; rows: ServiceRow[] }
 
+/** "¿Dan certificados de vacunas?": un trámite sobre el servicio, no el servicio. */
+export const asksPaperwork = (text: string): boolean => PAPERWORK.test(fold(text));
+/** Pregunta con un verbo si lo hacen ("¿aplican vacunas?"), y no por el producto, el precio o un turno ("¿tienen stock de vacunas?"). */
+export const asksIfDone = (text: string): boolean => {
+  const said = fold(text);
+  return /(?<!\p{L})(?:aplic\p{L}*|coloc\p{L}*|inyect(?:an|ar|arme)|pon(?:en|er|erme|es)|dan|toma(?:n|r|rme)|mid(?:en|an)|medir|control\p{L}*|hac(?:en|er|es)|realiz\p{L}*)(?!\p{L})/u.test(said)
+    && !/(?<!\p{L})(?:stock|queda\p{L}*|precio\p{L}*|cuanto\p{L}*|cuesta\p{L}*|sale|valor|turnos?|vend\p{L}*|compr\p{L}*|consegu\p{L}*|entr(?:o|aron)|llegaron)(?!\p{L})/u.test(said);
+};
+
 /** En este orden se los nombra: "aplicamos inyecciones y vacunas". */
 const KIND_ORDER: readonly ServiceKind[] = ["inyecciones", "vacunas", "presion"];
 /** Preguntar por "aplicaciones" sin decir cuál es preguntar por estos dos. */

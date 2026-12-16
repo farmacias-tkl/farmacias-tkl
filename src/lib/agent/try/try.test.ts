@@ -553,6 +553,8 @@ test("si algo cambió mientras se armaba la respuesta, decide de nuevo en el mis
   const always = setup();
   const given = turnOf(await runTryTurn(ask, { ...always.deps, reloadKnowledge: async () => version(++n) }));
   assert.deepEqual([given.action, given.reason, given.reply, given.needsHuman, always.transport.requests.length], ["derive", "DECISION_EXPIRED", null, true, 2]);
+  // Lo que no se llegó a mandar no cambia la ficha: no se muestra una nota que diga otra cosa.
+  assert.deepEqual([given.note, given.orderNotice, given.noteState], [null, null, "La respuesta no se llegó a mandar: no hay nota"]);
   // No se pudo leer el conocimiento: no hay con qué decidir de nuevo.
   const unread = setup();
   const blind = turnOf(await runTryTurn(ask, { ...unread.deps, reloadKnowledge: async () => null }));

@@ -51,14 +51,20 @@ test("el modelo dice una y el texto nombra otra: no se elige", () => {
   assert.deepEqual(read("¿a qué hora abre Rosal?", "sucursal_tilo"), { kind: "conflict" });
 });
 test("el texto nombra dos: van las dos, diga lo que diga el modelo", () => {
-  assert.deepEqual(read("¿a qué hora cierran Tilo y Rosal?", "sucursal_tilo"), { kind: "branches", ids: ["1", "3"], by: "zone", current: true });
-  assert.deepEqual(read("¿a qué hora cierran Tilo y Rosal?", null), { kind: "branches", ids: ["1", "3"], by: "zone", current: true });
+  assert.deepEqual(read("¿a qué hora cierran Tilo y Rosal?", "sucursal_tilo"), { kind: "branches", ids: ["1", "3"], by: "zone", current: true, each: true });
+  assert.deepEqual(read("¿a qué hora cierran Tilo y Rosal?", null), { kind: "branches", ids: ["1", "3"], by: "zone", current: true, each: true });
 });
 test("el modelo dice que no nombra ninguna: ninguna, salvo que el filtro haya tapado el lugar", () => {
-  assert.deepEqual(read("salgo de la obra del rosal a las cinco, ¿abren?", null), { kind: "none" });
+  assert.deepEqual(read("¿a qué hora cierran hoy?", null), { kind: "none" });
+  // El texto tiene el nombre de una: puede ser o no la sucursal. No se contesta por otra, se pregunta.
+  assert.deepEqual(read("salgo de la obra del rosal a las cinco, ¿abren?", null), { kind: "conflict" });
   assert.deepEqual(read("vivo en barrio imaginario, ¿aplican vacunas?", null, { masked: true }), one("2", "zone"));
   // Una calle que se llama como una sucursal no es la sucursal.
   assert.deepEqual(read("vivo en rosal 450, ¿aplican vacunas?", null, { masked: true }), { kind: "none" });
+});
+test("la que nombra para descartarla no cuenta", () => {
+  assert.deepEqual(read("no la de Tilo, ¿a qué hora cierra Rosal?", "sucursal_rosal"), one("3"));
+  assert.deepEqual(read("la de Tilo no, ¿abren hoy? digo, no en Tilo", null), { kind: "conflict" });
 });
 test("sin lo que dice el modelo (falló la clasificación), se lee del texto", () => {
   assert.deepEqual(read("¿aplican vacunas en Rosal?"), one("3"));

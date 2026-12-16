@@ -42,7 +42,7 @@
  * PURO, salvo el modelo, que se pasa desde afuera.
  */
 import { answersOnlyBranch, askBranchAmongText, askBranchText, matchBranch, readBranchDialog, type BranchDialog, type KnownBranch } from "./branch-question";
-import { askedDays, asksWeek, resolveDays, type KnownDay } from "./asked-day";
+import { askedDays, asksOtherWeek, asksWeek, resolveDays, type KnownDay } from "./asked-day";
 import { FAREWELL_START, farewellText, isClosingOnly } from "./closing";
 import { finalCheck, finalCheckMessages, leakCodes, type LeakCode } from "./final-check";
 import { GREETING_TEXT, isGreetingOnly } from "./greeting";
@@ -71,7 +71,7 @@ import { INSURER_UNDER_REVIEW_ORDER_TEXT, INSURER_UNDER_REVIEW_TEXT, STATES_AN_A
 import { checkDraft, INSURER_DENIAL, MAX_REPLY_CHARS, type PostRule } from "./post-rules";
 import { asksForProduct, orderedInSegment, type ClaimSignals } from "./text-rules";
 import { ASSISTANT_IDENTITY_PREFIX, ASSISTANT_IDENTITY_TEXT, asksIdentity, dropClosingQuestion, isIdentityQuestion, statesIdentity } from "./tone-rules";
-import { SERVICE_ASK_TEXT, SERVICE_PRODUCT_TEXT, asksSpecificApplication, readPlace, readServiceDialog, serviceAnswer, serviceConditions, servicesAsked, servicesOf, type Place, type ServicesAsked } from "./service-flow";
+import { SERVICE_ASK_TEXT, SERVICE_PRODUCT_TEXT, asksIfDone, asksPaperwork, asksSpecificApplication, readPlace, readServiceDialog, serviceAnswer, serviceConditions, servicesAsked, servicesOf, type Place, type ServicesAsked } from "./service-flow";
 import { GENERAL_APPLICATIONS, placeOptions, readNamedPlace, serviceOptions, type NamedPlace, type PlaceOption, type ServiceOption } from "./choices";
 import type { AgentMode, ConversationSnapshot, OrderMode, SnapshotMessage } from "./types";
 
@@ -789,7 +789,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
       spoken = read.kind === "branches" && !read.current && chosenInOrder ? { kind: "none" } : read;
       if (spoken.kind === "conflict") { here = null; zone = []; }
       else if (spoken.kind === "branches") {
-        here = spoken.ids.length === 1 ? spoken.ids[0] : branchId !== null && spoken.ids.includes(branchId) ? branchId : null;
+        here = spoken.ids.length === 1 ? spoken.ids[0] : spoken.each !== true && branchId !== null && spoken.ids.includes(branchId) ? branchId : null;
         zone = spoken.ids.length > 1 ? spoken.ids : [];
       }
     }
@@ -799,8 +799,10 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   const outcomes = new Map<string, Extract<InsurerOutcome, { ok: true }>>();
   const insurerAt = (id: string, at: string | null, zoneIds: readonly string[]): InsurerOutcome => {
     if (knowledgeOrNull === null) return { ok: false, reason: "INSURER_NO_DATA" };
+    // Con un envío en marcha, si pregunta por una sucursal o una zona, la respuesta es por esa y no por las que despachan.
+    const about: InsurerMode = insurerMode === "delivery" && spoken.kind === "branches" && spoken.current ? "inquiry" : insurerMode;
     // En una consulta por una zona se contesta con todas las de ahí, aunque se sepa la sucursal.
-    const outcome = insurerOutcome(id, { knowledge: knowledgeOrNull, mode: insurerMode, branchId: insurerMode === "inquiry" && zoneIds.length > 1 ? null : at, zoneIds, branchNames });
+    const outcome = insurerOutcome(id, { knowledge: knowledgeOrNull, mode: about, branchId: about === "inquiry" && zoneIds.length > 1 ? null : at, zoneIds, branchNames });
     // Los nombres los carga una persona: el texto armado se mira igual que cualquier texto que sale.
     return outcome.ok && (outcome.text.length > MAX_REPLY_CHARS || leakCodes(outcome.text).length > 0 || INSURER_DENIAL.test(outcome.text) || mentionsContact(outcome.text, contactNames))
       ? { ok: false, reason: "INSURER_NO_DATA" } : outcome;
@@ -917,6 +919,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
       const near = await nearestToMessage(geo, answerText, offering, knownPlaces(knowledge));
       if (near.length > 0) place = { kind: "nearest", ids: near };
     }
+    if (place.kind !== "none" && "ids" in place && place.ids.length === 1) base.answerBranchId = place.ids[0];
     const reply = service === null || place.kind === "none" ? null : serviceReply(service, place, {});
     return reply ?? derive("BRANCH_NOT_IDENTIFIED", { topic: "servicios", intent: "consulta", topicEnabled: enabledTopics.includes("servicios") });
   }
@@ -943,7 +946,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     && !/(?<!\p{L})(?:no|sin|ni|nunca|tampoco)(?!\p{L})/iu.test(unanswered[0].text);
   const classified = await classify(sent);
   const rescued = !classified.ok && oneSentence && namedInsurers.length === 0 && !orderInProgress && /[?¿]/.test(turnQuery) && matterInText(turnQuery) === null && !insistsInText(turnQuery)
-    && !asksSpecificApplication(turnQuery, true) && servicesAsked(turnQuery, serviceRows) !== null;
+    && asksIfDone(turnQuery) && !asksSpecificApplication(turnQuery, true) && servicesAsked(turnQuery, serviceRows) !== null;
   if (!classified.ok && !rescued) return derive(FAILURE_REASON[classified.failure], { modelUsage: usage });
   const c: ClassifyOutput = classified.ok ? classified.value : { topic: "servicios", intent: "consulta", clear: true };
   const intent = (INTENTS as readonly string[]).includes(c?.intent) ? (c.intent as Intent) : null;
@@ -958,7 +961,10 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     base.choice = { services: (chosenServices?.options ?? []).map((o) => o.name), place: chosenPlace ? { kind: chosenPlace.kind, name: chosenPlace.name } : null };
   }
   settlePlace(chosenPlace);
-  const stop = askPickup() ?? insurerStop();
+  // Si insiste, o trae un asunto para una persona, no se le pregunta la sucursal: deriva, y con prioridad si insiste.
+  const insisting = intent === "insistencia" || unanswered.some((m) => m.text !== null && insistsInText(m.text));
+  const forPerson = insisting || modelMatter !== null || unanswered.some((m) => m.text !== null && matterInText(m.text) !== null);
+  const stop = (forPerson ? null : askPickup()) ?? insurerStop(insisting ? { priority: true } : {});
   if (stop !== null) return { ...stop, modelUsage: usage };
   // Resguardo, por palabras: una pregunta por el tope ("¿cuántas cajas me cubren por año?") que el
   // modelo leyó como una consulta por la obra social no recibe el "sí, trabajamos".
@@ -1040,7 +1046,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   // Con la sucursal sabida, o nombrada en la consulta, va la respuesta; si no, pregunta una vez
   // qué sucursal le queda cómoda. Otro servicio, o una consulta que no dice cuál, sigue como siempre.
   if (topic === "servicios") {
-    const service = chosenServices === undefined ? servicesAsked(turnQuery, serviceRows) : chosenServices.asked;
+    const service = chosenServices === undefined ? servicesAsked(turnQuery, serviceRows) : asksPaperwork(turnQuery) ? null : chosenServices.asked;
     if (service !== null && branches !== null) {
       // Trae además un asunto para una persona o una insistencia, o pregunta por otro día: el "sí" con el horario de hoy no lo contesta.
       const days = askedDays(turnQuery);
@@ -1111,6 +1117,9 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   // 6. El conocimiento de ese tema, para esa sucursal y esa fecha.
   // "Hoy" es el día en que escribió el cliente: si ya es otro día, no se sabe a cuál se refiere.
   if (topic === "horarios" && unanswered.some((m) => arDay(m.at) !== arDay(now))) return derive("DAY_CHANGED", known);
+  // "Valen en todas" se puede decir solo si de todas las sucursales hay dato en la planilla: si falta una, se pregunta cuál.
+  const overAll = topic === "promociones" && here === null;
+  if (overAll && !Object.keys(branchNames).every((id) => knowledge.allBranchIds.includes(id))) return askBranch(topic, { ...known, ...handoff }) ?? derive("NO_BRANCH", known);
   const selected = knowledge.select(topic, here, now);
   if (!selected.ok) {
     // Depende de la sucursal y no se sabe cuál es: se pregunta, una vez.
@@ -1209,6 +1218,8 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
       const texts = days.map((d) => hoursOf.get(d.alias));
       return hoursReply(texts.some((d) => d === undefined) ? null : joinHoursTexts(texts.map((d) => hoursText(d as HoursDay, hoursBranchName as string))), days.map((d) => d.alias));
     }
+    // La semana que viene, o una con fechas: de esa no hay dato.
+    if (unanswered.some((m) => m.text !== null && asksOtherWeek(m.text))) return derive("NO_ENTRY", known);
     // "De lunes a viernes", "todos los días": la semana entera. Con un feriado o un día sin dato, la redacta el modelo con lo que hay.
     const week = unanswered.some((m) => m.text !== null && asksWeek(m.text)) ? hoursWeekText([...hoursOf.values()], hoursBranchName as string) : null;
     if (week !== null) return hoursReply(week, [...hoursOf.keys()]);
@@ -1238,7 +1249,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     // El texto aprobado va entero o no va.
     const text = knowledge.joinApproved(keys.map((key) => approved.get(key) as string));
     if (text.length > MAX_REPLY_CHARS) return rejected("TOO_LONG");
-    return { ...base, ...known, ...handoff, action, reason: "ANSWERED_BY_CODE", text: withIdentity(text), usedKeys: keys };
+    return { ...base, ...known, ...handoff, action, reason: "ANSWERED_BY_CODE", text: withIdentity(text), usedKeys: keys, branchSet: overAll ? Object.keys(branchNames).sort().join("|") : null };
   }
 
   const rule = checkDraft(draft, sentKeys);

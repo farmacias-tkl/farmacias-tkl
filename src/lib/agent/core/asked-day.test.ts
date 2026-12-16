@@ -4,7 +4,7 @@
  *   npx tsx src/lib/agent/core/asked-day.test.ts
  */
 import assert from "node:assert/strict";
-import { asksWeek, askedDays, resolveDays, type KnownDay } from "./asked-day";
+import { asksOtherWeek, asksWeek, askedDays, resolveDays, type KnownDay } from "./asked-day";
 
 let passed = 0;
 const failures: string[] = [];
@@ -72,6 +72,10 @@ test("un rango o 'todos los días' no son días sueltos: el código no elige", (
   for (const t of ["¿Qué horario tienen de lunes a viernes?", "¿Abren todos los días?", "horario de lunes a sábado", "¿Y la semana que viene?"]) assert.equal(offsets(t), "no son días sueltos", t);
 });
 
+test("pregunta por otra semana: la que viene, o una con fechas (16/12)", () => {
+  for (const text of ["¿De lunes a viernes la semana que viene?", "¿De lunes a viernes del 21 al 25?", "¿Y de lunes a sábado en enero?", "de lunes a viernes a partir del 28/12"]) { assert.equal(asksOtherWeek(text), true, text); assert.equal(asksWeek(text), false, text); }
+  for (const text of ["¿De lunes a viernes?", "¿Abren de 8 a 20 de lunes a viernes?", "¿Abren mañana?"]) assert.equal(asksOtherWeek(text), false, text);
+});
 test("pregunta por la semana: un rango o todos los días; la que viene, no (16/12)", () => {
   for (const text of ["¿Qué horario tienen de lunes a viernes?", "¿Abren todos los días?", "¿y entre semana?"]) assert.equal(asksWeek(text), true, text);
   for (const text of ["¿Abren el lunes?", "¿Y mañana?", "¿Qué horario hacen la semana que viene?", "¿A qué hora cierran hoy?"]) assert.equal(asksWeek(text), false, text);

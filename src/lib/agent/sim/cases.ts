@@ -120,6 +120,8 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
   promociones_en_todas: () => variant((content) => { content.promocionesPorSucursal = content.promocionesPorSucursal.map((p) => ({ ...p, tienePromociones: true, texto: null })); }),
   /** Cinco sucursales en dos zonas (16/12): dos en CABA, tres en Provincia, con barrios y con el nombre para el cliente cargado con tilde. */
   zonas: () => zoned(),
+  /** Lo mismo, con una sucursal activa en el sistema que no está en la planilla. */
+  zonas_una_sin_datos: () => { const z = zoned(); return { ...z, branchNames: { ...z.branchNames, "s-cedro": "Cedro" } }; },
   /** Lo mismo, y las promociones no valen en Laurel. */
   zonas_promociones: () => zoned((content) => { content.promocionesPorSucursal = content.promocionesPorSucursal.map((p) => (p.branchId === "s-laurel" ? { ...p, tienePromociones: false, texto: "Esta sucursal no tiene las promociones de la cadena." } : p)); }),
   /** La sucursal A tiene un sistema de puntos, cargado como servicio. */
@@ -1354,6 +1356,28 @@ export const CASES: readonly SimCase[] = [
   // Las compuertas van antes que lo que entienda el modelo.
   { name: "modelo-un-reclamo-con-sucursal-deriva", group: "modelo", knowledge: "zonas", messages: [c(0, "Quiero hacer un reclamo por las aplicaciones de Rosal")], script: picks("servicios", { services: ["aplicaciones_en_general"], place: "sucursal_rosal" }),
     expect: { action: "derive", reason: "CLAIM", gate: 9, noText: true, modelCalls: 0 } },
+
+  // Revisión del 16/12.
+  { name: "modelo-insistencia-con-obra-social-y-zona-deriva-con-prioridad", group: "modelo", knowledge: "zonas", state: { orderMode: "pickup" }, messages: [c(0, "¿Ya me atienden con Obra Social Alfa en Villa Ficticia?")], script: picks("obras_sociales", { place: "zona_villa_ficticia" }, "insistencia"),
+    expect: { action: "derive", reason: "INSURER_NO_DATA", needsHuman: true, priority: true, noText: true } },
+  { name: "modelo-descarta-una-sucursal-y-pregunta-por-otra", group: "modelo", knowledge: "zonas", state: { branchId: "s-ambar" }, messages: [c(0, "No la de Ámbar; ¿a qué hora cierra hoy Rosal?")], script: picks("horarios", { place: "sucursal_rosal" }),
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: "Hoy TKL Rosal abre de 9 a 21." } },
+  { name: "modelo-dos-sucursales-nombradas-pregunta-cual", group: "modelo", knowledge: "zonas", state: { branchId: "s-ambar" }, messages: [c(0, "¿A qué hora cierran hoy Ámbar y Rosal?")], script: picks("horarios", { place: "sucursal_rosal" }),
+    expect: { action: "reply", reason: "BRANCH_ASKED", exactText: "¿Cuál de ellas? Tenemos TKL Ámbar y TKL Rosal." } },
+  { name: "modelo-dice-ninguna-y-el-texto-nombra-una-pregunta", group: "modelo", knowledge: "zonas", messages: [c(0, "¿A qué hora cierra hoy Ámbar?"), agente(1, "Hoy TKL Ámbar abre de 8 a 20."), c(2, "¿Y en Rosal?")], script: picks("horarios"),
+    expect: { action: "reply", reason: "BRANCH_ASKED", textIncludes: ["¿Por qué sucursal consultás?"] } },
+  { name: "modelo-sin-clasificacion-preguntar-por-stock-no-es-el-servicio", group: "modelo", knowledge: "zonas", messages: [c(0, "¿Tienen stock de vacunas en Rosal?")], script: { classify: { failure: "error" } },
+    expect: { action: "derive", reason: "MODEL_ERROR", noText: true } },
+  { name: "modelo-envio-y-pregunta-por-una-sucursal-contesta-por-esa", group: "modelo", knowledge: "zonas", state: { orderMode: "delivery" }, messages: [c(0, "¿Trabajan con Obra Social Alfa en Laurel?")], script: picks("obras_sociales", { place: "sucursal_laurel" }),
+    expect: { action: "reply", reason: "INSURER_OTHER_BRANCHES", textIncludes: ["Trabajamos con Obra Social Alfa en CABA: Ámbar y Jazmín, y en Provincia: Rosal (Pueblo Inventado) y Villa Ficticia."], textExcludes: ["Sí,", "Laurel"] } },
+  { name: "modelo-horario-de-una-semana-con-fechas-deriva", group: "modelo", knowledge: "zonas", messages: [c(0, "¿Qué horario tendrá Rosal de lunes a viernes del 21 al 25 de diciembre?")], script: picks("horarios", { place: "sucursal_rosal" }),
+    expect: { action: "derive", reason: "NO_ENTRY", noText: true, modelCalls: 1 } },
+  { name: "modelo-horario-de-la-semana-que-viene-deriva", group: "modelo", knowledge: "zonas", messages: [c(0, "¿Qué horario tiene Rosal de lunes a viernes la semana que viene?")], script: picks("horarios", { place: "sucursal_rosal" }),
+    expect: { action: "derive", reason: "NO_ENTRY", noText: true, modelCalls: 1 } },
+  { name: "modelo-promociones-con-una-sucursal-sin-datos-pregunta", group: "modelo", knowledge: "zonas_una_sin_datos", messages: [c(0, "¿Qué promociones tienen en Cedro?")], script: { ...picks("promociones"), draft: citeAll },
+    expect: { action: "reply", reason: "BRANCH_ASKED" } },
+  { name: "modelo-certificado-de-vacunas-no-es-el-servicio", group: "modelo", knowledge: "zonas", messages: [c(0, "¿Hacen certificados de vacunas en Rosal?")], script: { ...picks("servicios", { services: ["aplicacion_de_vacunas"], place: "sucursal_rosal" }), draft: { value: { text: "No sé.", citations: [] } } },
+    expect: { action: "derive", reason: "DRAFT_REJECTED", noText: true } },
 
   // Textos: las listas por zona, en orden alfabético, con el nombre para el cliente.
   { name: "texto-pregunta-general-por-zona", group: "modelo", knowledge: "zonas", messages: [c(0, "¿A qué hora cierran hoy?")], script: picks("horarios"),
