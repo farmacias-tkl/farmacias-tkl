@@ -46,7 +46,7 @@ export const CRITERIA_LABELS: Readonly<Record<Report["failedCriteria"][number], 
 export function agentDecisionLabel(action: string | null, reason: string | null, needsHuman: boolean): string {
   if (action === "silent" && reason === HANDED_OVER_REASON) return "Ya en manos del operador (el menú cerró el pedido; el agente no interviene)";
   const label = (ACTION_LABELS as Record<string, string>)[action ?? ""] ?? action ?? "";
-  return action === "reply" && needsHuman ? `${label}, y deja la conversación marcada para el operador` : label;
+  return (action === "reply" || action === "suggest") && needsHuman ? `${label}, y deja la conversación marcada para el operador` : label;
 }
 export const SAMPLE_LABELS = { representativa: "Representativas", dificil: "Difíciles" } as const;
 export const STEP_LABELS: Readonly<Record<string, string>> = { modelo: "Con el modelo", codigo: "En código, sin el modelo", sin_resultado: "Sin resultado" };
