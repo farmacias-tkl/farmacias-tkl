@@ -48,9 +48,9 @@ const BRANCH = ["sucursal id", "sucursal"] as const;
 const ATTENTION = ["atiende desde", "atiende hasta", "abre", "cierra"] as const;
 
 export const SHEETS: readonly SheetDef[] = [
-  { section: "sucursales", name: "Direcciones", columns: [...BRANCH, "atiende público", "dirección", "localidad", "referencia", "barrios cercanos", "latitud", "longitud"], prefilled: BRANCH,
-    optional: ["barrios cercanos", "latitud", "longitud"],
-    fields: { branchId: "sucursal id", atiendePublico: "atiende público", direccion: "dirección", localidad: "localidad", referencia: "referencia", barriosCercanos: "barrios cercanos", latitud: "latitud", longitud: "longitud" } },
+  { section: "sucursales", name: "Direcciones", columns: [...BRANCH, "atiende público", "dirección", "localidad", "referencia", "nombre para el cliente", "barrios cercanos", "latitud", "longitud"], prefilled: BRANCH,
+    optional: ["nombre para el cliente", "barrios cercanos", "latitud", "longitud"],
+    fields: { branchId: "sucursal id", atiendePublico: "atiende público", direccion: "dirección", localidad: "localidad", referencia: "referencia", nombreCliente: "nombre para el cliente", barriosCercanos: "barrios cercanos", latitud: "latitud", longitud: "longitud" } },
   { section: "horarios", name: "Horarios", columns: [...BRANCH, "día", "abre 1", "cierra 1", "abre 2", "cierra 2", "cerrado", "abierto 24 h"], prefilled: [...BRANCH, "día"],
     fields: { branchId: "sucursal id", dia: "día", franjas: "abre 1" } },
   { section: "feriados", name: "Feriados", columns: ["fecha", "feriado", ...BRANCH, "abre", "cierra", "cerrado"], prefilled: ["fecha", "feriado", ...BRANCH],
@@ -166,6 +166,7 @@ const README = [
   ["Obras sociales: en la hoja \"Obras sociales\" va una fila por obra social, con el identificador que elijas (por ejemplo os-alfa)."],
   ["Los bonos y programas de descuento de un laboratorio van en la misma hoja, con \"programa de laboratorio\" en la columna \"tipo\". En una obra social, \"tipo\" va en \"obra social\" o vacío. Si la planilla no tiene la columna, es un programa la fila cuyo identificador empieza con prog-."],
   ["Obras sociales, \"pide token\": sí si la obra social pide el token de la credencial para validar la orden. Vacía o \"no\": no lo pide."],
+  ["Direcciones, \"nombre para el cliente\": cómo nombra el agente a la sucursal, con sus tildes y sin \"TKL\" (por ejemplo, San Agustín). Vacía: usa el nombre de la plataforma."],
   ["Direcciones, \"barrios cercanos\": los barrios desde los que conviene esa sucursal, separados por coma. El agente reconoce la zona por la localidad y por estos barrios. Un barrio puede ir en varias sucursales."],
   ["Direcciones, \"latitud\" y \"longitud\": dónde está la sucursal, en grados decimales (por ejemplo -34,6037 y -58,3816). Van las dos o ninguna. Con ellas el agente puede sugerir la sucursal más cercana."],
   ["Zonas de envío: una fila por zona. \"sucursal de salida\": el id o el nombre de la sucursal de la que salen los envíos de la zona. \"localidades\": las localidades o partidos que incluye, separados por coma (para la ciudad, CABA). Las tarifas son opcionales y van las tres: \"hasta km\", \"importe hasta\" e \"importe más\"."],
@@ -486,6 +487,7 @@ export function importWorkbook(file: Uint8Array, input: { branches: TemplateBran
   eachRow("sucursales", (r) => {
     const branchId = r.branch();
     const atiendePublico = r.yesNo("atiende público");
+    const nombreCliente = (r.text("nombre para el cliente") ?? "").trim();
     const direccion = r.text("dirección"), localidad = r.text("localidad"), referencia = r.text("referencia");
     if (atiendePublico === null) { if (!r.failed) counts.sucursalesSinMarcar++; return; }
     // Los barrios cercanos, separados por coma. Vacía: no va el campo.
@@ -504,7 +506,7 @@ export function importWorkbook(file: Uint8Array, input: { branches: TemplateBran
     if (!r.failed && latitud !== undefined && longitud === undefined) r.fail("longitud", "falta: la latitud y la longitud van las dos");
     if (!r.failed && longitud !== undefined && latitud === undefined) r.fail("latitud", "falta: la latitud y la longitud van las dos");
     push("sucursales", r, {
-      branchId: branchId!, atiendePublico, direccion, localidad, referencia, ...(barrios.length > 0 ? { barriosCercanos: barrios } : {}),
+      branchId: branchId!, atiendePublico, direccion, localidad, referencia, ...(nombreCliente !== "" ? { nombreCliente } : {}), ...(barrios.length > 0 ? { barriosCercanos: barrios } : {}),
       ...(latitud !== undefined && longitud !== undefined ? { latitud, longitud } : {}),
     });
   }, () => { counts.sucursalesSinMarcar++; });

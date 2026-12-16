@@ -4,7 +4,7 @@
  * Solo lee: la versión vigente del conocimiento y los nombres de las sucursales.
  */
 import type { PrismaClient } from "@prisma/client";
-import { contentOf } from "../knowledge/schema";
+import { contentOf, customerBranchNames } from "../knowledge/schema";
 import { KnowledgeInvalidError, loadCurrentKnowledge } from "../knowledge/service";
 import { knowledgeSource } from "../knowledge/source";
 import type { SimKnowledge } from "../sim/runner";
@@ -18,11 +18,8 @@ export async function loadTryKnowledge(prisma: PrismaClient): Promise<TryKnowled
   catch (e) { if (e instanceof KnowledgeInvalidError) return { ok: false, code: "knowledge_invalid" }; throw e; }
   // Solo las sucursales activas: el agente toma este mapa como la lista de las que existen.
   const branches = await prisma.branch.findMany({ where: { active: true }, select: { id: true, name: true } });
-  return {
-    ok: true,
-    knowledge: {
-      source: current ? knowledgeSource(contentOf(current.document), current.number) : null,
-      branchNames: Object.fromEntries(branches.map((b) => [b.id, b.name])),
-    },
-  };
+  const branchNames = Object.fromEntries(branches.map((b) => [b.id, b.name]));
+  if (!current) return { ok: true, knowledge: { source: null, branchNames } };
+  const content = contentOf(current.document);
+  return { ok: true, knowledge: { source: knowledgeSource(content, current.number), branchNames: customerBranchNames(content, branchNames) } };
 }

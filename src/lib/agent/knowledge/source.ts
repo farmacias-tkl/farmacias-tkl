@@ -146,7 +146,10 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
       case "horarios":
         return branch === null ? { ok: false, reason: "NO_BRANCH" } : hours(branch, at);
       case "promociones":
-        return branch === null ? { ok: false, reason: "NO_BRANCH" } : promotions(branch, at);
+        if (branch !== null) return promotions(branch, at);
+        // Sin sucursal (16/12): si todas las que atienden público tienen las de la cadena, la respuesta es la misma en cualquiera.
+        return branchId === null && publicBranchIds.length > 0 && publicBranchIds.every((id) => content.promocionesPorSucursal.some((p) => p.branchId === id && p.tienePromociones))
+          ? promotions(publicBranchIds[0], at) : { ok: false, reason: "NO_BRANCH" };
       case "servicios":
         if (branch === null) return { ok: false, reason: "NO_BRANCH" };
         return drafted(content.servicios.filter((r) => r.branchId === branch).map((r) => ({

@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import * as XLSX from "xlsx";
 import { BRANCH_A, BRANCH_B, sampleContent } from "./fixture";
-import { contentHash, insurerKind } from "./schema";
+import { contentHash, customerBranchNames, insurerKind } from "./schema";
 import { buildSiafProposal } from "./obras-sociales-proposal";
 import { SHEETS, SIAF_REST_SHEET, buildTemplateWorkbook, formatIssue, importWorkbook, monthBounds, upcomingHolidays, workbookBranches, type WorkbookImport } from "./workbook";
 import { XLSX_LIMITS, openXlsxSafely } from "./xlsx-safe";
@@ -722,6 +722,36 @@ test("direcciones: 'barrios cercanos' es opcional y va como lista separada por c
   assert.equal(before.ok && contentHash(before.content) === contentHash(sampleContent()), true);
   const empty = run(filled());
   assert.equal(empty.ok && contentHash(empty.content) === contentHash(sampleContent()), true);
+});
+
+// ── Direcciones (16/12): la columna "nombre para el cliente" ──
+
+test("direcciones: 'nombre para el cliente' es opcional, tiene que ser un nombre y no se repite", () => {
+  const SHEET = "Direcciones";
+  const at = templateTables()[SHEET][0].indexOf("nombre para el cliente");
+  assert.ok(at >= 0);
+  const t = filled();
+  set(t, SHEET, A, { "nombre para el cliente": " Inventáda A " });
+  const r = run(t);
+  assert.equal(r.ok, true, r.ok ? "" : r.issues.map(formatIssue).join(" | "));
+  if (!r.ok) return;
+  // Le gana al nombre de la plataforma; la que no lo tiene cargado sigue con el suyo, y no aparece ninguna que no esté activa.
+  assert.deepEqual(customerBranchNames(r.content, { [BRANCH_A]: "Inventada A", [BRANCH_B]: "Inventada B" }), { [BRANCH_A]: "Inventáda A", [BRANCH_B]: "Inventada B" });
+  assert.deepEqual(customerBranchNames(r.content, { [BRANCH_B]: "Inventada B" }), { [BRANCH_B]: "Inventada B" });
+  // Una planilla descargada antes, sin la columna, se sigue importando igual.
+  const old = filled();
+  old[SHEET] = old[SHEET].map((cells) => cells.filter((_, i) => i !== at));
+  const before = run(old);
+  assert.equal(before.ok && contentHash(before.content) === contentHash(sampleContent()), true);
+  // Una frase, o el mismo nombre en dos sucursales, no se guarda.
+  for (const [a, b] of [["¡Vení a la mejor!", ""], ["Ombú", "ombu"]]) {
+    const bad = filled();
+    set(bad, SHEET, A, { "nombre para el cliente": a });
+    if (b !== "") set(bad, SHEET, B, { "nombre para el cliente": b });
+    const result = run(bad);
+    assert.equal(result.ok, false);
+    assert.ok(!result.ok && result.issues.some((i) => formatIssue(i).includes("nombre para el cliente")), result.ok ? "" : result.issues.map(formatIssue).join(" | "));
+  }
 });
 
 // ── Rama 3 (13/12): hoja "Aclaraciones de productos" ──
