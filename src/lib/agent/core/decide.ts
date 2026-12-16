@@ -57,6 +57,8 @@ import type { GeoClient } from "./geo";
 import { geoFor, knownPlaces, nearestToMessage } from "./geo-locate";
 import { isWaiting, nextOrderStep, WAIT_MINUTES, waitNoticeText, type OrderReason, type OrderTemplate } from "./order-flow";
 import { hasOrder, isActive, type OrderForm } from "./order-form";
+import { outOfHoursLead } from "./order-texts";
+import { DEFAULT_SHIPPING_ZONES, isGeneralShippingTurn, NO_SHIPPING_DAYS_TEXT, shippingInfoText, type ShippingReason } from "./shipping";
 import {
   INTENTS, MATTERS, TOPICS, type AgentModel, type ClassifyOutput, type Intent, type KnowledgeSource, type Matter, type ModelEntry, type ModelFailure, type ModelMessage, type ModelResult,
   type ModelUsage, type SelectFailure, type Topic,
@@ -79,7 +81,9 @@ import type { AgentMode, ConversationSnapshot, OrderMode, SnapshotMessage } from
 export type DecisionAction = "reply" | "suggest" | "derive" | "silent";
 
 export type DecisionReason =
-  | SilentReason | DeriveReason | "CLAIM" | "ORDER_FLOW_CLOSED" | "SHIPPING_QUERY" | "SHIPPING_COST"
+  | SilentReason | DeriveReason | "CLAIM" | "ORDER_FLOW_CLOSED" | ShippingReason
+  // La consulta general de envío que contesta el código: las zonas, y que pase la dirección (17/12)
+  | "SHIPPING_INFO"
   // Compuerta 15
   | "INSURER_NOT_LISTED" | "INSURER_NO_DATA" | "INSURER_NOT_ACCEPTED" | "INSURER_MODE_UNKNOWN" | "PROGRAM_AMOUNT_ASKED"
   // Antes del modelo
@@ -111,7 +115,7 @@ export type DecisionReason =
   | "DECISION_EXPIRED";
 
 /** Respuestas que arma el código con un texto fijo. El texto lo pone quien ejecuta la decisión, con la redacción aprobada. */
-export type DecisionTemplate = InsurerTemplate | "ASSISTANT_IDENTITY" | "GREETING" | "ASK_BRANCH" | "ASK_BRANCH_AMONG" | "ASK_SERVICE_BRANCH" | "SERVICE" | "SERVICE_PRODUCT" | "HOURS" | "BRANCH_ADDRESS" | "CHAT_HOURS" | "OUT_OF_HOURS" | "ORDER_HOURS" | "FAREWELL" | MatterTemplate | OrderTemplate;
+export type DecisionTemplate = InsurerTemplate | "ASSISTANT_IDENTITY" | "GREETING" | "ASK_BRANCH" | "ASK_BRANCH_AMONG" | "ASK_SERVICE_BRANCH" | "SERVICE" | "SERVICE_PRODUCT" | "HOURS" | "BRANCH_ADDRESS" | "CHAT_HOURS" | "OUT_OF_HOURS" | "ORDER_HOURS" | "FAREWELL" | "SHIPPING_INFO" | MatterTemplate | OrderTemplate;
 
 export interface Decision {
   action: DecisionAction;
@@ -459,6 +463,32 @@ export function hoursNoticeFor(d: Decision, s: ConversationSnapshot, deps: Pick<
   return withNotice("ORDER_HOURS", orderHoursText(name, orderHours, callCenter.time));
 }
 
+/**
+ * La respuesta a una consulta general de envío en ese momento (17/12): las zonas de la planilla (sin
+ * la hoja, las de siempre) y que pase la dirección. Los domingos y feriados dice además que no hay
+ * envíos, y fuera de horario, cuándo se retoma, si no se le dijo ya. `null`: no corresponde, o no se
+ * puede escribir, y deriva. También la usa la revalidación antes de enviar.
+ */
+export function shippingInfoFor(s: ConversationSnapshot, knowledge: KnowledgeSource | null, form: OrderForm | null): string | null {
+  if (knowledge === null || (form !== null && hasOrder(form)) || s.orderMode === "pickup" || s.orderMode === "delivery") return null;
+  if (asksForProduct(s.messages, s.segmentStartAt) || orderedInSegment(s.messages, s.segmentStartAt) || !isGeneralShippingTurn(s)) return null;
+  const loaded = knowledge.deliveryZones?.().map((zone) => zone.name) ?? [];
+  const zones = loaded.length > 0 ? loaded : DEFAULT_SHIPPING_ZONES;
+  if (!zones.every(isPlainName)) return null;
+  const now = new Date(s.now);
+  const callCenter = knowledge.callCenter?.(now) ?? null;
+  const today = callCenter?.days.find((day) => day.offset === 0) ?? null;
+  const parts = [shippingInfoText(zones)];
+  // Sin la hoja del Call Center se sabe igual qué día es; el feriado, no.
+  if (today !== null ? today.holiday || today.dayName === "domingo" : new Date(now.getTime() - 3 * 3_600_000).getUTCDay() === 0) parts.push(NO_SHIPPING_DAYS_TEXT);
+  if (callCenter !== null && today !== null && today.ranges !== null && !isOpenAt(today.ranges, callCenter.time) && !noticeAlreadySaid(s, knowledge, OUT_OF_HOURS_PREFIX, now)) {
+    const resumes = resumesText(callCenter.days, callCenter.time);
+    if (resumes !== null) parts.push(outOfHoursLead(resumes));
+  }
+  const text = parts.join(" ");
+  return text.length > MAX_REPLY_CHARS || leakCodes(text).length > 0 || mentionsContact(text, [...(s.contactNames ?? [])]) ? null : text;
+}
+
 /** Una pregunta sin signo: empieza preguntando (después de un saludo, si lo hay). En el medio de una frase, "donde" o "cuando" no preguntan nada. */
 const QUESTION_START = "(hola|buenas|buen dia|buen día|buenos dias|buenos días|buenas tardes|buenas noches|disculp[ae]n?|perd[oó]n|consulta|una consulta)";
 const QUESTION_WORDS = new RegExp(
@@ -566,6 +596,14 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     }
     // Lo que se llamó y lo que encontró el control final quedan en la decisión.
     return derive(gate.reason, { gate: gate.gate, modelUsage: answer.modelUsage, replaced: answer.replaced, leakCodes: answer.leakCodes, verification: answer.verification });
+  }
+  if (gate.action === "derive" && gate.gate === 14) {
+    const text = shippingInfoFor(s, knowledgeOrNull, form);
+    const allowed = effectiveAction(s.config.mode, "envios", s.config.enabledTopics);
+    // Con el tema apagado pasa a una persona, como siempre. En "solo sugerir", la sugerencia queda con la conversación marcada.
+    if (text !== null && (allowed === "reply" || s.config.mode === "suggest")) {
+      return { ...base, action: allowed as "reply" | "suggest", needsHuman: allowed !== "reply", reason: "SHIPPING_INFO", template: "SHIPPING_INFO", gate: gate.gate, topic: "envios", intent: "consulta", text, topicEnabled: s.config.enabledTopics.includes("envios") };
+    }
   }
   if (gate.action === "derive") {
     return derive(gate.reason, {

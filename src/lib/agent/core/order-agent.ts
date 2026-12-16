@@ -20,7 +20,7 @@ import { decideWithForm, effectiveBranchId, type DecideDeps, type Decision } fro
 import type { LeakCode } from "./final-check";
 import type { ModelUsage } from "./model";
 import type { PiiCounts } from "./pii-filter";
-import { hasOrder, isActive, renderFormNote, type FormEvent, type OrderForm } from "./order-form";
+import { hasOrder, isActive, renderFormNote, renderShippingNote, type FormEvent, type OrderForm } from "./order-form";
 import { advanceOrderForm } from "./order-intake";
 import type { OrderSummaryResult } from "./order-summary";
 import type { ConversationSnapshot } from "./types";
@@ -32,7 +32,7 @@ export interface OrderOutcome {
   events: FormEvent[];
   /** El aviso para el operador: un cambio importante después de pasado el pedido, o un compromiso vencido. `null`: nada que avisar. */
   notice: string | null;
-  /** La ficha como nota interna, si hay un pedido. Es una sola: la nueva reemplaza a la anterior. */
+  /** La ficha como nota interna, si hay un pedido, o la nota de una consulta por el costo del envío. Es una sola: la nueva reemplaza a la anterior. */
   note: string | null;
   /** El resumen del pedido que cerró el menú, cuando se leyó en esta vuelta. */
   summary: OrderSummaryResult | null;
@@ -71,11 +71,11 @@ export async function decideWithOrder(s: ConversationSnapshot, deps: DecideDeps,
   // La nota que acompaña al aviso "ya le pasamos tu pedido al equipo" dice que el pedido pasó. La
   // ficha cambia de estado recién cuando ese aviso figura en la conversación: si no sale, no pasó.
   const shown: OrderForm = decision.reason === "ORDER_TAKEN" && decision.action === "reply" && form.status === "en_armado" ? { ...form, status: "lista" } : form;
-  const note = hasOrder(form) ? renderFormNote(shown, {
-    insurerName: (id) => deps.knowledge?.insurerDisplayName(id) ?? null,
-    branchName: (id) => (Object.hasOwn(names, id) ? String(names[id]) : null),
+  const noteDeps = {
+    insurerName: (id: string) => deps.knowledge?.insurerDisplayName(id) ?? null,
+    branchName: (id: string) => (Object.hasOwn(names, id) ? String(names[id]) : null),
     // El link al recorrido se arma acá, con la dirección como está en la conversación: en la ficha no queda.
-    route: (originBranchId, messageId) => {
+    route: (originBranchId: string, messageId: string | null) => {
       const origin = deps.knowledge?.branchPoint?.(originBranchId) ?? null;
       const at = s.messages.findIndex((m) => m.id === messageId);
       if (origin === null || at < 0) return null;
@@ -85,6 +85,8 @@ export async function decideWithOrder(s: ConversationSnapshot, deps: DecideDeps,
       const place = placeText(s.messages.slice(from, at + 1).map((m) => m.text ?? "").join("\n").trim(), knownPlaces(deps.knowledge));
       return place !== null && place.kind === "address" ? mapLink(origin, place.text) : null;
     },
-  }) : null;
+  };
+  // Sin un pedido, una consulta por el costo del envío lleva su propia nota (17/12).
+  const note = hasOrder(form) ? renderFormNote(shown, noteDeps) : decision.action === "derive" && decision.reason === "SHIPPING_COST" ? renderShippingNote(form, noteDeps) : null;
   return { decision, order: { form, events: intake.events, notice: intake.notice, note, summary: intake.seededSummary, modelUsage: intake.modelUsage, leakCodes: intake.leakCodes, replaced: intake.replaced } };
 }

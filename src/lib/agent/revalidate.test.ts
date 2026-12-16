@@ -179,6 +179,20 @@ test("una derivación se mantiene si nada cambió, y se recalcula si una compuer
   assert.equal(check(decision, snap(messages, { now: at(3), segmentStartAt: at(1) })), "recalculate:SEGMENT_CHANGED");
 });
 
+test("17/12 · la respuesta a una consulta de envío vale mientras diga lo de ese momento y el tema siga habilitado", async () => {
+  const config = { ...CONFIG, enabledTopics: ["envios"] };
+  const messages = [msg("customer", 0, "¿Hacen envíos?")];
+  const decision = await decide(snap(messages, { config }), { model: scriptedModel({}), knowledge: KNOWLEDGE, branchNames: BN });
+  assert.deepEqual([decision.action, decision.reason, decision.gate], ["reply", "SHIPPING_INFO", 14]);
+  assert.equal(check(decision, snap(messages, { config, now: at(2) })), "keep:UNCHANGED");
+  // Ya es domingo: ese día no hay envíos, y se arma de nuevo.
+  const sunday = new Date(at(2)); while (new Date(sunday.getTime() - 3 * 3_600_000).getUTCDay() !== 0) sunday.setUTCDate(sunday.getUTCDate() + 1);
+  const late = [msg("customer", 0, "¿Hacen envíos?")].map((m) => ({ ...m, id: messages[0].id, at: new Date(sunday.getTime() - 60_000) }));
+  assert.equal(check({ ...decision, segmentStartAt: decision.segmentStartAt }, snap(late, { config, now: sunday })), "recalculate:CITED_DATA_EXPIRED");
+  // Sin el tema, la consulta es de una persona: se decide de nuevo, no se descarta.
+  assert.equal(check(decision, snap(messages, { now: at(2), config: { ...CONFIG, enabledTopics: ["horarios"] } })), "recalculate:MODE_NO_LONGER_ALLOWS");
+});
+
 test("el modo o el tema ganan a un mensaje nuevo: se descarta, no se recalcula", async () => {
   const { decision, messages } = await answered();
   const more = [...messages, msg("customer", 2, "¿Y el sábado?")];

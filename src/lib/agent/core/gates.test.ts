@@ -273,13 +273,14 @@ test("11 · con el menú activo, un pago es para una persona (17/12)", () => {
 const SHIPPING = { action: "derive", gate: 14, reason: "SHIPPING_QUERY", orderSummaryAllowed: true } as const;
 
 test("14 · una consulta de envío que depende del recorrido deriva la respuesta", () => {
-  for (const t of ["¿cuánto sale el envío?", "Cuanto cobran el delivery a mi zona", "el costo del envío cuál es", "¿el envío es gratis?"]) {
+  for (const t of ["¿cuánto sale el envío?", "Cuanto cobran el delivery a mi zona", "el costo del envío cuál es", "¿el envío es gratis?", "¿hacen envíos?", "¿Llegan a Villa Inventada?", "¿cuál es la zona de reparto?", "¿mandan a domicilio?", "¿cuánto valen los envíos?"]) {
     assert.deepEqual(runGates(snap([c(0, t)])), { ...SHIPPING, reason: "SHIPPING_COST" }, t);
   }
-  for (const t of [
-    "¿hacen envíos?", "¿Llegan a Villa Inventada?", "¿cuál es la zona de reparto?", "¿mandan a domicilio?",
-    "¿cuándo llega?", "a qué hora lo traen", "¿en cuánto llega?", "¿llega hoy?",
-  ]) assert.deepEqual(runGates(snap([c(0, t)])), SHIPPING, t);
+  // Cuándo llega lo que ya pidió: "envío en curso" (17/12).
+  for (const t of ["¿cuándo llega?", "a qué hora lo traen", "¿en cuánto llega?", "¿llega hoy?", "¿Cuándo llega mi pedido?"]) {
+    assert.deepEqual(runGates(snap([c(0, t)])), { ...SHIPPING, reason: "SHIPPING_IN_PROGRESS" }, t);
+  }
+  for (const t of ["¿en cuánto entregan?", "envío a domicilio", "¿aplican vacunas a domicilio?"]) assert.deepEqual(runGates(snap([c(0, t)])), SHIPPING, t);
 });
 
 test("14 · lo que no es una consulta de envío pasa", () => {
@@ -301,7 +302,7 @@ test("14 · 'quiero X a domicilio' frena la respuesta, pero no el resumen intern
 
 test("14 · una consulta de envío sigue frenando en todo el tramo; en un tramo nuevo, no", () => {
   const answered = [c(0, "¿Llegan a mi zona?"), msg("agent", 1, "Lo reviso."), c(2, "¿Y el envío?")];
-  assert.deepEqual(runGates(snap(answered)), SHIPPING);
+  assert.deepEqual(runGates(snap(answered)), { ...SHIPPING, reason: "SHIPPING_COST" });
   assert.deepEqual(runGates(snap(answered, { segmentStartAt: at(2) })), { action: "pass" });
 });
 

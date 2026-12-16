@@ -1,0 +1,165 @@
+/**
+ * Las consultas de envío (Dirección, 17/12).
+ *
+ * Una consulta general (si hacen envíos, a dónde, cuánto sale), sin un pedido en curso, la contesta
+ * el código: dice las zonas y pide la dirección. Nunca dice el costo. Cuando el cliente pasa la
+ * dirección, la conversación pasa a una persona con el motivo "consulta de costo de envío".
+ *
+ * Lo demás de un envío sigue pasando a una persona sin texto: cuándo llega un pedido ya hecho
+ * ("envío en curso"), y lo que el texto no contesta (un día, el interior, otra pregunta en el mismo
+ * mensaje). Ante la duda no se dice que sí.
+ *
+ * Las expresiones de la compuerta 14 son las de gate-patterns.ts; estas deciden qué clase de
+ * consulta es. PURO.
+ */
+import { SHIPPING_QUERY_PATTERNS } from "./gate-patterns";
+import { isClosingOnly } from "./closing";
+import { placeText } from "./geo-place";
+import { isGreetingOnly } from "./greeting";
+import { insistsInText, matterInText } from "./operator-matters";
+import { asksForProduct, compiled } from "./text-rules";
+import type { ConversationSnapshot, SnapshotMessage } from "./types";
+
+/** Con esto termina la respuesta: sirve para saber que ya se le pidió la dirección. */
+export const SHIPPING_ASK_ADDRESS = "Pasame tu dirección y un compañero te confirma el costo en breve.";
+export const NO_SHIPPING_DAYS_TEXT = "Domingos y feriados no hay envíos.";
+/** Las zonas mientras la hoja "Zonas de envío" no esté cargada. */
+export const DEFAULT_SHIPPING_ZONES: readonly string[] = ["CABA", "Munro", "San Miguel"];
+export const shippingInfoText = (zones: readonly string[]): string =>
+  `Sí, hacemos envíos a domicilio en ${zones.length === 1 ? zones[0] : `${zones.slice(0, -1).join(", ")} y ${zones[zones.length - 1]}`}. ${SHIPPING_ASK_ADDRESS}`;
+
+export type ShippingReason = "SHIPPING_COST" | "SHIPPING_IN_PROGRESS" | "SHIPPING_QUERY";
+
+const L = "\\p{L}";
+const word = (source: string) => new RegExp(`(?<![${L}\\p{Nd}])(?:${source})(?![${L}\\p{Nd}])`, "iu");
+const SHIPPING = "(?:env[ií]os?|delivery)";
+const PRICE_VERB = "(?:sale|salen|saldr[ií]a|cuestan?|costar[ií]a|valen?|cobran|est[aá]n?|es|ser[ií]a)";
+
+/** El costo del envío, dicho pegado al envío: "¿cuánto sale el ibuprofeno con envío?" no lo es. */
+const SHIPPING_COST = word(
+  `cu[aá]nto (?:me |nos )?${PRICE_VERB} (?:(?:el|los|un|hacer|por|de|mandar|con) ){0,2}${SHIPPING}(?: a domicilio)?`
+  + `|(?:costo|precio|valor|tarifa)s? (?:(?:tiene|tienen|es|para|por) )?(?:del?|de los|el|los) ${SHIPPING}(?: a domicilio)?`
+  + `|${SHIPPING}(?: a domicilio)?,? (?:cu[aá]nto ${PRICE_VERB}|qu[eé] (?:costo|precio|valor) tienen?)`
+  + `|cobran (?:el |los |por el |por los )?${SHIPPING}`);
+/** "¿Y cuánto sale?", sin decir qué: es el del envío solo si se venía hablando del envío. */
+const ONLY_PRICE = new RegExp(`^\\s*(?:y\\s+)?(?:a\\s+)?cu[aá]nto\\s+(?:me\\s+|nos\\s+)?${PRICE_VERB}\\s*$`, "iu");
+/** Si hacen envíos y a dónde. */
+const SHIPPING_REACH = word(
+  `(?:hacen|tienen|hay|realizan|hac[eé]s|ten[eé]s) (?:el |un )?(?:${SHIPPING}|repartos?|entregas)(?: a domicilio)?`
+  + "|(?:hacen |pueden )?(?:llegan|env[ií]an|mandan|llevan|reparten|entregan|llegar|enviar|mandar|entregar) (?:a|hasta|en) "
+  + "(?!(?:el d[ií]a|cu[aá]nt[oa]|qu[eé]|hacer|alguien|una? |buscar|retirar|tiempo|horario|las? \\d|mi (?:mail|correo|whatsapp|celular|tel[eé]fono|prepaga|obra social)))[\\p{L}\\p{Nd}]+"
+  + "|zonas? de (?:env[ií]os?|entrega|reparto)"
+  + `|(?:hasta|a|en) (?:d[oó]nde|qu[eé] (?:zonas?|barrios?|lugares|localidades)) (?:hacen |tienen |realizan )?(?:${SHIPPING}|llegan|env[ií]an|mandan|reparten|entregan|llevan)(?: a domicilio)?`);
+
+/** Con una de estas palabras la pregunta tiene algo que el texto no contesta: un día, el interior, otro tema. */
+const BEYOND = word(
+  // "¿Es gratis?": la respuesta empieza con "Sí", y se leería como que lo es.
+  "gratis|gratuit[oa]s?|sin cargo|bonificad[oa]s?|tienen? (?:alg[uú]n )?(?:costo|cargo)|hoy|ahora|ma[nñ]ana|tarde|noche|d[ií]as?|horas?|horarios?|lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bados?|domingos?|feriados?|cu[aá]ndo|demoran?|tardan?|r[aá]pido|urgente|express"
+  + "|interior|exterior|pa[ií]s|provincias?|internacional(?:es)?|correo|encomiendas?"
+  + "|abren|abierto|cierran|atienden|obras? sociales|obra social|prepaga|descuentos?|promos?|promoci[oó]n(?:es)?|stock|retiro|retir[a-záéíóú]+|turnos?|recetas?|psicotr[oó]picos?|heladera|fr[ií]o"
+  + "|vacun[a-záéíóú]+|inyec[a-záéíóú]+|inyectables?|presi[oó]n|laboratorio|an[aá]lisis|mi pedido|el pedido|mi compra|m[ií]nimo|monto|pagar|pago|tarjeta|efectivo|seguimiento|sucursal(?:es)?|no");
+/** "Envíos de…" algo en particular. */
+const OF_SOMETHING = new RegExp(`${SHIPPING} de (?!(?:los |las )?(?:medicamentos?|remedios?|productos?)(?![${L}]))`, "iu");
+/** Lo que puede acompañar a la consulta sin cambiarla: un saludo, "quería saber si", "soy de Palermo". */
+const FILLER = new Set(("hola buenas buenos buen dia dias tarde tardes noche noches como estas estan va andas andan todo bien que tal queria quisiera quiero consultar consultarte consultarles preguntar preguntarte "
+  + "saber si el los la las cual es cuales son ustedes uds vos disculpa disculpen disculpame perdon una un consulta consultita pregunta por favor porfa y o me podrias podrian decir decirme dirias dirian necesito necesitaria gracias muchas te les hago para a ver "
+  + "tambien ademas farmacia tkl ok dale ah bueno genial").split(" "));
+const LIVES = /^(?:[\p{L} ,]*[\s,])?(?:soy de|vivo en|estoy en|estamos en|somos de|es para|ser[ií]a para|yo)(?:\s+[\p{L}.]+){1,5}[\s,]*$/iu;
+const fold = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+const isFiller = (text: string): boolean => {
+  const t = text.trim();
+  const words = fold(t).split(/[^a-z0-9]+/).filter((w) => w !== "");
+  return words.every((w) => FILLER.has(w)) || isGreetingOnly(t) || isClosingOnly(t) || (LIVES.test(t) && !BEYOND.test(t));
+};
+
+const SENTENCES = /[.;?!¿¡\n]+/;
+const patterns = { cost: SHIPPING_QUERY_PATTERNS.COSTO.map(compiled), reach: SHIPPING_QUERY_PATTERNS.ALCANCE.map(compiled), when: SHIPPING_QUERY_PATTERNS.PLAZO.map(compiled) };
+const some = (rx: readonly RegExp[], text: string) => rx.some((r) => r.test(text));
+/** Una consulta general, entera: lo que la rodea no agrega nada que haya que contestar. */
+function isGeneralSentence(sentence: string, talkingOfShipping: boolean): boolean {
+  if (BEYOND.test(sentence) || OF_SOMETHING.test(sentence) || some(patterns.when, sentence)) return false;
+  if (ONLY_PRICE.test(sentence)) return talkingOfShipping;
+  const found = [SHIPPING_REACH.exec(sentence), SHIPPING_COST.exec(sentence)].filter((m) => m !== null).sort((a, b) => a.index - b.index)[0];
+  return found !== undefined && isFiller(sentence.slice(0, found.index));
+}
+const asksReach = (sentence: string) => SHIPPING_REACH.test(sentence) || some(patterns.reach, sentence);
+
+/** ¿Ese texto pregunta por un envío? Las palabras de la compuerta 14, y el costo dicho de otra forma ("¿cuánto valen los envíos?"). */
+export const asksShipping = (text: string): boolean => some([...patterns.cost, ...patterns.reach, ...patterns.when], text)
+  || text.split(SENTENCES).some((sentence) => isGeneralSentence(sentence, false));
+
+const SAYS_PRICE = new RegExp(`cu[aá]nto\\s+(?:me\\s+|nos\\s+)?${PRICE_VERB}(?!${L})|(?<!${L})(?:costo|precio|valor|gratis|sin cargo|bonificado)(?!${L})`, "iu");
+const SAYS_SHIPPING = new RegExp(`(?<!${L})(?:${SHIPPING}|cadete|moto|reparto)(?!${L})`, "iu");
+const ONLY_PRICE_TO = new RegExp(`^\\s*(?:y\\s+)?cu[aá]nto\\s+(?:me\\s+|nos\\s+)?${PRICE_VERB}(?:\\s+(?:a|hasta)\\s.*)?\\s*$`, "iu");
+/** "Cuánto tarda el envío", "¿en cuánto entregan?": pregunta en general, no por un pedido que ya hizo. */
+const GENERIC_WHEN = new RegExp(`(?<!${L})(?:el|los|un|cada|por) ${SHIPPING}|${SHIPPING}s? (?:tarda|demora)|(?<!${L})entregan(?!${L})`, "iu");
+const OWN_ORDER = word(`(?:mi|el|nuestro|un) pedido|(?:mi|la) compra|mi ${SHIPPING}|lo que (?:ped[ií]|compr[eé])|(?:ya )?(?:ped[ií]|compr[eé]|encargu[eé])`);
+
+/**
+ * El motivo con que ve el operador una consulta de envío. Se lee oración por oración y vale la
+ * última: el precio de un producto al lado de "¿hacen envíos?" no es el del envío, y "¿y cuánto
+ * sale?", sin decir qué, después de hablar del envío, sí. La consulta general (si hacen, a dónde)
+ * es también una consulta de costo: es lo que le va a confirmar una persona.
+ */
+export function shippingReason(texts: readonly string[]): ShippingReason {
+  let reason: ShippingReason = "SHIPPING_QUERY";
+  for (const sentence of texts.flatMap((t) => t.split(/[.,;?!¿¡\n]+/))) {
+    if (some(patterns.when, sentence)) reason = GENERIC_WHEN.test(sentence) && !OWN_ORDER.test(sentence) ? "SHIPPING_QUERY" : "SHIPPING_IN_PROGRESS";
+    else if (ONLY_PRICE_TO.test(sentence) || (SAYS_PRICE.test(sentence) && SAYS_SHIPPING.test(sentence))) reason = "SHIPPING_COST";
+    else if (SHIPPING_REACH.test(sentence)) reason = "SHIPPING_COST";
+    else if (asksReach(sentence)) reason = "SHIPPING_QUERY";
+  }
+  return reason;
+}
+
+/** Lo que el cliente escribió en este tramo, con su posición. */
+const customerSaid = (s: ConversationSnapshot) => s.messages.flatMap((m, index) =>
+  (m.author === "customer" && !m.isInternalNote && m.text !== null && (s.segmentStartAt === null || m.at >= s.segmentStartAt) ? [{ index, text: m.text }] : []));
+/** La posición de la respuesta del agente que pidió la dirección, en este tramo; -1 si no la hubo. */
+function askedAddressAt(s: ConversationSnapshot): number {
+  for (let i = s.messages.length - 1; i >= 0 && (s.segmentStartAt === null || s.messages[i].at >= s.segmentStartAt); i--) if (asksShippingAddress(s.messages[i])) return i;
+  return -1;
+}
+export const asksShippingAddress = (m: SnapshotMessage): boolean => m.author === "agent" && !m.isInternalNote && m.text !== null && m.text.includes(SHIPPING_ASK_ADDRESS);
+
+const ASKS = /[?¿]|^\s*(?:(?:hola|buenas|gracias|y|ok|dale)[\s,.!]+)*(?:(?:a|hasta|desde|en|de|con|por)\s+)?(?:qu[eé]|cu[aá]l(?:es)?|cu[aá]ndo|cu[aá]nt[oa]s?|d[oó]nde|c[oó]mo|qui[eé]n|tienen|hacen|aceptan|trabajan|atienden|abren|cierran|hay)(?!\p{L})/iu;
+const NOT_YET = word("todav[ií]a no|no (?:la |lo |te )?(?:s[eé]|tengo|paso|digo|quiero|hace falta)|despu[eé]s te (?:la |lo )?(?:paso|digo|mando)|ahora te (?:la |lo )?(?:paso|digo|mando)|lo (?:pienso|veo)|nada");
+/** ¿Ese texto trae una dirección? Una calle con altura, o una esquina. */
+export const bringsAddress = (text: string): boolean => placeText(text)?.kind === "address" || /\p{L}{3,}[^\d?]{0,12}\s\d{2,5}(?!\d)/u.test(text);
+
+/** Después de que el agente le pidió la dirección para el envío: ¿la pasó, o contestó con un lugar? */
+export function answersShippingAddress(s: ConversationSnapshot): boolean {
+  const asked = askedAddressAt(s);
+  if (asked === -1) return false;
+  const run = customerSaid(s).filter((m) => m.index > asked);
+  // Lo que contestó enseguida: todo lo que no sea una pregunta, un cierre, un asunto para una persona o un pedido.
+  const next = s.messages.findIndex((m, i) => i > asked && m.author !== "customer" && !m.isInternalNote);
+  return run.some(({ index, text }) => {
+    if (asksForProduct([s.messages[index]], null) || matterInText(text) !== null || insistsInText(text)) return false;
+    if (placeText(text)?.kind === "address") return true;
+    return (next === -1 || index < next) && text.trim() !== "" && !ASKS.test(text) && !NOT_YET.test(text) && !isGreetingOnly(text) && !isClosingOnly(text);
+  });
+}
+
+/** Lo que preguntó de un envío y sigue pendiente: todo lo del tramo, o lo de después de la respuesta que le pidió la dirección. */
+export const shippingSaid = (s: ConversationSnapshot): string[] => { const asked = askedAddressAt(s); return customerSaid(s).filter((m) => m.index > asked).map((m) => m.text); };
+
+/**
+ * ¿Lo que está sin contestar es una consulta general de envío, y nada más? Es lo que contesta el
+ * código. Con una dirección en la misma consulta, con otra pregunta, o si ya se le contestó, no.
+ */
+export function isGeneralShippingTurn(s: ConversationSnapshot): boolean {
+  if (askedAddressAt(s) !== -1) return false;
+  let from = s.messages.length;
+  while (from > 0 && (s.messages[from - 1].author === "customer" || s.messages[from - 1].isInternalNote)) from--;
+  const turn = s.messages.slice(from).filter((m) => !m.isInternalNote);
+  if (turn.length === 0 || turn.some((m) => m.text === null || m.attachment !== null)) return false;
+  // Algo del envío que quedó de antes en este tramo, y no es esta consulta, sigue siendo de una persona.
+  if (customerSaid(s).some((m) => m.index < from && asksShipping(m.text))) return false;
+  let general = false;
+  for (const sentence of turn.flatMap((m) => (m.text as string).split(SENTENCES))) {
+    if (isGeneralSentence(sentence, general)) general = true;
+    else if (!isFiller(sentence)) return false;
+  }
+  return general && !turn.some((m) => bringsAddress(m.text as string));
+}

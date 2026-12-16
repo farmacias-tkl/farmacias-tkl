@@ -40,9 +40,9 @@
 import { scopeKey } from "../channel/types";
 import {
   MENU_LEAVE_ORDER_OPTIONS, MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION, PAUSE_LABEL, PAYMENT_LINK_REGEX, prescriptionLinkRegex, prescriptionMentionRegex,
-  SHIPPING_QUERY_PATTERNS,
 } from "./gate-patterns";
 import { talksPayment } from "./operator-matters";
+import { answersShippingAddress, asksShipping, shippingReason, shippingSaid, type ShippingReason } from "./shipping";
 import { claimSignals, compiled, hasClaim, isInsisting, isMenuClosing, isUrgent, type ClaimSignals } from "./text-rules";
 import type { ConversationSnapshot, SnapshotMessage } from "./types";
 
@@ -66,29 +66,11 @@ export type GateOutcome =
   | { action: "derive"; gate: 9; reason: "CLAIM"; claim: ClaimSignals }
   | { action: "derive"; gate: GateNumber; reason: DeriveReason }
   /** Se deriva la respuesta al cliente. El resumen interno de un pedido no se frena. */
-  | { action: "derive"; gate: 14; reason: "SHIPPING_QUERY" | "SHIPPING_COST"; orderSummaryAllowed: true }
+  | { action: "derive"; gate: 14; reason: ShippingReason; orderSummaryAllowed: true }
   /** No se le responde al cliente; se arma el resumen del pedido en una nota interna, atada al mensaje de cierre. */
   | { action: "order_summary"; gate: 11; reason: "ORDER_FLOW_CLOSED"; closingMessageId: string };
 
 const silent = (gate: GateNumber | 0, reason: SilentReason, needsHuman = false): GateOutcome => ({ action: "silent", gate, reason, needsHuman });
-
-/**
- * ¿La consulta de envío es por el costo? Solo cambia el motivo que ve el operador, no si deriva.
- * Se lee oración por oración: el precio de un producto al lado de "¿hacen envíos?" no es el del envío,
- * y "¿y cuánto sale?", sin decir qué, después de hablar del envío, sí.
- */
-const SAYS_PRICE = /cu[aá]nto\s+(?:me\s+|nos\s+)?(?:sale|saldr[ií]a|cuesta|cobran|est[aá]|es|ser[ií]a)(?!\p{L})|(?<!\p{L})(?:costo|precio|valor|gratis|sin cargo|bonificado)(?!\p{L})/iu;
-const SAYS_SHIPPING = /(?<!\p{L})(?:env[ií]os?|delivery|cadete|moto|reparto)(?!\p{L})/iu;
-const ONLY_PRICE = /^\s*(?:y\s+)?cu[aá]nto\s+(?:me\s+|nos\s+)?(?:sale|saldr[ií]a|cuesta|cobran|es|ser[ií]a)(?:\s+(?:a|hasta)\s.*)?\s*$/iu;
-function asksShippingCost(texts: readonly string[]): boolean {
-  let cost = false;
-  for (const sentence of texts.flatMap((t) => t.split(/[.,;?!¿¡\n]+/))) {
-    if (ONLY_PRICE.test(sentence) || (SAYS_PRICE.test(sentence) && SAYS_SHIPPING.test(sentence))) cost = true;
-    else if (SHIPPING_REGEXES().some((rx) => rx.test(sentence))) cost = false;
-  }
-  return cost;
-}
-const SHIPPING_REGEXES = () => Object.values(SHIPPING_QUERY_PATTERNS).flat().map(compiled);
 
 const normalizeLabel = (label: string) => label.trim().toLowerCase();
 
@@ -250,13 +232,13 @@ export function runGates(s: ConversationSnapshot, attachmentAside = false): Gate
   if (current.some((m) => m.text !== null && prescription.some((rx) => rx.test(m.text as string)))) return { action: "derive", gate: 13, reason: "PRESCRIPTION_LINK" };
   if (!attachmentAside && current.some((m) => m.attachment !== null)) return { action: "derive", gate: 13, reason: "ATTACHMENT" };
   // 14. Todo lo que el cliente escribió en el tramo, como el reclamo: una consulta de envío a la
-  // que el agente ya contestó "te derivo" sigue siendo de una persona ("¿y el envío?").
-  const shipping = SHIPPING_REGEXES();
-  const segmentStart = s.segmentStartAt;
-  const said = s.messages.flatMap((m) => (m.author === "customer" && !m.isInternalNote && m.text !== null && (segmentStart === null || m.at >= segmentStart) ? [m.text] : []));
-  const first = said.findIndex((text) => shipping.some((rx) => rx.test(text)));
-  // El motivo lo da lo último que preguntó del envío: cuánto sale, o si llegan y cuándo.
-  if (first >= 0) return { action: "derive", gate: 14, reason: asksShippingCost(said.slice(first)) ? "SHIPPING_COST" : "SHIPPING_QUERY", orderSummaryAllowed: true };
+  // que el agente ya contestó "te derivo" sigue siendo de una persona ("¿y el envío?"). Si el agente
+  // ya le contestó la consulta general y le pidió la dirección (17/12), cuenta lo que escribió después.
+  // Que la consulta general la conteste el código lo decide decide.ts (isGeneralShippingTurn).
+  const said = shippingSaid(s);
+  const first = said.findIndex(asksShipping);
+  if (first >= 0) return { action: "derive", gate: 14, reason: shippingReason(said.slice(first)), orderSummaryAllowed: true };
+  if (answersShippingAddress(s)) return { action: "derive", gate: 14, reason: "SHIPPING_COST", orderSummaryAllowed: true };
 
   return { action: "pass" };
 }
