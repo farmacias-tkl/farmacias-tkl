@@ -52,6 +52,12 @@ const PATTERNS: [PostRule, RegExp][] = [
   ["INSURER_CLAIM", word("obras? social(?:es)?|prepagas?|mutual(?:es)?|no (?:la |lo |las |los )?(?:trabajamos|aceptamos|atendemos)|no se trabaja|no tenemos convenio")],
 ];
 
+/**
+ * Las reglas sobre lo que el texto afirma, sin la de nombrar una obra social: en el modo redactado
+ * (facts.ts) la puede nombrar, con el dato que le pasó el código. La negativa la mira quien llama.
+ */
+export const textRule = (text: string): PostRule | null => PATTERNS.find(([rule, rx]) => rule !== "INSURER_CLAIM" && rx.test(text))?.[0] ?? null;
+
 /** La primera regla que no cumple, o `null`. `sentKeys`: las claves de las entradas que se le mandaron al modelo. */
 export function checkDraft(draft: DraftOutput, sentKeys: readonly string[]): PostRule | null {
   if (typeof draft.text !== "string" || draft.text.trim() === "") return "EMPTY";

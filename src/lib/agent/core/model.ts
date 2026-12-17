@@ -43,7 +43,11 @@ export type Matter = (typeof MATTERS)[number];
 
 // ── El modelo ────────────────────────────────────────────────────────────────────────
 
-export type ModelTask = "classify" | "draft" | "verify" | "extract";
+/** Las tareas del modo actual. */
+export type BaseTask = "classify" | "draft" | "verify" | "extract";
+/** Las que suma el modo redactado (17/12): entender la consulta y redactar la respuesta con los datos. */
+export type RedactedTask = "understand" | "compose";
+export type ModelTask = BaseTask | RedactedTask;
 
 export interface ModelMessage {
   /** Número de orden dentro del pedido, desde 1. No es el identificador del mensaje. */
@@ -91,6 +95,26 @@ export interface DraftOutput { text: string; citations: string[] }
 export interface VerifyInput { text: SafeText; entries: readonly ModelEntry[] }
 export interface VerifyOutput { supported: boolean }
 
+// ── El modo redactado (17/12) ────────────────────────────────────────────────────────
+
+/** De qué puede ser cada consulta de un mensaje: un tema de la planilla, o algo que todavía no tiene de dónde salir (tools.ts). */
+export const QUERY_KINDS = [...TOPICS, "precio", "stock", "condicion_venta", "costo_envio", "plazo_envio", "otra"] as const;
+export type QueryKind = (typeof QUERY_KINDS)[number];
+/** Cuántas consultas se contestan en un mensaje. */
+export const MAX_QUERIES = 3;
+
+export interface UnderstandInput extends ClassifyInput { kinds: readonly QueryKind[]; days: ReadonlyArray<{ id: string; name: string }> }
+/** Una consulta del cliente: de qué es, y qué lugar, días y servicios nombra, por el `id` de las listas. `product`: si dice de qué producto. */
+export interface UnderstoodQuery { kind: string; place: string | null; days: string[]; services: string[]; product: boolean }
+/** `more`: hay más consultas de las que entran. */
+export interface UnderstandOutput { intent: string; matter: string | null; queries: UnderstoodQuery[]; more: boolean }
+
+/** Un dato para redactar: de qué consulta es, qué dice, y qué afirma. Los valores exactos van como marcas ("{h1}"). */
+export interface ComposeFact { id: string; query: number; says: "si" | "no" | null; required: boolean; whole: boolean; fields: Readonly<Record<string, SafeText>> }
+export interface ComposeInput { messages: readonly ModelMessage[]; queries: ReadonlyArray<{ n: number; kind: QueryKind }>; facts: readonly ComposeFact[]; maxChars: number }
+/** Cada oración, con los datos que usa. `unanswered`: las consultas que los datos no contestan. */
+export interface ComposeOutput { sentences: Array<{ text: string; facts: string[] }>; unanswered: number[] }
+
 /** Solo los mensajes del cliente de la vuelta del pedido. */
 export interface ExtractInput { messages: readonly ModelMessage[] }
 /**
@@ -122,6 +146,9 @@ export interface AgentModel {
   draft(input: DraftInput): Promise<ModelResult<DraftOutput>>;
   verify(input: VerifyInput): Promise<ModelResult<VerifyOutput>>;
   extract(input: ExtractInput): Promise<ModelResult<ExtractOutput>>;
+  /** Las del modo redactado. Un modelo que no las tiene no puede decidir en ese modo: deriva. */
+  understand?(input: UnderstandInput): Promise<ModelResult<UnderstandOutput>>;
+  compose?(input: ComposeInput): Promise<ModelResult<ComposeOutput>>;
 }
 
 // ── El conocimiento ──────────────────────────────────────────────────────────────────

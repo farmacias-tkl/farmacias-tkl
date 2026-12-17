@@ -9,18 +9,18 @@
  * huella cambia y la corrida se detiene: no mezcla dos versiones.
  */
 import { createHash } from "node:crypto";
-import type { ModelTask } from "../core/model";
+import type { BaseTask } from "../core/model";
 import { DEFAULT_TASKS, SYSTEM_PROMPTS } from "../model/anthropic";
 
 /** El otro modelo que se prueba en cada tarea. Verificar no se compara. */
-export const ALTERNATIVE_MODELS: Readonly<Partial<Record<ModelTask, string>>> = {
+export const ALTERNATIVE_MODELS: Readonly<Partial<Record<BaseTask, string>>> = {
   classify: "claude-sonnet-5-5",
   draft: "claude-haiku-5-5",
   extract: "claude-haiku-5-5",
 };
 
 export function modelFingerprint(): string {
-  const tasks = (Object.keys(DEFAULT_TASKS) as ModelTask[]).sort();
+  const tasks = (Object.keys(DEFAULT_TASKS) as BaseTask[]).sort();
   const data = tasks.map((task) => ({ task, prompt: SYSTEM_PROMPTS[task], ...DEFAULT_TASKS[task], alternative: ALTERNATIVE_MODELS[task] ?? null }));
   return createHash("sha256").update(JSON.stringify(data)).digest("hex").slice(0, 12);
 }

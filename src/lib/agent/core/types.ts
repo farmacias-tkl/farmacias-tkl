@@ -38,6 +38,8 @@ export interface AgentConfig {
   prescriptionDomains: readonly string[];
   /** El interruptor de la geolocalización (15/12). Sin el campo, apagada: no sale nada al servicio de mapas. */
   geolocation?: boolean;
+  /** Cómo contesta las consultas informativas. Sin el campo, como siempre; "redactado" (17/12): el modelo redacta con los datos que le pasa el código (redacted.ts). */
+  replyStyle?: "redactado";
 }
 
 export interface ConversationSnapshot {

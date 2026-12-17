@@ -7,7 +7,7 @@
  * qué contestar: una salida, un estado HTTP de error, o un error de conexión.
  */
 import type { ModelTask } from "../core/model";
-import { SYSTEM_PROMPTS } from "./anthropic";
+import { REDACTED_PROMPTS, SYSTEM_PROMPTS } from "./anthropic";
 
 export type FakeReply =
   | { output: unknown; stopReason?: string; inputTokens?: number; outputTokens?: number }
@@ -28,7 +28,8 @@ export interface FakeTransport {
 
 const taskOf = (system: unknown): ModelTask | null => {
   const text = typeof system === "string" ? system : JSON.stringify(system ?? "");
-  return (Object.keys(SYSTEM_PROMPTS) as ModelTask[]).find((t) => text.includes(SYSTEM_PROMPTS[t].slice(0, 60))) ?? null;
+  const prompts: Record<ModelTask, string> = { ...SYSTEM_PROMPTS, ...REDACTED_PROMPTS };
+  return (Object.keys(prompts) as ModelTask[]).find((t) => text.includes(prompts[t].slice(0, 60))) ?? null;
 };
 
 export function fakeTransport(reply: (request: FakeRequest) => FakeReply): FakeTransport {

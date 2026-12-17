@@ -21,7 +21,8 @@ import { asksForProduct, compiled } from "./text-rules";
 import type { ConversationSnapshot, SnapshotMessage } from "./types";
 
 /** Con esto termina la respuesta: sirve para saber que ya se le pidió la dirección. */
-export const SHIPPING_ASK_ADDRESS = "Pasame tu dirección y un compañero te confirma el costo en breve.";
+export const SHIPPING_ASK_ADDRESS_START = "Pasame tu dirección";
+export const SHIPPING_ASK_ADDRESS = `${SHIPPING_ASK_ADDRESS_START} y un compañero te confirma el costo en breve.`;
 export const NO_SHIPPING_DAYS_TEXT = "Domingos y feriados no hay envíos.";
 /** Las zonas mientras la hoja "Zonas de envío" no esté cargada. */
 export const DEFAULT_SHIPPING_ZONES: readonly string[] = ["CABA", "Munro", "San Miguel"];
@@ -133,7 +134,7 @@ function askedAddressAt(s: ConversationSnapshot): number {
   for (let i = s.messages.length - 1; i >= 0 && (s.segmentStartAt === null || s.messages[i].at >= s.segmentStartAt); i--) if (asksShippingAddress(s.messages[i])) return i;
   return -1;
 }
-export const asksShippingAddress = (m: SnapshotMessage): boolean => m.author === "agent" && !m.isInternalNote && m.text !== null && m.text.includes(SHIPPING_ASK_ADDRESS);
+export const asksShippingAddress = (m: SnapshotMessage): boolean => m.author === "agent" && !m.isInternalNote && m.text !== null && m.text.includes(SHIPPING_ASK_ADDRESS_START) && m.text.includes("el costo");
 
 const ASKS = /[?¿]|^\s*(?:(?:hola|buenas|gracias|y|ok|dale)[\s,.!]+)*(?:(?:a|hasta|desde|en|de|con|por)\s+)?(?:qu[eé]|cu[aá]l(?:es)?|cu[aá]ndo|cu[aá]nt[oa]s?|d[oó]nde|c[oó]mo|qui[eé]n|tienen|hacen|aceptan|trabajan|atienden|abren|cierran|hay)(?!\p{L})/iu;
 const NOT_YET = word("todav[ií]a no|no (?:la |lo |te )?(?:s[eé]|tengo|paso|digo|quiero|hace falta)|despu[eé]s te (?:la |lo )?(?:paso|digo|mando)|ahora te (?:la |lo )?(?:paso|digo|mando)|lo (?:pienso|veo)|nada");

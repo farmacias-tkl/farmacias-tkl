@@ -24,7 +24,7 @@
  */
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { leakCodes } from "../core/final-check";
-import type { AgentModel, ModelResult, ModelTask } from "../core/model";
+import type { AgentModel, BaseTask, ModelResult } from "../core/model";
 import { ASSISTANT_IDENTITY_PREFIX } from "../core/tone-rules";
 import { DEFAULT_TASKS, MAX_REQUEST_BYTES, anthropicModel, type ParseClient } from "../model/anthropic";
 import { runSnapshot, type SimKnowledge } from "../sim/runner";
@@ -49,8 +49,8 @@ export const BATCH_CALLS_LIMIT_MS = 200_000;
 export const MAX_ATTEMPTS = 2;
 
 const json = (value: unknown) => value as Prisma.InputJsonValue;
-const TASKS = Object.keys(DEFAULT_TASKS) as ModelTask[];
-const COMPARED = (Object.keys(ALTERNATIVE_MODELS) as ModelTask[]).filter((t) => ALTERNATIVE_MODELS[t] !== undefined);
+const TASKS = Object.keys(DEFAULT_TASKS) as BaseTask[];
+const COMPARED = (Object.keys(ALTERNATIVE_MODELS) as BaseTask[]).filter((t) => ALTERNATIVE_MODELS[t] !== undefined);
 
 // ── El gasto ─────────────────────────────────────────────────────────────────────────
 
@@ -65,7 +65,7 @@ export function worstCallMicroUsd(model: string, maxTokens: number, prices: Read
 }
 
 /** Las llamadas que puede llevar un caso: una de cada tarea con el modelo de base, y una más por cada tarea que se compara. */
-export function caseCalls(): Array<{ task: ModelTask; model: string; maxTokens: number }> {
+export function caseCalls(): Array<{ task: BaseTask; model: string; maxTokens: number }> {
   return [
     ...TASKS.map((task) => ({ task, model: DEFAULT_TASKS[task].model, maxTokens: DEFAULT_TASKS[task].maxTokens })),
     ...COMPARED.map((task) => ({ task, model: ALTERNATIVE_MODELS[task]!, maxTokens: DEFAULT_TASKS[task].maxTokens })),
@@ -210,8 +210,8 @@ async function runCase(row: { id: string; conversationId: string; cutAt: Date; f
     anthropicModel({ client: deps.client, conversationId: row.conversationId, record: recorder(alternative), onRecordError: () => { recordFailed = true; }, onNotSent: (task) => { notSent.push(alternative ? `${task}:otro` : task); }, tasks });
   const base = build(false);
   // La primera entrada y la primera salida de cada tarea: con esa misma entrada se prueba el otro modelo.
-  type In<T extends ModelTask> = Parameters<AgentModel[T]>[0];
-  type Out<T extends ModelTask> = Awaited<ReturnType<AgentModel[T]>>;
+  type In<T extends BaseTask> = Parameters<AgentModel[T]>[0];
+  type Out<T extends BaseTask> = Awaited<ReturnType<AgentModel[T]>>;
   const inputs: { classify?: In<"classify">; draft?: In<"draft">; extract?: In<"extract"> } = {};
   const outputs: { classify?: Out<"classify">; draft?: Out<"draft">; extract?: Out<"extract"> } = {};
   const alternatives: { classify?: Out<"classify">; draft?: Out<"draft">; extract?: Out<"extract"> } = {};
@@ -222,7 +222,7 @@ async function runCase(row: { id: string; conversationId: string; cutAt: Date; f
     verify: async (input) => { guard(); return base.verify(input); },
     extract: async (input) => { guard(); const out = await base.extract(input); if (inputs.extract === undefined) { inputs.extract = input; outputs.extract = out; } return out; },
   };
-  const other = (task: ModelTask) => build(true, { [task]: { ...DEFAULT_TASKS[task], model: ALTERNATIVE_MODELS[task]! } });
+  const other = (task: BaseTask) => build(true, { [task]: { ...DEFAULT_TASKS[task], model: ALTERNATIVE_MODELS[task]! } });
 
   let result;
   try {
