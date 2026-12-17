@@ -13,7 +13,7 @@
  *
  * PURO.
  */
-import { ANSWERS, attachmentWithQuestion, conversationKey, effectiveAction, effectiveBranchId, hoursNoticeFor, identityAction, shippingInfoFor, lastCustomerMessageId, lastPublicMessage, looseOrderSummaryAllowed, segmentMs, type Decision } from "./decide";
+import { ANSWERS, attachmentWithQuestion, conversationKey, redactedShipping, effectiveAction, effectiveBranchId, hoursNoticeFor, identityAction, shippingInfoFor, lastCustomerMessageId, lastPublicMessage, looseOrderSummaryAllowed, segmentMs, type Decision } from "./decide";
 import { runGates, windowClosed, type SilentReason } from "./gates";
 import type { KnowledgeSource } from "./model";
 import { CHAT_WEEK_PREFIX, OUT_OF_HOURS_PREFIX, isOpenAt } from "./call-center-hours";
@@ -22,6 +22,7 @@ import { hasOrder, type OrderForm } from "./order-form";
 import { withoutHandoff } from "./handoff";
 import { NONE_OPEN_TODAY_TEXT, OPEN_TODAY_START } from "./order-texts";
 import { farewellText } from "./closing";
+import { answerWhen, closingText } from "./redacted-closing";
 import { matterAction, MATTER_TEXT_REASONS } from "./operator-matters";
 import type { ConversationSnapshot } from "./types";
 
@@ -86,11 +87,14 @@ export function revalidate(decision: Decision, whole: ConversationSnapshot, deps
     // Ni el pedido del comprobante o el aviso del magistral, que son de un asunto y no de un tema.
     const noTopic = decision.reason === "IDENTITY_QUESTION" || decision.reason === "GREETING" || decision.reason === "FAREWELL" || fixedText || (decision.reason === "BRANCH_ASKED" && decision.topic === null);
     const allowed = noTopic ? identityAction(s.config.mode, s.config.enabledTopics)
+      // Una respuesta redactada (17/12) necesita el permiso de todos los temas que contesta; la de un precio no es de ninguno.
+      : decision.redacted !== undefined ? (decision.redacted.topics.length === 0 ? identityAction(s.config.mode, s.config.enabledTopics)
+        : decision.redacted.topics.map((t) => effectiveAction(s.config.mode, t, s.config.enabledTopics)).reduce((a, b) => (a === null || b === null ? null : a === "reply" ? b : a)))
       : decision.topic === null ? null : effectiveAction(s.config.mode, decision.topic, s.config.enabledTopics);
     const disabled = decision.topicEnabled === true && decision.topic !== null && !s.config.enabledTopics.includes(decision.topic);
     // La respuesta a la pregunta que vino con un adjunto (15/12) no se descarta: el adjunto tiene que quedar para una persona. Se decide de nuevo.
     // Tampoco la de una consulta de envío (17/12): sin ella, la consulta es de una persona.
-    const withAttachment = (decision.action === "reply" && decision.gate === 13 && ANSWERS.includes(decision.reason)) || decision.reason === "SHIPPING_INFO";
+    const withAttachment = (decision.action === "reply" && decision.gate === 13 && ANSWERS.includes(decision.reason)) || decision.reason === "SHIPPING_INFO" || decision.reason === "REDACTED";
     if (allowed === null || disabled || (decision.action === "reply" && allowed !== "reply")) return { action: withAttachment ? "recalculate" : "discard", reason: "MODE_NO_LONGER_ALLOWS" };
   }
   // Una derivación que lleva un aviso para el cliente (obra social fuera de la lista): el aviso también necesita permiso.
@@ -125,7 +129,9 @@ export function revalidate(decision: Decision, whole: ConversationSnapshot, deps
     : decision.gate === gate.gate && (decision.reason === gate.reason || orderText || (decision.reason === "NO_CUSTOMER_MESSAGE" && decision.action === "silent")
       || (gate.reason === "ATTACHMENT" && decision.action === "reply" && ANSWERS.includes(decision.reason) && attachmentWithQuestion(s) && (form == null || !hasOrder(form)))
       // Y la respuesta a una consulta general de envío (17/12): sale con la 14 por detrás.
-      || (gate.gate === 14 && decision.reason === "SHIPPING_INFO"));
+      || (gate.gate === 14 && decision.reason === "SHIPPING_INFO"))
+      // En el modo redactado la consulta de envío sigue, y lo que se decida sale con la 14 por detrás (o la 15, si frenó la obra social).
+      || (gate.gate === 14 && (decision.gate === 14 || decision.gate === 15) && redactedShipping(s, form ?? null));
   if (!sameGate) return { action: "recalculate", reason: "GATE_CHANGED" };
   // El aviso de la espera: con el menú otra vez con la palabra o la ventana cerrada no se manda, salga por la compuerta que salga.
   if (decision.reason === "WAIT_NOTICE" && (s.status === "pending" || windowClosed(s))) return { action: "recalculate", reason: "GATE_CHANGED" };
@@ -179,8 +185,15 @@ export function revalidate(decision: Decision, whole: ConversationSnapshot, deps
   if (decision.reason === "BRANCH_ASKED") {
     // "¿A qué hora cierran hoy?" y ya es otro día: la respuesta a la pregunta no serviría para contestar.
     const day = (at: Date) => new Date(new Date(at).getTime() - 3 * 60 * 60 * 1000).toISOString().slice(0, 10);
-    if (decision.topic === "horarios" && day(decision.decidedAt) !== day(s.now)) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
+    if ((decision.topic === "horarios" || decision.redacted?.topics.includes("horarios") === true) && day(decision.decidedAt) !== day(s.now)) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
     return { action: "keep", reason: "UNCHANGED" };
+  }
+
+  // Una respuesta redactada dice "hoy", si algo está abierto ahora, o cuándo contesta una persona: es de este momento.
+  if (decision.redacted !== undefined) {
+    const open = (at: Date) => JSON.stringify(deps.knowledge?.openBranchesNow?.(new Date(at)) ?? []);
+    if (deps.knowledge === null || arDay(decision.decidedAt) !== arDay(s.now) || (decision.redacted.topics.includes("horarios") && open(decision.decidedAt) !== open(s.now))
+      || closingText(decision.redacted.pending, answerWhen(deps.knowledge, new Date(s.now))) !== decision.redacted.closing) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
   }
 
   // 5. Una respuesta lista: lo que cita tiene que seguir valiendo, y el modo la tiene que permitir.

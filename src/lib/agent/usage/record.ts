@@ -12,7 +12,7 @@
 import type { ModelFailure, ModelTask } from "../core/model";
 import { PRICES_AS_OF, estimateCostMicroUsd } from "./pricing";
 
-export const MODEL_CALL_TASKS = ["classify", "draft", "verify", "extract", "other"] as const;
+export const MODEL_CALL_TASKS = ["classify", "draft", "verify", "extract", "understand", "compose", "other"] as const;
 export type ModelCallTask = (typeof MODEL_CALL_TASKS)[number];
 export const MODEL_CALL_RESULTS = ["ok", "error"] as const;
 export type ModelCallResult = (typeof MODEL_CALL_RESULTS)[number];

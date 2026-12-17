@@ -17,7 +17,7 @@
  * la consola de Anthropic, y el tope del workspace es la red de seguridad.
  */
 import type { ModelTask } from "../core/model";
-import { DEFAULT_TASKS, MAX_REQUEST_BYTES } from "../model/anthropic";
+import { DEFAULT_TASKS, MAX_REQUEST_BYTES, REDACTED_TASKS, taskSettings } from "../model/anthropic";
 import { MODEL_PRICES, type ModelPrice } from "../usage/pricing";
 
 export const TRY_DAILY_CAP_MICRO_USD = 2_000_000;
@@ -36,7 +36,7 @@ export function arDayStart(now: Date): Date {
 
 /** Lo máximo que puede costar una llamada de esa tarea. Infinito si el modelo no tiene precio: sin precio no hay tope que valga. */
 export function worstCallMicroUsd(task: ModelTask, prices: Readonly<Record<string, ModelPrice>> = MODEL_PRICES): number {
-  const settings = DEFAULT_TASKS[task];
+  const settings = taskSettings(task);
   const price = Object.hasOwn(prices, settings.model) ? prices[settings.model] : null;
   if (!price) return Number.POSITIVE_INFINITY;
   const input = Math.max(price.input, price.above?.input ?? 0, price.cacheWrite, price.above?.cacheWrite ?? 0);
@@ -45,9 +45,11 @@ export function worstCallMicroUsd(task: ModelTask, prices: Readonly<Record<strin
 }
 
 const TASKS = Object.keys(DEFAULT_TASKS) as ModelTask[];
+/** Las del modo redactado (17/12): entender, redactar con los datos, la segunda lectura y leer el pedido. */
+const REDACTED_TURN: readonly ModelTask[] = [...(Object.keys(REDACTED_TASKS) as ModelTask[]), "verify", "extract"];
 /** Una decisión puede llevar, como mucho, una llamada de cada tarea. Si hay que decidir de nuevo, el tope se vuelve a mirar antes (try/service.ts). */
-export const worstTurnMicroUsd = (prices?: Readonly<Record<string, ModelPrice>>) => TASKS.reduce((sum, t) => sum + worstCallMicroUsd(t, prices), 0);
-export const worstSingleCallMicroUsd = (prices?: Readonly<Record<string, ModelPrice>>) => Math.max(...TASKS.map((t) => worstCallMicroUsd(t, prices)));
+export const worstTurnMicroUsd = (prices?: Readonly<Record<string, ModelPrice>>, style?: "redactado") => (style === "redactado" ? REDACTED_TURN : TASKS).reduce((sum, t) => sum + worstCallMicroUsd(t, prices), 0);
+export const worstSingleCallMicroUsd = (prices?: Readonly<Record<string, ModelPrice>>) => Math.max(...[...TASKS, ...REDACTED_TURN].map((t) => worstCallMicroUsd(t, prices)));
 
 export interface TrySpend {
   /** Suma del costo estimado de las llamadas de hoy que lo tienen. */
@@ -64,10 +66,10 @@ export interface TryBudget {
   canRun: boolean;
 }
 
-export function tryBudget(spend: TrySpend, prices?: Readonly<Record<string, ModelPrice>>): TryBudget {
+export function tryBudget(spend: TrySpend, prices?: Readonly<Record<string, ModelPrice>>, style?: "redactado"): TryBudget {
   const count = (n: number) => (Number.isFinite(n) && n > 0 ? Math.floor(n) : 0);
   const spentMicroUsd = count(spend.pricedMicroUsd) + count(spend.unpricedCalls) * worstSingleCallMicroUsd(prices);
-  const canRun = spentMicroUsd + worstTurnMicroUsd(prices) <= TRY_DAILY_CAP_MICRO_USD;
+  const canRun = spentMicroUsd + worstTurnMicroUsd(prices, style) <= TRY_DAILY_CAP_MICRO_USD;
   return { spentMicroUsd: Number.isFinite(spentMicroUsd) ? spentMicroUsd : TRY_DAILY_CAP_MICRO_USD, capMicroUsd: TRY_DAILY_CAP_MICRO_USD, canRun };
 }
 

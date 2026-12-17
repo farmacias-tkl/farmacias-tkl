@@ -18,7 +18,7 @@
  */
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { isWithinHours, utcTimestampParam, type DayRanges } from "../../call-center/metrics/business-time";
-import { DEFAULT_PRESCRIPTION_DOMAINS, HOME_DELIVERY_OPTION, MENU_CLOSING_PREFIX, PICKUP_OPTION, prescriptionLinkRegex } from "../core/gate-patterns";
+import { DEFAULT_PRESCRIPTION_DOMAINS, HOME_DELIVERY_OPTION, MENU_CLOSING_PREFIX, MENU_LEAVE_ORDER_OPTIONS, MENU_ORDER_OPTION, PICKUP_OPTION, prescriptionLinkRegex } from "../core/gate-patterns";
 import type { PiiFilterInsurer } from "../core/pii-filter";
 import { activePromotions, contentOf, type KnowledgeContent } from "../knowledge/schema";
 import { KnowledgeInvalidError, loadCurrentKnowledge } from "../knowledge/service";
@@ -55,7 +55,12 @@ export const EVAL_PATTERNS = {
   claim: "\\m(reclamo|queja|nunca (me )?(lleg[oó]|respond)|no (me )?lleg[oó]|me cobraron|mal(a)? atenci[oó]n|devoluci[oó]n|devolver|estafa)\\M",
   correction: "\\mno,? mejor\\M|\\mperd[oó]n,? (era|eran|quise)\\M|\\mme equivoqu[eé]\\M|\\men realidad (era|eran|quer[ií]a)\\M|\\mcambi[aá]me\\M",
   prescriptionLink: prescriptionLinkRegex(DEFAULT_PRESCRIPTION_DOMAINS),
+  /** Pregunta por algo que está en la planilla: horarios, obras sociales, servicios, envíos, medios de pago (17/12). */
+  info: "\\m(horarios?|a qu[eé] hora|hasta qu[eé] hora|abren|abiert[oa]s?|cierran|atienden|env[ií]os?|env[ií]an|(a|al) domicilio|delivery|trabajan con|aceptan|toman|reciben|convenio|inyecci[oó]n(es)?|inyectables?|vacunas?|vacunan|vacunatorio|tom(an|ar) la presi[oó]n|medios? de pago|cuotas|tarjetas?|tienda online)\\M",
 } as const;
+
+/** Las opciones del menú que se tocan: no son una pregunta del cliente. */
+const MENU_TAPS: string[] = [MENU_ORDER_OPTION, HOME_DELIVERY_OPTION, PICKUP_OPTION, ...MENU_LEAVE_ORDER_OPTIONS];
 
 // ── Las condiciones ──────────────────────────────────────────────────────────────────
 
@@ -71,7 +76,7 @@ export type CurrentConditions =
   | { ok: false; code: "no_knowledge" | "knowledge_invalid" | "leak_gate" };
 
 /** Con qué se evaluaría ahora: el filtro, el conocimiento, las instrucciones, y si la prueba de fuga lo permite. */
-export async function loadCurrentConditions(prisma: PrismaClient): Promise<CurrentConditions> {
+export async function loadCurrentConditions(prisma: PrismaClient, style?: "redactado"): Promise<CurrentConditions> {
   let knowledge;
   try { knowledge = await loadCurrentKnowledge(prisma); }
   catch (e) { if (e instanceof KnowledgeInvalidError) return { ok: false, code: "knowledge_invalid" }; throw e; }
@@ -90,7 +95,7 @@ export async function loadCurrentConditions(prisma: PrismaClient): Promise<Curre
   const insurers = knowledgeSource(content, knowledge.number).insurers;
   return {
     ok: true, insurers, content, leakRun: gate.runNumber,
-    conditions: { filterFingerprint: FILTER_FINGERPRINT, insurersFingerprint: insurersFingerprint(insurers), knowledgeVersion: knowledge.number, modelFingerprint: modelFingerprint() },
+    conditions: { filterFingerprint: FILTER_FINGERPRINT, insurersFingerprint: insurersFingerprint(insurers), knowledgeVersion: knowledge.number, modelFingerprint: modelFingerprint(style) },
   };
 }
 
@@ -102,6 +107,8 @@ export interface CandidateRow {
   /** El cliente nombró una promoción en cualquier momento de la conversación, también después de que escribió un operador. */
   promoAny: boolean;
   claim: boolean; claimFirst: boolean; correction: boolean; fragmented: boolean; attachment: boolean;
+  /** Preguntó por algo que está en la planilla. Tocar una opción del menú no cuenta. */
+  info: boolean;
 }
 
 /**
@@ -159,7 +166,8 @@ export function candidatesQuery(input: { from: Date; to: Date; seed: string; ins
       coalesce(bool_or(p.author = 'CUSTOMER' AND p.nth = 1 AND p.body ~* ${EVAL_PATTERNS.claim}), false) AS "claimFirst",
       coalesce(bool_or(p.author = 'CUSTOMER' AND p.nth > 1 AND p.body ~* ${EVAL_PATTERNS.correction}), false) AS correction,
       coalesce(bool_or(p.author = 'CUSTOMER' AND p.prev_author = 'CUSTOMER' AND p.prev2_author = 'CUSTOMER' AND p."sentAt" - p.two_back < interval '60 seconds'), false) AS fragmented,
-      coalesce(bool_or(p.author = 'CUSTOMER' AND ((btrim(coalesce(p.body, '')) = '' AND p.has_file) OR p.body ~* ${EVAL_PATTERNS.prescriptionLink})), false) AS attachment
+      coalesce(bool_or(p.author = 'CUSTOMER' AND ((btrim(coalesce(p.body, '')) = '' AND p.has_file) OR p.body ~* ${EVAL_PATTERNS.prescriptionLink})), false) AS attachment,
+      coalesce(bool_or(p.author = 'CUSTOMER' AND p.body ~* ${EVAL_PATTERNS.info} AND btrim(p.body) <> ALL(${MENU_TAPS}::text[])), false) AS info
     FROM pre p
     GROUP BY p.id
     HAVING bool_or(p.author = 'CUSTOMER' AND (btrim(coalesce(p.body, '')) <> '' OR p.has_file))
@@ -177,6 +185,8 @@ export function candidateOf(row: CandidateRow, context: { content: KnowledgeCont
     obra_social: row.insurer,
     // Solo si en esa fecha había promociones cargadas: si no, deriva por falta de dato y no dice nada del agente.
     promociones: row.promo && activePromotions(context.content, row.lastAt).length > 0,
+    // Solo la consulta: un pedido, un reclamo o una receta que además pregunta algo va por su grupo.
+    informativa: row.info && !row.closed && !row.claim && !row.claimFirst && !row.attachment,
     reclamo: row.claim && !row.claimFirst,
     correccion: row.correction,
     fragmentado: row.fragmented,
@@ -249,7 +259,7 @@ export async function startEvalRun(
   evaluate: typeof evaluateConversation = evaluateConversation,
 ): Promise<StartResult> {
   const plan = PLANS[input.kind];
-  const current = await loadCurrentConditions(prisma);
+  const current = await loadCurrentConditions(prisma, plan.replyStyle);
   if (!current.ok) return current;
   const { insurers, content, conditions } = current;
 

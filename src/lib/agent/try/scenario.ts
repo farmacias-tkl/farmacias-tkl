@@ -28,11 +28,21 @@ export const TRY_KIND_LABELS: Readonly<Record<TryKind, string>> = {
   retiro: "Terminó el bot con retiro en sucursal",
 };
 
+/** El interruptor de la pantalla: un modo, o los dos a la vez con los mismos mensajes. */
+export const TRY_MODES = ["actual", "redactado", "los_dos"] as const;
+export type TryMode = (typeof TRY_MODES)[number];
+export const TRY_MODE_LABELS: Readonly<Record<TryMode, string>> = { actual: "Actual", redactado: "Redactado", los_dos: "Los dos" };
+/** Con qué modos se decide cada mensaje. En "Los dos", cada uno lleva su conversación y su ficha. */
+export const stylesOf = (mode: TryMode): ReadonlyArray<"actual" | "redactado"> => (mode === "los_dos" ? ["actual", "redactado"] : [mode]);
+export const withStyle = (scenario: TryScenario, style: "actual" | "redactado"): TryScenario => (style === "redactado" ? { ...scenario, replyStyle: "redactado" } : scenario);
+
 export type TryCoverage = { type: "sin_contestar" } | { type: "particular" } | { type: "obra_social"; insurerId: string };
 
 export interface TryScenario {
   /** La geolocalización (15/12), prendida para esta prueba. Sin el campo, apagada. */
   geolocation?: boolean;
+  /** Cómo contesta las consultas informativas en esta prueba (17/12). Sin el campo, el modo actual. */
+  replyStyle?: "redactado";
   kind: TryKind;
   /** La sucursal de la conversación. Obligatoria con retiro; no va con envío. */
   branchId: string | null;
@@ -105,7 +115,9 @@ const text = (v: unknown): string | null | undefined =>
 const time = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0;
 
 function parseScenario(v: unknown, options: TryOptions): TryScenario | null {
-  if (!isObject(v) || !onlyKeys(v, ["kind", "branchId", "coverage", "order", "waiting", "geolocation"])) return null;
+  if (!isObject(v) || !onlyKeys(v, ["kind", "branchId", "coverage", "order", "waiting", "geolocation", "replyStyle"])) return null;
+  if (v.replyStyle !== undefined && v.replyStyle !== "redactado") return null;
+  const replyStyle = v.replyStyle === "redactado" ? { replyStyle: "redactado" as const } : {};
   if (v.waiting !== undefined && typeof v.waiting !== "boolean") return null;
   if (v.geolocation !== undefined && typeof v.geolocation !== "boolean") return null;
   const geolocation = v.geolocation === true ? { geolocation: true as const } : {};
@@ -130,7 +142,7 @@ function parseScenario(v: unknown, options: TryOptions): TryScenario | null {
     // En una conversación nueva no hubo menú: no hay pedido ni cobertura contestada.
     if (order !== null || coverage.type !== "sin_contestar" || waiting) return null;
   } else if (order === null) return null;
-  return { kind, branchId, coverage, order, waiting, ...geolocation };
+  return { kind, branchId, coverage, order, waiting, ...geolocation, ...replyStyle };
 }
 
 export function parseTryRequest(body: unknown, options: TryOptions, now: Date): { ok: true; request: TryRequest } | { ok: false; code: ParseFailure } {
@@ -252,6 +264,7 @@ export function buildTryConversation(request: TryRequest, options: TryOptions, n
       // Pasó el tiempo: se decide sin mensaje nuevo, y sin llamar al modelo por lo que ya se decidió.
       ...(request.tick ? { clock: true } : {}),
       ...(scenario.geolocation === true ? { geolocation: true } : {}),
+      ...(scenario.replyStyle === undefined ? {} : { replyStyle: scenario.replyStyle }),
     },
   };
 }

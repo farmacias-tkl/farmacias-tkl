@@ -60,7 +60,7 @@ function hour(hhmm: string): string {
 
 const allDay = (ranges: HoursDay["ranges"]) => ranges.length === 1 && ranges[0].from === "00:00" && ranges[0].to === "24:00";
 
-const rangesSaid = (ranges: HoursDay["ranges"]) => (allDay(ranges) ? "las 24 horas" : ranges.map((r) => `de ${hour(r.from)} a ${hour(r.to)}`).join(" y "));
+export const rangesSaid = (ranges: HoursDay["ranges"]) => (allDay(ranges) ? "las 24 horas" : ranges.map((r) => `de ${hour(r.from)} a ${hour(r.to)}`).join(" y "));
 
 /**
  * Después de "ese día no abre" (16/12): las de la misma zona que sí, con su horario. "En CABA sí

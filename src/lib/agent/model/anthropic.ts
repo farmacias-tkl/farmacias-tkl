@@ -22,7 +22,7 @@
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import * as z from "zod/v4";
 import {
-  INTENTS, MATTERS, TOPICS, type AgentModel, type ModelFailure, type ClassifyOutput, type DraftOutput, type ExtractOutput, type ModelEntry, type ModelMessage, type ModelOption, type ModelResult, type ModelTask,
+  INTENTS, MATTERS, QUERY_KINDS, TOPICS, type BaseTask, type ComposeOutput, type RedactedTask, type UnderstandOutput, type AgentModel, type ModelFailure, type ClassifyOutput, type DraftOutput, type ExtractOutput, type ModelEntry, type ModelMessage, type ModelOption, type ModelResult, type ModelTask,
   type VerifyOutput,
 } from "../core/model";
 import { finalCheck } from "../core/final-check";
@@ -92,7 +92,8 @@ function wasNotSent(e: unknown): boolean {
   return false;
 }
 
-export const DEFAULT_TASKS: Record<ModelTask, { model: string; effort: Effort; maxTokens: number }> = {
+type TaskSettings = { model: string; effort: Effort; maxTokens: number };
+export const DEFAULT_TASKS: Record<BaseTask, TaskSettings> = {
   classify: { model: "claude-haiku-5-5", effort: "low", maxTokens: 2000 },
   draft: { model: "claude-sonnet-5-5", effort: "low", maxTokens: 4000 },
   verify: { model: "claude-haiku-5-5", effort: "low", maxTokens: 2000 },
@@ -120,7 +121,7 @@ export const TONE_GUIDE =
   "No te presentes ni aclares qué sos. Nunca digas que sos una persona ni niegues ser un asistente. " +
   "Si el cliente pregunta si sos un bot o una persona, no lo contestes vos: respondé solo la consulta.";
 
-export const SYSTEM_PROMPTS: Record<ModelTask, string> = {
+export const SYSTEM_PROMPTS: Record<BaseTask, string> = {
   classify:
     "Sos el clasificador de consultas del chat de una cadena de farmacias. Leé la conversación y decí de qué tema es la última consulta del cliente, " +
     "eligiendo solo entre los temas de la lista, y cuál es la intención: consulta, pedido, saludo, insistencia u otro. " +
@@ -160,6 +161,50 @@ export const SYSTEM_PROMPTS: Record<ModelTask, string> = {
     "Si no hay ningún producto, devolvé la lista vacía. No interpretes recetas ni adjuntos. " + DATA_NOTE,
 };
 
+/**
+ * El modo redactado (17/12). Va aparte: las instrucciones y los modelos del modo actual no
+ * cambian, ni su huella (eval/model-config.ts).
+ */
+export const REDACTED_TASKS: Record<RedactedTask, TaskSettings> = {
+  understand: { model: "claude-haiku-5-5", effort: "low", maxTokens: 2000 },
+  compose: { model: "claude-sonnet-5-5", effort: "low", maxTokens: 4000 },
+};
+
+export const REDACTED_PROMPTS: Record<RedactedTask, string> = {
+  understand:
+    "Sos el lector de consultas del chat de una cadena de farmacias. Leé la conversación y decí qué pregunta el cliente en lo último que escribió, sin contestarlo. " +
+    "Puede estar escrito con errores, abreviado o sin signos, y puede seguir algo de antes (\"¿y mañana?\", \"¿y en la otra?\"): completá lo que falta con la conversación. " +
+    "En intent poné la intención: consulta, pedido, saludo, insistencia u otro. " +
+    "pedido: quiere comprar o encargar algo (\"quiero hacer un pedido\", \"mandame un…\"). Preguntar un precio, si hay algo o si hacen envíos NO es un pedido: es una consulta. " +
+    "saludo: solo saluda, sin decir qué necesita. " +
+    "insistencia: pregunta por algo que ya pidió o reclama que lo atiendan (\"¿y mi pedido?\", \"¿me atienden?\", \"¿hay alguien?\"). " +
+    "En matter poné el asunto si es uno de estos, y si no, vacío: pago_realizado si dice que pagó o que manda el comprobante (preguntar cómo se puede pagar NO es esto); " +
+    "cancelacion si ya no quiere el pedido; magistral si pide un preparado o una receta magistral; tope_obra_social si pregunta por un tope o un cupo de su cobertura. " +
+    "En queries poné cada cosa que pregunta, hasta tres, en orden y sin repetir. Si pregunta más, poné more en verdadero. Si no pregunta nada, la lista va vacía. " +
+    "kind es de qué es: horarios (cuándo abre o cierra una sucursal), sucursales (dónde queda una, o cuáles son), obras_sociales (si trabajan con una obra social, una prepaga, un bono o un programa de descuento de un laboratorio), " +
+    "envios (si hacen, a dónde, qué días), costo_envio (cuánto sale el envío), plazo_envio (cuándo llega), retiro, servicios (algo de la lista servicios), tienda_online, medios_de_pago, promociones, " +
+    "atencion_por_chat (el horario de este chat o de la toma de pedidos), precio (cuánto sale un producto, o quiere saber un precio), stock (si tienen un producto), condicion_venta (si un producto necesita receta), y otra para lo demás. " +
+    "\"¿Cuánto valen?\" después de preguntar por los envíos es costo_envio. \"Quiero saber un precio\" es precio. " +
+    "place es la opción de la lista lugares que vale para esa pregunta, aunque esté escrita con errores o el cliente la haya nombrado antes; si no nombró ninguna, o no está en la lista, ninguno: no elijas una parecida ni cercana. " +
+    "days son las opciones de la lista dias por las que pregunta; si no dice ningún día, vacía. Si sigue una pregunta de antes sobre un día, ese día. " +
+    "services son las opciones de la lista servicios por las que pregunta; si pregunta por aplicaciones sin decir cuál, la de aplicaciones en general. " +
+    "product es verdadero solo si se sabe de qué producto habla. " + DATA_NOTE,
+  compose:
+    "Sos quien redacta las respuestas del chat de una cadena de farmacias. Contestá en un solo mensaje, natural, las consultas del cliente, usando SOLO los datos de la lista. " +
+    "Devolvé el mensaje en oraciones, en orden, y en facts de cada una los id de todos los datos que usa. Una oración no mezcla dos sucursales, dos horarios, ni un sí con un no. " +
+    "Las marcas entre llaves, como {h1}, son valores que se completan después: copialas tal cual donde va el valor y no las describas. {h1} se completa con las horas (\"de 8 a 20\"): escribí \"Hoy TKL Centro abre {h1}.\". " +
+    "No escribas ningún número, hora, dirección, precio ni nombre que no esté en los datos que cita esa oración. Nombrá la sucursal tal como está en el dato, y el día. " +
+    "dice: si es \"si\", la oración lo afirma; si es \"no\", lo niega, con claridad y sin disculpas largas. Si estado dice que algo no se hace o no abre, decilo. No ofrezcas alternativas: las agrega el sistema. " +
+    "Un dato con entero en verdadero va solo, con su marca y nada más, en su propia oración. Uno obligatorio tiene que estar si contestás esa consulta. De los que no son obligatorios, usá solo los que contestan lo que pregunta; de promociones, tres como mucho. " +
+    "Si los datos no contestan una consulta, poné su número en unanswered y no escribas nada sobre ella: de eso se ocupa el sistema. No digas que vas a averiguar, que alguien le va a responder ni cuánto tarda. " +
+    "Como mucho podés empezar con un saludo corto (\"¡Hola!\"), si el cliente saludó. No pases el largo máximo. No hagas preguntas. " +
+    TONE_GUIDE + " No des precios, costos de envío, dosis ni indicaciones, no recomiendes medicamentos y no prometas entregas ni coberturas. " + DATA_NOTE,
+};
+const ALL_TASKS: Record<ModelTask, TaskSettings> = { ...DEFAULT_TASKS, ...REDACTED_TASKS };
+const ALL_PROMPTS: Record<ModelTask, string> = { ...SYSTEM_PROMPTS, ...REDACTED_PROMPTS };
+/** Cómo se llama a cada tarea, de cualquiera de los dos modos. */
+export const taskSettings = (task: ModelTask): TaskSettings => ALL_TASKS[task];
+
 const topicEnum = z.enum(TOPICS);
 const SCHEMAS = {
   classify: z.object({ topic: topicEnum.nullable(), intent: z.enum(INTENTS), clear: z.boolean(), matter: z.enum(MATTERS).nullable() }),
@@ -171,6 +216,11 @@ const SCHEMAS = {
       quantity: z.string().nullable(), kind: z.enum(["item", "correction", "cancellation"]),
     })),
   }),
+  understand: z.object({
+    intent: z.enum(INTENTS), matter: z.enum(MATTERS).nullable(), more: z.boolean(),
+    queries: z.array(z.object({ kind: z.enum(QUERY_KINDS), place: z.string(), days: z.array(z.string()), services: z.array(z.string()), product: z.boolean() })),
+  }),
+  compose: z.object({ sentences: z.array(z.object({ text: z.string(), facts: z.array(z.string()) })), unanswered: z.array(z.number()) }),
 } as const;
 
 /** Lo que se devuelve cuando no es ninguna de las opciones: con una opción más no hace falta un campo que pueda venir vacío. */
@@ -179,6 +229,14 @@ const NO_OPTION = "ninguno";
 function classifySchema(services: readonly ModelOption[] | undefined, places: readonly ModelOption[] | undefined) {
   const ids = (options: readonly ModelOption[]) => z.enum([...options.map((o) => o.id), NO_OPTION]);
   return SCHEMAS.classify.extend({ ...(services === undefined ? {} : { services: z.array(ids(services)) }), ...(places === undefined ? {} : { place: ids(places) }) });
+}
+
+/** Lo mismo para el modo redactado: cada consulta elige de las listas de ese pedido. */
+function understandSchema(days: readonly { id: string }[], services: readonly ModelOption[], places: readonly ModelOption[]) {
+  const ids = (options: readonly { id: string }[]) => z.enum([NO_OPTION, ...options.map((o) => o.id)]);
+  return SCHEMAS.understand.extend({
+    queries: z.array(z.object({ kind: z.enum(QUERY_KINDS), place: ids(places), days: z.array(ids(days)), services: z.array(ids(services)), product: z.boolean() })),
+  });
 }
 
 const messagesData = (messages: readonly ModelMessage[]) => messages.map((m) => ({ n: m.n, autor: m.author, texto: readSafeText(m.text) }));
@@ -208,7 +266,7 @@ export function anthropicModel(config: AnthropicModelConfig): AgentModel {
     // El control final corre también acá, sobre lo que este pedido lleva: si algo tiene forma de dato, no sale.
     if (!finalCheck(texts).ok) return { ok: false, failure: "error", usage: null };
     const data = build();
-    const settings = { ...DEFAULT_TASKS[task], ...config.tasks?.[task] };
+    const settings = { ...ALL_TASKS[task], ...config.tasks?.[task] };
     const started = now();
     /** Se llamó al servicio: queda anotado, haya salido bien o mal. Un error al anotar no cambia el resultado. */
     const log = async (call: Pick<ModelCallRecord, "result" | "failure" | "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWriteTokens" | "ms" | "tokensUnknown">) => {
@@ -223,7 +281,7 @@ export function anthropicModel(config: AnthropicModelConfig): AgentModel {
       response = await config.client.messages.parse({
         model: settings.model,
         max_tokens: settings.maxTokens,
-        system: SYSTEM_PROMPTS[task],
+        system: ALL_PROMPTS[task],
         messages: [{ role: "user", content: JSON.stringify(data) }],
         output_config: { effort: settings.effort, format: zodOutputFormat(schema) },
       }, { maxRetries: 0 }); // No se reintenta: ante una falla el agente deriva.
@@ -270,5 +328,20 @@ export function anthropicModel(config: AnthropicModelConfig): AgentModel {
       run<DraftOutput>("draft", [...messages.map((m) => m.text), ...entryTexts(entries)], () => ({ tema: topic, mensajes: messagesData(messages), entradas: entriesData(entries) })),
     extract: ({ messages }) => run<ExtractOutput>("extract", messages.map((m) => m.text), () => ({ mensajes: messagesData(messages) })),
     verify: ({ text, entries }) => run<VerifyOutput>("verify", [text, ...entryTexts(entries)], () => ({ texto: readSafeText(text), entradas: entriesData(entries) })),
+    understand: async ({ messages, kinds, matters, days, services = [], places = [] }) => {
+      const r = await run<UnderstandOutput>("understand", [...messages.map((m) => m.text), ...[...services, ...places].map((o) => o.name)], () => ({
+        clases: kinds, asuntos: matters ?? MATTERS, dias: days.map((d) => ({ opcion: d.id, nombre: d.name })),
+        servicios: services.map((o) => ({ opcion: o.id, nombre: readSafeText(o.name) })), lugares: places.map((o) => ({ opcion: o.id, tipo: o.kind, nombre: readSafeText(o.name) })),
+        mensajes: messagesData(messages),
+      }), understandSchema(days, services, places));
+      if (!r.ok) return r;
+      const chosen = (ids: readonly string[]) => ids.filter((id) => id !== NO_OPTION);
+      return { ...r, value: { ...r.value, queries: r.value.queries.map((q) => ({ ...q, place: q.place === NO_OPTION ? null : q.place, days: chosen(q.days), services: chosen(q.services) })) } };
+    },
+    compose: ({ messages, queries, facts, maxChars }) =>
+      run<ComposeOutput>("compose", [...messages.map((m) => m.text), ...facts.flatMap((f) => Object.values(f.fields))], () => ({
+        consultas: queries.map((q) => ({ n: q.n, clase: q.kind })), largo_maximo: maxChars, mensajes: messagesData(messages),
+        datos: facts.map((f) => ({ id: f.id, consulta: f.query, dice: f.says, obligatorio: f.required, entero: f.whole, campos: Object.fromEntries(Object.entries(f.fields).map(([name, value]) => [name, readSafeText(value)])) })),
+      })),
   };
 }

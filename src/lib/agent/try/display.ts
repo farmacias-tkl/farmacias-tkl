@@ -86,6 +86,9 @@ export const REASON_LABELS: Readonly<Record<DecisionReason, string>> = {
   PROGRAM_ACCEPTED: "El programa se trabaja",
   ANSWERED: "Respondió con el conocimiento cargado",
   ANSWERED_BY_CODE: "Respondió con un texto que arma el código con el conocimiento cargado",
+  REDACTED: "Modo redactado: el modelo redactó la respuesta con los datos de la planilla, y el código la comprobó",
+  PRICE_ASKED: "Pregunta un precio sin decir de qué: se le pregunta el producto, una vez",
+  PRICE_TO_PERSON: "Pregunta un precio: lo confirma una persona",
 };
 
 export const SUMMARY_REASON_LABELS: Readonly<Record<string, string>> = {
@@ -104,7 +107,7 @@ export const SECOND_READING_LABELS: Readonly<Record<string, string>> = {
   not_run: "no hubo segunda lectura",
 };
 
-export const TASK_LABELS: Readonly<Record<string, string>> = { classify: "Clasificar", draft: "Redactar", verify: "Verificar", extract: "Leer el pedido" };
+export const TASK_LABELS: Readonly<Record<string, string>> = { classify: "Clasificar", draft: "Redactar", verify: "Verificar", extract: "Leer el pedido", understand: "Entender la consulta", compose: "Redactar con los datos" };
 
 /** El lugar que eligió el modelo, con qué es: "Inventada A (sucursal)". */
 export const placeLabel = (place: { kind: "sucursal" | "localidad" | "barrio"; name: string }): string => `${place.name} (${place.kind})`;

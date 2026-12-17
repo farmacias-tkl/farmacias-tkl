@@ -126,7 +126,7 @@ export function frameOf(cut: Cut, branchNames: Readonly<Record<string, string>>)
 }
 
 /** La foto que ve el agente en el corte. */
-export function evalSnapshot(input: { conversationId: string; cut: Cut; frame: EvalFrame; displayName: string | null }): ConversationSnapshot {
+export function evalSnapshot(input: { conversationId: string; cut: Cut; frame: EvalFrame; displayName: string | null; replyStyle?: "redactado" }): ConversationSnapshot {
   const { cut, frame } = input;
   return {
     ref: { ...SCOPE, conversationId: input.conversationId },
@@ -140,7 +140,7 @@ export function evalSnapshot(input: { conversationId: string; cut: Cut; frame: E
     segmentStartAt: cut.before[0].at,
     pending: { unconfirmedAgentSend: false, errorFlagged: false },
     masterSwitch: true,
-    config: { mode: "reply", enabledTopics: [...EVAL_TOPICS], scopes: [{ ...SCOPE }], prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS },
+    config: { mode: "reply", enabledTopics: [...EVAL_TOPICS], scopes: [{ ...SCOPE }], prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS, ...(input.replyStyle === undefined ? {} : { replyStyle: input.replyStyle }) },
     branchId: frame.branchId,
     orderMode: frame.orderMode,
     contactNames: contactNamesOf(input.displayName),

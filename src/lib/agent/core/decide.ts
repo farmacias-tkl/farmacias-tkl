@@ -59,9 +59,9 @@ import { geoFor, knownPlaces, nearestToMessage } from "./geo-locate";
 import { isWaiting, nextOrderStep, WAIT_MINUTES, waitNoticeText, type OrderReason, type OrderTemplate } from "./order-flow";
 import { hasOrder, isActive, type OrderForm } from "./order-form";
 import { outOfHoursLead } from "./order-texts";
-import { DEFAULT_SHIPPING_ZONES, isGeneralShippingTurn, NO_SHIPPING_DAYS_TEXT, shippingInfoText, type ShippingReason } from "./shipping";
+import { answersShippingAddress, asksShippingAddress, bringsAddress, DEFAULT_SHIPPING_ZONES, isGeneralShippingTurn, NO_SHIPPING_DAYS_TEXT, shippingInfoText, saysInProgress, shippingReason, shippingSaid, type ShippingReason } from "./shipping";
 import {
-  INTENTS, MATTERS, TOPICS, type AgentModel, type ClassifyOutput, type Intent, type KnowledgeSource, type Matter, type ModelEntry, type ModelFailure, type ModelMessage, type ModelResult,
+  INTENTS, MATTERS, QUERY_KINDS, TOPICS, type AgentModel, type ClassifyOutput, type Intent, type KnowledgeSource, type Matter, type ModelEntry, type ModelFailure, type ModelMessage, type ModelResult,
   type ModelUsage, type SelectFailure, type Topic,
 } from "./model";
 import {
@@ -73,6 +73,8 @@ import { joinKey } from "../channel/types";
 import { MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION } from "./gate-patterns";
 import { INSURER_UNDER_REVIEW_ORDER_TEXT, INSURER_UNDER_REVIEW_TEXT, STATES_AN_AMOUNT, insurerOutcome, isPlainName, type InsurerMode, type InsurerOutcome, type InsurerTemplate } from "./insurer-reply";
 import { checkDraft, INSURER_DENIAL, MAX_REPLY_CHARS, type PostRule } from "./post-rules";
+import type { RedactedRule } from "./facts";
+import { asksPrice, dayOptions, PRICE_ASK_TEXT, readQueries, redactedReply, type Query, type RedactedInfo } from "./redacted";
 import { asksForProduct, orderedInSegment, type ClaimSignals } from "./text-rules";
 import { ASSISTANT_IDENTITY_PREFIX, ASSISTANT_IDENTITY_TEXT, asksIdentity, dropClosingQuestion, isIdentityQuestion, statesIdentity } from "./tone-rules";
 import { SERVICE_ASK_TEXT, SERVICE_PRODUCT_TEXT, asksIfDone, asksPaperwork, asksSpecificApplication, readPlace, readServiceDialog, serviceAnswer, serviceConditions, servicesAsked, servicesOf, type Place, type ServicesAsked } from "./service-flow";
@@ -112,6 +114,9 @@ export type DecisionReason =
   | "DRAFT_REJECTED" | "NOT_SUPPORTED" | "INSURER_ACCEPTED" | "INSURER_OTHER_BRANCHES" | "PROGRAM_ACCEPTED" | "ANSWERED" | "ANSWERED_BY_CODE"
   // Servicios (14/12): pregunta si le aplican un medicamento o producto puntual. Lo confirma una persona.
   | "SERVICE_PRODUCT_ASKED"
+  // El modo redactado (17/12): la respuesta que redactó el modelo con los datos, la pregunta por el
+  // producto de un precio, y un precio que lo confirma una persona
+  | "REDACTED" | "PRICE_ASKED" | "PRICE_TO_PERSON"
   // La decisión dejó de valer dos veces seguidas antes de mandarse (turn.ts): pasa a una persona
   | "DECISION_EXPIRED";
 
@@ -147,7 +152,7 @@ export interface Decision {
   claim: ClaimSignals | null;
   usedKeys: string[];
   knowledgeVersion: number | null;
-  verification: { failedRule: PostRule | null; secondReading: "supported" | "unsupported" | "failed" | "not_run" };
+  verification: { failedRule: RedactedRule | null; secondReading: "supported" | "unsupported" | "failed" | "not_run" };
   modelUsage: ModelUsage[];
   /** Cuántos datos reemplazó el filtro, por tipo. `null` si no llegó a correr. */
   replaced: PiiCounts | null;
@@ -176,6 +181,8 @@ export interface Decision {
   decidedAt: Date;
   /** El último mensaje público del cliente que se tuvo en cuenta. */
   lastCustomerMessageId: string | null;
+  /** Solo en el modo redactado: de qué eran las consultas, qué quedó para una persona y cómo se cerró. */
+  redacted?: RedactedInfo;
   /** El último mensaje público, de quien sea, cuando se decidió. Si después aparece otro que no es del cliente, alguien ya contestó. */
   lastPublicMessageId: string | null;
 }
@@ -321,7 +328,7 @@ export interface OrderTurn {
 }
 
 /** Los motivos de una respuesta informativa a la que se le puede sumar la próxima pregunta del pedido. */
-export const ANSWERS: readonly DecisionReason[] = ["ANSWERED", "ANSWERED_BY_CODE", "INSURER_ACCEPTED", "INSURER_OTHER_BRANCHES", "PROGRAM_ACCEPTED"];
+export const ANSWERS: readonly DecisionReason[] = ["ANSWERED", "ANSWERED_BY_CODE", "INSURER_ACCEPTED", "INSURER_OTHER_BRANCHES", "PROGRAM_ACCEPTED", "REDACTED"];
 
 /**
  * La decisión con la ficha del pedido. Sin ficha (`null`) es la de siempre. Con ficha, el agente
@@ -509,6 +516,21 @@ export function shippingInfoFor(s: ConversationSnapshot, knowledge: KnowledgeSou
   return text.length > MAX_REPLY_CHARS || leakCodes(text).length > 0 || mentionsContact(text, [...(s.contactNames ?? [])]) ? null : text;
 }
 
+/**
+ * En el modo redactado (17/12), una consulta de envío que no es de un pedido sigue: la contesta el
+ * modelo con las zonas cargadas, y el costo lo cierra el código. Un envío en curso, un pedido o una
+ * dirección ya escrita siguen pasando a una persona. También la usa la revalidación.
+ */
+export function redactedShipping(s: ConversationSnapshot, form: OrderForm | null): boolean {
+  if (s.config.replyStyle !== "redactado" || (form !== null && hasOrder(form)) || s.orderMode === "pickup" || s.orderMode === "delivery") return false;
+  if (asksForProduct(s.messages, s.segmentStartAt) || orderedInSegment(s.messages, s.segmentStartAt) || answersShippingAddress(s)) return false;
+  const said = shippingSaid(s);
+  // Uno por uno: un envío en curso no lo tapa otra pregunta que venga después.
+  return !saysInProgress(said) && !said.some((text) => bringsAddress(text) || SHORT_ADDRESS.test(text));
+}
+/** "a Rivadavia 7": una altura de una cifra no tiene forma de dirección para el filtro, y en este modo el texto va al modelo. Una hora o una cantidad ("a las 9", "en menos de 2") no es. */
+const SHORT_ADDRESS = /(?<!\p{L})(?:a|al|en|hasta|para|por)\s+(?:la\s+)?(?:\p{L}[\p{L}.]*\s+){1,4}(?<!(?<!\p{L})(?:a|de|en|la|las|los|el|unas|unos|cada|por|con|y)\s+)(?:n[°ºo.]*\s*)?\d(?!\d|\s*(?:hs?|horas?|min|minutos?|d[ií]as?|semanas?|mes|meses|km|cuadras?)(?!\p{L}))/iu;
+
 /** Una pregunta sin signo: empieza preguntando (después de un saludo, si lo hay). En el medio de una frase, "donde" o "cuando" no preguntan nada. */
 const QUESTION_START = "(hola|buenas|buen dia|buen día|buenos dias|buenos días|buenas tardes|buenas noches|disculp[ae]n?|perd[oó]n|consulta|una consulta)";
 const QUESTION_WORDS = new RegExp(
@@ -617,7 +639,10 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     // Lo que se llamó y lo que encontró el control final quedan en la decisión.
     return derive(gate.reason, { gate: gate.gate, modelUsage: answer.modelUsage, replaced: answer.replaced, leakCodes: answer.leakCodes, verification: answer.verification });
   }
-  if (gate.action === "derive" && gate.gate === 14) {
+  const redacted = s.config.replyStyle === "redactado";
+  const shippingPasses = redacted && gate.action === "derive" && gate.gate === 14 && redactedShipping(s, form);
+  if (shippingPasses) Object.assign(base, { gate: 14, orderSummaryAllowed: s.segmentStartAt !== null });
+  if (!redacted && gate.action === "derive" && gate.gate === 14) {
     const text = shippingInfoFor(s, knowledgeOrNull, form);
     const allowed = effectiveAction(s.config.mode, "envios", s.config.enabledTopics);
     // Con el tema apagado pasa a una persona, como siempre. En "solo sugerir", la sugerencia queda con la conversación marcada.
@@ -625,7 +650,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
       return { ...base, action: allowed as "reply" | "suggest", needsHuman: allowed !== "reply", reason: "SHIPPING_INFO", template: "SHIPPING_INFO", gate: gate.gate, topic: "envios", intent: "consulta", text, topicEnabled: s.config.enabledTopics.includes("envios") };
     }
   }
-  if (gate.action === "derive") {
+  if (gate.action === "derive" && !shippingPasses) {
     return derive(gate.reason, {
       gate: gate.gate,
       // Un reclamo, una urgencia, un cliente que insiste o un pago mientras el menú sigue a cargo: prioridad para el operador.
@@ -955,10 +980,33 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     return { ok: false, failure: Object.hasOwn(FAILURE_REASON, r.failure) ? r.failure : "error" };
   };
   /** Con lo que se clasifica: los mensajes y las listas cerradas. */
-  const classify = (list: readonly ModelMessage[]) => call("classify", () => deps.model.classify({
+  const lists = (list: readonly ModelMessage[]) => ({
     messages: list.map((m) => ({ ...m })), topics: TOPICS, matters: MATTERS,
     services: services.map((o) => ({ id: o.option.id, name: o.name })), places: places.map((o) => ({ id: o.option.id, kind: o.option.kind, name: o.name })),
-  }));
+  });
+  /** En el modo redactado, las consultas que entendió el modelo, ya comprobadas contra las listas. */
+  let understood: { queries: Query[]; more: boolean } | null = null;
+  /** El modo redactado entiende consulta por consulta. Se lee también como una clasificación, así todo lo que sigue corre igual. */
+  const understand = async (list: readonly ModelMessage[]): Promise<{ ok: true; value: ClassifyOutput } | { ok: false; failure: ModelFailure }> => {
+    const days = dayOptions(now);
+    const r = await call("understand", async () => (deps.model.understand ? deps.model.understand({ ...lists(list), kinds: QUERY_KINDS, days }) : { ok: false as const, failure: "error" as const, usage: null }));
+    if (!r.ok) return r;
+    const queries = readQueries(r.value?.queries, { places: places.map((o) => o.option.id), days: days.map((d) => d.id), services: services.map((o) => o.option.id) });
+    if (queries === null || typeof r.value.more !== "boolean") return { ok: false, failure: "invalid_output" };
+    understood = { queries, more: r.value.more };
+    const about = (kind: Topic) => queries.some((q) => q.kind === kind);
+    const first = queries.map((q) => q.kind).find((kind): kind is Topic => (TOPICS as readonly string[]).includes(kind)) ?? (queries.some((q) => q.kind === "costo_envio" || q.kind === "plazo_envio") ? "envios" : null);
+    const named = [...new Set(queries.flatMap((q) => q.place ?? []))];
+    return {
+      ok: true,
+      value: {
+        topic: about("obras_sociales") ? "obras_sociales" : first, intent: r.value.intent, clear: queries.length > 0, matter: r.value.matter, services: [...new Set(queries.flatMap((q) => q.services))],
+        // Con dos lugares distintos, cada consulta tiene el suyo: el de la conversación se lee del texto.
+        ...(named.length > 1 ? {} : { place: named[0] ?? null }),
+      },
+    };
+  };
+  const classify = (list: readonly ModelMessage[]) => (redacted ? understand(list) : call("classify", () => deps.model.classify(lists(list))));
 
   // El cliente contestó qué sucursal le queda cómoda: la sucursal la lee el código. El servicio es el de la
   // consulta de antes de la pregunta: lo vuelve a decir el modelo y, si no puede, lo leen las palabras (16/12).
@@ -1008,11 +1056,19 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     && unanswered[0].text.split(/[.?!;,\n¿¡]+/).filter((part) => /\p{L}/u.test(part) && !GREETING_ONLY.test(part)).length === 1
     && !/(?<!\p{L})(?:no|sin|ni|nunca|tampoco)(?!\p{L})/iu.test(unanswered[0].text);
   const classified = await classify(sent);
-  const rescued = !classified.ok && oneSentence && namedInsurers.length === 0 && !orderInProgress && /[?¿]/.test(turnQuery) && matterInText(turnQuery) === null && !insistsInText(turnQuery)
+  const rescued = !redacted && !classified.ok && oneSentence && namedInsurers.length === 0 && !orderInProgress && /[?¿]/.test(turnQuery) && matterInText(turnQuery) === null && !insistsInText(turnQuery)
     && asksIfDone(turnQuery) && !asksSpecificApplication(turnQuery, true) && servicesAsked(turnQuery, serviceRows) !== null;
   if (!classified.ok && !rescued) return derive(FAILURE_REASON[classified.failure], { modelUsage: usage });
   const c: ClassifyOutput = classified.ok ? classified.value : { topic: "servicios", intent: "consulta", clear: true };
-  const intent = (INTENTS as readonly string[]).includes(c?.intent) ? (c.intent as Intent) : null;
+  let intent = (INTENTS as readonly string[]).includes(c?.intent) ? (c.intent as Intent) : null;
+  // "Quiero saber un precio" no es un pedido (17/12), ni lo es el producto que contesta cuando el agente le preguntó de cuál.
+  const priceAnswered = lastAgentText !== null && lastAgentText.includes(PRICE_ASK_TEXT);
+  if (redacted && understood !== null && intent === "pedido" && !asksForProduct(unanswered, null) && (priceAnswered || asksPrice(turnText))) {
+    const queries = (understood as { queries: Query[] }).queries;
+    const product = priceAnswered || queries.some((q) => q.product);
+    understood = { ...(understood as { more: boolean }), queries: queries.some((q) => q.kind === "precio") ? queries : [...queries.filter((q) => q.kind !== "otra"), { kind: "precio", place: null, days: [], services: [], product }] };
+    intent = "consulta";
+  }
   const classifiedTopic = c?.topic === null ? null : (TOPICS as readonly string[]).includes(c?.topic as string) ? (c.topic as Topic) : undefined;
   // El asunto es opcional: sin el campo no hay ninguno. Uno que no es de la lista es una salida inválida.
   const modelMatter = c?.matter === undefined || c?.matter === null ? null : (MATTERS as readonly string[]).includes(c.matter) ? (c.matter as Matter) : undefined;
@@ -1035,7 +1091,11 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   const capAsked = (classifiedTopic === "obras_sociales" || asked.insurerIds.length > 0) && unansweredSays(asksCap) || unansweredSays(asksCapClearly);
   // Lo que escribió le gana a lo que eligió el modelo (revisión del 13/12, A3): una cancelación
   // o un tope dichos con palabras no quedan tapados por otro asunto ni por un tema.
-  const matter: Matter | null = capAsked ? "tope_obra_social" : modelMatter;
+  // En el modo redactado también vale el que se lee en las palabras, aunque el modelo no lo haya marcado (17/12).
+  // Solo en lo que afirma: "¿aceptan transferencia si les mando el comprobante?" es una pregunta por los medios de pago.
+  const pieces = redacted ? unanswered.flatMap((m) => (m.text ?? "").split(/(?<=[?!.;,\n])|(?=¿)/)) : [];
+  const written = pieces.filter((p) => !QUESTION_WORDS.test(p)).map(matterInText).find((m) => m !== null) ?? null;
+  const matter: Matter | null = capAsked ? "tope_obra_social" : modelMatter ?? written;
   // Lo que escribió nombra un asunto para una persona o insiste, lo haya marcado el modelo o no.
   const operatorWords = unansweredSays((t) => matterInText(t) !== null || insistsInText(t));
 
@@ -1058,7 +1118,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   }
   // "¿Y mi pedido?", "¿me atienden?": no es una consulta nueva. Pasa a una persona, con prioridad.
   // También si lo dice con palabras y el modelo no le encontró un tema ("¿hay alguien?", 14/12).
-  if (intent === "insistencia" || (classifiedTopic === null && intent !== "pedido" && unansweredSays(insistsInText))) return derive("CUSTOMER_INSISTS", { intent, modelUsage: usage, priority: true });
+  if (intent === "insistencia" || pieces.some((p) => insistsInText(p) && !/alguien\s+(?:que|para)(?!\p{L})/iu.test(p)) || (classifiedTopic === null && intent !== "pedido" && unansweredSays(insistsInText))) return derive("CUSTOMER_INSISTS", { intent, modelUsage: usage, priority: true });
   // "Quiero hacer un pedido": es un pedido aunque no tenga un tema del conocimiento. Lo toma una persona.
   if (intent === "pedido") {
     const about = { intent, modelUsage: usage, topic: classifiedTopic, topicEnabled: classifiedTopic === null ? null : enabledTopics.includes(classifiedTopic) };
@@ -1096,6 +1156,53 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     const said = publicMessages.some((m) => m.author === "agent" && m.text !== null && m.text.includes(SERVICE_PRODUCT_TEXT));
     const text = effectiveAction(mode, "servicios", enabledTopics) === "reply" && !said ? withIdentity(SERVICE_PRODUCT_TEXT) : null;
     return derive("SERVICE_PRODUCT_ASKED", { ...known, topic: "servicios", topicEnabled: enabledTopics.includes("servicios"), template: text === null ? null : "SERVICE_PRODUCT", text });
+  }
+  if (redacted) {
+    const read = understood as { queries: Query[]; more: boolean } | null;
+    if (read === null || read.queries.length === 0) return derive("NO_CLEAR_TOPIC", known);
+    if (intent !== "consulta") return derive("INTENT_NOT_HANDLED", known);
+    // Un programa de descuento es de obras sociales, aunque lo haya leído como una promoción.
+    const queries = read.queries.map((q) => (q.kind === "promociones" && namesProgram ? { ...q, kind: "obras_sociales" as const } : q));
+    if (queries.some((q) => q.kind === "servicios") && asksSpecificApplication(turnQuery, true)) return derive("SERVICE_PRODUCT_ASKED", { ...known, topic: "servicios", topicEnabled: enabledTopics.includes("servicios") });
+    const needsBranch = queries.some((q) => (TOPICS_THAT_ASK_BRANCH as readonly string[]).includes(q.kind));
+    if (needsBranch && !answered && Object.entries(branchNames).some(([id, name]) => !knowledge.allBranchIds.includes(id) && mentionsBranch(turnQuery, String(name)))) return derive("NO_ENTRY", known);
+    const distinct = new Set(queries.flatMap((q) => q.place ?? []));
+    // Nombra dos lugares: los que el cliente escribió con todas las letras tienen que estar entre los que entendió el modelo.
+    const apart = !answered && distinct.size > 1;
+    if (apart) {
+      const literal = matchBranch(withoutDiscarded(turnQuery, branches ?? []), branches ?? [], true);
+      const covered = new Set(queries.flatMap((q) => places.find((o) => o.option.id === q.place)?.option.branchIds ?? []));
+      if (literal.kind !== "none" && !(literal.kind === "one" ? [literal.id] : literal.ids).every((id) => covered.has(id))) return derive("DRAFT_REJECTED", { ...known, verification: { failedRule: "PLACE_CONFLICT", secondReading: "not_run" } });
+    }
+    const decision = await redactedReply({
+      base, known, needsHuman: orderInProgress, now, knowledge, branches: branches ?? [], branchNames, filterConfig, queries, more: read.more, text: turnQuery,
+      otherDay: unanswered.some((m) => arDay(m.at) !== arDay(now)),
+      placeOf: (q) => (apart && q.place !== null ? places.find((o) => o.option.id === q.place)?.option.branchIds ?? []
+        : apart ? [] : here !== null ? [here] : zone.length > 0 ? zone : branches?.length === 1 ? [branches[0].id] : []),
+      services: services.map((o) => o.option),
+      // Sin nombrar ninguna ahora ("¿y en la otra?"), la única que nombró en la conversación.
+      insurers: asked.insurerIds.length > 0 ? asked.insurerIds : namedInsurers.length === 1 ? namedInsurers : [],
+      insurerAt: (id, ids) => insurerAt(id, ids.length === 1 ? ids[0] : null, ids.length > 1 ? ids : []),
+      // Con un pedido en marcha la próxima pregunta es la del pedido.
+      priceAsked: orderInProgress || publicMessages.some((m) => m.author === "agent" && inThisSegment(m) && m.text !== null && m.text.includes(PRICE_ASK_TEXT)),
+      compose: (input) => call("compose", async () => (deps.model.compose ? deps.model.compose({ ...input, messages: messages() }) : { ok: false as const, failure: "error" as const, usage: null })),
+      verify: (text, entries) => call("verify", () => deps.model.verify({ text, entries })),
+      failureReason: FAILURE_REASON,
+      askBranch: (about, among) => { if (here === null && among.length > 1) zone = [...among]; return askBranch(about, { ...known, ...handoff }); },
+      askServiceBranch: () => {
+        const allowed = effectiveAction(mode, "servicios", enabledTopics);
+        return serviceDialog.asked || dialog.asked || allowed === null ? null
+          : { ...base, ...known, ...handoff, topic: "servicios", topicEnabled: enabledTopics.includes("servicios"), action: allowed, reason: "BRANCH_ASKED", template: "ASK_SERVICE_BRANCH", text: SERVICE_ASK_TEXT };
+      },
+      allowed: (topics) => {
+        if (topics.length === 0) return identityAction(mode, enabledTopics);
+        const each = topics.map((t) => effectiveAction(mode, t, enabledTopics));
+        return each.includes(null) ? null : each.every((a) => a === "reply") ? "reply" : "suggest";
+      },
+      derive, withIdentity, mentionsContact: (text) => mentionsContact(text, contactNames),
+    });
+    // La pregunta que vino con un adjunto, de un tema que no está habilitado: deriva por el adjunto.
+    return attachmentAside && decision.action !== "reply" && decision.action !== "silent" ? { ...decision, ...derive("ATTACHMENT", { ...known, gate: 13 }) } : decision;
   }
   if (!c.clear || topic === null) return derive("NO_CLEAR_TOPIC", known);
   if (intent !== "consulta") return derive("INTENT_NOT_HANDLED", known);

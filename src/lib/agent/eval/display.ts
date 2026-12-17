@@ -6,7 +6,7 @@ import { ACTION_LABELS } from "../try/display";
 import { HANDED_OVER_REASON, MIN_CASES_FOR_PERCENT, type Ratio, type Report } from "./review";
 import { STOP_LABELS, type StopReason } from "./state";
 
-export const KIND_LABELS: Readonly<Record<EvalKind, string>> = { ajuste: "Ajuste", medicion: "Medición", medicion_amplia: "Medición amplia" };
+export const KIND_LABELS: Readonly<Record<EvalKind, string>> = { ajuste: "Ajuste", medicion: "Medición", medicion_redactado: "Medición, modo redactado", medicion_amplia: "Medición amplia" };
 export const kindLabel = (kind: string) => (kind in KIND_LABELS ? KIND_LABELS[kind as EvalKind] : kind);
 
 export const STATUS_LABELS: Readonly<Record<string, string>> = {

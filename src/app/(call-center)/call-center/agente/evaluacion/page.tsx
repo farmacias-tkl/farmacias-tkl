@@ -13,9 +13,10 @@ import StartEvalButton from "./StartEvalButton";
 export const metadata = { title: "Call Center — Evaluación del agente" };
 export const dynamic = "force-dynamic";
 
-const quotaText = (kind: "ajuste" | "medicion") =>
+type Shown = "ajuste" | "medicion";
+const quotaText = (kind: Shown) =>
   (Object.entries(PLANS[kind].quotas) as Array<[EvalGroup, number]>).map(([g, n]) => `${n} ${GROUP_LABELS[g].toLowerCase()}`).join(", ");
-const hard = (kind: "ajuste" | "medicion") =>
+const hard = (kind: Shown) =>
   (Object.entries(PLANS[kind].quotas) as Array<[EvalGroup, number]>).filter(([g]) => GROUP_SAMPLE[g] === "dificil").reduce((n, [, v]) => n + v, 0);
 
 // Evaluación offline del agente IA: una muestra de conversaciones ya resueltas, cortadas antes
@@ -77,7 +78,7 @@ export default async function EvalPage() {
           <li>Las conversaciones no se modifican: solo se leen. Cada corrida usa conversaciones que no estuvieron en otra.</li>
           <li>Armar no llama al modelo. Correr sí: tope de gasto de {usd(RUN_CAP_MICRO_USD)} por corrida.</li>
           <li>Se guarda el texto ya filtrado y lo que escribió el modelo. Se borra a los {TEXT_RETENTION_DAYS} días de cerrada la corrida, o enseguida si se descarta.</li>
-          <li>Con 20 conversaciones es una primera mirada. La medición amplia la da el modo sombra.</li>
+          <li>Con pocas conversaciones es una primera mirada. La medición amplia la da el modo sombra.</li>
         </ul>
         <StartEvalButton
           blockedBy={blockedBy}
