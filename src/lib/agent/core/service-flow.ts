@@ -24,9 +24,13 @@ import { addressWithTown, branchAddressText } from "./branch-address";
 import { branchesInText, joinNames } from "./branch-list";
 import { matchBranch, near as nearWord, type KnownBranch } from "./branch-question";
 import { branchLabel, hoursText, hoursTextUnnamed, type HoursDay } from "./hours-text";
+import { PLACE_ASKS, type PlaceAsk } from "./geo-place";
 import type { SnapshotMessage } from "./types";
 
 export const SERVICE_ASK_TEXT = "¿Qué sucursal te queda más cómoda para pasar?";
+/** Contestó con un lugar que no se pudo ubicar (17/12): la localidad, o la calle y la altura. */
+export const askServicePlaceText = (ask: PlaceAsk) => `${PLACE_ASKS[ask]} Así te digo qué sucursal te queda más cerca.`;
+const SERVICE_PLACE_ASKS: readonly string[] = [askServicePlaceText("locality"), askServicePlaceText("street")];
 export const SERVICE_PRODUCT_TEXT = "Un compañero del equipo te confirma en breve.";
 
 /** Una fila de la hoja Servicios, de una sucursal que atiende público. */
@@ -224,22 +228,27 @@ export interface ServiceDialog {
 
 export function readServiceDialog(publicMessages: ReadonlyArray<Pick<SnapshotMessage, "author" | "text"> & { at?: Date | string }>, segmentStart: number | null): ServiceDialog {
   const isAsk = (i: number) => publicMessages[i].author === "agent" && (publicMessages[i].text ?? "").trim() === SERVICE_ASK_TEXT;
+  const isPlaceAsk = (i: number) => publicMessages[i].author === "agent" && SERVICE_PLACE_ASKS.includes((publicMessages[i].text ?? "").trim());
   let ask = -1;
-  for (let i = publicMessages.length - 1; i >= 0 && ask === -1; i--) if (isAsk(i)) ask = i;
+  for (let i = publicMessages.length - 1; i >= 0 && ask === -1; i--) if (isAsk(i) || isPlaceAsk(i)) ask = i;
+  // La pregunta por el lugar sigue a la de la sucursal: la consulta original es la de antes de la primera.
+  let origin = ask;
+  while (origin > 0 && !isAsk(origin) && (isPlaceAsk(origin) || publicMessages[origin].author === "customer")) origin--;
+  if (origin >= 0 && !isAsk(origin)) origin = ask;
   if (ask === -1) return { asked: false, pending: false, query: "", chosen: "", pendingFrom: null };
   let lastReply = -1;
   for (let i = publicMessages.length - 1; i >= 0 && lastReply === -1; i--) if (publicMessages[i].author !== "customer") lastReply = i;
   const at = publicMessages[ask].at;
   const inSegment = segmentStart === null || at === undefined || new Date(at).getTime() >= segmentStart;
   const before: string[] = [];
-  for (let i = ask - 1; i >= 0 && publicMessages[i].author === "customer"; i--) before.unshift(publicMessages[i].text ?? "");
+  for (let i = origin - 1; i >= 0 && publicMessages[i].author === "customer"; i--) before.unshift(publicMessages[i].text ?? "");
   const after: string[] = [];
   let end = ask + 1;
   for (; end < publicMessages.length && publicMessages[end].author === "customer"; end++) after.push(publicMessages[end].text ?? "");
   // Vale si después de lo que contestó hubo una respuesta: si no, todavía está pendiente.
   const answered = inSegment && end < publicMessages.length;
   const pending = inSegment && lastReply === ask;
-  return { asked: true, pending, pendingFrom: pending ? ask : null, query: before.join("\n"), chosen: answered ? after.join("\n") : "" };
+  return { asked: true, pending, pendingFrom: pending ? origin : null, query: before.join("\n"), chosen: answered ? after.join("\n") : "" };
 }
 
 // ── La respuesta ────────────────────────────────────────────────────────────────────────

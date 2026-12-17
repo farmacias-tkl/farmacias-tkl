@@ -32,7 +32,7 @@ const c = (minute: number, text: string): SimMessage => ({ from: "cliente", minu
 const agente = (minute: number, text: string): SimMessage => ({ from: "agente", minute, text });
 const script = { extract: async () => ({ value: { items: [{ product: "jarabe inventado", quantity: "1" }] } }), classify: { value: { topic: null, intent: "otro", clear: false } } };
 const FIRST = [c(0, "Quiero un jarabe inventado"), agente(1, ASK_MODE_TEXT), c(2, "envío a domicilio"), agente(3, ASK_ADDRESS_TEXT), c(4, "Calle Inventada 1234")];
-const ON = { branchId: null, geolocation: true };
+const ON = { branchId: null, geolocation: "google" as const };
 
 test("otra dirección en la vuelta siguiente: se calcula de nuevo, y la nota es de la nueva", async () => {
   const first = await simulate({ messages: FIRST, state: ON, geo: GEO, script: script as never }, KNOWLEDGE.geo(), BASE);

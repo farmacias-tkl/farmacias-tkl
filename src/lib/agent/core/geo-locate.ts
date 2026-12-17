@@ -7,8 +7,9 @@
  * Apagada, o sin servicio de mapas, no se llama a nadie y el agente sigue como siempre.
  */
 import { DEFAULT_DOUBT_KM, MAX_ROUTE_KM, deliveryQuote, localityKey, nearestBranches, zoneOf, type DeliveryZone, type GeoClient, type GeoLookup, type GeoPoint } from "./geo";
-import { placeText } from "./geo-place";
+import { placeText, type PlaceAsk, type PlaceText } from "./geo-place";
 import type { KnowledgeSource } from "./model";
+import type { GeoProvider } from "./types";
 
 /** Las localidades y los barrios de la planilla: los de las sucursales y los de las zonas de envío. */
 export function knownPlaces(knowledge: KnowledgeSource | null): string[] {
@@ -23,27 +24,35 @@ export function knownPlaces(knowledge: KnowledgeSource | null): string[] {
   return [...out];
 }
 
-/** El servicio de mapas, si el interruptor está prendido y hay uno. */
-export function geoFor(config: { geolocation?: boolean }, client: GeoClient | null | undefined): GeoClient | null {
-  return config.geolocation === true && client ? client : null;
+/** El servicio de mapas, si la configuración eligió uno y se puede usar. */
+export function geoFor(config: { geolocation?: GeoProvider }, client: GeoClient | null | undefined): GeoClient | null {
+  return config.geolocation !== undefined && client ? client : null;
 }
 
 /** Ubica el lugar que nombra el mensaje. `null`: el mensaje no nombra un lugar (o no del tipo pedido) y no salió nada. */
-export async function locateMessage(geo: GeoClient, message: string, only?: "address", known: readonly string[] = []): Promise<GeoLookup | null> {
-  const place = placeText(message, known);
+export async function locateMessage(geo: GeoClient, message: string | PlaceText | null, only?: "address", known: readonly string[] = []): Promise<GeoLookup | null> {
+  const place = typeof message === "string" ? placeText(message, known) : message;
   if (place === null || (only !== undefined && place.kind !== only)) return null;
-  try { return await geo.locate(place); } catch { return { ok: false, reason: "error" }; }
+  try { return await geo.locate(place, known); } catch { return { ok: false, reason: "error" }; }
 }
 
-/** Las sucursales más cercanas al lugar del mensaje, entre esas. Vacía: no se pudo ubicar, o ninguna tiene coordenadas. */
-export async function nearestToMessage(geo: GeoClient, message: string, branches: ReadonlyArray<{ id: string; point: GeoPoint | null }>, known: readonly string[] = []): Promise<string[]> {
-  if (!branches.some((b) => b.point !== null)) return [];
-  const found = await locateMessage(geo, message, undefined, known);
-  return found !== null && found.ok ? nearestBranches(found.point, branches).map((b) => b.id) : [];
+export interface Nearest {
+  /** Vacía: no se pudo ubicar el lugar, o ninguna sucursal tiene coordenadas. */
+  ids: string[];
+  /** Qué falta para ubicarlo: la localidad, si hay más de un lugar igual; la calle, si es una referencia que no se conoce. Con una falla del servicio, nada. */
+  ask: PlaceAsk | null;
+}
+/** Las sucursales más cercanas al lugar del mensaje, entre esas. */
+export async function nearestToMessage(geo: GeoClient, message: string | PlaceText | null, branches: ReadonlyArray<{ id: string; point: GeoPoint | null }>, known: readonly string[] = []): Promise<Nearest> {
+  if (!branches.some((b) => b.point !== null)) return { ids: [], ask: null };
+  const place = typeof message === "string" ? placeText(message, known) : message;
+  const found = await locateMessage(geo, place, undefined, known);
+  if (found?.ok) return { ids: nearestBranches(found.point, branches).map((b) => b.id), ask: null };
+  return { ids: [], ask: found?.reason === "ambiguous" ? "locality" : found?.reason === "not_found" && place?.kind === "area" ? "street" : null };
 }
 
-export type DeliveryResult = "ok" | "sin_tarifa" | "duda" | "sin_distancia" | "fuera_de_zona" | "no_ubicada";
-export const DELIVERY_RESULTS: readonly DeliveryResult[] = ["ok", "sin_tarifa", "duda", "sin_distancia", "fuera_de_zona", "no_ubicada"];
+export type DeliveryResult = "ok" | "sin_tarifa" | "duda" | "sin_distancia" | "fuera_de_zona" | "no_ubicada" | "ambigua";
+export const DELIVERY_RESULTS: readonly DeliveryResult[] = ["ok", "sin_tarifa", "duda", "sin_distancia", "fuera_de_zona", "no_ubicada", "ambigua"];
 
 /** Lo que queda del envío en la ficha: ni la dirección ni las coordenadas. */
 export interface DeliveryInfo {
@@ -73,12 +82,12 @@ export function isCoherentDelivery(d: DeliveryInfo): boolean {
  * cargadas, y no se llama a nadie. Nunca decide por el operador: fuera de zona, sin ubicar o en
  * el margen de duda, lo dice y nada más.
  */
-export async function deliveryFor(geo: GeoClient, message: string, knowledge: DeliveryKnowledge): Promise<DeliveryInfo | null> {
+export async function deliveryFor(geo: GeoClient, message: string | PlaceText | null, knowledge: DeliveryKnowledge): Promise<DeliveryInfo | null> {
   if (knowledge.zones.length === 0) return null;
   const none = (result: DeliveryResult): DeliveryInfo => ({ result, zone: null, originBranchId: null, km: null, fare: null });
   const found = await locateMessage(geo, message, "address", knowledge.known ?? []);
   if (found === null) return none("no_ubicada");
-  if (!found.ok) return none(found.reason === "outside" ? "fuera_de_zona" : "no_ubicada");
+  if (!found.ok) return none(found.reason === "outside" ? "fuera_de_zona" : found.reason === "ambiguous" ? "ambigua" : "no_ubicada");
   // Sin la localidad ni el partido no se sabe la zona: no es lo mismo que estar afuera.
   if (!found.precise || !found.areas.some((area) => localityKey(area) !== "")) return none("no_ubicada");
   const zone = zoneOf(found.areas, knowledge.zones);

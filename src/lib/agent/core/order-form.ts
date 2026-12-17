@@ -511,6 +511,7 @@ export interface NoteDeps {
 /** Lo del envío, para el operador. Al cliente no se le dice: el costo lo confirma una persona. */
 function deliveryLines(d: NonNullable<OrderForm["delivery"]>, deps: NoteDeps): string[] {
   if (d.result === "fuera_de_zona") return ["Envío: la dirección está fuera de zona de envío."];
+  if (d.result === "ambigua") return ["Envío: hay más de un lugar con esa dirección. Falta confirmar el barrio o la localidad."];
   if (d.result === "no_ubicada" || d.zone === null || d.originBranchId === null) return ["Envío: no se pudo ubicar la dirección en el mapa."];
   const name = deps.branchName(d.originBranchId);
   const origin = name === null ? "una sucursal sin nombre cargado" : `TKL ${name.replace(/^tkl\s+/i, "")}`;

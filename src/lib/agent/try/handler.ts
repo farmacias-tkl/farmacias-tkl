@@ -11,6 +11,7 @@
  */
 import { errorCode } from "../error-code";
 import type { GeoClient } from "../core/geo";
+import type { GeoProvider } from "../core/types";
 import { anthropicModel } from "../model/anthropic";
 import type { AgentClientFailure, AgentClientResult } from "../model/client";
 import { modelCallRecorder, type ModelCallStore } from "../usage/record";
@@ -35,8 +36,8 @@ export interface TryPostDeps {
   enteredAt?: Date;
   /** Dónde se anota el nombre de un error inesperado. */
   log: (errorName: string) => void;
-  /** El servicio de mapas, si la clave está cargada en el servidor. */
-  geo?: GeoClient | null;
+  /** El servicio de mapas que elige la prueba. `null`: no se puede usar en este servidor. */
+  geo?: (provider: GeoProvider) => GeoClient | null;
 }
 
 export const CLIENT_ERRORS: Record<AgentClientFailure, string> = {
@@ -71,7 +72,7 @@ export async function tryPost(deps: TryPostDeps): Promise<TryHttp> {
       knowledge: loaded.knowledge,
       options: tryOptionsOf(loaded.knowledge),
       model: (record, onNotSent) => anthropicModel({ client: built.client, conversationId: null, record, onNotSent }),
-      geo: deps.geo ?? null,
+      geo: deps.geo,
       reloadKnowledge: async () => { const again = await deps.loadKnowledge(); return again.ok ? again.knowledge : null; },
       record: modelCallRecorder(deps.store, "probar"),
       loadSpend: () => loadTrySpend(deps.store, now),

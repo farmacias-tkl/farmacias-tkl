@@ -34,7 +34,7 @@ import {
 import { checkItems, MAX_MESSAGES, SAYS_PRESCRIPTION, SAYS_RECEIPT, summarizeOrder, wellFormed, type OrderSummaryResult } from "./order-summary";
 import type { GeoClient } from "./geo";
 import { deliveryFor, geoFor, knownPlaces, nearestToMessage } from "./geo-locate";
-import { placeText } from "./geo-place";
+import { asksPlace, placeAt, placeText, type PlaceAsk, type PlaceText } from "./geo-place";
 import { NONE_OPEN_TODAY_TEXT, OPEN_TODAY_START, ORDER_TAKEN_TEXT, SUGGEST_PICKUP_ONE_END, SUGGEST_PICKUP_TWO_END, TOKEN_REMINDER_TEXT, askedIn, isWaitNotice, optionPromotionText } from "./order-texts";
 import { DEFAULT_PII_FILTER_CONFIG, PLACEHOLDER_LABELS, filterConversation, readSafeText, type FilteredMessage, type PiiCounts, type PiiFilterConfig } from "./pii-filter";
 import { asksShippingAddress, bringsAddress } from "./shipping";
@@ -62,6 +62,8 @@ export interface IntakeResult {
   seededSummary: OrderSummaryResult | null;
   /** Las sucursales más cercanas al lugar que el cliente dio al contestar dónde retira. Vale para esta vuelta: no se guarda. */
   suggested: string[];
+  /** Lo que falta para ubicar el lugar que acaba de dar (17/12). */
+  askPlace: PlaceAsk | null;
   modelUsage: ModelUsage[];
   /** Si el control final frenó un mensaje antes de mandarlo al modelo: los códigos, nunca el texto. */
   leakCodes: LeakCode[];
@@ -130,7 +132,7 @@ const clone = (form: OrderForm): OrderForm => JSON.parse(JSON.stringify(form)) a
 export async function advanceOrderForm(prior: OrderForm | null, s: ConversationSnapshot, deps: IntakeDeps): Promise<IntakeResult> {
   const key = conversationKey(s);
   const start = segmentMs(s);
-  const untouched = (form: OrderForm): IntakeResult => ({ form, events: [], notice: null, consumed: form.turnConsumed, seededSummary: null, suggested: [], modelUsage: [], leakCodes: [], replaced: null });
+  const untouched = (form: OrderForm): IntakeResult => ({ form, events: [], notice: null, consumed: form.turnConsumed, seededSummary: null, suggested: [], askPlace: null, modelUsage: [], leakCodes: [], replaced: null });
   // Sin tramo conocido no se sabe qué es de esta compra y qué de una anterior: no se lee nada.
   const own = prior !== null && prior.conversationKey === key ? prior : null;
   if (start === null) return untouched(own ? clone(own) : emptyForm(key, 0));
@@ -157,7 +159,7 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
   const knowledge = deps.knowledge;
   const now = new Date(s.now).getTime();
   const known = new Set(form.events);
-  const result: IntakeResult = { form, events: [], notice: null, consumed: false, seededSummary: null, suggested: [], modelUsage: [], leakCodes: [], replaced: null };
+  const result: IntakeResult = { form, events: [], notice: null, consumed: false, seededSummary: null, suggested: [], askPlace: null, modelUsage: [], leakCodes: [], replaced: null };
   // Por reloj no hay ningún mensaje nuevo que ubicar: no sale nada al servicio de mapas.
   const geo = s.clock === true ? null : geoFor(s.config, deps.geo);
   const places = geo === null ? [] : knownPlaces(knowledge);
@@ -184,6 +186,8 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
   // Con un reclamo o una urgencia la conversación es de una persona: no se llama al modelo.
   const modelAllowed = knowledge !== null && !(gate.action === "derive" && (gate.gate === 9 || gate.gate === 10));
   const isPublic = (m: SnapshotMessage) => !m.isInternalNote && m.author !== "unknown";
+  /** Una pregunta por el lugar se hace una vez por tramo. */
+  const alreadyAsked = (ask: PlaceAsk) => all.some((m) => m.author === "agent" && m.at.getTime() >= start && asksPlace(m.text, ask));
   /** Si la tanda que se está leyendo es la última del cliente: la que disparó esta vuelta. */
   let readingLatest = true;
 
@@ -262,6 +266,9 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
     const asks = QUESTION.test(raw);
     // La pregunta del agente que esta tanda contesta: tiene que ser lo último que se le dijo.
     const q = form.asked !== null && previous !== null && previous.author === "agent" && form.asked.messageId === previous.id ? form.asked : null;
+    /** Contesta en qué barrio o localidad queda la dirección que ya había dado: el lugar es esa dirección, ahí. */
+    const givesLocality = q !== null && asksPlace(previous?.text ?? null, "locality");
+    const place = (): PlaceText | null => (givesLocality ? placeAt(all, all.indexOf(last), places) : placeText(raw, places));
     let resolved = false;
     const took = (events: readonly FormEvent[]) => { if (events.length > 0) resolved = true; return events.length > 0; };
     const answered = () => { form.asked = null; };
@@ -328,7 +335,10 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
         if (hours !== null && hours.day.when === "today" && hours.day.ranges.length === 0) return false;
         return covered.every((id) => knowledge.branchesAccepting(id).includes(b.id));
       }).map((b) => ({ id: b.id, point: knowledge.branchPoint?.(b.id) ?? null }));
-      result.suggested = await nearestToMessage(geo, raw, eligible, places);
+      const near = await nearestToMessage(geo, place(), eligible, places);
+      result.suggested = near.ids;
+      // Hay más de un lugar igual, o la referencia no se conoce: se le pregunta lo que falta.
+      if (near.ask !== null && !alreadyAsked(near.ask)) { result.askPlace = near.ask; resolved = true; }
       // Con una sugerencia para hacerle, lo que escribió queda leído como parte del pedido.
       if (result.suggested.length > 0) resolved = true;
     }
@@ -351,13 +361,16 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
       if (another) Reflect.deleteProperty(form, "delivery");
       // La zona, la distancia y la tarifa del envío, para la nota del operador. Solo con un pedido de envío
       // armado o una consulta por el costo del envío, y solo en la tanda que disparó esta vuelta: una vuelta, una búsqueda.
-      if (geo !== null && knowledge !== null && readingLatest && ((form.mode.value === "delivery" && hasOrder(form)) || shippingQuery) && (first || another)) {
-        const info = await deliveryFor(geo, raw, { zones: knowledge.deliveryZones?.() ?? [], doubtKm: knowledge.deliveryDoubtKm?.(), branchPoint: (id) => knowledge.branchPoint?.(id) ?? null, known: places });
+      if (geo !== null && knowledge !== null && readingLatest && ((form.mode.value === "delivery" && hasOrder(form)) || shippingQuery) && (first || another || givesLocality)) {
+        const info = await deliveryFor(geo, place(), { zones: knowledge.deliveryZones?.() ?? [], doubtKm: knowledge.deliveryDoubtKm?.(), branchPoint: (id) => knowledge.branchPoint?.(id) ?? null, known: places });
         if (info !== null) form.delivery = { ...info, messageId: meta.messageId };
+        if (info?.result === "ambigua" && !shippingQuery && !alreadyAsked("locality")) result.askPlace = "locality";
       }
       resolved = true;
       if (q?.kind === "address") answered();
     }
+    // No sabe en qué localidad queda la dirección que ya pasó: el pedido sigue, y lo confirma el operador.
+    else if (givesLocality && q?.kind === "address" && form.billing.address && raw !== "" && !asks && !modeChanged) { resolved = true; answered(); }
 
     // Cobertura: la resuelve el filtro, sobre la pregunta y esta respuesta.
     let turn;
@@ -546,7 +559,8 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
       else form.asked = asked === null ? null : { ...asked, messageId: m.id };
       if (asked !== null) {
         const kind = asked.kind === "clarification" ? detailKey(asked.itemId as number, asked.detail as number) : asked.kind;
-        form.askedKinds.push(kind);
+        // La pregunta por la localidad o la calle completa una respuesta: no cuenta como repetir la de la sucursal.
+        if (!asksPlace(m.text)) form.askedKinds.push(kind);
         // La promoción dicha junto con la pregunta es la oferta de la conversación.
         const item = asked.kind === "clarification" ? form.items.find((x) => x.id === asked.itemId) : undefined;
         const text = m.text;

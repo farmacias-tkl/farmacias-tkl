@@ -56,6 +56,7 @@ import { asksCap, asksCapClearly, asksClinical, COMPOUNDED_TEXT, insistsInText, 
 import { menuInCharge, runGates, windowClosed, type DeriveReason, type SilentReason } from "./gates";
 import type { GeoClient } from "./geo";
 import { geoFor, knownPlaces, nearestToMessage } from "./geo-locate";
+import { asksPlace, placeAt, type PlaceAsk } from "./geo-place";
 import { isWaiting, nextOrderStep, WAIT_MINUTES, waitNoticeText, type OrderReason, type OrderTemplate } from "./order-flow";
 import { hasOrder, isActive, type OrderForm } from "./order-form";
 import { outOfHoursLead } from "./order-texts";
@@ -77,7 +78,7 @@ import type { RedactedRule } from "./facts";
 import { asksPrice, dayOptions, PRICE_ASK_TEXT, readQueries, redactedReply, type Query, type RedactedInfo } from "./redacted";
 import { asksForProduct, orderedInSegment, type ClaimSignals } from "./text-rules";
 import { ASSISTANT_IDENTITY_PREFIX, ASSISTANT_IDENTITY_TEXT, asksIdentity, dropClosingQuestion, isIdentityQuestion, statesIdentity } from "./tone-rules";
-import { SERVICE_ASK_TEXT, SERVICE_PRODUCT_TEXT, asksIfDone, asksPaperwork, asksSpecificApplication, readPlace, readServiceDialog, serviceAnswer, serviceConditions, servicesAsked, servicesOf, type Place, type ServicesAsked } from "./service-flow";
+import { askServicePlaceText, SERVICE_ASK_TEXT, SERVICE_PRODUCT_TEXT, asksIfDone, asksPaperwork, asksSpecificApplication, readPlace, readServiceDialog, serviceAnswer, serviceConditions, servicesAsked, servicesOf, type Place, type ServicesAsked } from "./service-flow";
 import { GENERAL_APPLICATIONS, placeOptions, readNamedPlace, serviceOptions, withoutDiscarded, type NamedPlace, type PlaceOption, type ServiceOption } from "./choices";
 import type { AgentMode, ConversationSnapshot, OrderMode, SnapshotMessage } from "./types";
 
@@ -325,6 +326,8 @@ export interface OrderTurn {
   consumed: boolean;
   /** Las sucursales más cercanas al lugar que el cliente acaba de dar, para sugerirle dónde retirar. */
   suggested?: readonly string[];
+  /** Lo que falta para ubicar ese lugar (17/12). */
+  askPlace?: PlaceAsk | null;
 }
 
 /** Los motivos de una respuesta informativa a la que se le puede sumar la próxima pregunta del pedido. */
@@ -345,7 +348,7 @@ export async function decideWithForm(whole: ConversationSnapshot, deps: DecideDe
     && order.form.status === "en_armado" && hasOrder(order.form) && matterAction(s.config.mode, s.config.enabledTopics) === "reply") {
     const now = new Date(s.now);
     const step = nextOrderStep(order.form, {
-      knowledge: deps.knowledge, branches: knownBranches(deps.knowledge, deps.branchNames ?? {}), now, consumed: false, suggested: order.suggested ?? [],
+      knowledge: deps.knowledge, branches: knownBranches(deps.knowledge, deps.branchNames ?? {}), now, consumed: false, suggested: order.suggested ?? [], askPlace: order.askPlace ?? null,
       outOfHoursSaid: noticeAlreadySaid(s, deps.knowledge, OUT_OF_HOURS_PREFIX, now),
     });
     const text = step.kind === "ask" ? `${d.text} ${step.text}` : null;
@@ -587,7 +590,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     if (form === null || knowledgeOrNull === null || !hasOrder(form) || !isActive(form)) return null;
     const allowed = matterAction(s.config.mode, s.config.enabledTopics);
     if (allowed === null) return null;
-    const step = nextOrderStep(form, { knowledge: knowledgeOrNull, branches, now, consumed: order?.consumed === true, suggested: order?.suggested ?? [], outOfHoursSaid: noticeAlreadySaid(s, knowledgeOrNull, OUT_OF_HOURS_PREFIX, now) });
+    const step = nextOrderStep(form, { knowledge: knowledgeOrNull, branches, now, consumed: order?.consumed === true, suggested: order?.suggested ?? [], askPlace: order?.askPlace ?? null, outOfHoursSaid: noticeAlreadySaid(s, knowledgeOrNull, OUT_OF_HOURS_PREFIX, now) });
     if (step.kind === "none") return null;
     // Falta algo que ya se preguntó, o el texto no se puede mandar: pasa a una persona con lo que se juntó.
     if (step.kind === "stuck" || step.text.length > MAX_REPLY_CHARS || leakCodes(step.text).length > 0 || mentionsContact(step.text, contactNames)) return derive("ORDER_REQUESTED", { intent: "pedido", ...extra });
@@ -1027,8 +1030,15 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
       const offers = (b: KnownBranch) => service.services.filter((asked) => asked.rows.some((r) => r.branchId === b.id && r.available)).length;
       const all = branches.filter((b) => offers(b) === service.services.length);
       const offering = (all.length > 0 || !service.general ? all : branches.filter((b) => offers(b) > 0)).map((b) => ({ id: b.id, point: knowledge.branchPoint?.(b.id) ?? null }));
-      const near = await nearestToMessage(geo, answerText, offering, knownPlaces(knowledge));
-      if (near.length > 0) place = { kind: "nearest", ids: near };
+      const places = knownPlaces(knowledge);
+      const near = await nearestToMessage(geo, placeAt(publicMessages, publicMessages.length - 1, places), offering, places);
+      if (near.ids.length > 0) place = { kind: "nearest", ids: near.ids };
+      // Hay más de un lugar igual, o la referencia no se conoce: se le pregunta lo que falta, una vez (17/12).
+      const ask = near.ask;
+      const allowed = effectiveAction(mode, "servicios", enabledTopics);
+      if (ask !== null && allowed !== null && !publicMessages.some((m) => m.author === "agent" && inThisSegment(m) && asksPlace(m.text, ask))) {
+        return { ...base, ...handoff, action: allowed, reason: "BRANCH_ASKED", template: "ASK_SERVICE_BRANCH", text: askServicePlaceText(ask), topic: "servicios", intent: "consulta", topicEnabled: enabledTopics.includes("servicios") };
+      }
     }
     if (place.kind !== "none") base.answerBranchId = "ids" in place && place.ids.length === 1 ? place.ids[0] : null;
     const reply = service === null || place.kind === "none" ? null : serviceReply(service, place, {});

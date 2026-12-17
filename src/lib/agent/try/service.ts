@@ -18,6 +18,7 @@
 import { leakCodes, type LeakCode } from "../core/final-check";
 import type { AgentModel } from "../core/model";
 import type { GeoClient } from "../core/geo";
+import type { GeoProvider } from "../core/types";
 import { withOrderForm } from "../core/order-agent";
 import { hasOrder, type OrderForm } from "../core/order-form";
 import { revalidate, type Revalidation } from "../core/revalidate";
@@ -122,8 +123,8 @@ export interface TryDeps {
   clock?: () => Date;
   /** Cuándo entró el pedido a la función: el plazo del mensaje cuenta desde ahí. Si falta, desde `now`. */
   enteredAt?: Date;
-  /** El servicio de mapas, si la clave está cargada. Se usa solo si la prueba tiene prendida la geolocalización. */
-  geo?: GeoClient | null;
+  /** El servicio de mapas que elige la prueba. Con la geolocalización apagada no se arma ninguno. */
+  geo?: (provider: GeoProvider) => GeoClient | null;
 }
 
 /** Lo que se puede elegir en la situación de partida, del conocimiento vigente: las sucursales que atienden público y las obras sociales y programas cargados. */
@@ -160,6 +161,8 @@ export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResul
   const before = tryBudget(await deps.loadSpend(), undefined, style);
   if (!before.canRun) return { ok: false, code: "budget", budget: before };
 
+  const provider = parsed.request.scenario.geolocation;
+  const geo = provider === undefined ? null : deps.geo?.(provider) ?? null;
   const { base, messages, state } = buildTryConversation(parsed.request, deps.options, deps.now);
   const snapshot = buildSnapshot(messages, state, base);
   const calls: ModelCallRecord[] = [];
@@ -208,7 +211,7 @@ export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResul
     made = await runTurn<SimResult>({
       decide: async (round) => {
         if (round === 2) rounds.push(newRound());
-        const result = await runSnapshot(round === 1 ? snapshot : snapshotNow(), fresh, model, parsed.request.form, deps.geo ? { client: deps.geo, calls: [] } : null);
+        const result = await runSnapshot(round === 1 ? snapshot : snapshotNow(), fresh, model, parsed.request.form, geo ? { client: geo, calls: [] } : null);
         // El agente toma una llamada frenada como una falla del modelo y sigue: acá el mensaje se corta.
         if (recordFailed) throw new RecordFailed();
         current().result = result;

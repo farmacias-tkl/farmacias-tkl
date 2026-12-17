@@ -17,6 +17,8 @@
 import { HOME_DELIVERY_OPTION, MENU_CLOSING_PREFIX, MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION, PICKUP_OPTION } from "../core/gate-patterns";
 import { WAIT_MINUTES } from "../core/order-flow";
 import { parseOrderForm, type OrderForm } from "../core/order-form";
+import type { GeoProvider } from "../core/types";
+import { GEO_PROVIDERS } from "../geo/options";
 import type { SimMessage, SimState } from "../sim/runner";
 
 export const TRY_KINDS = ["nueva", "envio", "retiro"] as const;
@@ -39,8 +41,8 @@ export const withStyle = (scenario: TryScenario, style: "actual" | "redactado"):
 export type TryCoverage = { type: "sin_contestar" } | { type: "particular" } | { type: "obra_social"; insurerId: string };
 
 export interface TryScenario {
-  /** La geolocalización (15/12), prendida para esta prueba. Sin el campo, apagada. */
-  geolocation?: boolean;
+  /** Con qué servicio se ubica lo que escribe el cliente en esta prueba (15/12 y 17/12). Sin el campo, la geolocalización está apagada. */
+  geolocation?: GeoProvider;
   /** Cómo contesta las consultas informativas en esta prueba (17/12). Sin el campo, el modo actual. */
   replyStyle?: "redactado";
   kind: TryKind;
@@ -119,8 +121,9 @@ function parseScenario(v: unknown, options: TryOptions): TryScenario | null {
   if (v.replyStyle !== undefined && v.replyStyle !== "redactado") return null;
   const replyStyle = v.replyStyle === "redactado" ? { replyStyle: "redactado" as const } : {};
   if (v.waiting !== undefined && typeof v.waiting !== "boolean") return null;
-  if (v.geolocation !== undefined && typeof v.geolocation !== "boolean") return null;
-  const geolocation = v.geolocation === true ? { geolocation: true as const } : {};
+  const provider = GEO_PROVIDERS.find((p) => p === v.geolocation);
+  if (v.geolocation !== undefined && provider === undefined) return null;
+  const geolocation = provider === undefined ? {} : { geolocation: provider };
   const waiting = v.waiting === true;
   const kind = TRY_KINDS.find((k) => k === v.kind);
   if (!kind) return null;
@@ -263,7 +266,7 @@ export function buildTryConversation(request: TryRequest, options: TryOptions, n
       nowMinute: minute(Math.max(now.getTime() + request.advancedMs, newest)),
       // Pasó el tiempo: se decide sin mensaje nuevo, y sin llamar al modelo por lo que ya se decidió.
       ...(request.tick ? { clock: true } : {}),
-      ...(scenario.geolocation === true ? { geolocation: true } : {}),
+      ...(scenario.geolocation === undefined ? {} : { geolocation: scenario.geolocation }),
       ...(scenario.replyStyle === undefined ? {} : { replyStyle: scenario.replyStyle }),
     },
   };

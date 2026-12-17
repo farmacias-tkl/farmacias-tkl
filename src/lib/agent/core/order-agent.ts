@@ -15,7 +15,7 @@
  */
 import { mapLink } from "./geo";
 import { knownPlaces } from "./geo-locate";
-import { placeText } from "./geo-place";
+import { placeAt } from "./geo-place";
 import { withoutHandoff } from "./handoff";
 import { decideWithForm, effectiveBranchId, type DecideDeps, type Decision } from "./decide";
 import type { LeakCode } from "./final-check";
@@ -64,7 +64,7 @@ export async function decideWithOrder(whole: ConversationSnapshot, deps: DecideD
   const s = withoutHandoff(whole);
   const intake = await advanceOrderForm(prior, s, deps);
   const form = intake.form;
-  const made = await decideWithForm(withOrderForm(whole, form), deps, { form, consumed: intake.consumed, suggested: intake.suggested });
+  const made = await decideWithForm(withOrderForm(whole, form), deps, { form, consumed: intake.consumed, suggested: intake.suggested, askPlace: intake.askPlace });
   // Si al decidir se abrió el pedido ("quiero hacer un pedido para retirar en X"), la sucursal y la
   // modalidad que trae la ficha ya son parte de la conversación: la decisión se tomó con ellas, y al
   // revalidar no son un cambio (16/12).
@@ -83,9 +83,7 @@ export async function decideWithOrder(whole: ConversationSnapshot, deps: DecideD
       const at = s.messages.findIndex((m) => m.id === messageId);
       if (origin === null || at < 0) return null;
       // La misma tanda del cliente que se ubicó, leída igual: la tarifa y el recorrido son de la misma dirección.
-      let from = at;
-      while (from > 0 && s.messages[from - 1].author === "customer" && !s.messages[from - 1].isInternalNote) from--;
-      const place = placeText(s.messages.slice(from, at + 1).map((m) => m.text ?? "").join("\n").trim(), knownPlaces(deps.knowledge));
+      const place = placeAt(s.messages, at, knownPlaces(deps.knowledge));
       return place !== null && place.kind === "address" ? mapLink(origin, place.text) : null;
     },
   };
