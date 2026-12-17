@@ -323,6 +323,18 @@ void (async () => {
     assert.equal(own.decision.action, "derive");
   });
 
+  await test("un beneficio que cambia con la sucursal, junto con otra consulta: va el de la sucursal que nombra, no el de la conversación", async () => {
+    const compose = writes(["Hacemos envíos a domicilio en {z1}.", "z1"], ["{f1}", "f1"]);
+    const ask = (text: string) => run([c(0, text)], { understand: reads([{ kind: "envios" }, { kind: "promociones" }]), compose, verify: YES }, { k: "beneficios", state: { branchId: "s-jazmin" } });
+    const named = await ask("¿Hacen envíos? ¿Y qué descuento hay por pago en efectivo en Ámbar?");
+    assert.ok(named.decision.text?.includes("en TKL Ámbar tenés 21%") && !named.decision.text.includes("15%"), String(named.decision.text));
+    const own = await ask("¿Hacen envíos? ¿Y qué descuento hay por pago en efectivo?");
+    assert.ok(own.decision.text?.includes("en TKL Jazmín tenés 15%"), String(own.decision.text));
+    // Con dos sucursales nombradas no hay un texto solo: el descuento no sale.
+    const two = await ask("¿Hacen envíos? ¿Y qué descuento hay por pago en efectivo en Ámbar y en Rosal?");
+    assert.ok(!/\d+%/.test(two.decision.text ?? ""), String(two.decision.text));
+  });
+
   console.log(`\nredacted: ${passed} ok, ${failures.length} fail`);
   if (failures.length > 0) process.exit(1);
 })();

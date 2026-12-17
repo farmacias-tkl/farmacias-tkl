@@ -638,7 +638,7 @@ export function importWorkbook(file: Uint8Array, input: { branches: TemplateBran
     const shown = (r.plain("descuento") ?? "").replace(/\s/g, "");
     const percent = /^(\d{1,2})(?:[.,](\d))?%$/.exec(shown);
     if (cell === null) r.fail("descuento", "falta el dato");
-    else if (typeof cell === "number" && cell > 0 && cell < 1) porcentaje = String(Math.round(cell * 1000) / 10).replace(".", ",");
+    else if (typeof cell === "number" && cell > 0 && cell < 1 && !shown.includes("$")) porcentaje = String(Math.round(cell * 1000) / 10).replace(".", ",");
     else if (percent) porcentaje = percent[2] === undefined || percent[2] === "0" ? percent[1] : `${percent[1]},${percent[2]}`;
     else if (typeof cell === "number" && shown.includes("$") && cell >= 1 && Math.abs(cell * 100 - Math.round(cell * 100)) < 1e-6) importe = String(Math.round(cell * 100) / 100).replace(".", ",");
     else if (typeof cell !== "number" && /^\$(?:\d{1,3}(?:\.\d{3})+|\d{1,7})(?:,\d{1,2})?$/.test(shown)) importe = shown.slice(1).replace(/\./g, "");
@@ -659,6 +659,8 @@ export function importWorkbook(file: Uint8Array, input: { branches: TemplateBran
       return branchId;
     });
     const sucursales = except ? open.filter((id) => !named.includes(id)) : (named.filter((id) => id !== undefined) as string[]);
+    // Sin ninguna, la lista vacía se leería como "todas".
+    if (!r.failed && except && sucursales.length === 0) r.fail("sucursales", "no queda ninguna sucursal: sacá la fila, o dejá alguna");
     push("beneficios", r, {
       beneficio: beneficio!, alias, obraSocialId: r.plain("obra social"), dias, rubro: rubro!, noIncluye, porcentaje, importe, minimo: r.amount("mínimo a cargo del cliente"), unoPorCompra: r.yesNo("uno por compra") === true,
       valeEn, seSumaA, noSeSumaA, sucursales, desde: r.day("desde"), hasta: r.day("hasta"),

@@ -43,6 +43,21 @@ test("si pregunta por un día, primero va si ese día aplica", () => {
   // Uno de todos los días no tiene nada que decir del día.
   assert.equal(said(CUPON, { asked: [day(0, "2026-12-15", "martes")] }), said(CUPON));
 });
+test("revisión 17/12: rubros con sucursales distintas, un mínimo común, y un día después de que vence", () => {
+  // Cada rubro en su sucursal: no se ofrece el de una en la otra.
+  const split = benefit({ name: "Club Inventado", rows: [row({ branchIds: ["a"] }), row({ category: "perfumeria", percent: "10", branchIds: ["b"] })] });
+  assert.equal(said(split), "branch");
+  assert.equal(said(split, { branchId: "a" }), "Con Club Inventado, en TKL Ámbar tenés 20% de descuento en medicamentos, sobre el precio de venta al público. Vale solo en el mostrador.");
+  assert.equal(said(split, { namedBranchId: "b" }), "Con Club Inventado, en TKL Jazmín tenés 10% de descuento en perfumería, sobre el precio de venta al público. Vale solo en el mostrador.");
+  // El mismo mínimo en todas las filas se dice; con mínimos distintos no hay una frase que valga.
+  const floor = (second: string | null) => benefit({ name: "Club Inventado", rows: [row({ minimum: "20000" }), row({ category: "perfumeria", percent: "10", minimum: second })] });
+  assert.match(said(floor("20000")) as string, /tenés 20% de descuento en medicamentos y 10% en perfumería, sobre el precio de venta al público si lo que queda a tu cargo, después de la obra social, es de \$20\.000 o más\. Con menos no aplica\./);
+  assert.equal(said(floor(null)), null);
+  // Pregunta por un día en que ya no está vigente.
+  const ends = benefit({ name: "Club Inventado", days: [5], until: "2026-12-17" });
+  assert.match(said(ends, { asked: [{ offset: 1, date: "2026-12-18", dayName: "viernes", holiday: false }] }) as string, /^Mañana no aplica: vale hasta el 17 de diciembre\. Con Club Inventado/);
+  assert.match(said(ends, { asked: [{ offset: 0, date: "2026-12-11", dayName: "viernes", holiday: false }] }) as string, /^Hoy aplica\./);
+});
 test("una sucursal que nombra y no lo tiene", () => {
   assert.equal(said(CLUB, { namedBranchId: "d" }), `En TKL Laurel no vale. ${said(CLUB)}`);
   assert.equal(said(CLUB, { namedBranchId: "a" }), said(CLUB));
@@ -79,10 +94,18 @@ test("con otra cosa en la misma consulta, no", () => {
   assert.equal(turn("¿Tienen descuentos?"), null, "sin nombrar ninguno");
   assert.equal(turn("¿Hacen envíos? ¿Y tienen descuento con Billetera Inventada?"), null, "otra pregunta, en otra oración");
   assert.equal(turn("¿Hacen envíos y tienen descuento con Billetera Inventada?"), null, "otra pregunta, en la misma");
+  assert.equal(turn("¿Cuánto pago por mi compra con Club Inventado?"), null, "cuánto paga");
+  assert.equal(turn("¿Cuánto me sale con Club Inventado?"), null, "cuánto sale");
+  assert.equal(turn("¿Qué medicamentos tienen en oferta con Club Inventado?"), null, "qué productos");
   assert.equal(turn("¿Tienen descuento con Billetera Inventada? ¿Tienen promociones?"), null);
   // Lo que sigue a la consulta sin cambiarla: un saludo, un día, con qué se suma.
   assert.deepEqual(turn("Hola, buenas tardes. ¿Tienen descuento con Billetera Inventada? ¿Y hoy? Gracias"), [["Billetera Inventada"], []]);
   assert.deepEqual(turn("¿Tienen descuento con Billetera Inventada? ¿Y se suma con la obra social?"), [["Billetera Inventada"], ["obra_social"]]);
+});
+test("revisión 17/12: nombrar con qué lo quiere usar es preguntar si se suma, con o sin el verbo", () => {
+  assert.deepEqual(turn("¿Puedo usar Club Inventado con el descuento de la obra social?"), [["Club Inventado"], ["obra_social"]]);
+  assert.deepEqual(turn("¿Club Inventado vale pagando en efectivo?"), [["Club Inventado"], ["efectivo"]]);
+  assert.deepEqual(turn("¿Billetera Inventada sirve con las promos?"), [["Billetera Inventada"], ["promociones"]]);
 });
 test("si pregunta con qué se suma, con qué", () => {
   assert.deepEqual(turn("¿Billetera Inventada se suma con la obra social?"), [["Billetera Inventada"], ["obra_social"]]);

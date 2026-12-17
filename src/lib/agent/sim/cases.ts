@@ -477,6 +477,10 @@ const DELIVERY_INSURER_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[
   return [
     { ...base, name: `os-envio-a-una-zona-que-la-trabaja-${style}`, messages: [c(0, "¿Trabajan con Obra Social Alfa con envío a Palermo?")], expect: { action: "reply", reason, exactText: yes } },
     { ...base, name: `os-envio-a-una-zona-que-no-la-trabaja-pasa-a-una-persona-${style}`, messages: [c(0, "¿Trabajan con Obra Social Alfa con envío a Villa Ficticia?")], expect: { action: "derive", reason: "INSURER_NOT_ACCEPTED", noText: true } },
+    // Revisión 17/12: un lugar de una pregunta anterior no decide por un envío a otro lado; sin otro destino, sí vale.
+    { ...base, name: `os-envio-a-otro-lugar-no-vale-la-zona-de-antes-${style}`, messages: [c(0, "¿Qué horario tienen en Palermo?"), agente(1, "Hoy TKL Ámbar abre de 08:00 a 20:00."), c(2, "¿Trabajan con Obra Social Alfa con envío a Ciudad Imaginaria?")],
+      expect: { action: "reply", reason: "BRANCH_ASKED", exactText: ask } },
+    { ...base, name: `os-envio-vale-la-zona-que-dijo-antes-${style}`, messages: [c(0, "¿Qué horario tienen en Palermo?"), agente(1, "Hoy TKL Ámbar abre de 08:00 a 20:00."), c(2, "¿Trabajan con Obra Social Alfa con envío a domicilio?")], expect: { action: "reply", reason, exactText: yes } },
     { ...base, name: `os-envio-sin-zona-la-pregunta-${style}`, messages: asked.slice(0, 1), expect: { action: "reply", reason: "BRANCH_ASKED", exactText: ask, needsHuman: false } },
     { ...base, name: `os-envio-contesta-la-zona-${style}`, messages: [...asked, c(2, "Palermo")], expect: { action: "reply", reason: "INSURER_ACCEPTED", exactText: yes, modelCalls: 0 } },
     { ...base, name: `os-envio-contesta-una-zona-que-no-la-trabaja-${style}`, messages: [...asked, c(2, "a Villa Ficticia")], expect: { action: "derive", reason: "INSURER_NOT_ACCEPTED", noText: true } },

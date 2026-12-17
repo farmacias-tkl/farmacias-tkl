@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { BRANCH_A, BRANCH_B, BRANCH_DEPOSITO, sampleContent } from "./fixture";
 import { contentHash, parseKnowledgeContent, type KnowledgeContent } from "./schema";
 import { knowledgeSource } from "./source";
+import * as XLSX from "xlsx";
 import { formatIssue, importWorkbook } from "./workbook";
 import { INPUT, add, build, filled, templateTables, type Tables } from "./workbook-fixture";
 
@@ -51,6 +52,12 @@ test("las filas de un mismo beneficio: otro rubro, o el mismo rubro en otras suc
   assert.match(errors([row(), row({ rubro: "perfumeria_masiva", dias: [2] })]).join(" | "), /beneficios\.1\.dias/);
   assert.match(errors([row(), row({ rubro: "perfumeria_masiva", valeEn: ["mostrador", "envio"] })]).join(" | "), /beneficios\.1\.valeEn/);
 });
+test("revisión 17/12: el mismo rubro en tres filas se mira contra todas las anteriores", () => {
+  const third = (c: KnowledgeContent) => { c.sucursales.push({ ...c.sucursales.find((s) => s.branchId === BRANCH_A)!, branchId: "suc-inventada-c" }); c.promocionesPorSucursal.push({ ...c.promocionesPorSucursal.find((s) => s.branchId === BRANCH_A)!, branchId: "suc-inventada-c" }); };
+  const three = (last: string[]) => [row({ sucursales: [BRANCH_A] }), row({ porcentaje: "15", sucursales: [BRANCH_B] }), row({ porcentaje: "10", sucursales: last })];
+  assert.deepEqual(errors(three(["suc-inventada-c"]), third), []);
+  assert.match(errors(three([BRANCH_B, "suc-inventada-c"]), third).join(" | "), /beneficios\.2\.sucursales/);
+});
 test("una versión guardada sin la sección se lee igual, y su huella no cambia", () => {
   const before = sampleContent() as unknown as Record<string, unknown>;
   delete before.beneficios;
@@ -93,6 +100,8 @@ test("planilla: la hoja viene vacía en la modelo, se importa, y la planilla de 
     assert.ok(!out.ok && out.issues.some((i) => formatIssue(i).includes(`columna "${column}"`)), out.ok ? `sin error en ${column}` : out.issues.map(formatIssue).join(" | "));
   };
   issue({ descuento: 20 }, "descuento");
+  // Sacar todas las sucursales no es "todas".
+  issue({ sucursales: "todas menos Sucursal Inventada A y Sucursal Inventada B" }, "sucursales");
   issue({ descuento: "mucho" }, "descuento");
   issue({ "días": "a veces" }, "días");
   issue({ rubro: "juguetes" }, "rubro");
@@ -100,6 +109,13 @@ test("planilla: la hoja viene vacía en la modelo, se importa, y la planilla de 
   issue({ "no se suma a": "nada" }, "no se suma a");
   issue({ sucursales: "Sucursal Que No Existe" }, "sucursales");
   issue({ "obra social": "os-no-existe" }, "obra social");
+  // Un importe de centavos con formato de moneda no es un porcentaje.
+  const cents = filled();
+  add(cents, SHEET, { beneficio: "Billetera Inventada", rubro: "medicamentos", descuento: 0.5, "dónde vale": "mostrador" });
+  const wb = XLSX.read(build(cents), { type: "buffer" });
+  wb.Sheets[SHEET][XLSX.utils.encode_cell({ r: 1, c: cents[SHEET][0].indexOf("descuento") })].z = '"$"#,##0.00';
+  const out = importWorkbook(XLSX.write(wb, { type: "buffer", bookType: "xlsx" }), INPUT);
+  assert.ok(!out.ok && out.issues.some((i) => formatIssue(i).includes('columna "descuento"')), out.ok ? "50 centavos pasó por 50%" : out.issues.map(formatIssue).join(" | "));
   const old = filled();
   delete old[SHEET];
   assert.equal(run(old).ok, true);

@@ -83,8 +83,9 @@ export function benefitText(b: Benefit, c: BenefitContext): { kind: "text"; text
   if (!isPlainName(b.name) || b.rows.length === 0) return null;
   const nameOf = (id: string): string | null => { const name = Object.hasOwn(c.branchNames, id) ? String(c.branchNames[id]) : ""; return isPlainName(name) ? name : null; };
   const cover = (row: BenefitRow) => (row.branchIds.length === 0 ? [...c.publicBranchIds] : c.publicBranchIds.filter((id) => row.branchIds.includes(id)));
-  // Dos filas del mismo rubro: el beneficio es distinto según la sucursal (el descuento por efectivo).
-  const perBranch = b.rows.some((row, i) => b.rows.some((other, j) => j > i && other.category === row.category));
+  // Filas con sucursales distintas: el beneficio es distinto según la sucursal (el descuento por efectivo, o un rubro que está solo en algunas).
+  const sameCover = (x: BenefitRow, y: BenefitRow) => { const a = cover(x), z = cover(y); return a.length === z.length && a.every((id) => z.includes(id)); };
+  const perBranch = b.rows.some((row) => !sameCover(row, b.rows[0]));
   let rows = [...b.rows];
   let at = "", where = "";
   const lead: string[] = [];
@@ -117,13 +118,17 @@ export function benefitText(b: Benefit, c: BenefitContext): { kind: "text"; text
     for (const day of c.asked) {
       const when = day.offset === 0 ? "Hoy" : day.offset === 1 ? "Mañana" : `El ${day.dayName} ${dateSaid(day.date)}`;
       const itsDay = b.days.includes(weekdayNumber(day.date));
+      // Ese día ya no está vigente.
+      if (b.until !== null && day.date > b.until) { lead.push(`${when} no aplica: vale hasta el ${dateSaid(b.until)}.`); continue; }
       lead.push(itsDay && !day.holiday ? `${when} aplica.` : itsDay ? `${when} no aplica porque es feriado.` : `${when} no aplica: vale ${daysSaid(b.days)}.`);
     }
   }
   const offers = rows.map((row, i) => (row.percent !== null
     ? `${row.percent}%${i === 0 || rows[i - 1].percent === null ? " de descuento" : ""}${CATEGORY_IN[row.category]}`
     : `${money(row.amount ?? "0")} de descuento${row.category === "toda_la_compra" ? " por compra" : CATEGORY_IN[row.category]}`));
-  const minimum = rows.length === 1 ? rows[0].minimum : null;
+  // El mínimo se dice si es el mismo en todo lo que se ofrece; con mínimos distintos no hay una frase que valga.
+  if (rows.some((row) => row.minimum !== rows[0].minimum)) return null;
+  const minimum = rows[0].minimum;
   const excludes = [...new Set(rows.flatMap((row) => row.excludes))];
   const inPlaces = PLACES.filter(([place]) => b.places.includes(place)).map(([, said]) => said);
   const notInPlaces = PLACES.filter(([place]) => !b.places.includes(place)).map(([, said]) => said);
@@ -178,6 +183,8 @@ const AROUND = new Set((
 ).split(" "));
 const COMBINES = /(?<![A-Z])(?:SUMA|SUMAN|SUMAR|ACUMULA|ACUMULAN|ACUMULAR|ACUMULABLE|COMBINA|COMBINAN|COMBINAR|JUNTO|JUNTOS|ADEMAS|ENCIMA|APARTE)(?![A-Z])/;
 const SAYS_INSURER = /(?<![A-Z])(?:OBRAS? SOCIAL(?:ES)?|PREPAGA|MUTUAL|COBERTURA)(?![A-Z])/;
+const ASKS_TOTAL = /(?<![A-Z])CUANTO (?:ME |TE |SE |NOS )?(?:PAGO|PAGAS|PAGAR|PAGARIA|PAGA|SALE|SALDRIA|CUESTA|QUEDA|QUEDARIA|ES|SERIA)(?![A-Z])/;
+const ASKS_PRODUCTS = /(?<![A-Z])(?:QUE|CUALES) (?:MEDICAMENTOS|REMEDIOS|PRODUCTOS|COSAS)(?![A-Z])/;
 const SAYS_PROMOTION = /(?<![A-Z])(?:PROMOS?|PROMOCION(?:ES)?|OFERTAS?)(?![A-Z])/;
 
 export interface BenefitTurn {
@@ -197,6 +204,8 @@ export function readBenefitTurn(texts: readonly string[], o: { benefits: readonl
   if (benefits.length === 0 || OTHER_MARK.test(joined)) return null;
   // Una consulta de envío al lado ("¿hacen envíos y tienen descuento con…?") es otra consulta.
   if (asksShipping(joined)) return null;
+  // Cuánto termina pagando, o qué productos entran: eso no lo dice la hoja.
+  if (ASKS_TOTAL.test(fold(joined)) || ASKS_PRODUCTS.test(fold(joined))) return null;
   // Oración por oración: lo que queda después de sacar los días, los nombres de los beneficios y los de las sucursales. La que nombra el
   // beneficio puede preguntar por él; las demás solo pueden acompañarla.
   const known = [...benefits.flatMap((b) => [b.name, ...b.aliases]), ...o.branchNames].map(fold).filter(Boolean).sort((a, b) => b.length - a.length);
@@ -208,12 +217,13 @@ export function readBenefitTurn(texts: readonly string[], o: { benefits: readonl
   }
   const folded = fold(joined.replace(INSURER_MARK, " "));
   const others = o.insurerIds.filter((id) => !benefits.some((b) => b.insurerId === id)).length;
-  if (!COMBINES.test(folded) && others === 0) return { benefits, targets: [] };
   const cash = benefits.some(isCash);
+  // Nombrar con qué lo quiere usar ("¿puedo usarlo con la obra social?") es preguntar si se suma, con o sin el verbo.
   const targets: BenefitTarget[] = [
     ...(others > 0 || SAYS_INSURER.test(folded) ? ["obra_social" as const] : []),
     ...(!cash && SAYS_CASH.test(folded) ? ["efectivo" as const] : []),
     ...(SAYS_PROMOTION.test(folded) ? ["promociones" as const] : []),
   ];
+  if (targets.length === 0 && !COMBINES.test(folded)) return { benefits, targets: [] };
   return { benefits, targets: benefits.length > 1 || targets.length === 0 ? "unknown" : targets };
 }

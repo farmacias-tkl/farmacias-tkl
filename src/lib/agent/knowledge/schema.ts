@@ -715,8 +715,8 @@ function crossChecks(c: KnowledgeContent, checkPrograms: boolean): string[] {
       : !same(b.noSeSumaA, first.noSeSumaA) ? "noSeSumaA" : b.desde !== first.desde ? "desde" : b.hasta !== first.hasta ? "hasta" : null;
     if (differs !== null) errors.push(`beneficios.${i}.${differs}: las filas de un mismo beneficio tienen que decir lo mismo en esta columna`);
     // El mismo rubro en dos filas: cada una con sus sucursales, sin repetir ninguna.
-    const twin = c.beneficios.slice(0, i).find((x) => normalizeName(x.beneficio) === key && x.rubro === b.rubro);
-    if (twin !== undefined && (b.sucursales.length === 0 || twin.sucursales.length === 0 || b.sucursales.some((id) => twin.sucursales.includes(id)))) {
+    const twins = c.beneficios.slice(0, i).filter((x) => normalizeName(x.beneficio) === key && x.rubro === b.rubro);
+    if (twins.some((twin) => b.sucursales.length === 0 || twin.sucursales.length === 0 || b.sucursales.some((id) => twin.sucursales.includes(id)))) {
       errors.push(`beneficios.${i}.sucursales: el mismo beneficio y rubro en dos filas va con sucursales distintas en cada una`);
     }
   });

@@ -373,6 +373,8 @@ export async function decideWithForm(whole: ConversationSnapshot, deps: DecideDe
  * En un pedido con envío (17/12): lo que dice la hoja "Envíos en días especiales" de hoy, y del día
  * para el que lo pide. Va al final de lo que se le contesta, una sola vez por tramo.
  */
+/** "Con envío a Villa Tal": dice a dónde iría. "A domicilio", "a mi casa" o "para mañana" no dicen el lugar. */
+const NAMES_DESTINATION = /env[ií]os?\s+(?:a|hasta|para|en)\s+(?!domicilio|casa|mi\s|la\s+casa|el\s+d[ií]a|hoy|ma[ñn]ana|el\s+(?:lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo))\p{L}/iu;
 function withSpecialShipping(d: Decision, s: ConversationSnapshot, deps: DecideDeps, form: OrderForm | null): Decision {
   const special = deps.knowledge?.specialShippingDays?.() ?? [];
   if (special.length === 0 || form === null || d.action !== "reply" || d.text === null || d.reason === "WAIT_NOTICE") return d;
@@ -1027,6 +1029,8 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     for (let i = said.length - 1; i >= 0; i--) {
       const zone = zoneNamedIn(said[i].text as string, zonePlaces, (zoneAsked && sinceLastReply.some((m) => m.id === said[i].id)) || (inOrder && bringsAddress(said[i].text as string)));
       if (zone !== null) return zone.originBranchId;
+      // "Con envío a X", y X no es una zona conocida: lo que dijo antes fue por otro lugar, y no decide por este.
+      if (!inOrder && sinceLastReply.some((m) => m.id === said[i].id) && NAMES_DESTINATION.test(said[i].text as string)) return null;
     }
     return inOrder ? undefined : null;
   })();
@@ -1117,7 +1121,13 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     return { ...base, ...about, ...handoff, action: allowed, reason: "ANSWERED_BY_CODE", template: "BENEFIT_INFO", text: withIdentity(text) };
   }
   // Con otra consulta en el mismo turno: en el modo redactado, el texto de cada beneficio nombrado va como un dato entero.
-  const benefitFacts = !benefitsOpen ? [] : benefitsNamed(safeTurn.join(" . "), benefitList, asked.insurerIds).flatMap((b) => { const text = benefitSaid(b, here, null, []); return text === null || text === "branch" ? [] : [{ text, insurerId: b.insurerId }]; });
+  // Con la sucursal que nombra, si es una; con dos o más no hay un texto solo, y el que cambia con la sucursal no sale.
+  const factPlace = benefitsOpen && benefitTurn === null ? readNamedPlace({ ...placeInput, choice: undefined }) : null;
+  const factNamed = factPlace !== null && factPlace.kind === "branches" && factPlace.current ? factPlace.ids : [];
+  const benefitFacts = !benefitsOpen ? [] : benefitsNamed(safeTurn.join(" . "), benefitList, asked.insurerIds).flatMap((b) => {
+    const text = benefitSaid(b, factNamed.length > 1 ? null : here, factNamed.length === 1 ? factNamed[0] : null, []);
+    return text === null || text === "branch" ? [] : [{ text, insurerId: b.insurerId }];
+  });
   // Contestó a qué zona va el envío: la respuesta por la obra social que había preguntado la arma el código, sin modelo.
   // Si en vez de eso pregunta otra cosa, o trae algo para una persona, sigue el camino de siempre.
   if (zoneAsked && !(form !== null && hasOrder(form)) && asked.insurerIds.length === 0 && !unanswered.some((m) => m.text !== null && (/[?¿]/.test(m.text) || matterInText(m.text) !== null || insistsInText(m.text)))) {
