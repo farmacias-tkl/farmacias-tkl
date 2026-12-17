@@ -119,8 +119,36 @@ void (async () => {
     assert.deepEqual([lie.decision.action, lie.decision.verification.failedRule], ["derive", "POLARITY"]);
     const ask = await run([c(0, "¿vacunan?")], { understand: vaccines(null) }, { k: "servicios" });
     assert.equal(ask.decision.text, SERVICE_ASK_TEXT);
-    const other = await run([c(0, "¿vacunan el sábado en Inventada A?")], { understand: vaccines("Inventada A") }, { k: "servicios" });
-    assert.equal(other.decision.action, "derive");
+  });
+  await test("un servicio con un día: va también si ese día abre, y sin eso no sale", async () => {
+    const asked = (days: string[]) => reads([{ kind: "servicios", place: "Inventada A", services: ["Aplicación de vacunas"], days }]);
+    const yes: [string, ...string[]] = ["Sí, en TKL Inventada A aplicamos vacunas.", "s1"];
+    const q = [c(0, "¿Vacunan el domingo en Inventada A?")];
+    // Aunque el modelo no haya anotado el día, lo lee el código.
+    for (const days of [["dia_5"], []]) {
+      const silent = await run(q, { understand: asked(days), compose: writes(yes), verify: YES }, { k: "servicios" });
+      assert.deepEqual([silent.decision.action, silent.decision.verification.failedRule], ["derive", "INCOMPLETE"]);
+    }
+    const closed = await run(q, { understand: asked(["dia_5"]), compose: writes(yes, ["El domingo TKL Inventada A no abre.", "h1"]), verify: YES }, { k: "servicios" });
+    assert.equal(closed.decision.action, "reply", JSON.stringify(closed.decision));
+    assert.match(closed.decision.text ?? "", /El domingo TKL Inventada A no abre\./);
+    const wrong = await run(q, { understand: asked(["dia_1"]) }, { k: "servicios" });
+    assert.equal(wrong.decision.verification.failedRule, "DAY_CONFLICT");
+  });
+  await test("el cliente dice con palabras que pagó, o insiste: pasa a una persona aunque el modelo no lo haya marcado", async () => {
+    const vaccines: Script = { understand: reads([{ kind: "servicios", place: "Inventada A", services: ["Aplicación de vacunas"] }]), compose: writes(["Sí, en TKL Inventada A aplicamos vacunas.", "s1"]), verify: YES };
+    const paid = await run([c(0, "Ya pagué. ¿Vacunan en Inventada A?")], vaccines, { k: "servicios" });
+    assert.deepEqual([paid.decision.reason, paid.decision.needsHuman], ["PAYMENT_REPORTED", true]);
+    const insists = await run([c(0, "¿Hay alguien? ¿Vacunan en Inventada A?")], vaccines, { k: "servicios" });
+    assert.deepEqual([insists.decision.action, insists.decision.needsHuman], ["derive", true]);
+  });
+  await test("una dirección con altura de una cifra, o un envío en curso junto con otra consulta, no llegan al modelo", async () => {
+    for (const text of ["¿Hacen envíos a Rivadavia 7?", "hacen envios a la calle inventada 7", "¿Cuándo llega mi pedido? ¿Cuánto sale el envío?", "¿Cuánto sale el envío? ¿Cuándo llega mi pedido?"]) {
+      const r = await run([c(0, text)], { understand: reads([{ kind: "envios" }]), compose: writes(["Hacemos envíos a domicilio en {z1}.", "z1"]), verify: YES });
+      assert.deepEqual([r.decision.action, tasks(r)], ["derive", []], text);
+    }
+    const hour = await run([c(0, "¿Hacen envíos a partir de las 9?")], { understand: reads([{ kind: "envios" }]), compose: writes(["Hacemos envíos a domicilio en {z1}.", "z1"]), verify: YES });
+    assert.ok(tasks(hour).length > 0, "una hora no es una dirección");
   });
   await test("lo que no se puede contestar lo dice el código, y la conversación queda marcada", async () => {
     const r = await run([c(0, "¿a qué hora abre hoy Inventada A? ¿tienen crema ficticia?")], { understand: reads([{ kind: "horarios", place: "Inventada A", days: ["dia_0"] }, { kind: "stock", product: true }]), compose: writes(["Hoy TKL Inventada A abre {h1}.", "h1"]), verify: YES });

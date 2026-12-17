@@ -138,6 +138,8 @@ export default function TryChat({ options, initialBudget, blockedBy, serverNow }
 
   const [session, setSession] = useState<{ startedAt: number; scenario: TryScenario; mode: TryMode } | null>(null);
   const [lanes, setLanes] = useState<Lane[]>([]);
+  /** Con "Los dos": un modo contestó y el otro no. Lo contestado queda (ya se gastó) y se reintenta solo el que falta. */
+  const [missing, setMissing] = useState<{ style: Lane["style"]; tick: boolean } | null>(null);
   const [draft, setDraft] = useState("");
   const [file, setFile] = useState<LocalFile | null>(null);
   const [busy, setBusy] = useState(false);
@@ -160,18 +162,25 @@ export default function TryChat({ options, initialBudget, blockedBy, serverNow }
 
   const chatCount = Math.max(0, ...lanes.map((lane) => lane.entries.filter((e) => e.type === "cliente" || e.type === "agente").length));
 
-  /** Decide cada conversación, una por modo. Si una no sale, no queda ninguna a medias: devuelve `false` y quien llama vuelve atrás. */
-  async function send(current: { startedAt: number; scenario: TryScenario }, list: Lane[], tick = false): Promise<boolean> {
+  /**
+   * Decide cada conversación, una por modo (`only`: solo esa). Devuelve `false` si no salió ninguna, y quien
+   * llama vuelve atrás. Si salió la primera y la segunda no, lo contestado queda y la otra se puede reintentar.
+   */
+  async function send(current: { startedAt: number; scenario: TryScenario }, list: Lane[], tick = false, only?: Lane["style"]): Promise<boolean> {
     setBusy(true); setError(null);
-    const done: Lane[] = [];
+    let done = list, answered = 0;
+    let failed: Lane["style"] | null = null;
     // De a una: el tope del día se mira antes de cada decisión, con lo que gastó la anterior.
-    for (const lane of list) {
+    for (const lane of list.filter((l) => only === undefined || l.style === only)) {
       const added = await decideLane({ ...current, scenario: withStyle(current.scenario, lane.style) }, lane.entries, tick);
-      if (added === null) { setBusy(false); return false; }
-      done.push({ ...lane, entries: [...lane.entries, ...added] });
+      if (added === null) { failed = lane.style; break; }
+      done = done.map((l) => (l.style === lane.style ? { ...l, entries: [...l.entries, ...added] } : l));
+      answered++;
     }
-    setLanes(done);
     setBusy(false);
+    if (answered === 0) return false;
+    setLanes(done);
+    setMissing(failed === null ? null : { style: failed, tick });
     return true;
   }
 
@@ -226,7 +235,7 @@ export default function TryChat({ options, initialBudget, blockedBy, serverNow }
     for (const url of urls.current) URL.revokeObjectURL(url);
     urls.current = [];
     advancedRef.current = 0; setAdvanced(0); setWaiting(false);
-    setSession(null); setLanes([]); setDraft(""); setError(null); setFile(null);
+    setSession(null); setLanes([]); setMissing(null); setDraft(""); setError(null); setFile(null);
     if (fileInput.current) fileInput.current.value = "";
     // También la situación de partida: el pedido escrito en el menú es parte de la prueba.
     setKind("nueva"); setBranchId(""); setCoverage("sin_contestar"); setOrder("");
@@ -243,7 +252,7 @@ export default function TryChat({ options, initialBudget, blockedBy, serverNow }
   }
 
   async function submit() {
-    if (!session || busy) return;
+    if (!session || busy || missing) return;
     const text = draft.trim() === "" ? null : draft;
     if (text === null && file === null) return;
     const mine: Entry = { type: "cliente", text, file, at: now() };
@@ -257,7 +266,7 @@ export default function TryChat({ options, initialBudget, blockedBy, serverNow }
 
   /** Adelanta el reloj 15 minutos y le pide al agente que decida, sin mensaje nuevo: es lo que pasa cuando el cliente espera. */
   async function advanceClock() {
-    if (!session || busy) return;
+    if (!session || busy || missing) return;
     const before = lanes;
     const previous = advancedRef.current;
     advancedRef.current = previous + CLOCK_STEP_MS; setAdvanced(advancedRef.current);
@@ -395,8 +404,17 @@ export default function TryChat({ options, initialBudget, blockedBy, serverNow }
           <p role="status" className="mt-3 text-xs text-gray-500">{busy ? "El agente está decidiendo…" : ""}</p>
           {error && <p role="alert" className="mt-1 text-sm text-red-700">{error}</p>}
 
+          {missing && (
+            <p className="mt-2 flex flex-wrap items-center gap-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+              El modo {TRY_MODE_LABELS[missing.style].toLowerCase()} no contestó este mensaje. El otro sí, y queda.
+              <button type="button" disabled={busy || disabled} onClick={() => void send(session, lanes, missing.tick, missing.style)} className="rounded-md border border-amber-300 bg-white px-2.5 py-1 text-sm font-medium disabled:opacity-50">
+                Reintentar ese modo
+              </button>
+            </p>
+          )}
+
           <div className="mt-3 flex flex-wrap items-center gap-3 rounded-md border border-gray-200 bg-gray-50 px-3 py-2">
-            <button type="button" disabled={busy || disabled || !canAdvance} onClick={() => void advanceClock()} className="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50">
+            <button type="button" disabled={busy || disabled || missing !== null || !canAdvance} onClick={() => void advanceClock()} className="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50">
               Adelantar el reloj 15 minutos
             </button>
             <span className="text-xs text-gray-600">
@@ -409,12 +427,12 @@ export default function TryChat({ options, initialBudget, blockedBy, serverNow }
           ) : (
             <div className="mt-4 border-t border-gray-100 pt-3">
               <textarea
-                aria-label="Mensaje del cliente" className={`${select} h-20`} maxLength={MAX_MESSAGE_CHARS} value={draft} disabled={busy || disabled}
+                aria-label="Mensaje del cliente" className={`${select} h-20`} maxLength={MAX_MESSAGE_CHARS} value={draft} disabled={busy || disabled || missing !== null}
                 onChange={(e) => setDraft(e.target.value)} placeholder="Escribí como si fueras el cliente. También podés pegar un link de receta."
                 onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void submit(); } }}
               />
               <div className="mt-2 flex flex-wrap items-center gap-3">
-                <button type="button" disabled={busy || disabled || (draft.trim() === "" && file === null)} onClick={() => void submit()} className="rounded-md bg-[#1E2D5A] px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50">
+                <button type="button" disabled={busy || disabled || missing !== null || (draft.trim() === "" && file === null)} onClick={() => void submit()} className="rounded-md bg-[#1E2D5A] px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50">
                   Enviar
                 </button>
                 <input ref={fileInput} type="file" accept="image/*,application/pdf" className="hidden" onChange={(e) => pickFile(e.target.files)} />

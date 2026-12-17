@@ -149,12 +149,13 @@ async function reply(c: RedactedContext): Promise<Decision> {
   if (action === null) return { ...c.base, ...known, action: "silent", reason: "MODE_OFF", gate: 1 };
 
   // Los días que escribió el cliente los lee también el código: si el modelo entendió otros, no se contesta.
-  const dated = asked.filter((q) => q.kind === "horarios" || q.kind === "envios" || q.kind === "atencion_por_chat");
+  // Un servicio, solo si pregunta por un día.
+  const literal = readLiteralDays(c.text, daysAhead(knowledge, c.branches, now));
+  const dated = asked.filter((q) => q.kind === "horarios" || q.kind === "envios" || q.kind === "atencion_por_chat" || (q.kind === "servicios" && (q.days.length > 0 || literal.length > 0)));
   if (dated.length > 0 && c.otherDay) return derive("DAY_CHANGED");
   const calendar = daysAhead(knowledge, c.branches, now);
   const holiday = calendar.find((d) => d.holiday);
   for (const q of dated) q.days = [...new Set(q.days.map((id) => (id === "feriado" && holiday !== undefined ? `dia_${holiday.offset}` : id)))];
-  const literal = readLiteralDays(c.text, calendar);
   if (literal.length > 0 && dated.length > 0) {
     const understood = new Set(dated.flatMap((q) => q.days));
     if (understood.size === 0 && dated.length === 1) dated[0].days = literal;
@@ -219,23 +220,29 @@ async function reply(c: RedactedContext): Promise<Decision> {
     });
   };
 
+  /** El horario de esa sucursal para los días que pregunta. `false`: de alguno no hay dato, o son demasiados. */
+  const addDays = (q: Query, n: number, id: string, name: string): boolean => {
+    const selected = knowledge.select("horarios", id, now);
+    if (!selected.ok) return false;
+    const days = selected.entries.filter((e): e is HoursEntry => e.hours !== undefined && e.day !== undefined);
+    if (q.days.includes("semana")) {
+      const week = hoursWeekText(days.map((d) => d.hours), name);
+      if (week !== null) whole(n, week, days.map((d) => d.key), [id]);
+      return week !== null;
+    }
+    const wanted = q.days.length === 0 ? ["dia_0"] : q.days;
+    const found = wanted.flatMap((day) => days.find((d) => day === `dia_${d.day.offset}`) ?? []);
+    if (found.length !== wanted.length || found.length > MAX_DAYS) return false;
+    for (const d of found) addHours(n, id, name, d);
+    return true;
+  };
+
   const build: Record<Topic, (q: Query, n: number) => void> = {
     horarios: (q, n) => {
       for (const id of places(q, "horarios")) {
         const name = nameOf(id);
-        const selected = knowledge.select("horarios", id, now);
-        if (name === null || !selected.ok) continue;
-        const days = selected.entries.filter((e): e is HoursEntry => e.hours !== undefined && e.day !== undefined);
-        if (q.days.includes("semana")) {
-          const week = hoursWeekText(days.map((d) => d.hours), name);
-          if (week !== null) whole(n, week, days.map((d) => d.key), [id]);
-          continue;
-        }
-        const wanted = q.days.length === 0 ? ["dia_0"] : q.days;
-        const found = wanted.flatMap((day) => days.find((d) => day === `dia_${d.day.offset}`) ?? []);
-        // De alguno no hay dato, o son demasiados: no se contesta con los demás.
-        if (found.length !== wanted.length || found.length > MAX_DAYS) continue;
-        for (const d of found) addHours(n, id, name, d);
+        // Si de algún día no hay dato, no se contesta con los demás.
+        if (name !== null) addDays(q, n, id, name);
       }
     },
     sucursales: (q, n) => {
@@ -283,6 +290,14 @@ async function reply(c: RedactedContext): Promise<Decision> {
         const name = nameOf(id);
         if (name === null) continue;
         const label = branchLabel(name);
+        // Pregunta por un día: el servicio se contesta junto con si la sucursal abre ese día, o no se contesta.
+        if (q.days.length > 0) {
+          const offered = rows.filter((r) => r.branchId === id && r.available && options.some((o) => (o.kinds.length > 0 ? o.kinds.some((kind) => kind === serviceKindOf(r.service)) : r.service === o.name)));
+          // Con días propios, el horario de la sucursal no lo contesta.
+          if (offered.some((r) => r.ownSchedule)) continue;
+          const told = asked.some((o) => o.kind === "horarios" && q.days.every((d) => o.days.includes(d)) && c.placeOf(o).includes(id));
+          if (offered.length > 0 && !told && !addDays(q, n, id, name)) continue;
+        }
         for (const kind of serviceKinds) {
           const services = servicesOf([kind], rows);
           const row = services?.[0].rows.find((r) => r.branchId === id);

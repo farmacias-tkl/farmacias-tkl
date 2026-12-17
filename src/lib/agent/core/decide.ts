@@ -525,8 +525,12 @@ export function redactedShipping(s: ConversationSnapshot, form: OrderForm | null
   if (s.config.replyStyle !== "redactado" || (form !== null && hasOrder(form)) || s.orderMode === "pickup" || s.orderMode === "delivery") return false;
   if (asksForProduct(s.messages, s.segmentStartAt) || orderedInSegment(s.messages, s.segmentStartAt) || answersShippingAddress(s)) return false;
   const said = shippingSaid(s);
-  return shippingReason(said) !== "SHIPPING_IN_PROGRESS" && !said.some(bringsAddress);
+  // Uno por uno: un envío en curso no lo tapa otra pregunta que venga después.
+  const inProgress = said.flatMap((text) => text.split(/[.,;?!¿¡\n]+/)).some((sentence) => shippingReason([sentence]) === "SHIPPING_IN_PROGRESS");
+  return !inProgress && !said.some((text) => bringsAddress(text) || SHORT_ADDRESS.test(text));
 }
+/** "a Rivadavia 7": una altura de una cifra no tiene forma de dirección para el filtro, y en este modo el texto va al modelo. Una hora o una cantidad ("a las 9", "en menos de 2") no es. */
+const SHORT_ADDRESS = /(?<!\p{L})(?:a|al|en|hasta|para|por)\s+(?:la\s+)?(?:\p{L}[\p{L}.]*\s+){1,4}(?<!(?<!\p{L})(?:a|de|en|la|las|los|el|unas|unos|cada|por|con|y)\s+)(?:n[°ºo.]*\s*)?\d(?!\d)/iu;
 
 /** Una pregunta sin signo: empieza preguntando (después de un saludo, si lo hay). En el medio de una frase, "donde" o "cuando" no preguntan nada. */
 const QUESTION_START = "(hola|buenas|buen dia|buen día|buenos dias|buenos días|buenas tardes|buenas noches|disculp[ae]n?|perd[oó]n|consulta|una consulta)";
@@ -1088,7 +1092,9 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   const capAsked = (classifiedTopic === "obras_sociales" || asked.insurerIds.length > 0) && unansweredSays(asksCap) || unansweredSays(asksCapClearly);
   // Lo que escribió le gana a lo que eligió el modelo (revisión del 13/12, A3): una cancelación
   // o un tope dichos con palabras no quedan tapados por otro asunto ni por un tema.
-  const matter: Matter | null = capAsked ? "tope_obra_social" : modelMatter;
+  // En el modo redactado también vale el que se lee en las palabras, aunque el modelo no lo haya marcado (17/12).
+  const written = redacted ? unanswered.flatMap((m) => (m.text === null ? [] : [matterInText(m.text)])).find((m) => m !== null) ?? null : null;
+  const matter: Matter | null = capAsked ? "tope_obra_social" : modelMatter ?? written;
   // Lo que escribió nombra un asunto para una persona o insiste, lo haya marcado el modelo o no.
   const operatorWords = unansweredSays((t) => matterInText(t) !== null || insistsInText(t));
 
@@ -1111,7 +1117,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   }
   // "¿Y mi pedido?", "¿me atienden?": no es una consulta nueva. Pasa a una persona, con prioridad.
   // También si lo dice con palabras y el modelo no le encontró un tema ("¿hay alguien?", 14/12).
-  if (intent === "insistencia" || (classifiedTopic === null && intent !== "pedido" && unansweredSays(insistsInText))) return derive("CUSTOMER_INSISTS", { intent, modelUsage: usage, priority: true });
+  if (intent === "insistencia" || (redacted && unansweredSays(insistsInText)) || (classifiedTopic === null && intent !== "pedido" && unansweredSays(insistsInText))) return derive("CUSTOMER_INSISTS", { intent, modelUsage: usage, priority: true });
   // "Quiero hacer un pedido": es un pedido aunque no tenga un tema del conocimiento. Lo toma una persona.
   if (intent === "pedido") {
     const about = { intent, modelUsage: usage, topic: classifiedTopic, topicEnabled: classifiedTopic === null ? null : enabledTopics.includes(classifiedTopic) };

@@ -218,8 +218,10 @@ export function checkComposed(
   const pending: number[] = [];
   for (let q = 1; q <= queries; q++) {
     const mine = used.filter((f) => f.query === q);
-    if (unanswered.includes(q) || mine.length === 0) { pending.push(q); continue; }
+    if (mine.length === 0) { pending.push(q); continue; }
+    // Si algo dijo de esa consulta, lo obligatorio va: dejarla además pendiente no lo saltea.
     if (facts.some((f) => f.query === q && f.required && !used.includes(f))) return fail("INCOMPLETE");
+    if (unanswered.includes(q)) pending.push(q);
   }
   // Lo que escribió el modelo, con las reglas de siempre. Los valores los puso el código: de ellos solo se mira la forma de dato.
   const own = templates.join(" ");

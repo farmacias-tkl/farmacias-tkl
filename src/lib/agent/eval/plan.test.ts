@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { sampleContent } from "../knowledge/fixture";
 import { candidateOf, type CandidateRow } from "./assemble";
+import { SYSTEM_PROMPTS } from "../model/anthropic";
 import { modelFingerprint } from "./model-config";
 import {
   EVAL_GROUPS, EVAL_KINDS, FLAGGED_GROUPS, GROUP_LABELS, GROUP_SAMPLE, OFFERED_KINDS, PLANS, RUN_CAP_MICRO_USD, evalWindows, parseStartBody, pickEvalSample,
@@ -70,6 +71,12 @@ test("una consulta informativa es la que pregunta por algo de la planilla, y no 
 test("el modo redactado tiene su huella: cambia con sus instrucciones y no mueve la del modo actual", () => {
   assert.match(modelFingerprint("redactado"), /^[0-9a-f]{12}$/);
   assert.notEqual(modelFingerprint("redactado"), modelFingerprint());
+  // Solo las tareas que corren en ese modo: no clasifica ni redacta como el actual.
+  const kept = SYSTEM_PROMPTS.draft, before = [modelFingerprint(), modelFingerprint("redactado")];
+  try {
+    SYSTEM_PROMPTS.draft = `${kept} otra cosa`;
+    assert.deepEqual([modelFingerprint() === before[0], modelFingerprint("redactado") === before[1]], [false, true]);
+  } finally { SYSTEM_PROMPTS.draft = kept; }
 });
 
 test("el pedido de armado admite solo un tipo de los ofrecidos", () => {
