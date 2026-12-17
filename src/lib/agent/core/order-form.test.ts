@@ -185,6 +185,11 @@ test("una ficha que vuelve de afuera se acepta solo con la forma exacta de una f
   setField(f, "mode", "delivery", "cliente", by("m2"));
   assert.deepEqual(parseOrderForm(JSON.parse(JSON.stringify(f))), f);
   assert.equal(parseOrderForm({ ...f, status: "pagada" }), null);
+  // La obra social que escribió: un nombre vuelve; un dato personal, no.
+  assert.equal(parseOrderForm({ ...f, writtenInsurer: "Zafiro Salud" })?.writtenInsurer, "Zafiro Salud");
+  assert.equal(parseOrderForm({ ...f, writtenInsurer: "DNI 12345678" }), null);
+  assert.deepEqual(parseOrderForm({ ...f, registeredInsurer: { text: "OSIN (ex IOSIN)" } })?.registeredInsurer, { text: "OSIN (ex IOSIN)" });
+  assert.equal(parseOrderForm({ ...f, registeredInsurer: { text: "DNI 12345678" } }), null);
   assert.equal(parseOrderForm({ ...f, receipts: [{ type: "factura", number: "1", date: "2026-12-15", status: "emitida" }] }), null);
   assert.equal(parseOrderForm({ ...f, items: [{ ...f.items[0], product: 7 }] }), null);
   assert.equal(parseOrderForm(null), null);

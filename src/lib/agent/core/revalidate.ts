@@ -19,6 +19,7 @@ import type { KnowledgeSource } from "./model";
 import { CHAT_WEEK_PREFIX, OUT_OF_HOURS_PREFIX, isOpenAt } from "./call-center-hours";
 import { isWaiting, ORDER_TEXT_REASONS, waitNoticeText } from "./order-flow";
 import { hasOrder, type OrderForm } from "./order-form";
+import { withoutHandoff } from "./handoff";
 import { NONE_OPEN_TODAY_TEXT, OPEN_TODAY_START } from "./order-texts";
 import { farewellText } from "./closing";
 import { matterAction, MATTER_TEXT_REASONS } from "./operator-matters";
@@ -45,7 +46,9 @@ export interface Revalidation {
   reason: RevalidationReason;
 }
 
-export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { knowledge: KnowledgeSource | null; branchNames?: Readonly<Record<string, string>> }, form?: OrderForm | null): Revalidation {
+export function revalidate(decision: Decision, whole: ConversationSnapshot, deps: { knowledge: KnowledgeSource | null; branchNames?: Readonly<Record<string, string>> }, form?: OrderForm | null): Revalidation {
+  // Igual que al decidir: el aviso "te responden en breve" no cuenta como una respuesta.
+  const s = withoutHandoff(whole);
   // 1. Los frenos, con las mismas compuertas que al decidir.
   if (conversationKey(s) !== decision.conversationKey) return { action: "discard", reason: "OTHER_CONVERSATION" };
   const gate = runGates(s);
@@ -59,9 +62,9 @@ export function revalidate(decision: Decision, s: ConversationSnapshot, deps: { 
   }
   // El aviso de fuera de horario (o del horario de pedidos) dice algo de este momento: si el modo
   // ya no deja mandarlo, si ya abrió, o si "mañana" ya es hoy, se decide de nuevo.
-  if (decision.action === "derive" && decision.text !== null && (decision.template === "OUT_OF_HOURS" || decision.template === "ORDER_HOURS")) {
+  if (decision.action === "derive" && decision.text !== null && (decision.template === "OUT_OF_HOURS" || decision.template === "ORDER_HOURS" || decision.template === "HANDOFF" || decision.template === "CLAIM_NOTICE")) {
     if (identityAction(s.config.mode, s.config.enabledTopics) !== "reply") return { action: "recalculate", reason: "MODE_NO_LONGER_ALLOWS" };
-    const still = hoursNoticeFor({ ...decision, text: null, template: null }, s, deps);
+    const still = hoursNoticeFor({ ...decision, text: null, template: null }, whole, deps);
     if (still === null || still.text !== decision.text) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
   }
   // El horario del chat dicho por un día ("hoy", "mañana", "el lunes") es de la fecha en que se decidió: si cambió el día, se arma de nuevo.

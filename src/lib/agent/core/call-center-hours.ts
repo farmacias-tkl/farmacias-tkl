@@ -104,6 +104,23 @@ export function nextOpening(days: readonly CallCenterDay[], hhmm: string): { dat
 export const OUT_OF_HOURS_PREFIX = "En este momento no estamos atendiendo por este chat.";
 export const outOfHoursText = (resumes: string): string => `${OUT_OF_HOURS_PREFIX} Retomamos ${resumes}. Dejanos tu consulta o tu pedido y te respondemos apenas volvamos.`;
 
+/**
+ * El día en que se retoma viene después de un domingo o de un feriado (17/12): el aviso suma que esos
+ * días no hay envíos. `yesterdayHoliday`: si ayer fue feriado, para cuando se retoma hoy mismo.
+ */
+export function resumesAfterNoShippingDay(days: readonly CallCenterDay[], hhmm: string, yesterdayHoliday: boolean): boolean {
+  const next = nextOpening(days, hhmm);
+  if (next === null) return false;
+  if (next.dayName === "lunes") return true;
+  return next.offset === 0 ? yesterdayHoliday : days.find((day) => day.offset === next.offset - 1)?.holiday === true;
+}
+
+/** Las sucursales abiertas en este momento, para quien lo necesita hoy (17/12). `null`: ninguna. */
+export function openNowText(open: ReadonlyArray<{ name: string; until: string }>): string | null {
+  if (open.length === 0) return null;
+  return `Si lo necesitás hoy, ahora ${open.length === 1 ? "está abierta" : "están abiertas"}: ${open.map((b) => `${branchLabel(b.name)} (hasta las ${hour(b.until)})`).join(", ")}.`;
+}
+
 /** Con esto empieza el aviso del horario de pedidos de una sucursal. */
 export const ORDER_HOURS_PREFIX = "Los pedidos para";
 /**

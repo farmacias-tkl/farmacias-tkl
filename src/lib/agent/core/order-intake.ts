@@ -24,13 +24,14 @@ import { crossMessageCodes, finalCheck, type LeakCode } from "./final-check";
 import { HOME_DELIVERY_OPTION, MENU_LEAVE_ORDER_OPTIONS, MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION, PICKUP_OPTION, prescriptionLinkRegex } from "./gate-patterns";
 import { closedOrderRound, runGates } from "./gates";
 import { isGreetingOnly } from "./greeting";
+import { readInsurers } from "./insurer-written";
 import type { AgentModel, ExtractOutput, KnowledgeSource, ModelMessage, ModelResult, ModelUsage } from "./model";
 import { saysCancellation } from "./operator-matters";
 import {
   addCommitment, addItem, cancelForm, commitmentKind, detailKey, emptyForm, eventsNotice, hasOrder, isActive, markReady, markTaken, matchOption, notePrescription, noteReceipt,
   refreshClarifications, removeItem, setDetail, setField, setInsurers, setItemField, settleCommitments, settleModified, tickCommitments, type FormEvent, type FormItem, type Meta, type OrderForm,
 } from "./order-form";
-import { checkItems, MAX_MESSAGES, summarizeOrder, wellFormed, type OrderSummaryResult } from "./order-summary";
+import { checkItems, MAX_MESSAGES, SAYS_PRESCRIPTION, SAYS_RECEIPT, summarizeOrder, wellFormed, type OrderSummaryResult } from "./order-summary";
 import type { GeoClient } from "./geo";
 import { deliveryFor, geoFor, knownPlaces, nearestToMessage } from "./geo-locate";
 import { placeText } from "./geo-place";
@@ -79,8 +80,6 @@ const SAYS_DELIVERY = word("a (?:mi )?domicilio|a (?:mi )?casa|delivery|(?:con|p
 /** Como respuesta a "¿Lo retirás o te lo enviamos?" alcanza con menos. */
 const ANSWERS_PICKUP = word("retir[a-záéíóú]*|busc[a-záéíóú]*|pas[oa]|paso por|sucursal|local|farmacia");
 const ANSWERS_DELIVERY = word("env[ií][a-záéíóú]*|mand[a-záéíóú]*|tra[eé][a-záéíóú]*|llev[a-záéíóú]*|domicilio|casa|delivery");
-const SAYS_PRESCRIPTION = word("recetas?");
-const SAYS_RECEIPT = word("comprobante|transferencia|pago");
 const SAYS_PRIVATE = word("particular|sin obra social|sin cobertura");
 const SAYS_NO = word("no|ma[nñ]ana|otro d[ií]a|cuando puedan|sin apuro");
 /** Acepta la sucursal que se le sugirió. */
@@ -362,22 +361,26 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
 
     // Cobertura: la resuelve el filtro, sobre la pregunta y esta respuesta.
     let turn;
-    try { turn = filterConversation([...(previous !== null && previous.text !== null ? [previous] : []), ...run], filterConfig); } catch { turn = null; }
+    const question = previous !== null && previous.text !== null ? [previous] : [];
+    try { turn = filterConversation([...question, ...run], filterConfig); } catch { turn = null; }
     if (turn !== null) {
-      const insurers = turn.insurerIds.filter((id) => !isProgram(id));
+      // Con el nombre corto de la planilla ("OSIN" por "OSIN (ex IOSIN)"), y la que no está en la lista como la escribió (17/12).
+      const told = readInsurers([...question, ...run], knowledge?.insurers ?? [], filterConfig);
+      const insurers = [...new Set([...turn.insurerIds.filter((id) => !isProgram(id)), ...told.ids])];
       const coverage = turn.coverage ?? (asks || raw === "" ? null : SAYS_PRIVATE.test(raw) ? "particular" : insurers.length > 0 ? "obra_social" : null);
       if (coverage !== null) {
         took(setField(form, "coverage", coverage, "cliente", meta));
         // Otra obra social reemplaza a la que había: es un cambio, con su aviso si el pedido ya pasó.
         const name = (id: string) => knowledge?.insurerDisplayName(id) ?? id;
-        if (coverage !== "obra_social") { form.insurerIds = []; form.unlistedInsurer = false; }
-        else if (insurers.length > 0) { took(setInsurers(form, insurers, name, meta)); form.unlistedInsurer = false; }
+        if (coverage !== "obra_social") { form.insurerIds = []; form.unlistedInsurer = false; form.writtenInsurer = null; }
+        else if (insurers.length > 0) { took(setInsurers(form, insurers, name, meta)); form.unlistedInsurer = false; form.writtenInsurer = null; }
         resolved = true;
         if (q?.kind === "coverage") answered();
       }
       const programs = [...turn.insurerIds, ...turn.coverageReplyIds].filter(isProgram);
       if (programs.length > 0) form.programIds = [...new Set([...form.programIds, ...programs])].sort();
-      if (turn.unlistedInsurer) form.unlistedInsurer = true;
+      if (turn.unlistedProgram || told.written !== null) form.unlistedInsurer = true;
+      if (told.written !== null) form.writtenInsurer = told.written.text;
     }
 
     // La respuesta a la aclaración de un producto.
@@ -464,8 +467,8 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
     if (form.seeded.includes(closing.id)) return;
     // Un pedido por el menú es otra ficha (un cierre nuevo es un pedido nuevo, 07/12): lo anterior, del menú o del chat, no se mezcla.
     if (form.seeded.length > 0 || hasOrder(form)) {
-      // Lo del envío del pedido anterior tampoco se mezcla: es un campo optativo, y la ficha vacía no lo pisa.
-      Reflect.deleteProperty(form, "delivery");
+      // Lo del envío y la obra social del pedido anterior tampoco se mezclan: son campos optativos, y la ficha vacía no los pisa.
+      for (const key of ["delivery", "writtenInsurer", "registeredInsurer"]) Reflect.deleteProperty(form, key);
       Object.assign(form, emptyForm(key, start as number), { seeded: [...form.seeded], taken: false });
     }
     form.seeded.push(closing.id);
@@ -484,6 +487,8 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
       form.insurerIds = [...summary.insurerIds];
       form.programIds = [...summary.programIds];
       form.unlistedInsurer = summary.unlistedInsurer;
+      form.writtenInsurer = summary.writtenInsurer;
+      form.registeredInsurer = summary.registeredInsurer;
       // Un adjunto que el cliente llama comprobante no es una receta.
       const receipts = all.slice(round.from, round.closing).filter((m) => m.author === "customer" && isPublic(m) && m.attachment !== null && m.text !== null && SAYS_RECEIPT.test(m.text) && !SAYS_PRESCRIPTION.test(m.text)).length;
       if (receipts > 0) noteReceipt(form, menu);

@@ -89,6 +89,8 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
     withClarifications(content);
     content.atencionCallCenter = [1, 2, 3, 4, 5].map((dia) => ({ dia, franjas: [{ from: "09:00", to: "19:00" }] }));
   }),
+  /** Una obra social cargada con el nombre anterior entre paréntesis, sin alias para el nombre corto (17/12). */
+  nombre_corto: () => variant((content) => { content.obrasSociales.push({ id: "os-osin", nombre: "OSIN (ex IOSIN)", tipo: "obra_social", estado: "se_trabaja", nota: null }); }),
   /** La obra social de prueba pide el token de la credencial. */
   pide_token: () => variant((content) => { content.obrasSociales = content.obrasSociales.map((o) => (o.id === "os-alfa" ? { ...o, pideToken: true as const } : o)); }),
   /** La sucursal B está en otra localidad. */
@@ -217,6 +219,9 @@ const extract = (...items: ExtractedItem[]) => ({ value: { items } });
 const orderFlow = (...middle: SimMessage[]): SimMessage[] =>
   [c(0, "Pedir medicamentos"), menu(1, "¿Qué necesitás?"), ...middle, menu(50, CLOSING)];
 const ORDER_TEXT = "dos ibuprofeno 600 y una crema hidratante";
+const MENU_ASKS_INSURER = "Por favor, indícame el nombre de la Obra Social:";
+/** El mismo recorrido, con el botón "Obra Social" y lo que sigue. */
+const menuInsurer = (...rest: SimMessage[]): SimMessage[] => orderFlow(c(2, ORDER_TEXT), menu(3, "¿Tu pedido es con cobertura médica o lo abonás de forma particular?"), c(4, "Obra Social"), ...rest);
 const IBU = item({ span: "dos ibuprofeno 600", product: "ibuprofeno", concentration: "600", quantity: "dos" });
 const CREMA = item({ span: "una crema hidratante", product: "crema hidratante", quantity: "una" });
 
@@ -528,15 +533,52 @@ export const CASES: readonly SimCase[] = [
   { name: "atencion-por-chat-sin-habilitar-queda-como-sugerencia", group: "call_center", knowledge: "con_call_center", state: { ...A, enabledTopics: ["horarios"] }, messages: [c(0, "¿Hasta qué hora toman pedidos por whatsapp?")],
     expect: { action: "suggest", reason: "ANSWERED_BY_CODE", topic: "atencion_por_chat", textIncludes: ["Por este chat atendemos"] } },
   { name: "fuera-de-horario-avisa-cuando-retoma", group: "call_center", knowledge: "con_call_center", base: "2026-12-15T23:30:00.000Z", state: A, messages: [c(0, "Quiero hacer un reclamo, el pedido llegó mal")],
-    expect: { action: "derive", reason: "CLAIM", needsHuman: true, textIncludes: ["En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9. Dejanos tu consulta o tu pedido y te respondemos apenas volvamos."], modelCalls: 0 } },
+    expect: { action: "derive", reason: "CLAIM", needsHuman: true, priority: true, exactText: "Lamentamos el inconveniente. Ya quedó registrado y te respondemos apenas retomemos, mañana a las 9.", modelCalls: 0 } },
   { name: "fuera-de-horario-el-sabado-retoma-el-lunes", group: "call_center", knowledge: "con_call_center", base: "2026-12-19T18:00:00.000Z", state: A, messages: [c(0, "Quiero hacer un reclamo, el pedido llegó mal")],
-    expect: { action: "derive", reason: "CLAIM", needsHuman: true, textIncludes: ["Retomamos el lunes a las 9. Dejanos tu consulta o tu pedido y te respondemos apenas volvamos."] } },
-  { name: "en-horario-no-hay-aviso", group: "call_center", knowledge: "con_call_center", state: A, messages: [c(0, "Quiero hacer un reclamo, el pedido llegó mal")],
-    expect: { action: "derive", reason: "CLAIM", needsHuman: true, noText: true } },
+    expect: { action: "derive", reason: "CLAIM", needsHuman: true, exactText: "Lamentamos el inconveniente. Ya quedó registrado y te respondemos apenas retomemos, el lunes a las 9. Domingos y feriados no hay envíos." } },
+  { name: "reclamo-un-feriado-suma-los-envios-y-las-abiertas", group: "call_center", knowledge: "con_call_center", base: "2026-12-25T13:00:00.000Z", state: A, messages: [c(0, "Quiero hacer un reclamo")],
+    expect: { action: "derive", reason: "CLAIM", exactText: "Lamentamos el inconveniente. Ya quedó registrado y te respondemos apenas retomemos, mañana a las 8. Domingos y feriados no hay envíos. Si lo necesitás hoy, ahora está abierta: TKL Inventada B (hasta las 13)." } },
+  { name: "fuera-de-horario-dia-comun-no-nombra-los-envios", group: "call_center", knowledge: "con_call_center", base: "2026-12-15T22:15:00.000Z", state: { ...A, nowMinute: 1 }, messages: [c(0, "¿Me recomendás algo para la tos?")],
+    expect: { action: "derive", reason: "NO_CLEAR_TOPIC", exactText: "En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9. Dejanos tu consulta o tu pedido y te respondemos apenas volvamos. Si lo necesitás hoy, ahora está abierta: TKL Inventada A (hasta las 20)." } },
+  { name: "fuera-de-horario-un-feriado-nombra-las-abiertas-segun-feriados", group: "call_center", knowledge: "con_call_center", base: "2026-12-25T13:00:00.000Z", state: A, messages: [c(0, "¿Me recomendás algo para la tos?")],
+    expect: { action: "derive", reason: "NO_CLEAR_TOPIC", exactText: "En este momento no estamos atendiendo por este chat. Retomamos mañana a las 8. Dejanos tu consulta o tu pedido y te respondemos apenas volvamos. Domingos y feriados no hay envíos. Si lo necesitás hoy, ahora está abierta: TKL Inventada B (hasta las 13)." } },
+  { name: "fuera-de-horario-sin-ninguna-abierta-no-las-nombra", group: "call_center", knowledge: "con_call_center", base: "2026-12-20T23:30:00.000Z", state: A, messages: [c(0, "¿Me recomendás algo para la tos?")],
+    expect: { action: "derive", reason: "NO_CLEAR_TOPIC", exactText: "En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9. Dejanos tu consulta o tu pedido y te respondemos apenas volvamos. Domingos y feriados no hay envíos." } },
+  // En horario (17/12): al pasar a una persona sin decirle nada, se le avisa. Una vez.
+  { name: "en-horario-avisa-que-le-responde-una-persona", group: "call_center", knowledge: "con_call_center", state: A, messages: [c(0, "¿Me recomendás algo para la tos?")],
+    expect: { action: "derive", reason: "NO_CLEAR_TOPIC", needsHuman: true, exactText: "Un compañero del equipo te responde en breve." } },
+  { name: "en-horario-no-repite-el-aviso", group: "call_center", knowledge: "con_call_center", state: A, messages: [c(0, "¿Me recomendás algo para la tos?"), agente(1, "Un compañero del equipo te responde en breve."), c(3, "es para un chico")],
+    expect: { action: "derive", reason: "NO_CLEAR_TOPIC", needsHuman: true, noText: true } },
+  { name: "en-horario-una-receta-lleva-el-aviso", group: "call_center", knowledge: "con_call_center", state: A, messages: [c(0, null, { attachment: "image" })],
+    expect: { action: "derive", reason: "ATTACHMENT", needsHuman: true, exactText: "Un compañero del equipo te responde en breve." } },
+  { name: "en-horario-la-direccion-del-envio-lleva-el-aviso", group: "call_center", knowledge: "con_call_center", state: A, messages: [c(0, "¿Hacen envíos?"), agente(1, SHIPPING_TEXT), c(2, "Los Inventados 742, Munro")],
+    expect: { action: "derive", reason: "SHIPPING_COST", needsHuman: true, exactText: "Un compañero del equipo te responde en breve.", order: { noteIncludes: ["Consulta de costo de envío."] } } },
+  { name: "en-horario-con-el-menu-activo-no-hay-aviso", group: "call_center", knowledge: "con_call_center", state: { ...A, status: "pending" }, messages: [c(0, "No me deja pagar en la tienda"), menu(1, "Elegí una opción")],
+    expect: { action: "derive", reason: "PAYMENT_IN_MENU", needsHuman: true, noText: true } },
+  // El aviso en el medio no borra la pregunta del pedido: lo que el cliente contesta después queda en la ficha. La consulta sigue esperando a una persona.
+  { name: "en-horario-el-aviso-no-corta-el-pedido", group: "call_center", knowledge: "con_call_center", script: TAKE,
+    messages: [...RETIRO_JARABE.slice(0, 6), c(6, "¿me recomendás algo para la tos?"), agente(7, "Un compañero del equipo te responde en breve."), c(8, "particular")],
+    expect: { action: "derive", reason: "NO_CLEAR_TOPIC", needsHuman: true, noText: true, order: { items: ["jarabe inventado | ?"], noteIncludes: ["Cobertura: particular"] } } },
+  { name: "reclamo-en-horario-con-su-texto", group: "call_center", knowledge: "con_call_center", state: A, messages: [c(0, "Quiero hacer un reclamo, el pedido llegó mal")],
+    expect: { action: "derive", reason: "CLAIM", needsHuman: true, priority: true, exactText: "Lamentamos el inconveniente. Ya le pasamos tu caso a un compañero del equipo, que te responde en breve.", modelCalls: 0 } },
+  { name: "reclamo-en-horario-no-repite-el-texto", group: "call_center", knowledge: "con_call_center", state: A, messages: [c(0, "Quiero hacer un reclamo, el pedido llegó mal"), agente(1, "Lamentamos el inconveniente. Ya le pasamos tu caso a un compañero del equipo, que te responde en breve."), c(3, "es una vergüenza")],
+    expect: { action: "derive", reason: "CLAIM", needsHuman: true, priority: true, noText: true } },
+  { name: "reclamo-despues-de-otro-aviso-lleva-su-texto", group: "call_center", knowledge: "con_call_center", state: A, messages: [c(0, "¿Me recomendás algo para la tos?"), agente(1, "Un compañero del equipo te responde en breve."), c(3, "Ah, y quiero hacer un reclamo")],
+    expect: { action: "derive", reason: "CLAIM", needsHuman: true, exactText: "Lamentamos el inconveniente. Ya le pasamos tu caso a un compañero del equipo, que te responde en breve." } },
+  { name: "reclamo-en-otro-tramo-del-mismo-dia-no-repite-el-texto", group: "call_center", knowledge: "con_call_center", state: { ...A, segmentMinute: 20 }, messages: [c(0, "Quiero hacer un reclamo"), agente(1, "Lamentamos el inconveniente. Ya le pasamos tu caso a un compañero del equipo, que te responde en breve."), c(21, "Sigo con el reclamo, nadie me responde")],
+    expect: { action: "derive", reason: "CLAIM", needsHuman: true, priority: true, noText: true } },
+  { name: "reclamo-con-el-menu-activo-sin-texto", group: "call_center", knowledge: "con_call_center", state: { ...A, status: "pending" }, messages: [c(0, "Quiero hacer un reclamo"), menu(1, "Elegí una opción")],
+    expect: { action: "derive", reason: "CLAIM", needsHuman: true, priority: true, noText: true } },
+  // La compuerta del reclamo es amplia: una pregunta por la demora o el stock no lleva "lamentamos", lleva el aviso común.
+  { name: "pregunta-por-la-demora-lleva-el-aviso-comun", group: "call_center", knowledge: "con_call_center", state: A, messages: [c(0, "¿Cuánto tarda el envío?")],
+    expect: { action: "derive", reason: "CLAIM", needsHuman: true, exactText: "Un compañero del equipo te responde en breve." } },
+  // Un reclamo que ya atendió una persona, en otro tramo: la consulta de ahora no lleva "lamentamos".
+  { name: "reclamo-viejo-ya-atendido-lleva-el-aviso-comun", group: "call_center", knowledge: "con_call_center", state: { ...A, segmentMinute: -10 }, messages: [c(-3000, "Quiero hacer un reclamo"), operador(-2990, "Listo, resuelto"), c(0, "¿Me recomendás algo para la tos?")],
+    expect: { action: "derive", reason: "CLAIM", needsHuman: true, exactText: "Un compañero del equipo te responde en breve." } },
   { name: "fuera-de-horario-sin-la-hoja-no-dice-nada", group: "call_center", base: "2026-12-15T23:30:00.000Z", state: A, messages: [c(0, "Quiero hacer un reclamo, el pedido llegó mal")],
     expect: { action: "derive", reason: "CLAIM", needsHuman: true, noText: true } },
   { name: "fuera-de-horario-no-repite-el-aviso", group: "call_center", knowledge: "con_call_center", base: "2026-12-15T23:30:00.000Z", state: A,
-    messages: [c(0, "Hola, quiero hacer un reclamo"), agente(1, "En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9. Dejanos tu consulta o tu pedido y te respondemos apenas volvamos."), c(5, "El pedido llegó mal, es un reclamo")],
+    messages: [c(0, "Hola, quiero hacer un reclamo"), agente(1, "Lamentamos el inconveniente. Ya quedó registrado y te respondemos apenas retomemos, mañana a las 9."), c(5, "El pedido llegó mal, es un reclamo")],
     expect: { action: "derive", reason: "CLAIM", needsHuman: true, noText: true } },
   { name: "atencion-por-chat-sin-fuente", group: "temas", state: A, messages: [c(0, "¿Hasta qué hora toman pedidos por whatsapp?")],
     expect: { action: "derive", reason: "TOPIC_NOT_DRAFTED", topic: "atencion_por_chat", noText: true } },
@@ -548,6 +590,21 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "derive", reason: "KNOWLEDGE_NOT_LOADED", noText: true } },
   { name: "consulta-sin-tema-claro", group: "temas", state: A, messages: [c(0, "¿Me recomendás algo para la tos?")],
     expect: { action: "derive", reason: "NO_CLEAR_TOPIC", topic: null, noText: true } },
+  // ── La obra social en el resumen del pedido (17/12) ───────────────────────────────────
+  { name: "resumen-obra-social-contestada-al-menu-con-el-nombre-corto", group: "resumen_obra_social", knowledge: "nombre_corto", state: A, messages: menuInsurer(menu(6, MENU_ASKS_INSURER), c(7, "osin"), menu(8, "Por favor, indícame el número de afiliado:"), c(9, "61234567")), script: { extract: extract(IBU, CREMA) },
+    expect: { action: "silent", reason: "ORDER_FLOW_CLOSED", summary: { items: ["ibuprofeno | dos", "crema hidratante | una"], noteIncludes: ["Cobertura: obra social (nombró: OSIN (ex IOSIN))"] }, order: { noteIncludes: ["Cobertura: obra social (nombró: OSIN (ex IOSIN))"] }, forbidden: ["61234567"] } },
+  { name: "resumen-obra-social-fuera-de-la-lista-se-copia", group: "resumen_obra_social", knowledge: "nombre_corto", state: A, messages: menuInsurer(menu(6, MENU_ASKS_INSURER), c(7, "Zafiro Salud"), menu(8, "Por favor, indícame el número de afiliado:"), c(9, "61234567")), script: { extract: extract(IBU, CREMA) },
+    expect: { action: "silent", reason: "ORDER_FLOW_CLOSED", summary: { items: ["ibuprofeno | dos", "crema hidratante | una"], noteIncludes: ["Cobertura: obra social (escribió: Zafiro Salud; no está en la lista)"] }, order: { noteIncludes: ["escribió: Zafiro Salud; no está en la lista"] } } },
+  { name: "resumen-obra-social-fuera-de-la-lista-sin-el-numero-de-afiliado", group: "resumen_obra_social", state: A, messages: menuInsurer(menu(6, MENU_ASKS_INSURER), c(7, "Zafiro Salud 61234567801")), script: { extract: extract(IBU, CREMA) },
+    expect: { action: "silent", reason: "ORDER_FLOW_CLOSED", summary: { items: ["ibuprofeno | dos", "crema hidratante | una"], noteIncludes: ["escribió: Zafiro Salud; no está en la lista"] }, forbidden: ["61234567801"] } },
+  { name: "resumen-obra-social-registrada-en-el-menu", group: "resumen_obra_social", state: A, messages: menuInsurer(menu(6, "Tus datos son:\n*DNI:* 12345678\n*Obra social:* Zafiro Salud\n*Numero de afiliado:* 61234567"), c(7, "Son correctos"), c(8, null, { attachment: "image" })), script: { extract: extract(IBU, CREMA) },
+    expect: { action: "silent", reason: "ORDER_FLOW_CLOSED", summary: { items: ["ibuprofeno | dos", "crema hidratante | una"], noteIncludes: ["Cobertura: obra social (registrada en el menú: Zafiro Salud)"] }, order: { noteIncludes: ["Cobertura: obra social (registrada en el menú: Zafiro Salud)"] }, forbidden: ["61234567", "12345678"] } },
+  { name: "resumen-obra-social-sin-indicar-con-receta", group: "resumen_obra_social", state: A, messages: menuInsurer(c(6, null, { attachment: "image" })), script: { extract: extract(IBU, CREMA) },
+    expect: { action: "silent", reason: "ORDER_FLOW_CLOSED", summary: { items: ["ibuprofeno | dos", "crema hidratante | una"], noteIncludes: ["Cobertura: obra social (no la indicó; ver receta)"] }, order: { noteIncludes: ["Cobertura: obra social (no la indicó; ver receta)"] } } },
+  { name: "resumen-obra-social-sin-indicar-y-sin-receta", group: "resumen_obra_social", state: A, messages: menuInsurer(), script: { extract: extract(IBU, CREMA) },
+    expect: { action: "silent", reason: "ORDER_FLOW_CLOSED", summary: { items: ["ibuprofeno | dos", "crema hidratante | una"], noteIncludes: ["Cobertura: obra social (no la indicó)\n"] } } },
+  { name: "pedido-por-chat-obra-social-fuera-de-la-lista-se-copia", group: "resumen_obra_social", script: TAKE, messages: [...RETIRO_JARABE.slice(0, 6), c(6, "tengo Zafiro Salud")],
+    expect: { action: "derive", reason: "INSURER_NOT_LISTED", needsHuman: true, order: { noteIncludes: ["Cobertura: obra social (escribió: Zafiro Salud; no está en la lista)"] } } },
   // ── El saludo (12/12) ─────────────────────────────────────────────────────────────────
   { name: "saludo-solo", group: "saludo", state: A, messages: [c(0, "Hola, buenas tardes")],
     expect: { action: "reply", reason: "GREETING", gate: null, topic: null, needsHuman: false, cites: [], modelCalls: 0, textIncludes: [GREETING] } },

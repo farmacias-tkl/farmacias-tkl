@@ -202,6 +202,17 @@ test("un segundo pedido por el menú es otra ficha: lo del primero no se vuelve 
   assert.deepEqual([lines(fresh.form), fresh.extracts, fresh.received.some((text) => text.includes("jarabe"))], [["crema inventada|-|vigente|"], 1, false]);
 });
 
+test("17/12 · la obra social registrada que mostró el menú en un pedido no pasa al siguiente", async () => {
+  const closing = `${MENU_CLOSING_PREFIX} Un asesor va a continuar con tu pedido.`;
+  const t = chat().c(0, MENU_ORDER_OPTION).b(0.1, "¿Qué necesitás?").c(1, "un jarabe inventado").b(1.1, "Tus datos son:\n*Obra social:* Zafiro Salud").c(1.2, "Son correctos").b(1.3, closing);
+  const first = await advance(null, t.snap());
+  assert.deepEqual(first.form.registeredInsurer, { text: "Zafiro Salud" });
+  // El segundo cierre no se puede leer (hay un reclamo): la ficha nueva no hereda nada.
+  t.c(30, "Volver al menú").c(31, MENU_ORDER_OPTION).b(31.1, "¿Qué necesitás?").c(32, "Quiero hacer un reclamo").b(32.1, closing);
+  const second = await advance(first.form, t.snap());
+  assert.deepEqual([second.form.seeded.length, second.form.itemsUnread, second.form.registeredInsurer ?? null, second.form.writtenInsurer ?? null], [2, true, null, null]);
+});
+
 test("pide algo y la lectura no encuentra ningún producto: se le pregunta qué necesita una vez; si tampoco, queda para el operador", async () => {
   const t = chat().c(0, "Necesito un medicamento");
   const first = await advance(null, t.snap());

@@ -5,6 +5,7 @@
  *   npx tsx src/lib/agent/order-agent.test.ts
  */
 import assert from "node:assert/strict";
+import { CLAIM_TEXT, HANDOFF_TEXT } from "./core/handoff";
 import type { Decision } from "./core/decide";
 import { DEFAULT_PRESCRIPTION_DOMAINS, HOME_DELIVERY_OPTION, MENU_CLOSING_PREFIX, MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION } from "./core/gate-patterns";
 import type { ExtractInput } from "./core/model";
@@ -127,11 +128,11 @@ test("después de pasado el pedido, cambia de retiro a envío: avisa el cambio, 
   assert.ok((r.order.note ?? "").includes("Dirección: recibida"));
 });
 
-test("un reclamo en medio del pedido: pasa a una persona con prioridad, sin texto, y la ficha conserva lo que se juntó", async () => {
+test("un reclamo en medio del pedido: pasa a una persona con prioridad y con su texto, y la ficha conserva lo que se juntó", async () => {
   const t = conversation();
   await t.say("Quiero un jarabe inventado");
   const r = await t.say("Quiero hacer un reclamo, la última vez me cobraron de más");
-  assert.deepEqual([short(r.decision), r.decision.text, r.decision.priority, t.tasks], ["derive:CLAIM", null, true, ["extract"]]);
+  assert.deepEqual([short(r.decision), r.decision.text, r.decision.priority, t.tasks], ["derive:CLAIM", CLAIM_TEXT, true, ["extract"]]);
   assert.ok((r.order.note ?? "").includes("1. jarabe inventado"));
 });
 
@@ -209,7 +210,7 @@ test("receta sola: recibe la receta y pregunta la logística, una por vez; la ma
   assert.deepEqual(t.tasks, []);
   const u = conversation();
   const bare = await u.say(null, { attachment: "image" });
-  assert.deepEqual([short(bare.decision), bare.decision.text], ["derive:ATTACHMENT", null]);
+  assert.deepEqual([short(bare.decision), bare.decision.text], ["derive:ATTACHMENT", HANDOFF_TEXT]);
 });
 
 test("'quiero hacer un pedido': el agente pregunta qué necesita; si no puede seguir, pasa a una persona con lo que juntó", async () => {
@@ -223,7 +224,7 @@ test("'quiero hacer un pedido': el agente pregunta qué necesita; si no puede se
   const u = conversation({}, { classify: { value: { topic: null, intent: "otro", clear: false } } });
   await u.say("quiero un jarabe inventado");
   r = await u.say("y... no sé todavía");
-  assert.deepEqual([short(r.decision), r.decision.needsHuman, r.decision.text], ["derive:NO_CLEAR_TOPIC", true, null]);
+  assert.deepEqual([short(r.decision), r.decision.needsHuman, r.decision.text], ["derive:NO_CLEAR_TOPIC", true, HANDOFF_TEXT]);
   assert.ok((r.order.note ?? "").includes("1. jarabe inventado"));
 });
 

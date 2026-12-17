@@ -16,6 +16,7 @@
 import { mapLink } from "./geo";
 import { knownPlaces } from "./geo-locate";
 import { placeText } from "./geo-place";
+import { withoutHandoff } from "./handoff";
 import { decideWithForm, effectiveBranchId, type DecideDeps, type Decision } from "./decide";
 import type { LeakCode } from "./final-check";
 import type { ModelUsage } from "./model";
@@ -58,10 +59,12 @@ export function withOrderForm(s: ConversationSnapshot, form: OrderForm | null): 
   return { ...s, orderMode, branchId };
 }
 
-export async function decideWithOrder(s: ConversationSnapshot, deps: DecideDeps, prior: OrderForm | null): Promise<{ decision: Decision; order: OrderOutcome }> {
+export async function decideWithOrder(whole: ConversationSnapshot, deps: DecideDeps, prior: OrderForm | null): Promise<{ decision: Decision; order: OrderOutcome }> {
+  // Para leer el pedido, el aviso "te responden en breve" es como si no estuviera.
+  const s = withoutHandoff(whole);
   const intake = await advanceOrderForm(prior, s, deps);
   const form = intake.form;
-  const made = await decideWithForm(withOrderForm(s, form), deps, { form, consumed: intake.consumed, suggested: intake.suggested });
+  const made = await decideWithForm(withOrderForm(whole, form), deps, { form, consumed: intake.consumed, suggested: intake.suggested });
   // Si al decidir se abrió el pedido ("quiero hacer un pedido para retirar en X"), la sucursal y la
   // modalidad que trae la ficha ya son parte de la conversación: la decisión se tomó con ellas, y al
   // revalidar no son un cambio (16/12).
