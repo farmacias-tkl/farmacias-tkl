@@ -53,6 +53,8 @@ export interface SimState {
   unconfirmedAgentSend?: boolean;
   /** El interruptor de la geolocalización. Por defecto, apagada. */
   geolocation?: boolean;
+  /** Cómo contesta las consultas informativas. Sin el campo, como siempre. */
+  replyStyle?: "redactado";
   contactNames?: string[];
 }
 
@@ -168,7 +170,7 @@ export function buildSnapshot(messages: readonly SimMessage[], state: SimState, 
     segmentStartAt: segment === null ? null : at(segment),
     pending: { unconfirmedAgentSend: state.unconfirmedAgentSend === true, errorFlagged: state.errorFlagged === true },
     masterSwitch: state.masterSwitch ?? true,
-    config: { mode: state.mode ?? "reply", enabledTopics: [...(state.enabledTopics ?? DEFAULT_TOPICS)], scopes: [{ ...SCOPE }], prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS, ...(state.geolocation === true ? { geolocation: true } : {}) },
+    config: { mode: state.mode ?? "reply", enabledTopics: [...(state.enabledTopics ?? DEFAULT_TOPICS)], scopes: [{ ...SCOPE }], prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS, ...(state.geolocation === true ? { geolocation: true } : {}), ...(state.replyStyle === "redactado" ? { replyStyle: "redactado" as const } : {}) },
     branchId: state.branchId === undefined ? null : state.branchId,
     orderMode: state.orderMode ?? null,
     contactNames: [...(state.contactNames ?? [])],
@@ -177,11 +179,12 @@ export function buildSnapshot(messages: readonly SimMessage[], state: SimState, 
 
 /** Envuelve un modelo para anotar qué recibió en cada llamada. */
 function recording(model: AgentModel, calls: ModelCall[]): AgentModel {
-  const texts = (input: { messages?: readonly { text: unknown }[]; text?: unknown; entries?: readonly { key: string; fields: Readonly<Record<string, unknown>> }[] }) => [
+  const texts = (input: { messages?: readonly { text: unknown }[]; text?: unknown; entries?: readonly { key: string; fields: Readonly<Record<string, unknown>> }[]; facts?: readonly { id: string; fields: Readonly<Record<string, unknown>> }[] }) => [
     ...(input.messages ?? []).map((m) => readSafeText(m.text as never)),
     ...(input.text === undefined ? [] : [readSafeText(input.text as never)]),
     // De una entrada le llegan la clave (un número de orden) y los campos.
     ...(input.entries ?? []).flatMap((e) => [e.key, ...Object.values(e.fields).map((f) => readSafeText(f as never))]),
+    ...(input.facts ?? []).flatMap((e) => [e.id, ...Object.values(e.fields).map((f) => readSafeText(f as never))]),
   ];
   const wrap = <I extends object, O>(task: ModelTask, fn: (input: I) => Promise<O>) => (input: I) => {
     calls.push({ task, received: texts(input as never) });
@@ -192,6 +195,8 @@ function recording(model: AgentModel, calls: ModelCall[]): AgentModel {
     draft: wrap("draft", (i: Parameters<AgentModel["draft"]>[0]) => model.draft(i)),
     verify: wrap("verify", (i: Parameters<AgentModel["verify"]>[0]) => model.verify(i)),
     extract: wrap("extract", (i: Parameters<AgentModel["extract"]>[0]) => model.extract(i)),
+    ...(model.understand ? { understand: wrap("understand", model.understand.bind(model)) } : {}),
+    ...(model.compose ? { compose: wrap("compose", model.compose.bind(model)) } : {}),
   };
 }
 

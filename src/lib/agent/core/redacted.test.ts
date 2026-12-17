@@ -1,0 +1,201 @@
+/**
+ * El modo redactado, de punta a punta con un modelo guionado (nada sale a la red). Todo inventado.
+ * Correr: npx tsx src/lib/agent/core/redacted.test.ts
+ */
+import assert from "node:assert/strict";
+import { HANDOFF_TEXT } from "./handoff";
+import type { ComposeFact, ComposeInput, UnderstandInput } from "./model";
+import { readSafeText } from "./pii-filter";
+import { PRICE_ASK_TEXT } from "./redacted";
+import { revalidate } from "./revalidate";
+import { SERVICE_ASK_TEXT } from "./service-flow";
+import type { Script } from "../model/scripted";
+import { DEFAULT_BASE, KNOWLEDGE } from "../sim/cases";
+import { buildSnapshot, simulate, type SimMessage, type SimResult, type SimState } from "../sim/runner";
+
+let passed = 0; const failures: string[] = [];
+const test = async (name: string, run: () => Promise<void> | void) => { try { await run(); passed++; } catch (e) { failures.push(name); console.error(`FALLA ${name}\n  ${(e as Error).message}`); } };
+
+const c = (minute: number, text: string, extra: Partial<SimMessage> = {}): SimMessage => ({ from: "cliente", minute, text, ...extra });
+const a = (minute: number, text: string): SimMessage => ({ from: "agente", minute, text });
+type Q = { kind: string; place?: string | null; days?: string[]; services?: string[]; product?: boolean };
+/** Lo que entendió el modelo. El lugar y el servicio se eligen por su nombre, de las listas que recibió. */
+const reads = (queries: Q[], o: { intent?: string; matter?: string | null; more?: boolean } = {}) => (input: UnderstandInput) => ({
+  intent: o.intent ?? "consulta", matter: o.matter ?? null, more: o.more ?? false,
+  queries: queries.map((q) => ({
+    kind: q.kind, days: q.days ?? [], product: q.product ?? false,
+    place: q.place == null ? null : (input.places ?? []).find((p) => readSafeText(p.name) === q.place)?.id ?? "no_existe",
+    services: (q.services ?? []).map((s) => (input.services ?? []).find((x) => readSafeText(x.name) === s)?.id ?? "no_existe"),
+  })),
+});
+/** Redacta: cada oración dice con qué letras de dato se arma. "h1" es el primer horario. */
+const writes = (...sentences: Array<[string, ...string[]]>) => ({ value: { sentences: sentences.map(([text, ...facts]) => ({ text, facts })), unanswered: [] } });
+const YES = { value: { supported: true } };
+interface Opts { k?: string; base?: string; state?: SimState }
+const run = (messages: SimMessage[], script: Script, o: Opts = {}): Promise<SimResult> =>
+  simulate({ messages, script, state: { replyStyle: "redactado", ...o.state } }, KNOWLEDGE[o.k ?? "con_call_center"](), { base: new Date(o.base ?? DEFAULT_BASE) });
+const tasks = (r: SimResult) => r.modelCalls.map((x) => x.task);
+const NIGHT = "2026-12-15T23:30:00.000Z";
+
+void (async () => {
+  await test("caso 1: envíos a domicilio y cuánto valen, en un solo mensaje, sin el costo", async () => {
+    const r = await run([c(0, "Hacene envios a domicilios ? Cuanto valen?")], { understand: reads([{ kind: "envios" }, { kind: "costo_envio" }]), compose: writes(["Sí, hacemos envíos a domicilio en {z1}.", "z1"]), verify: YES });
+    assert.equal(r.decision.action, "reply");
+    assert.equal(r.decision.reason, "REDACTED");
+    assert.equal(r.decision.text, "Sí, hacemos envíos a domicilio en CABA, Munro y San Miguel. Pasame tu dirección y un compañero te confirma el costo en breve.");
+    assert.equal(r.decision.needsHuman, false);
+    assert.equal(r.decision.gate, 14);
+    assert.deepEqual(tasks(r), ["understand", "compose", "verify"]);
+  });
+  await test("caso 1, solo el costo: las zonas van igual", async () => {
+    const r = await run([c(0, "¿cuánto sale el envío?")], { understand: reads([{ kind: "costo_envio" }]), compose: writes(["Hacemos envíos a domicilio en {z1}.", "z1"]), verify: YES });
+    assert.equal(r.decision.text, "Hacemos envíos a domicilio en CABA, Munro y San Miguel. Pasame tu dirección y un compañero te confirma el costo en breve.");
+  });
+  await test("caso 2: los domingos no hay envíos", async () => {
+    const script: Script = { understand: reads([{ kind: "envios", days: ["dia_5"] }]), compose: writes(["Hacemos envíos a domicilio en {z1}.", "z1"], ["Los domingos y feriados no hay envíos.", "n1"]), verify: YES };
+    const r = await run([c(0, "¿Hacen envíos el domingo?")], script);
+    assert.equal(r.decision.text, "Hacemos envíos a domicilio en CABA, Munro y San Miguel. Los domingos y feriados no hay envíos.");
+    const silent = await run([c(0, "¿Hacen envíos el domingo?")], { ...script, compose: writes(["Sí, hacemos envíos a domicilio en {z1}.", "z1"]) });
+    assert.deepEqual([silent.decision.action, silent.decision.verification.failedRule], ["derive", "INCOMPLETE"]);
+    assert.equal(silent.decision.text, HANDOFF_TEXT);
+  });
+  await test("un sí para el domingo no sale", async () => {
+    const r = await run([c(0, "¿Hacen envíos el domingo?")], { understand: reads([{ kind: "envios", days: ["dia_5"] }]), compose: writes(["Sí, el domingo hacemos envíos a domicilio en {z1}.", "z1"], ["Los domingos y feriados no hay envíos.", "n1"]), verify: YES });
+    assert.deepEqual([r.decision.action, r.decision.verification.failedRule], ["derive", "NO_BACKING"]);
+  });
+  await test("caso 3: un precio no es un pedido, se pregunta el producto una vez, y después lo pasa una persona", async () => {
+    const first = await run([c(0, "quiero saber un precio")], { understand: reads([{ kind: "precio" }], { intent: "pedido" }) });
+    assert.deepEqual([first.decision.action, first.decision.reason, first.decision.text, first.decision.needsHuman], ["reply", "PRICE_ASKED", PRICE_ASK_TEXT, false]);
+    assert.equal(first.order.form === null || first.order.form.started === false, true);
+    const then = await run([c(0, "quiero saber un precio"), a(1, PRICE_ASK_TEXT), c(2, "crema ficticia 50 g")], { understand: reads([{ kind: "precio", product: true }]) });
+    assert.deepEqual([then.decision.action, then.decision.reason, then.decision.text], ["derive", "PRICE_TO_PERSON", HANDOFF_TEXT]);
+    const asOrder = await run([c(0, "quiero saber un precio"), a(1, PRICE_ASK_TEXT), c(2, "es para saber un precio")], { understand: reads([], { intent: "pedido" }) });
+    assert.deepEqual([asOrder.decision.action, asOrder.decision.reason], ["derive", "PRICE_TO_PERSON"]);
+  });
+  await test("caso 4: fuera de horario dice cuándo, sin en breve", async () => {
+    const r = await run([c(0, "¿Hacen envíos? ¿Cuánto salen?")], { understand: reads([{ kind: "envios" }, { kind: "costo_envio" }]), compose: writes(["Sí, hacemos envíos a domicilio en {z1}.", "z1"]), verify: YES }, { base: NIGHT });
+    assert.equal(r.decision.text, "Sí, hacemos envíos a domicilio en CABA, Munro y San Miguel. Pasame tu dirección y un compañero te confirma el costo apenas retomemos, mañana a las 9.");
+  });
+  await test("caso 5: obra social y horario en un mensaje, y el nombre no llega a la segunda lectura", async () => {
+    const r = await run([c(0, "¿atienden Obra Social Alfa en Inventada A y hasta qué hora?")], {
+      understand: reads([{ kind: "obras_sociales", place: "Inventada A" }, { kind: "horarios", place: "Inventada A" }]),
+      compose: writes(["Sí, trabajamos con {o1} {o1_donde}.", "o1"], ["Hoy TKL Inventada A abre {h1}.", "h1"]), verify: YES,
+    });
+    assert.equal(r.decision.text, "Sí, trabajamos con Obra Social Alfa en TKL Inventada A. Hoy TKL Inventada A abre de 8 a 20.");
+    assert.ok(!JSON.stringify(r.modelCalls).includes("Alfa"), "el nombre de la obra social no va al modelo");
+  });
+  await test("caso 6: con errores, una repregunta por el día y otra por la sucursal", async () => {
+    const before = [c(0, "asta q ora abrn hoy inventda A"), a(1, "Hoy TKL Inventada A abre de 8 a 20.")];
+    const day = await run([...before, c(2, "¿y mañana?")], { understand: reads([{ kind: "horarios", place: "Inventada A", days: ["dia_1"] }]), compose: writes(["Mañana TKL Inventada A abre {h1}.", "h1"]), verify: YES });
+    assert.equal(day.decision.text, "Mañana TKL Inventada A abre de 8 a 20.");
+    const place = await run([...before, c(2, "¿y en Inventada B?")], { understand: reads([{ kind: "horarios", place: "Inventada B" }]), compose: writes(["TKL Inventada B abre {h1}.", "h1"]), verify: YES });
+    assert.match(place.decision.text ?? "", /^TKL Inventada B abre hoy de \d/);
+  });
+  await test("el modelo entendió otro día que el que está escrito: no se contesta", async () => {
+    const r = await run([c(0, "¿a qué hora abre Inventada A el domingo?")], { understand: reads([{ kind: "horarios", place: "Inventada A", days: ["dia_1"] }]) });
+    assert.deepEqual([r.decision.action, r.decision.verification.failedRule], ["derive", "DAY_CONFLICT"]);
+  });
+  await test("al modelo no le llega la planilla: solo los datos de esa consulta", async () => {
+    let seen: readonly ComposeFact[] = [];
+    await run([c(0, "¿hasta qué hora abre Inventada A?")], { understand: reads([{ kind: "horarios", place: "Inventada A" }]), compose: (input: ComposeInput) => { seen = input.facts; return { sentences: [{ text: "Hoy TKL Inventada A abre {h1}.", facts: ["h1"] }], unanswered: [] }; }, verify: YES });
+    assert.equal(seen.length, 1);
+    assert.equal(readSafeText(seen[0].fields.abre), "{h1}");
+  });
+  await test("sin sucursal se pregunta, y después se contesta todo junto", async () => {
+    const query = "¿atienden Obra Social Alfa y hasta qué hora?";
+    const script: Script = { understand: reads([{ kind: "obras_sociales" }, { kind: "horarios" }]), compose: writes(["Sí, trabajamos con {o1} {o1_donde}.", "o1"], ["Hoy TKL Inventada A abre {h1}.", "h1"]), verify: YES };
+    const first = await run([c(0, query)], script);
+    assert.deepEqual([first.decision.reason, tasks(first)], ["BRANCH_ASKED", ["understand"]]);
+    const then = await run([c(0, query), a(1, first.decision.text as string), c(2, "Inventada A")], script);
+    assert.equal(then.decision.text, "Sí, trabajamos con Obra Social Alfa en TKL Inventada A. Hoy TKL Inventada A abre de 8 a 20.");
+  });
+  await test("servicios: el sí con sus condiciones, el no con la otra sucursal, y la pregunta de siempre sin sucursal", async () => {
+    const vaccines = (place: string | null) => reads([{ kind: "servicios", place, services: ["Aplicación de vacunas"] }]);
+    const yes = await run([c(0, "¿vacunan en Inventada A?")], { understand: vaccines("Inventada A"), compose: writes(["Sí, en TKL Inventada A aplicamos vacunas.", "s1"]), verify: YES }, { k: "servicios" });
+    assert.equal(yes.decision.text, "Sí, en TKL Inventada A aplicamos vacunas. Con orden médica.");
+    const no = await run([c(0, "¿vacunan en Inventada B?")], { understand: vaccines("Inventada B"), compose: writes(["En TKL Inventada B no aplicamos vacunas.", "s1"]), verify: YES }, { k: "servicios" });
+    assert.match(no.decision.text ?? "", /^En TKL Inventada B no aplicamos vacunas\. .*Inventada A/);
+    const lie = await run([c(0, "¿vacunan en Inventada B?")], { understand: vaccines("Inventada B"), compose: writes(["Sí, en TKL Inventada B aplicamos vacunas.", "s1"]), verify: YES }, { k: "servicios" });
+    assert.deepEqual([lie.decision.action, lie.decision.verification.failedRule], ["derive", "POLARITY"]);
+    const ask = await run([c(0, "¿vacunan?")], { understand: vaccines(null) }, { k: "servicios" });
+    assert.equal(ask.decision.text, SERVICE_ASK_TEXT);
+    const other = await run([c(0, "¿vacunan el sábado en Inventada A?")], { understand: vaccines("Inventada A") }, { k: "servicios" });
+    assert.equal(other.decision.action, "derive");
+  });
+  await test("lo que no se puede contestar lo dice el código, y la conversación queda marcada", async () => {
+    const r = await run([c(0, "¿a qué hora abre hoy Inventada A? ¿tienen crema ficticia?")], { understand: reads([{ kind: "horarios", place: "Inventada A", days: ["dia_0"] }, { kind: "stock", product: true }]), compose: writes(["Hoy TKL Inventada A abre {h1}.", "h1"]), verify: YES });
+    assert.equal(r.decision.text, "Hoy TKL Inventada A abre de 8 a 20. La disponibilidad te la confirma un compañero en breve.");
+    assert.equal(r.decision.needsHuman, true);
+  });
+  await test("una dirección sale de la planilla, y la segunda lectura no la ve", async () => {
+    const r = await run([c(0, "¿dónde queda Ámbar?")], { understand: reads([{ kind: "sucursales", place: "Ámbar" }]), compose: writes(["TKL Ámbar queda en {d1}.", "d1"]), verify: YES }, { k: "zonas" });
+    assert.equal(r.decision.text, "TKL Ámbar queda en Calle Inventada 100 (CABA).");
+    assert.ok(!JSON.stringify(r.modelCalls).includes("Inventada 100"));
+  });
+  await test("una zona con dos sucursales: el dato de cada una", async () => {
+    const r = await run([c(0, "¿hasta qué hora abren hoy en Villa Ficticia?")], { understand: reads([{ kind: "horarios", place: "Villa Ficticia", days: ["dia_0"] }]), compose: writes(["Hoy TKL Villa Ficticia abre {h2}.", "h2"], ["Hoy TKL Laurel abre {h1}.", "h1"]), verify: YES }, { k: "zonas" });
+    assert.equal(r.decision.text, "Hoy TKL Villa Ficticia abre de 8 a 20. Hoy TKL Laurel abre de 8 a 20.");
+    const half = await run([c(0, "¿hasta qué hora abren hoy en Villa Ficticia?")], { understand: reads([{ kind: "horarios", place: "Villa Ficticia", days: ["dia_0"] }]), compose: writes(["Hoy TKL Laurel abre {h1}.", "h1"]), verify: YES }, { k: "zonas" });
+    assert.equal(half.decision.verification.failedRule, "INCOMPLETE");
+  });
+  await test("dos sucursales con consultas distintas", async () => {
+    const r = await run([c(0, "¿abre hoy Ámbar? ¿y dónde queda Rosal?")], { understand: reads([{ kind: "horarios", place: "Ámbar", days: ["dia_0"] }, { kind: "sucursales", place: "Rosal" }]), compose: writes(["Hoy TKL Ámbar abre {h1}.", "h1"], ["TKL Rosal queda en {d1}.", "d1"]), verify: YES }, { k: "zonas" });
+    assert.equal(r.decision.text, "Hoy TKL Ámbar abre de 8 a 20. TKL Rosal queda en Pasaje Imaginario 300 (Pueblo Inventado).");
+    const wrong = await run([c(0, "¿abre hoy Ámbar? ¿y dónde queda Rosal?")], { understand: reads([{ kind: "horarios", place: "Ámbar", days: ["dia_0"] }, { kind: "sucursales", place: "Laurel" }]) }, { k: "zonas" });
+    assert.equal(wrong.decision.verification.failedRule, "PLACE_CONFLICT");
+  });
+  await test("promociones, medios de pago y horario del chat", async () => {
+    const promo = await run([c(0, "¿qué promos tienen?")], { understand: reads([{ kind: "promociones" }]), compose: writes(["{p1}", "p1"]) }, { k: "promociones_en_todas" });
+    assert.equal(promo.decision.reason, "REDACTED", JSON.stringify(promo.decision));
+    const pay = await run([c(0, "¿cómo se puede pagar?")], { understand: reads([{ kind: "medios_de_pago" }]), compose: (i: ComposeInput) => ({ sentences: [{ text: `Podés pagar con ${readSafeText(i.facts[0].fields.medio)}.`, facts: [i.facts[0].id] }], unanswered: [] }), verify: YES });
+    assert.match(pay.decision.text ?? "", /^Podés pagar con /);
+    const chat = await run([c(0, "¿hasta qué hora atienden por acá?")], { understand: reads([{ kind: "atencion_por_chat" }]), compose: writes(["{f1}", "f1"]) });
+    assert.match(chat.decision.text ?? "", /lunes a viernes/i);
+    assert.deepEqual(tasks(chat), ["understand", "compose"], "un texto del código no necesita la segunda lectura");
+  });
+  await test("las compuertas no cambian", async () => {
+    const same = async (messages: SimMessage[], script: Script, reason: string, o: Opts = {}) => { const r = await run(messages, script, o); assert.equal(r.decision.action, "derive", reason); assert.equal(r.decision.reason, reason); };
+    await same([c(0, "Me vendieron un producto vencido, quiero hacer una denuncia")], {}, "CLAIM");
+    await same([c(0, "¿cuándo llega mi pedido?")], {}, "SHIPPING_IN_PROGRESS");
+    await same([c(0, "¿puedo tomar ibuprofeno con alcohol?")], {}, "CLINICAL_QUESTION");
+    const paid = await run([c(0, "ya pagué, ¿hacen envíos?")], { understand: reads([{ kind: "envios" }], { matter: "pago_realizado" }) });
+    assert.deepEqual([paid.decision.reason, paid.decision.needsHuman], ["PAYMENT_REPORTED", true]);
+    await same([c(0, "", { attachment: "image", text: null as never })], {}, "ATTACHMENT");
+    await same([c(0, "¿me mandan a Calle Falsa 1234? ¿cuánto sale el envío?")], {}, "SHIPPING_COST");
+  });
+  await test("una falla del modelo, un dato sin respaldo o una segunda lectura en contra: deriva con el aviso, sin el texto", async () => {
+    const q = [c(0, "¿hasta qué hora abre Inventada A?")], understand = reads([{ kind: "horarios", place: "Inventada A" }]);
+    for (const [script, reason] of [
+      [{ understand: { failure: "error" } }, "MODEL_ERROR"], [{ understand: { value: { intent: "consulta", matter: null, more: false, queries: "x" } } }, "MODEL_INVALID_OUTPUT"],
+      [{ understand, compose: { failure: "refusal" } }, "MODEL_REFUSAL"], [{ understand, compose: writes(["Hoy TKL Inventada A abre de 8 a 22.", "h1"]) }, "DRAFT_REJECTED"],
+      [{ understand, compose: writes(["Hoy TKL Inventada A abre {h1}.", "h1"]), verify: { value: { supported: false } } }, "NOT_SUPPORTED"],
+    ] as Array<[Script, string]>) {
+      const r = await run(q, script);
+      assert.deepEqual([r.decision.action, r.decision.reason, r.decision.text], ["derive", reason, HANDOFF_TEXT]);
+    }
+  });
+  await test("el permiso es de todos los temas que contesta", async () => {
+    const r = await run([c(0, "¿atienden Obra Social Alfa en Inventada A y hasta qué hora?")], {
+      understand: reads([{ kind: "obras_sociales", place: "Inventada A" }, { kind: "horarios", place: "Inventada A" }]),
+      compose: writes(["Sí, trabajamos con {o1} {o1_donde}.", "o1"], ["Hoy TKL Inventada A abre {h1}.", "h1"]), verify: YES,
+    }, { state: { enabledTopics: ["obras_sociales"] } });
+    assert.equal(r.decision.action, "suggest");
+  });
+  await test("la revalidación: se mantiene en el momento, y se decide de nuevo al otro día o si el chat abrió", async () => {
+    const messages = [c(0, "¿Hacen envíos? ¿Cuánto salen?")], state: SimState = { replyStyle: "redactado" };
+    const r = await run(messages, { understand: reads([{ kind: "envios" }, { kind: "costo_envio" }]), compose: writes(["Sí, hacemos envíos a domicilio en {z1}.", "z1"]), verify: YES }, { base: NIGHT });
+    const knowledge = KNOWLEDGE.con_call_center(), deps = { knowledge: knowledge.source, branchNames: knowledge.branchNames };
+    const at = (nowMinute: number, extra: SimState = {}) => revalidate(r.decision, buildSnapshot(messages, { ...state, nowMinute, ...extra }, new Date(NIGHT)), deps);
+    assert.deepEqual(at(61), { action: "keep", reason: "UNCHANGED" });
+    assert.equal(at(60 * 13).action, "recalculate");
+    assert.equal(at(61, { enabledTopics: ["horarios"] }).action, "recalculate");
+    assert.equal(at(61, { replyStyle: undefined }).action, "recalculate");
+  });
+  await test("sin el interruptor, nada de esto corre", async () => {
+    const r = await simulate({ messages: [c(0, "¿Hacen envíos?")], state: {} }, KNOWLEDGE.con_call_center(), { base: new Date(DEFAULT_BASE) });
+    assert.deepEqual([r.decision.reason, "redacted" in r.decision], ["SHIPPING_INFO", false]);
+  });
+
+  console.log(`\nredacted: ${passed} ok, ${failures.length} fail`);
+  if (failures.length > 0) process.exit(1);
+})();
