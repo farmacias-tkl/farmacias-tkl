@@ -73,6 +73,8 @@ test("el envío: zonas y domingos", () => {
   assert.equal(rule(check(said(["Sí, hacemos envíos en {z1}.", ["z1"]]), [zones, sunday], 1)), "INCOMPLETE");
   // Citar un dato y dejar la consulta pendiente no saltea el que es obligatorio.
   assert.equal(rule(check({ sentences: [{ text: "Sí, hacemos envíos en {z1}.", facts: ["z1"] }], unanswered: [1] }, [zones, sunday], 1)), "INCOMPLETE");
+  // El "no" de los domingos no alcanza para decir que no hay envíos.
+  assert.equal(rule(check(said(["No hacemos envíos.", ["n1"]], ["Los demás días sí, en {z1}.", ["z1"]]), [zones, sunday], 1)), "INCOMPLETE");
   assert.equal(rule(check(said(["No hacemos envíos los domingos, pero sí en {z1}.", ["n1", "z1"]]), [zones, sunday], 1)), "FACTS_MIXED");
 });
 test("un texto de la planilla se puede decir con otras palabras, sin sumar datos", () => {

@@ -140,7 +140,11 @@ async function reply(c: RedactedContext): Promise<Decision> {
   const ownQueries = asked.length;
   if (asked.some((q) => q.kind === "costo_envio") && !asked.some((q) => q.kind === "envios")) asked.push({ kind: "envios", place: null, days: [], services: [], product: false });
   const kinds = asked.map((q) => q.kind);
-  const topics = [...new Set(asked.flatMap((q) => topicOf(q.kind) ?? []))];
+  const literal = readLiteralDays(c.text, daysAhead(knowledge, c.branches, now));
+  const ownDays = asked.some((q) => q.kind === "horarios" || q.kind === "envios" || q.kind === "atencion_por_chat");
+  // Un servicio, solo si pregunta por un día: lo dijo el modelo, o está escrito y no hay otra consulta de la que pueda ser.
+  const serviceDay = (q: Query) => q.kind === "servicios" && (q.days.length > 0 || (literal.length > 0 && !ownDays));
+  const topics = [...new Set(asked.flatMap((q) => [topicOf(q.kind) ?? [], serviceDay(q) ? ["horarios" as const] : []].flat()))];
   const info = (pending: QueryKind[] = [], closing = ""): { redacted: RedactedInfo } => ({ redacted: { queries: kinds, topics, pending, closing } });
   const known: Partial<Decision> = { ...c.known, ...info() };
   const derive = (reason: DecisionReason, extra: Partial<Decision> = {}) => c.derive(reason, { ...known, ...extra });
@@ -149,9 +153,7 @@ async function reply(c: RedactedContext): Promise<Decision> {
   if (action === null) return { ...c.base, ...known, action: "silent", reason: "MODE_OFF", gate: 1 };
 
   // Los días que escribió el cliente los lee también el código: si el modelo entendió otros, no se contesta.
-  // Un servicio, solo si pregunta por un día.
-  const literal = readLiteralDays(c.text, daysAhead(knowledge, c.branches, now));
-  const dated = asked.filter((q) => q.kind === "horarios" || q.kind === "envios" || q.kind === "atencion_por_chat" || (q.kind === "servicios" && (q.days.length > 0 || literal.length > 0)));
+  const dated = asked.filter((q) => q.kind === "horarios" || q.kind === "envios" || q.kind === "atencion_por_chat" || serviceDay(q));
   if (dated.length > 0 && c.otherDay) return derive("DAY_CHANGED");
   const calendar = daysAhead(knowledge, c.branches, now);
   const holiday = calendar.find((d) => d.holiday);

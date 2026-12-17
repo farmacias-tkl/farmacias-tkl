@@ -132,6 +132,18 @@ void (async () => {
     const closed = await run(q, { understand: asked(["dia_5"]), compose: writes(yes, ["El domingo TKL Inventada A no abre.", "h1"]), verify: YES }, { k: "servicios" });
     assert.equal(closed.decision.action, "reply", JSON.stringify(closed.decision));
     assert.match(closed.decision.text ?? "", /El domingo TKL Inventada A no abre\./);
+    // Con el horario del día también se contesta de horarios: hace falta ese permiso.
+    const noHours = await run(q, { understand: asked(["dia_5"]), compose: writes(yes, ["El domingo TKL Inventada A no abre.", "h1"]), verify: YES }, { k: "servicios", state: { enabledTopics: ["servicios"] } });
+    assert.equal(noHours.decision.action, "suggest");
+    // Citar el servicio sin nombrarlo no lo contesta.
+    const unsaid = await run([c(0, "¿Vacunan mañana en Inventada A?")], { understand: asked(["dia_1"]), compose: writes(["Mañana TKL Inventada A abre {h1}.", "h1", "s1"]), verify: YES }, { k: "servicios" });
+    assert.equal(unsaid.decision.verification.failedRule, "INCOMPLETE");
+    // El día es de la otra pregunta.
+    const apart = await run([c(0, "¿Vacunan en Inventada A? ¿A qué hora abre el domingo?")], {
+      understand: reads([{ kind: "servicios", place: "Inventada A", services: ["Aplicación de vacunas"] }, { kind: "horarios", place: "Inventada A" }]),
+      compose: writes(yes, ["El domingo TKL Inventada A no abre.", "h1"]), verify: YES,
+    }, { k: "servicios" });
+    assert.equal(apart.decision.action, "reply", JSON.stringify(apart.decision.verification));
     const wrong = await run(q, { understand: asked(["dia_1"]) }, { k: "servicios" });
     assert.equal(wrong.decision.verification.failedRule, "DAY_CONFLICT");
   });
@@ -141,14 +153,20 @@ void (async () => {
     assert.deepEqual([paid.decision.reason, paid.decision.needsHuman], ["PAYMENT_REPORTED", true]);
     const insists = await run([c(0, "¿Hay alguien? ¿Vacunan en Inventada A?")], vaccines, { k: "servicios" });
     assert.deepEqual([insists.decision.action, insists.decision.needsHuman], ["derive", true]);
+    const someone = await run([c(0, "¿Hay alguien que aplique vacunas en Inventada A?")], vaccines, { k: "servicios" });
+    assert.equal(someone.decision.reason, "REDACTED");
+    const how = await run([c(0, "¿Aceptan transferencia si les mando el comprobante después?")], { understand: reads([{ kind: "medios_de_pago" }]), compose: writes(["Aceptamos efectivo.", "t1"]), verify: YES });
+    assert.notEqual(how.decision.reason, "PAYMENT_REPORTED");
   });
   await test("una dirección con altura de una cifra, o un envío en curso junto con otra consulta, no llegan al modelo", async () => {
     for (const text of ["¿Hacen envíos a Rivadavia 7?", "hacen envios a la calle inventada 7", "¿Cuándo llega mi pedido? ¿Cuánto sale el envío?", "¿Cuánto sale el envío? ¿Cuándo llega mi pedido?"]) {
       const r = await run([c(0, text)], { understand: reads([{ kind: "envios" }]), compose: writes(["Hacemos envíos a domicilio en {z1}.", "z1"]), verify: YES });
       assert.deepEqual([r.decision.action, tasks(r)], ["derive", []], text);
     }
-    const hour = await run([c(0, "¿Hacen envíos a partir de las 9?")], { understand: reads([{ kind: "envios" }]), compose: writes(["Hacemos envíos a domicilio en {z1}.", "z1"]), verify: YES });
-    assert.ok(tasks(hour).length > 0, "una hora no es una dirección");
+    for (const text of ["¿Hacen envíos a partir de las 9?", "¿Hacen envíos en aproximadamente 2 horas?", "Si lo compro mañana, ¿cuándo llega?"]) {
+      const r = await run([c(0, text)], { understand: reads([{ kind: "envios" }]), compose: writes(["Hacemos envíos a domicilio en {z1}.", "z1"]), verify: YES });
+      assert.ok(tasks(r).length > 0, `${text}: no es una dirección ni un envío en curso`);
+    }
   });
   await test("lo que no se puede contestar lo dice el código, y la conversación queda marcada", async () => {
     const r = await run([c(0, "¿a qué hora abre hoy Inventada A? ¿tienen crema ficticia?")], { understand: reads([{ kind: "horarios", place: "Inventada A", days: ["dia_0"] }, { kind: "stock", product: true }]), compose: writes(["Hoy TKL Inventada A abre {h1}.", "h1"]), verify: YES });

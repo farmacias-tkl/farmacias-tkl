@@ -157,6 +157,12 @@ function sentenceRule(template: string, cited: readonly Fact[], names: readonly 
     if (NEGATIVE.test(said) !== cited.some((f) => f.status === false)) return "POLARITY";
   } else if (NEGATIVE.test(said) && !cited.some((f) => Object.values(f.data).some((value) => NEGATIVE.test(fold(value))))) return "POLARITY";
   if (hours !== undefined && !hours.day?.words.some((w) => wordsOf(outside).includes(fold(w))) && !template.includes(`{${hours.id}}`)) return "DAY_NOT_NAMED";
+  // Un servicio se contesta nombrándolo, y que los domingos no haya envíos, diciendo cuándo.
+  const stemsSaid = new Set(wordsOf(outside).map(stem));
+  for (const f of cited) {
+    const own = f.kind === "servicio" ? wordsOf(f.data.servicio ?? "").filter((w) => w.length > 4 && !/^(?:aplic|servi|tomar?$)/.test(w)) : f.kind === "envio" && f.status === false ? ["domingo", "feriado", ...(f.words ?? [])] : [];
+    if (own.length > 0 && !own.some((w) => stemsSaid.has(stem(fold(w))))) return "INCOMPLETE";
+  }
   // Un dato citado se dice: si tiene una marca, tiene que estar. La del horario sobra si solo se dice que está abierto.
   if (cited.some((f) => Object.keys(f.marks).some((id) => !template.includes(`{${id}}`)) && !(f === hours && aboutNow))) return "INCOMPLETE";
   return null;

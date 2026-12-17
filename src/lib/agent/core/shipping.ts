@@ -126,6 +126,9 @@ export function shippingReason(texts: readonly string[]): ShippingReason {
   return reason;
 }
 
+/** ¿Alguna de las cosas que preguntó es de un envío en curso? `shippingReason` se queda con la última; acá alcanza con una. */
+export const saysInProgress = (texts: readonly string[]): boolean => texts.some((t) => !IF_BOUGHT.test(t) && t.split(/[.,;?!¿¡\n]+/).some((sentence) => shippingReason([sentence]) === "SHIPPING_IN_PROGRESS"));
+
 /** Lo que el cliente escribió en este tramo, con su posición. */
 const customerSaid = (s: ConversationSnapshot) => s.messages.flatMap((m, index) =>
   (m.author === "customer" && !m.isInternalNote && m.text !== null && (s.segmentStartAt === null || m.at >= s.segmentStartAt) ? [{ index, text: m.text }] : []));
