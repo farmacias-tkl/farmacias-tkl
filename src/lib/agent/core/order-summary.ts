@@ -108,6 +108,8 @@ export interface OrderSummary {
   truncated: boolean;
   /** Adjuntos del cliente en esta vuelta. No se identifican. */
   attachments: number;
+  /** De esos, los que el cliente llamó comprobante: no son una receta. */
+  receipts: number;
   extraction: ExtractionState;
   leakCodes: LeakCode[];
   needsHuman: boolean;
@@ -130,6 +132,10 @@ export interface OrderSummaryDeps {
   knowledge: KnowledgeSource | null;
   branchNames?: Readonly<Record<string, string>>;
 }
+
+/** Un adjunto que el cliente llama comprobante no es una receta. */
+export const SAYS_PRESCRIPTION = /(?<![\p{L}\p{Nd}])recetas?(?![\p{L}\p{Nd}])/iu;
+export const SAYS_RECEIPT = /(?<![\p{L}\p{Nd}])(?:comprobante|transferencia|pago)(?![\p{L}\p{Nd}])/iu;
 
 const normalize = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/\s+/g, " ").trim();
 const words = (text: string) => normalize(text).split(/[^\p{L}\p{Nd}]+/u).filter(Boolean);
@@ -322,6 +328,7 @@ export async function summarizeOrder(s: ConversationSnapshot, deps: OrderSummary
     items: [], unverifiedItems: 0, cancellationSeen: false, correctionSeen: false, uncheckedCorrection: false,
     truncated: safe.length > MAX_MESSAGES || safe.some((m) => m.plain.includes(`[${PLACEHOLDER_LABELS.TEXTO_LARGO}`)),
     attachments: customer.filter((m) => m.attachment !== null).length,
+    receipts: customer.filter((m) => m.attachment !== null && m.text !== null && SAYS_RECEIPT.test(m.text) && !SAYS_PRESCRIPTION.test(m.text)).length,
     extraction: "ok", leakCodes: [], needsHuman: false, modelUsage: [], replaced: whole.counts,
   };
   const failed = (extraction: ExtractionState, extra: Partial<OrderSummary> = {}): OrderSummaryResult =>
@@ -458,7 +465,7 @@ export function renderOrderNote(summary: OrderSummary, deps: { knowledge: Knowle
   const wrote = summary.unlistedInsurer && (!summary.unlistedProgram || summary.writtenInsurer !== null);
   const coverage = coverageLine({
     value: summary.coverage.status === "ok" ? summary.coverage.value : null, names: insurers, unlisted: wrote, written: summary.writtenInsurer,
-    hasPrescription: summary.prescriptionProviders.length > 0 || summary.attachments > 0, pending: field(summary.coverage, (v) => COVERAGE_TEXT[v]),
+    hasPrescription: summary.prescriptionProviders.length > 0 || summary.attachments > summary.receipts, pending: field(summary.coverage, (v) => COVERAGE_TEXT[v]),
   });
   const declaredInsurer = summary.coverage.status === "ok" && summary.coverage.value === "obra_social";
   const unlisted = summary.unlistedProgram ? "nombró un bono o programa que no está en la lista" : null;

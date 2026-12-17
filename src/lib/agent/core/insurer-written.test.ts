@@ -60,6 +60,17 @@ test("un dato personal no se copia: queda el nombre sin él, o se manda a la con
   assert.deepEqual(read([m("bot", MENU_ASKS_NAME), m("customer", null, { attachment: "image" })]).written, { text: null });
 });
 
+test("revisión del 17/12 · ni se pierde un nombre ni se copia el de una persona", () => {
+  const contact = read([m("bot", MENU_ASKS_NAME), m("customer", "Obra Social de Persona Inventada")], ["Persona Inventada"]);
+  assert.ok(!/persona|inventada/i.test(contact.written?.text ?? ""), String(contact.written?.text));
+  // La que dice que no tiene no es la suya; y la que nombra además de una de la lista también figura.
+  assert.deepEqual([answer("No tengo OSIN, ahora tengo Zafiro").ids, answer("No tengo OSIN, ahora tengo Zafiro").written], [[], { text: "Zafiro" }]);
+  assert.deepEqual([answer("OSIN y Zafiro Salud").ids, answer("OSIN y Zafiro Salud").written], [["os-osin"], { text: "Zafiro Salud" }]);
+  assert.deepEqual([answer("OSIN, plan 210").ids, answer("OSIN, plan 210").written], [["os-osin"], null]);
+  // El nombre en un mensaje y la receta en otro: queda el nombre.
+  assert.deepEqual(answer("Zafiro Salud", "te paso la receta").written, { text: "Zafiro Salud" });
+});
+
 test("sin un nombre no se inventa: el botón, un sí, no sabe, o no le preguntaron", () => {
   for (const text of ["Obra social", "sí", "no sé"]) assert.deepEqual([answer(text).ids, answer(text).written, answer(text).isPrivate], [[], null, false], text);
   const registered = read([m("bot", MENU_ASKS_COVERAGE), m("customer", "Obra Social"), m("bot", "Tus datos son:\n*Obra social:* Zafiro"), m("customer", "Son correctos")]);
@@ -69,7 +80,7 @@ test("sin un nombre no se inventa: el botón, un sí, no sabe, o no le preguntar
   assert.deepEqual([after("te paso la receta"), after("necesito dos cajas"), after("tengo Zafiro, te paso la receta")], [null, null, { text: null }]);
   // Al pedirle el nombre contesta que es particular. Vale lo último.
   assert.equal(answer("Particular").isPrivate, true);
-  assert.equal(answer("particular, no. Zafiro").isPrivate, true);
+  assert.deepEqual([answer("No soy particular, tengo OSIN").isPrivate, answer("No soy particular, tengo OSIN").ids], [false, ["os-osin"]]);
   // Un programa de un laboratorio no es una obra social, y una nota interna no se lee.
   assert.deepEqual([answer("Programa Gamma").ids, answer("Programa Gamma").written], [[], null]);
   assert.equal(read([m("bot", MENU_ASKS_NAME), m("customer", "Zafiro", { isInternalNote: true })]).written, null);

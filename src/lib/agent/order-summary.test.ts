@@ -86,6 +86,8 @@ test("17/12 · la obra social que escribió en el menú figura en la nota: la de
   assert.equal(await lineOf(askName, c(6, "Particular")), "Cobertura: particular");
   assert.equal(await lineOf(c(6, "te paso la receta", { attachment: "image" })), "Cobertura: obra social (no la indicó; ver receta)");
   assert.equal(await lineOf(), "Cobertura: obra social (no la indicó)");
+  // Un comprobante no es una receta.
+  assert.equal(await lineOf(c(6, "te paso el comprobante de pago", { attachment: "image" })), "Cobertura: obra social (no la indicó)");
 });
 
 test("un programa de laboratorio figura en la nota como programa de descuento, no como obra social", async () => {

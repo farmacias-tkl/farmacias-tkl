@@ -31,7 +31,7 @@ import {
   addCommitment, addItem, cancelForm, commitmentKind, detailKey, emptyForm, eventsNotice, hasOrder, isActive, markReady, markTaken, matchOption, notePrescription, noteReceipt,
   refreshClarifications, removeItem, setDetail, setField, setInsurers, setItemField, settleCommitments, settleModified, tickCommitments, type FormEvent, type FormItem, type Meta, type OrderForm,
 } from "./order-form";
-import { checkItems, MAX_MESSAGES, summarizeOrder, wellFormed, type OrderSummaryResult } from "./order-summary";
+import { checkItems, MAX_MESSAGES, SAYS_PRESCRIPTION, SAYS_RECEIPT, summarizeOrder, wellFormed, type OrderSummaryResult } from "./order-summary";
 import type { GeoClient } from "./geo";
 import { deliveryFor, geoFor, knownPlaces, nearestToMessage } from "./geo-locate";
 import { placeText } from "./geo-place";
@@ -80,8 +80,6 @@ const SAYS_DELIVERY = word("a (?:mi )?domicilio|a (?:mi )?casa|delivery|(?:con|p
 /** Como respuesta a "¿Lo retirás o te lo enviamos?" alcanza con menos. */
 const ANSWERS_PICKUP = word("retir[a-záéíóú]*|busc[a-záéíóú]*|pas[oa]|paso por|sucursal|local|farmacia");
 const ANSWERS_DELIVERY = word("env[ií][a-záéíóú]*|mand[a-záéíóú]*|tra[eé][a-záéíóú]*|llev[a-záéíóú]*|domicilio|casa|delivery");
-const SAYS_PRESCRIPTION = word("recetas?");
-const SAYS_RECEIPT = word("comprobante|transferencia|pago");
 const SAYS_PRIVATE = word("particular|sin obra social|sin cobertura");
 const SAYS_NO = word("no|ma[nñ]ana|otro d[ií]a|cuando puedan|sin apuro");
 /** Acepta la sucursal que se le sugirió. */

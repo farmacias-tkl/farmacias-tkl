@@ -31,6 +31,8 @@ export interface InsurersRead {
 const word = (source: string) => new RegExp(`(?<![\\p{L}\\p{Nd}])(?:${source})(?![\\p{L}\\p{Nd}])`, "iu");
 const ASKS_NAME = word("nombre de (?:la|tu|su) (?:obra social|prepaga|cobertura)");
 const SAYS_PRIVATE = word("particular|sin (?:obra social|cobertura|prepaga)|no tengo (?:obra social|prepaga|cobertura)");
+/** "No soy particular, tengo OSIN": niega que lo sea. */
+const DENIES_PRIVATE = word("no (?:soy|es|voy|pago|lo (?:pago|abono))(?: de forma)? particular");
 const SAYS_UNSURE = word("no s[eé]|ni idea|no (?:me )?(?:acuerdo|recuerdo)");
 /** Dice que tiene, sin decir cuál. */
 const SAYS_COVERED = /^\s*(?:(?:tengo|es|con|la|mi)\s+)*(?:obra\s+social|prepaga|cobertura(?:\s+m[eé]dica)?|s[ií]|tengo)[\s.!]*$/iu;
@@ -69,7 +71,7 @@ function idsIn(text: string, names: ReadonlyArray<{ id: string; name: string }>)
 }
 
 const LEAD = new RegExp("^(?:(?:hola|buenas|buen d[ií]a|buenos d[ií]as|buenas tardes|buenas noches|s[ií]|ok|dale)[\\s,.!:]+)*"
-  + "(?:(?:yo\\s+)?(?:tengo|uso|es|soy de|con)\\s+)?(?:(?:la|mi)\\s+(?:obra social|prepaga|cobertura)(?:\\s+(?:es|se llama))?[\\s:]+)?(?:(?:la|el)\\s+)?", "iu");
+  + "(?:(?:yo|ahora|tambi[eé]n)\\s+)*(?:(?:tengo|uso|es|soy de|con)\\s+)?(?:(?:la|mi)\\s+(?:obra social|prepaga|cobertura)(?:\\s+(?:es|se llama))?[\\s:]+)?(?:(?:la|el)\\s+)?", "iu");
 const TAIL = /[\s,.!]*(?:(?:muchas\s+)?gracias|por favor|porfa)?[\s,.!]*$/iu;
 
 /** El nombre, listo para la nota. `null`: no parece un nombre, o tiene forma de dato personal. */
@@ -84,13 +86,34 @@ function showable(raw: string, config: PiiFilterConfig): string | null {
     const span = raw.slice(at, raw.length - tail);
     if (raw.startsWith(masked.slice(0, at)) && raw.endsWith(masked.slice(at + INSURER_MARK.length)) && span.trim() !== "") {
       // "Obra Social de Torneros" es el nombre entero.
-      masked = /^\s*obra\s+social\s+(?:del?|de\s+l[ao]s?)\s*$/iu.test(masked.slice(0, at)) ? raw : span;
+      const whole = /^\s*obra\s+social\s+(?:del?|de\s+l[ao]s?)\s*$/iu.test(masked.slice(0, at));
+      // Lo que estaba tapado se vuelve a filtrar solo: puede ser el nombre del contacto u otro dato.
+      let inner: string;
+      try { inner = alone(span); } catch { return null; }
+      masked = whole && !inner.includes("[") ? raw : inner;
     }
   }
   const text = masked.replace(/\[[^\]]*\]/g, " ").replace(/\s+/g, " ").trim().replace(LEAD, "").replace(TAIL, "").trim();
-  if (!/^[\p{L}\p{Nd}][\p{L}\p{Nd} .,'’&+/()-]{1,79}$/u.test(text) || !/\p{L}{2}/u.test(text)) return null;
-  if ((text.match(/\p{Nd}/gu)?.length ?? 0) > 4 || text.split(" ").length > 10 || word("no").test(text) || OTHER_MATTER.test(text) || leakCodes(text).length > 0) return null;
-  return text;
+  return isCopyable(text) ? text : null;
+}
+
+/** ¿Se puede escribir en la nota? Corto, con forma de nombre y sin forma de dato personal. También se mira en una ficha que vuelve de afuera. */
+export function isCopyable(text: string): boolean {
+  return /^[\p{L}\p{Nd}][\p{L}\p{Nd} .,'’&+/()-]{1,79}$/u.test(text) && /\p{L}{2}/u.test(text) && (text.match(/\p{Nd}/gu)?.length ?? 0) <= 4 && text.split(" ").length <= 10
+    && !word("no").test(text) && !OTHER_MATTER.test(text) && leakCodes(text).length === 0;
+}
+
+const JOINS = /\s+(?:y|e|pero|ahora|sino|tambi[eé]n)\s+|[,;]\s*|\.\s+/iu;
+/** Lo que nombra, sin lo que dice que no tiene; y, además de las de la lista, la que sumó con "y". */
+function named(text: string, names: ReadonlyArray<{ id: string; name: string }>): { text: string; ids: string[]; other: string | null } {
+  const parts = text.split(JOINS).map((p) => p.trim()).filter((p) => p !== "");
+  const own = parts.filter((p) => !/^(?:ya\s+)?no\s/iu.test(p));
+  const denied = own.length > 0 && own.length < parts.length && idsIn(text, names).length > 0;
+  const said = denied ? own.join(", ") : text;
+  const ids = idsIn(said, names);
+  if (ids.length === 0) return { text: said, ids, other: null };
+  const added = new RegExp("\\s(?:y|e)\\s+(?:tambi[eé]n\\s+)?(?:tengo\\s+)?([^,;]+)$", "iu").exec(said)?.[1] ?? null;
+  return { text: said, ids, other: added !== null && idsIn(added, names).length === 0 && idsIn(said.slice(0, said.length - added.length), names).length === ids.length ? added : null };
 }
 
 /** Lee, en orden, lo que contestó cuando le preguntaron por la obra social y lo que nombró en otra parte. */
@@ -104,7 +127,10 @@ export function readInsurers(messages: readonly SnapshotMessage[], insurers: rea
     if (visible[i].author !== "customer") { i++; continue; }
     const reply: SnapshotMessage[] = [];
     while (i < visible.length && visible[i].author === "customer") reply.push(visible[i++]);
-    const text = reply.flatMap((m) => (m.text === null || m.text.trim() === "" ? [] : [m.text.trim()])).join(" ").slice(0, REPLY_CHARS);
+    const texts = reply.flatMap((m) => (m.text === null || m.text.trim() === "" ? [] : [m.text.trim().slice(0, REPLY_CHARS)]));
+    // El nombre en un mensaje y la receta en otro: se lee el del nombre.
+    const naming = texts.filter((t) => !OTHER_MATTER.test(t) || NAMES_ONE.test(t));
+    const text = (naming.length > 0 ? naming : texts).join(" ");
     const gaveName = ASKS_NAME.test(asked);
     if (!gaveName) {
       // Sin que le pidieran el nombre: solo lo que el filtro ve como una obra social que no está en la lista.
@@ -117,21 +143,25 @@ export function readInsurers(messages: readonly SnapshotMessage[], insurers: rea
         try { seen = filterConversation([...question, ...part], config); } catch { continue; }
         if (!seen.unlistedInsurer || seen.unlistedProgram) continue;
         const words = part.map((m) => m.text ?? "").join(" ").trim().slice(0, REPLY_CHARS);
-        const ids = idsIn(words, names);
-        if (ids.length > 0) add(ids); else result.written = { text: showable(words, config) };
+        const { ids, text: mine } = named(words, names);
+        if (ids.length > 0) add(ids); else result.written = { text: showable(mine, config) };
       }
       continue;
     }
     if (text === "") { result.written = { text: null }; continue; }
-    result.isPrivate = SAYS_PRIVATE.test(text);
+    result.isPrivate = SAYS_PRIVATE.test(text) && !DENIES_PRIVATE.test(text);
     if (result.isPrivate || SAYS_UNSURE.test(text) || SAYS_COVERED.test(text) || isClosingOnly(text)) continue;
     let seen;
     try { seen = filterConversation([{ ...reply[0], text, attachment: null }], config); } catch { result.written = { text: null }; continue; }
-    const ids = idsIn(text, names);
+    const { ids, other, text: said } = named(text, names);
     // Escrita como en la lista (o un programa): ya la reconoció el filtro.
-    if (ids.length > 0) { add(ids); result.written = null; }
+    if (ids.length > 0) {
+      const more = other === null ? null : showable(other, config);
+      add(ids);
+      result.written = more === null ? null : { text: more };
+    }
     else if (seen.insurerIds.length > 0) result.written = null;
-    else if (!seen.unlistedProgram) result.written = { text: showable(text, config) };
+    else if (!seen.unlistedProgram) result.written = { text: showable(said, config) };
   }
   return result;
 }

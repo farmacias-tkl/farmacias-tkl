@@ -23,7 +23,7 @@
  * PURO.
  */
 import { DELIVERY_RESULTS, isCoherentDelivery, type DeliveryInfo } from "./geo-locate";
-import { coverageLine } from "./insurer-written";
+import { coverageLine, isCopyable } from "./insurer-written";
 import type { CoverageState } from "./pii-filter";
 import type { OrderMode } from "./types";
 
@@ -605,7 +605,7 @@ export function parseOrderForm(v: unknown): OrderForm | null {
   if (!isObject(v)) return null;
   // Lo del envío es optativo: una ficha de antes de la geolocalización no lo trae.
   const { delivery, writtenInsurer, ...rest } = v;
-  if (writtenInsurer !== undefined && !optional(writtenInsurer, 80)) return null;
+  if (writtenInsurer !== undefined && writtenInsurer !== null && !(typeof writtenInsurer === "string" && isCopyable(writtenInsurer))) return null;
   if (delivery !== undefined && !(isObject(delivery) && exact(delivery, ["result", "zone", "originBranchId", "km", "fare", "messageId"]) && (DELIVERY_RESULTS as readonly unknown[]).includes(delivery.result)
     && optional(delivery.zone, 120) && optional(delivery.originBranchId, 64) && optional(delivery.messageId, 100)
     && [delivery.km, delivery.fare].every((n) => n === null || typeof n === "number") && isCoherentDelivery(delivery as unknown as DeliveryInfo))) return null;
