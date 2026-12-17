@@ -338,10 +338,13 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
       // Una localidad o un barrio que la planilla ya conoce se resuelve con la planilla, sin salir al mapa.
       && matchBranch(raw, branches, false).kind === "none") {
       const today = new Date(s.now);
+      const time = new Date(today.getTime() - 3 * 3_600_000).toISOString().slice(11, 16);
       const covered = [...form.insurerIds, ...form.programIds];
       const eligible = branches.filter((b) => {
         const hours = knowledge.hoursToday?.(b.id, today) ?? null;
         if (hours !== null && hours.day.when === "today" && hours.day.ranges.length === 0) return false;
+        // Lo quiere para hoy y esa ya cerró.
+        if (hours !== null && form.forToday.value === true && hours.day.ranges.every((r) => r.to <= time)) return false;
         return covered.every((id) => knowledge.branchesAccepting(id).includes(b.id));
       }).map((b) => ({ id: b.id, point: knowledge.branchPoint?.(b.id) ?? null }));
       const near = await nearestToMessage(geo, place(), eligible, places);

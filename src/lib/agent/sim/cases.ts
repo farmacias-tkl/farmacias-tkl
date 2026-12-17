@@ -1508,6 +1508,8 @@ export const CASES: readonly SimCase[] = [
   // Retiro: sugiere la más cercana, y el cliente la confirma.
   { name: "geo-retiro-sugiere-la-mas-cercana", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: TAKE, messages: [...ASKED_PICKUP, c(4, "estoy cerca del Hospital Inventado")],
     expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: ["La sucursal más cercana es TKL Inventada B. ¿Lo retirás ahí?"], textExcludes: ["km"], geoSent: ["Hospital Inventado"], geoRoutes: 0 } },
+  { name: "geo-retiro-para-hoy-no-sugiere-una-que-ya-cerro", group: "geolocalizacion", knowledge: "geo", base: "2026-12-15T17:00:00.000Z", state: GEO_ON, geo: GEO, script: TAKE, messages: [c(0, "Quiero un jarabe inventado para hoy"), ...ASKED_PICKUP.slice(1), c(4, "estoy cerca del Hospital Inventado")],
+    expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: ["La sucursal más cercana es TKL Inventada A. ¿Lo retirás ahí?"], textExcludes: ["Inventada B"], geoSent: ["Hospital Inventado"] } },
   { name: "geo-retiro-acepta-la-sugerida", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: TAKE, messages: [...ASKED_PICKUP, c(4, "estoy cerca del Hospital Inventado"), agente(5, "La sucursal más cercana es TKL Inventada B. ¿Lo retirás ahí?"), c(6, "sí, dale")],
     expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: [ASK_COVERAGE_TEXT], geoSent: [], order: { noteIncludes: ["Sucursal: Inventada B"] } } },
   { name: "geo-retiro-dos-casi-igual-de-cerca", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: TAKE, messages: [...ASKED_PICKUP, c(4, "por la Plaza Imaginaria")],

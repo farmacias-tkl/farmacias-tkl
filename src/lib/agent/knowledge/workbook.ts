@@ -143,11 +143,13 @@ export function upcomingHolidays(fromDay: string): Array<{ date: string; name: s
 
 /**
  * Los días que vienen y están en la hoja Feriados sin ser feriado nacional (un 24/12 que cierra
- * antes, o una fecha mal escrita), con las sucursales que no tienen fila ese día.
+ * antes, o una fecha mal escrita), con las sucursales que no tienen fila ese día. De un año sin
+ * calendario no se sabe qué días son feriado: no se listan.
  */
 export function specialDays(content: KnowledgeContent, branchIds: readonly string[], fromDay: string): Array<{ date: string; missing: string[] }> {
   const national = new Set([...AR_HOLIDAYS_2026, ...AR_HOLIDAYS_2027].map((h) => h.date));
-  const dates = [...new Set(content.feriados.map((f) => f.fecha))].filter((date) => date >= fromDay && !national.has(date)).sort();
+  const years = new Set([...national].map((date) => date.slice(0, 4)));
+  const dates = [...new Set(content.feriados.map((f) => f.fecha))].filter((date) => date >= fromDay && years.has(date.slice(0, 4)) && !national.has(date)).sort();
   return dates.map((date) => ({ date, missing: branchIds.filter((id) => !content.feriados.some((f) => f.fecha === date && f.branchId === id)) }));
 }
 

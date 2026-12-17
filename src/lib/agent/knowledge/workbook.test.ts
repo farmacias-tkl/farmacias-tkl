@@ -174,10 +174,10 @@ test("Feriados admite un día que no es feriado, con el nombre que se escriba; l
   assert.ok(Object.values(templateTables()).flat(2).some((cell) => typeof cell === "string" && cell.includes("24/12")));
 });
 
-test("los días especiales que vienen: cuántas sucursales tienen fila y cuáles no; un feriado nacional o un día pasado no cuentan", () => {
+test("los días especiales que vienen: cuántas sucursales tienen fila y cuáles no; un feriado nacional, un día pasado o un año sin calendario no cuentan", () => {
   const content = sampleContent();
   const at = (fecha: string, branchId: string) => ({ fecha, branchId, franjas: [] });
-  content.feriados.push(at("2026-12-24", BRANCH_A), at("2026-12-31", BRANCH_A), at("2026-12-31", BRANCH_B), at("2026-11-30", BRANCH_A));
+  content.feriados.push(at("2026-12-24", BRANCH_A), at("2026-12-31", BRANCH_A), at("2026-12-31", BRANCH_B), at("2026-11-30", BRANCH_A), at("2028-01-01", BRANCH_A));
   assert.deepEqual(specialDays(content, [BRANCH_A, BRANCH_B], "2026-12-04"), [{ date: "2026-12-24", missing: [BRANCH_B] }, { date: "2026-12-31", missing: [] }]);
 });
 

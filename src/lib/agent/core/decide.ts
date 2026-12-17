@@ -490,7 +490,9 @@ export function hoursNoticeFor(d: Decision, s: ConversationSnapshot, deps: Pick<
   const names = deps.branchNames ?? {};
   const name = branchId !== null && Object.hasOwn(names, branchId) ? String(names[branchId]) : null;
   if (orderHours !== null && name !== null && isPlainName(name) && !isOpenAt(orderHours, callCenter.time)) {
-    return said(ORDER_HOURS_PREFIX) ? null : withNotice("ORDER_HOURS", orderHoursText(name, orderHours, callCenter.time));
+    // El local puede haber cerrado antes que el sector de pedidos: un sábado, un feriado, un 24/12. Sin dato de hoy, va el texto de siempre.
+    const store = knowledge.hoursToday?.(branchId as string, new Date(s.now))?.day.ranges ?? null;
+    return said(ORDER_HOURS_PREFIX) ? null : withNotice("ORDER_HOURS", orderHoursText(name, orderHours, callCenter.time, store === null || isOpenAt(store, callCenter.time)));
   }
   // En horario (17/12): que le responde una persona. Solo si el cliente escribió lo último.
   if (s.clock === true || handoffSaid(s) || lastPublicMessage(s)?.fromCustomer !== true) return null;
