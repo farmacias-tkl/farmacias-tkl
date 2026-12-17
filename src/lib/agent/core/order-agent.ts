@@ -15,9 +15,9 @@
  */
 import { mapLink } from "./geo";
 import { knownPlaces } from "./geo-locate";
-import { placeText } from "./geo-place";
+import { placeAt } from "./geo-place";
 import { withoutHandoff } from "./handoff";
-import { decideWithForm, effectiveBranchId, type DecideDeps, type Decision } from "./decide";
+import { decideWithForm, effectiveBranchId, planInTalk, type DecideDeps, type Decision } from "./decide";
 import type { LeakCode } from "./final-check";
 import type { ModelUsage } from "./model";
 import type { PiiCounts } from "./pii-filter";
@@ -64,7 +64,7 @@ export async function decideWithOrder(whole: ConversationSnapshot, deps: DecideD
   const s = withoutHandoff(whole);
   const intake = await advanceOrderForm(prior, s, deps);
   const form = intake.form;
-  const made = await decideWithForm(withOrderForm(whole, form), deps, { form, consumed: intake.consumed, suggested: intake.suggested });
+  const made = await decideWithForm(withOrderForm(whole, form), deps, { form, consumed: intake.consumed, suggested: intake.suggested, askPlace: intake.askPlace });
   // Si al decidir se abrió el pedido ("quiero hacer un pedido para retirar en X"), la sucursal y la
   // modalidad que trae la ficha ya son parte de la conversación: la decisión se tomó con ellas, y al
   // revalidar no son un cambio (16/12).
@@ -76,6 +76,7 @@ export async function decideWithOrder(whole: ConversationSnapshot, deps: DecideD
   const shown: OrderForm = decision.reason === "ORDER_TAKEN" && decision.action === "reply" && form.status === "en_armado" ? { ...form, status: "lista" } : form;
   const noteDeps = {
     insurerName: (id: string) => deps.knowledge?.insurerDisplayName(id) ?? null,
+    planShipping: deps.knowledge !== null && planInTalk(s, deps.knowledge, form) !== null,
     branchName: (id: string) => (Object.hasOwn(names, id) ? String(names[id]) : null),
     // El link al recorrido se arma acá, con la dirección como está en la conversación: en la ficha no queda.
     route: (originBranchId: string, messageId: string | null) => {
@@ -83,9 +84,7 @@ export async function decideWithOrder(whole: ConversationSnapshot, deps: DecideD
       const at = s.messages.findIndex((m) => m.id === messageId);
       if (origin === null || at < 0) return null;
       // La misma tanda del cliente que se ubicó, leída igual: la tarifa y el recorrido son de la misma dirección.
-      let from = at;
-      while (from > 0 && s.messages[from - 1].author === "customer" && !s.messages[from - 1].isInternalNote) from--;
-      const place = placeText(s.messages.slice(from, at + 1).map((m) => m.text ?? "").join("\n").trim(), knownPlaces(deps.knowledge));
+      const place = placeAt(s.messages, at, knownPlaces(deps.knowledge));
       return place !== null && place.kind === "address" ? mapLink(origin, place.text) : null;
     },
   };

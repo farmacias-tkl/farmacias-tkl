@@ -5,6 +5,7 @@
  * distancia en línea recta, la sucursal más cercana, la zona de envío y la tarifa. Las
  * coordenadas del cliente viven lo que dura la decisión: no se guardan ni se registran.
  */
+import { areaKey } from "./geo-areas";
 import type { PlaceText } from "./geo-place";
 
 export interface GeoPoint { lat: number; lng: number }
@@ -20,8 +21,9 @@ export type GeoLookup =
 
 /** El servicio de mapas. Recibe solo el lugar, sin ningún otro dato del cliente. */
 export interface GeoClient {
-  locate(place: PlaceText): Promise<GeoLookup>;
-  /** La distancia en auto, en kilómetros. `null`: no se pudo calcular. */
+  /** `around`: las localidades y barrios de la planilla, para saber dónde buscar una dirección sin localidad. No salen: son de la farmacia. */
+  locate(place: PlaceText, around?: readonly string[]): Promise<GeoLookup>;
+  /** La distancia en auto, en kilómetros. `null`: no se pudo calcular, o el servicio no la da. */
   drivingKm(from: GeoPoint, to: GeoPoint): Promise<number | null>;
 }
 
@@ -54,10 +56,6 @@ export interface DeliveryZone {
   fare: { limitKm: number; upTo: number; beyond: number } | null;
 }
 
-const fold = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-const CITY = new Set(["caba", "c a b a", "ciudad autonoma de buenos aires", "ciudad de buenos aires", "capital federal", "capital"]);
-/** La ciudad, se la llame como se la llame. "Buenos Aires" solo no alcanza: también es la provincia. */
-const areaKey = (area: string) => { const key = fold(area); return CITY.has(key) ? "caba" : key; };
 const TOO_WIDE = new Set(["", "buenos aires", "provincia de buenos aires", "argentina"]);
 /** Con qué se compara una localidad o un partido. Vacío: no sirve para decidir una zona ("Buenos Aires" es también la provincia). */
 export const localityKey = (area: string): string => { const key = areaKey(area); return TOO_WIDE.has(key) ? "" : key; };

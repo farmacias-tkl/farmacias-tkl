@@ -10,6 +10,7 @@
  */
 import type { CallCenterDay, CallCenterWeekRow } from "./call-center-hours";
 import type { HoursDay } from "./hours-text";
+import type { KnownDay } from "./asked-day";
 import type { SafeText } from "./pii-filter";
 import type { ServiceRow } from "./service-flow";
 import type { DeliveryZone, GeoPoint } from "./geo";
@@ -86,7 +87,7 @@ export interface ClassifyInput { messages: readonly ModelMessage[]; topics: read
  * `services` y `place` (16/12): los `id` de las opciones de servicio por las que pregunta y de la
  * sucursal, la localidad o el barrio que nombra. Vacío o `null`: ninguno. Sin el campo: no se sabe.
  */
-export interface ClassifyOutput { topic: string | null; intent: string; clear: boolean; matter?: string | null; services?: string[]; place?: string | null }
+export interface ClassifyOutput { topic: string | null; intent: string; clear: boolean; matter?: string | null; services?: string[]; place?: string | null; /** Habla de un anticonceptivo, por su nombre o por una marca que reconoce (plans.ts). */ contraceptive?: boolean }
 
 export interface DraftInput { messages: readonly ModelMessage[]; topic: Topic; entries: readonly ModelEntry[] }
 /** `citations`: las claves de las entradas que respaldan lo que dice el texto. */
@@ -107,7 +108,7 @@ export interface UnderstandInput extends ClassifyInput { kinds: readonly QueryKi
 /** Una consulta del cliente: de qué es, y qué lugar, días y servicios nombra, por el `id` de las listas. `product`: si dice de qué producto. */
 export interface UnderstoodQuery { kind: string; place: string | null; days: string[]; services: string[]; product: boolean }
 /** `more`: hay más consultas de las que entran. */
-export interface UnderstandOutput { intent: string; matter: string | null; queries: UnderstoodQuery[]; more: boolean }
+export interface UnderstandOutput { intent: string; matter: string | null; queries: UnderstoodQuery[]; more: boolean; /** Como en la clasificación. */ contraceptive?: boolean }
 
 /** Un dato para redactar: de qué consulta es, qué dice, y qué afirma. Los valores exactos van como marcas ("{h1}"). */
 export interface ComposeFact { id: string; query: number; says: "si" | "no" | null; required: boolean; whole: boolean; fields: Readonly<Record<string, SafeText>> }
@@ -134,6 +135,8 @@ export interface ExtractedItem {
   concentration: string | null;
   quantity: string | null;
   kind: string;
+  /** El producto es un anticonceptivo que el modelo reconoce (plans.ts). Sin el campo: no se sabe. */
+  contraceptive?: boolean;
 }
 export interface ExtractOutput { items: ExtractedItem[] }
 
@@ -183,7 +186,7 @@ export interface RawEntry {
   /** La entrada dice que de eso NO hay dato (un feriado sin fila). Si el modelo la cita, se deriva. */
   noData?: boolean;
   /** De qué día es la entrada de un horario, haya dato o no: con esto el código resuelve el día por el que pregunta el cliente (asked-day.ts). */
-  day?: { offset: number; date: string; dayName: string; holiday: boolean };
+  day?: KnownDay;
   /** El horario de un día, con sus datos sueltos: con esto el código puede escribir la respuesta nombrando la sucursal (hours-text.ts). */
   hours?: HoursDay;
 }
@@ -269,6 +272,8 @@ export interface KnowledgeSource {
   hoursToday?(branchId: string, at: Date): { key: string; day: HoursDay } | null;
   /** Las franjas de una sucursal en una fecha ("2026-12-20"), con la clave de la fila. Vacías: no abre. `null`: sin dato. */
   rangesOn?(branchId: string, date: string): { key: string; ranges: HoursDay["ranges"] } | null;
+  /** Los próximos 60 días, con sus feriados (17/12): con esto se resuelve una fecha que no entra en los siete que ve el modelo. */
+  daysAhead?(at: Date): KnownDay[];
   /** Las sucursales de las que salen los envíos (dato de la planilla). Vacío si no está cargado. */
   dispatchBranchIds: readonly string[];
   select(topic: Topic, branchId: string | null, at: Date): SelectResult;

@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { GeoProvider } from "@/lib/agent/core/types";
+import { GEO_CREDITS, GEO_PROVIDERS, GEO_PROVIDER_LABELS } from "@/lib/agent/geo/options";
 import type { TryBudget } from "@/lib/agent/try/budget";
 import { TASK_LABELS, choiceLabel } from "@/lib/agent/try/display";
 import {
@@ -132,7 +134,7 @@ export default function TryChat({ options, initialBudget, blockedBy, serverNow }
   const [coverage, setCoverage] = useState("sin_contestar");
   const [order, setOrder] = useState("");
   const [waiting, setWaiting] = useState(false);
-  const [geolocation, setGeolocation] = useState(false);
+  const [geolocation, setGeolocation] = useState<GeoProvider | "">("");
 
   const [mode, setMode] = useState<TryMode>("actual");
 
@@ -153,7 +155,7 @@ export default function TryChat({ options, initialBudget, blockedBy, serverNow }
   const scenario: TryScenario | null = useMemo(() => {
     const cov: TryCoverage = coverage === "sin_contestar" || kind === "nueva" ? { type: "sin_contestar" } : coverage === "particular" ? { type: "particular" } : { type: "obra_social", insurerId: coverage };
     // La geolocalización va solo si se prendió: apagada, el pedido es el de siempre.
-    const geo = geolocation ? { geolocation: true } : {};
+    const geo = geolocation ? { geolocation } : {};
     if (kind === "nueva") return { kind, branchId: branchId || null, coverage: cov, order: null, ...geo };
     if (order.trim() === "") return null;
     if (kind === "retiro") return branchId ? { kind, branchId, coverage: cov, order, waiting, ...geo } : null;
@@ -341,10 +343,19 @@ export default function TryChat({ options, initialBudget, blockedBy, serverNow }
               <span><span className="font-medium">Esperando operador:</span> el menú cerró hace más de 15 minutos y nadie tomó el pedido.</span>
             </label>
           )}
-          <label className="mt-3 flex items-start gap-2 text-xs text-gray-700">
-            <input type="checkbox" className="mt-0.5" checked={geolocation} onChange={(e) => setGeolocation(e.target.checked)} />
-            <span><span className="font-medium">Geolocalización:</span> ubica en el mapa la dirección, el barrio o la referencia que escriba el cliente. A Google Maps va solo ese texto. Hace falta la clave cargada en el servidor; sin ella, no cambia nada.</span>
+          <label className="mt-3 block text-xs text-gray-600">Geolocalización
+            <select className={select} value={geolocation} onChange={(e) => setGeolocation(GEO_PROVIDERS.find((p) => p === e.target.value) ?? "")}>
+              <option value="">Apagada</option>
+              {GEO_PROVIDERS.map((p) => <option key={p} value={p}>{GEO_PROVIDER_LABELS[p]}</option>)}
+            </select>
           </label>
+          {geolocation !== "" && (
+            <p className="mt-1 text-xs text-gray-500">
+              Ubica la dirección o el barrio que escriba el cliente. Al servicio va solo ese lugar, sin otros datos.{" "}
+              {geolocation === "google" ? "Hace falta la clave cargada en el servidor; sin ella, no cambia nada." : "La distancia es en línea recta, y la de los envíos no se calcula."}
+              {GEO_CREDITS[geolocation] && <> {GEO_CREDITS[geolocation]}</>}
+            </p>
+          )}
           {kind === "nueva" && <p className="mt-3 text-xs text-gray-500">Sin sucursal, el agente pregunta una vez de qué sucursal se trata cuando la consulta depende de eso (horarios, por ejemplo), igual que en una conversación real.</p>}
           {kind !== "nueva" && <p className="mt-3 text-xs text-gray-500">Se arma el recorrido del menú hasta su cierre, con las frases que el agente reconoce. Los textos del menú son aproximados.</p>}
           <button type="button" disabled={disabled || scenario === null || busy} onClick={start} className="mt-4 rounded-md bg-[#1E2D5A] px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50">

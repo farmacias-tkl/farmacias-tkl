@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { deliveryQuote, haversineKm, mapLink, nearestBranches, zoneOf, type DeliveryZone } from "../core/geo";
-import { placeText } from "../core/geo-place";
+import { answeredPlace, PLACE_ASKS, placeAt, placeText } from "../core/geo-place";
 
 let passed = 0;
 const failures: string[] = [];
@@ -17,10 +17,18 @@ function test(name: string, fn: () => void) {
 test("el lugar: del mensaje sale solo la dirección, la esquina, el barrio o la referencia", () => {
   assert.deepEqual(placeText("Hola, vivo en Calle Inventada 1234"), { text: "Calle Inventada 1234", kind: "address" });
   // La localidad va solo si es una de las que conoce la planilla: lo que sigue a la coma puede ser cualquier cosa.
-  assert.deepEqual(placeText("mandalo a Av. Ficticia 250, Villa Ficticia", ["Villa Ficticia"]), { text: "Av. Ficticia 250, Villa Ficticia", kind: "address" });
-  assert.deepEqual(placeText("mandalo a Av. Ficticia 250, Villa Ficticia"), { text: "Av. Ficticia 250", kind: "address" });
-  assert.deepEqual(placeText("Avenida Ficticia 250, Persona Inventada", ["Villa Ficticia"]), { text: "Avenida Ficticia 250", kind: "address" });
+  assert.deepEqual(placeText("mandalo a Av. Ficticia 250, Villa Ficticia", ["Villa Ficticia"]), { text: "Av. Ficticia 250, Villa Ficticia", kind: "address", locality: "Villa Ficticia" });
+  assert.deepEqual(placeText("mandalo a Av. Ficticia 250, Villa Ficticia"), { text: "Av. Ficticia 250", kind: "address", unsure: true });
+  assert.deepEqual(placeText("Avenida Ficticia 250, Persona Inventada", ["Villa Ficticia"]), { text: "Avenida Ficticia 250", kind: "address", unsure: true });
   assert.deepEqual(placeText("Avenida Ficticia 250, Planta Baja", ["Villa Ficticia"]), { text: "Avenida Ficticia 250", kind: "address" });
+  // Los nombres públicos del área valen aunque la planilla no los tenga, con coma o sin ella, y con el código postal.
+  for (const [message, locality] of [["Calle Inventada 1234, CABA", "CABA"], ["Calle Inventada 1234 Munro", "Munro"], ["Calle Inventada 1234, 1636 Olivos", "Olivos"], ["Calle Inventada 1234 piso 2, en Palermo", "Palermo"],
+    ["Calle Inventada 1234, Palermo CABA", "Palermo"], ["Inventada y Ficticia, capital federal", "capital federal"]] as const) {
+    const p = placeText(message);
+    assert.deepEqual([p?.locality, p?.text.endsWith(`, ${locality}`), p?.unsure], [locality, true, undefined], message);
+  }
+  assert.deepEqual(placeText("Inventada y Ficticia caba"), { text: "Inventada y Ficticia, CABA", kind: "address", locality: "CABA" });
+  for (const text of ["Calle Inventada 1234, gracias", "Calle Inventada 1234 entre Ficticia y Falsa", "Calle Inventada 1234 casi Ficticia"]) assert.deepEqual(placeText(text), { text: "Calle Inventada 1234", kind: "address" }, text);
   // Esquinas con números, y un nombre que empieza con artículo.
   assert.deepEqual(placeText("Calle 12 y 60"), { text: "Calle 12 y 60", kind: "address" });
   assert.deepEqual(placeText("Av. de Mayo y 9 de Julio"), { text: "Av. de Mayo y 9 de Julio", kind: "address" });
@@ -37,6 +45,20 @@ test("el lugar: del mensaje sale solo la dirección, la esquina, el barrio o la 
   for (const text of ["Loma Falsa", "Persona Inventada", "Hola Persona Inventada", "sí, Persona Inventada"]) assert.equal(placeText(text), null, text);
   // Un producto con su dosis no es una dirección.
   for (const text of ["Ibuprofeno 600 mg", "Analgésico Inventado 400mg", "jarabe inventado 120 ml", "crema ficticia 50 g", "Vitamina Inventada 1000 UI", "pañales x 40", "Analgésico Inventado 400 comprimidos"]) assert.equal(placeText(text), null, text);
+});
+
+test("la respuesta a en qué localidad queda completa la dirección de antes", () => {
+  const before = "estoy en Calle Inventada 1234, soy Persona Inventada";
+  assert.deepEqual(answeredPlace("en Florida", before), { text: "Calle Inventada 1234, Florida", kind: "address", locality: "Florida" });
+  assert.deepEqual(answeredPlace("queda en Localidad Rara", before), { text: "Calle Inventada 1234, Localidad Rara", kind: "address", locality: "Localidad Rara" });
+  // Un nombre suelto que no se conoce puede ser el de una persona: no sale.
+  for (const name of ["Persona Inventada", "Persona Mercado"]) assert.deepEqual(answeredPlace(name, before), { text: "Calle Inventada 1234", kind: "address", unsure: true }, name);
+  assert.equal(answeredPlace("Avenida Falsa 800, Munro", before)?.text, "Avenida Falsa 800, Munro");
+  assert.deepEqual(answeredPlace("Palermo", "vivo en capital"), { text: "Palermo", kind: "area" });
+  for (const text of ["no sé", "¿por qué?", "tel 1155550000", "gracias"]) assert.equal(answeredPlace(text, before), null, text);
+  const said = (author: string, text: string) => ({ author, text, isInternalNote: false });
+  assert.equal(placeAt([said("customer", before), said("agent", `${PLACE_ASKS.locality} Así te digo.`), said("customer", "Florida")], 2)?.text, "Calle Inventada 1234, Florida");
+  assert.equal(placeAt([said("customer", before), said("agent", "¿Otra cosa?"), said("customer", "vivo en Florida")], 2)?.text, "Florida");
 });
 
 test("el lugar: piso, departamento, nombre, teléfono, documento o afiliado no salen; si no se puede separar, no sale nada", () => {

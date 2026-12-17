@@ -15,7 +15,6 @@ import { anthropicModel } from "../model/anthropic";
 import { API_KEY_ENV, buildAgentClientForTest } from "../model/client";
 import { fakeTransport, type FakeReply, type FakeRequest } from "../model/fake-transport";
 import { SERVICE_ASK_TEXT } from "../core/service-flow";
-import { buildGoogleGeoClient, GOOGLE_MAPS_KEY_ENV } from "../geo/google";
 import { scriptedGeoClient } from "../geo/scripted";
 import { KNOWLEDGE } from "../sim/cases";
 import { canRecordModelCalls, modelCallRecorder, type ModelCallData } from "../usage/record";
@@ -51,7 +50,7 @@ const request = (scenario: unknown, messages: unknown[]) => ({ startedAt: STARTE
 
 /** El modelo falso: clasifica horarios, redacta con el horario de la entrada, verifica que sí y lee un pedido de un ítem. */
 const goodReply = (q: FakeRequest): FakeReply => {
-  if (q.task === "classify") return { output: { topic: "horarios", intent: "consulta", clear: true, matter: null } };
+  if (q.task === "classify") return { output: { topic: "horarios", intent: "consulta", clear: true, matter: null, contraceptive: false } };
   if (q.task === "verify") return { output: { supported: true } };
   const data = JSON.parse(String((q.body.messages as Array<{ content: string }>)[0].content));
   if (q.task === "draft") {
@@ -59,7 +58,7 @@ const goodReply = (q: FakeRequest): FakeReply => {
     return { output: { text: `Hoy ${entry.campos.sucursal} abre ${entry.campos.franjas}.`, citations: [entry.clave] } };
   }
   const first = data.mensajes.find((m: { texto: string }) => m.texto.includes("crema"));
-  return { output: { items: first ? [{ message: first.n, span: "una crema hidratante", product: "crema hidratante", presentation: null, concentration: null, quantity: "una", kind: "item" }] : [] } };
+  return { output: { items: first ? [{ message: first.n, span: "una crema hidratante", product: "crema hidratante", presentation: null, concentration: null, quantity: "una", kind: "item", contraceptive: false }] : [] } };
 };
 
 /** Al clasificar, el modelo elige además de las listas de servicios y de lugares que recibe. Si la prueba no dice nada, "ninguno". */
@@ -72,7 +71,7 @@ const choosing = (reply: (q: FakeRequest) => FakeReply) => (q: FakeRequest): Fak
 
 /** El modelo falso con otra clasificación; lo demás, como `goodReply`. */
 const classifying = (output: Record<string, unknown>, draft?: (entry: { clave: string; campos: Record<string, string> }) => string) => (q: FakeRequest): FakeReply => {
-  if (q.task === "classify") return { output: { topic: null, intent: "consulta", clear: false, matter: null, ...output } };
+  if (q.task === "classify") return { output: { topic: null, intent: "consulta", clear: false, matter: null, contraceptive: false, ...output } };
   if (q.task === "draft" && draft) {
     const data = JSON.parse(String((q.body.messages as Array<{ content: string }>)[0].content));
     return { output: { text: draft(data.entradas[0]), citations: [data.entradas[0].clave] } };
@@ -339,7 +338,7 @@ const takeReply = (q: FakeRequest): FakeReply => {
   if (q.task !== "extract") return { output: {} };
   const data = JSON.parse(String((q.body.messages as Array<{ content: string }>)[0].content));
   return { output: { items: (data.mensajes as Array<{ n: number; texto: string }>).flatMap((m) => TAKE_PRODUCTS.filter((p) => m.texto.includes(p))
-    .map((p) => ({ message: m.n, span: p, product: p, presentation: null, concentration: null, quantity: null, kind: "item" }))) } };
+    .map((p) => ({ message: m.n, span: p, product: p, presentation: null, concentration: null, quantity: null, kind: "item", contraceptive: false }))) } };
 };
 /** Una prueba que avanza como en la pantalla: manda la conversación y la ficha que devolvió el servidor, y agrega lo que contesta el agente. */
 function session(scenario: unknown, deps: TryDeps, keepForm = true) {
@@ -843,7 +842,7 @@ test("espera · situación de partida 'esperando operador': el menú cerró hace
 });
 
 test("espera · el cliente insiste mientras espera: el mismo aviso y prioridad para el operador", async () => {
-  const { deps } = setup((q) => (q.task === "classify" ? { output: { topic: null, intent: "insistencia", clear: true, matter: null } } : goodReply(q)));
+  const { deps } = setup((q) => (q.task === "classify" ? { output: { topic: null, intent: "insistencia", clear: true, matter: null, contraceptive: false } } : goodReply(q)));
   const first = turnOf(await runTryTurn(request(WAIT_ENVIO, []), deps));
   const turn = turnOf(await runTryTurn({ ...request(WAIT_ENVIO, [msg("¿me pueden atender?")]), form: first.form }, deps));
   assert.deepEqual([turn.reason, turn.reply, turn.priority, turn.needsHuman], ["WAIT_NOTICE", WAIT_TEXT, true, true]);
@@ -899,13 +898,14 @@ test("la geolocalización arranca apagada: con la casilla y un servicio de mapas
     msg("estoy cerca del Hospital Inventado, soy Juan Inventado, cel 1155550000"),
   ];
   const scenarioOf = (geolocation?: unknown) => ({ kind: "nueva", branchId: null, coverage: { type: "sin_contestar" }, order: null, ...(geolocation === undefined ? {} : { geolocation }) });
+  const asked: string[] = [];
   const run = async (geolocation: unknown, withClient: boolean) => {
     const { deps, transport } = setup();
     const maps = scriptedGeoClient({ places: { "Hospital Inventado": near } });
-    const turn = turnOf(await runTryTurn(request(scenarioOf(geolocation), chat), { ...deps, knowledge: geoKnowledge, options, ...(withClient ? { geo: maps.client } : {}) }));
+    const turn = turnOf(await runTryTurn(request(scenarioOf(geolocation), chat), { ...deps, knowledge: geoKnowledge, options, ...(withClient ? { geo: (p: string) => { asked.push(p); return maps.client; } } : {}) }));
     return { turn, calls: maps.calls, transport };
   };
-  const on = await run(true, true);
+  const on = await run("georef", true);
   assert.deepEqual(on.calls, [{ kind: "locate", text: "Hospital Inventado", as: "area" }]);
   assert.match(on.turn.reply ?? "", /La sucursal más cercana donde tomamos la presión es TKL Inventada B\./);
   assert.equal(on.turn.writtenBy, "codigo");
@@ -913,14 +913,16 @@ test("la geolocalización arranca apagada: con la casilla y un servicio de mapas
   assert.deepEqual(on.transport.requests.map((q) => q.task), ["classify"]);
   for (const hidden of ["Hospital", "Juan", "1155550000"]) assert.ok(!sent(on.transport).includes(hidden), hidden);
   // Sin la casilla, o sin la clave en el servidor (no hay servicio de mapas): no sale nada, y contesta como siempre.
-  for (const [geolocation, withClient] of [[undefined, true], [false, true], [true, false]] as const) {
+  // Una pantalla abierta de antes mandaba sí o no.
+  assert.equal((await run(true, true), asked.at(-1)), "google");
+  for (const [geolocation, withClient] of [[undefined, true], [false, true], ["google", false]] as const) {
     const off = await run(geolocation, withClient);
     assert.deepEqual(off.calls, []);
     assert.doesNotMatch(off.turn.reply ?? "", /más cercana/);
   }
-  // La casilla es un sí o un no.
-  assert.deepEqual(parseTryRequest(request(scenarioOf("si"), chat), options, NOW), { ok: false, code: "invalid" });
-  assert.deepEqual(chatPayload(STARTED, { kind: "nueva", branchId: null, coverage: { type: "sin_contestar" }, order: null, geolocation: true }, []).scenario.geolocation, true);
+  assert.deepEqual(asked, ["georef", "google"], "apagada no se arma ningún servicio");
+  for (const bad of ["si", null]) assert.deepEqual(parseTryRequest(request(scenarioOf(bad), chat), options, NOW), { ok: false, code: "invalid" });
+  assert.deepEqual(chatPayload(STARTED, { kind: "nueva", branchId: null, coverage: { type: "sin_contestar" }, order: null, geolocation: "georef" }, []).scenario.geolocation, "georef");
 });
 
 // ── El modo redactado (17/12) ────────────────────────────────────────────────────────
@@ -937,7 +939,7 @@ test("el interruptor: cada modo manda lo suyo, y con los dos salen dos pedidos",
 
 test("el modo redactado con el cliente real: entiende, redacta con los datos y verifica, y la marca la completa el código", async () => {
   const reply = (q: FakeRequest): FakeReply => {
-    if (q.task === "understand") return { output: { intent: "consulta", matter: null, more: false, queries: [{ kind: "horarios", place: "ninguno", days: ["dia_0"], services: [], product: false }] } };
+    if (q.task === "understand") return { output: { intent: "consulta", matter: null, more: false, contraceptive: false, queries: [{ kind: "horarios", place: "ninguno", days: ["dia_0"], services: [], product: false }] } };
     if (q.task === "compose") return { output: { sentences: [{ text: "Hoy TKL Inventada A abre {h1}.", facts: ["h1"] }], unanswered: [] } };
     return { output: { supported: true } };
   };
@@ -952,7 +954,7 @@ test("el modo redactado con el cliente real: entiende, redacta con los datos y v
   const composed = JSON.parse(String((transport.requests[1].body.messages as Array<{ content: string }>)[0].content));
   assert.deepEqual(composed.datos.map((d: { id: string; campos: { abre: string } }) => [d.id, d.campos.abre]), [["h1", "{h1}"]]);
   // Un lugar que no es de la lista no es una salida válida: el cliente la rechaza y deriva.
-  const { deps: other } = setup((q) => (q.task === "understand" ? { output: { intent: "consulta", matter: null, more: false, queries: [{ kind: "horarios", place: "Inventada A", days: [], services: [], product: false }] } } : reply(q)));
+  const { deps: other } = setup((q) => (q.task === "understand" ? { output: { intent: "consulta", matter: null, more: false, contraceptive: false, queries: [{ kind: "horarios", place: "Inventada A", days: [], services: [], product: false }] } } : reply(q)));
   const wrong = turnOf(await runTryTurn(request({ ...NEW, replyStyle: "redactado" }, chat), other));
   assert.deepEqual([wrong.action, wrong.reason], ["derive", "MODEL_ERROR"]);
 });
@@ -960,12 +962,6 @@ test("el modo redactado con el cliente real: entiende, redacta con los datos y v
 test("el tope reserva el máximo del modo que se prueba", () => {
   assert.ok(worstTurnMicroUsd(undefined, "redactado") > 0 && worstTurnMicroUsd(undefined, "redactado") < TRY_DAILY_CAP_MICRO_USD / 4);
   assert.equal(tryBudget({ pricedMicroUsd: TRY_DAILY_CAP_MICRO_USD - worstTurnMicroUsd(undefined, "redactado") + 1, unpricedCalls: 0 }, undefined, "redactado").canRun, false);
-});
-
-test("el servicio de mapas se arma solo con la clave del servidor", () => {
-  assert.equal(buildGoogleGeoClient({}), null);
-  assert.equal(buildGoogleGeoClient({ [GOOGLE_MAPS_KEY_ENV]: "   " }), null);
-  assert.notEqual(buildGoogleGeoClient({ [GOOGLE_MAPS_KEY_ENV]: "clave-de-prueba" }), null);
 });
 
 chain.then(() => {

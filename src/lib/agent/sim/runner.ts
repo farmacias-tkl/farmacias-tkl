@@ -16,7 +16,7 @@ import type { AgentModel, KnowledgeSource, ModelTask } from "../core/model";
 import { renderOrderNote, type OrderSummaryResult } from "../core/order-summary";
 import { PLACEHOLDER_KINDS, PLACEHOLDER_LABELS, readSafeText, type PiiCounts } from "../core/pii-filter";
 import { DEFAULT_PRESCRIPTION_DOMAINS } from "../core/gate-patterns";
-import type { AgentMode, AttachmentKind, ConversationSnapshot, MessageAuthor, OrderMode, SnapshotMessage } from "../core/types";
+import type { AgentMode, AttachmentKind, ConversationSnapshot, GeoProvider, MessageAuthor, OrderMode, SnapshotMessage } from "../core/types";
 import { rulesModel } from "../model/rules";
 import { scriptedModel, type Script } from "../model/scripted";
 
@@ -52,7 +52,7 @@ export interface SimState {
   errorFlagged?: boolean;
   unconfirmedAgentSend?: boolean;
   /** El interruptor de la geolocalización. Por defecto, apagada. */
-  geolocation?: boolean;
+  geolocation?: GeoProvider;
   /** Cómo contesta las consultas informativas. Sin el campo, como siempre. */
   replyStyle?: "redactado";
   contactNames?: string[];
@@ -170,7 +170,7 @@ export function buildSnapshot(messages: readonly SimMessage[], state: SimState, 
     segmentStartAt: segment === null ? null : at(segment),
     pending: { unconfirmedAgentSend: state.unconfirmedAgentSend === true, errorFlagged: state.errorFlagged === true },
     masterSwitch: state.masterSwitch ?? true,
-    config: { mode: state.mode ?? "reply", enabledTopics: [...(state.enabledTopics ?? DEFAULT_TOPICS)], scopes: [{ ...SCOPE }], prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS, ...(state.geolocation === true ? { geolocation: true } : {}), ...(state.replyStyle === "redactado" ? { replyStyle: "redactado" as const } : {}) },
+    config: { mode: state.mode ?? "reply", enabledTopics: [...(state.enabledTopics ?? DEFAULT_TOPICS)], scopes: [{ ...SCOPE }], prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS, ...(state.geolocation === undefined ? {} : { geolocation: state.geolocation }), ...(state.replyStyle === "redactado" ? { replyStyle: "redactado" as const } : {}) },
     branchId: state.branchId === undefined ? null : state.branchId,
     orderMode: state.orderMode ?? null,
     contactNames: [...(state.contactNames ?? [])],

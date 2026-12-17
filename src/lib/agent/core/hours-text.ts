@@ -43,6 +43,8 @@ export interface HoursDay {
   when: "today" | "tomorrow" | "next";
   /** "lunes" … "domingo". */
   dayName: string;
+  /** "25 de diciembre": va cuando el nombre del día no alcanza para saber cuál es (17/12). */
+  date?: string;
   holiday: boolean;
   /** Vacío: ese día no abre. Las horas, como están cargadas ("08:30"). */
   ranges: ReadonlyArray<{ from: string; to: string }>;
@@ -73,12 +75,20 @@ export function openElsewhereText(zone: string, open: ReadonlyArray<{ name: stri
   return `En ${zone} sí ${open.length === 1 ? "abre" : "abren"} ${[...groups].map(([said, names]) => `${joinNames(names)}, ${said}`).join("; ")}.`;
 }
 
+const MONTHS = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
+/** "2026-12-25" → "25 de diciembre". */
+export const dateSaid = (date: string): string => `${Number(date.slice(8, 10))} de ${MONTHS[Number(date.slice(5, 7)) - 1]}`;
+
+/** "Hoy, feriado,", "Mañana, viernes,", "El viernes 25 de diciembre, feriado,". */
+export function whenSaid(day: Pick<HoursDay, "when" | "dayName" | "holiday" | "date">): string {
+  const holiday = day.holiday ? ", feriado," : "";
+  return day.when === "today" ? `Hoy${holiday}` : day.when === "tomorrow" ? `Mañana, ${day.dayName}${holiday || ","}` : `El ${day.dayName}${day.date === undefined ? "" : ` ${day.date}`}${holiday}`;
+}
+
 export const hoursText = (day: HoursDay, branchName: string): string => sentence(day, `${tkl(branchName)} `);
 function sentence(day: HoursDay, who: string): string {
-  const holiday = day.holiday ? ", feriado," : "";
-  const when = day.when === "today" ? `Hoy${holiday}` : day.when === "tomorrow" ? `Mañana, ${day.dayName}${holiday || ","}` : `El ${day.dayName}${holiday}`;
   const opens = day.ranges.length === 0 ? "no abre" : `abre ${rangesSaid(day.ranges)}`;
-  return `${when} ${who}${opens}.`;
+  return `${whenSaid(day)} ${who}${opens}.`;
 }
 
 /** "Hoy abre de 8:30 a 20:30.": el horario de hoy de una sucursal que se acaba de nombrar. */

@@ -247,9 +247,9 @@ async function main() {
     const transport = fakeTransport((q) => {
       const data = JSON.parse(String((q.body.messages as Array<{ content: string }>)[0].content));
       // Los medios de pago los redacta el modelo: el horario lo escribe el código (16/12). Elige la primera opción de cada lista.
-      if (q.task === "classify") return { output: { topic: "medios_de_pago", intent: "consulta", clear: true, matter: null, ...(data.servicios ? { services: data.servicios.slice(0, 1).map((o: { opcion: string }) => o.opcion) } : {}), ...(data.lugares ? { place: data.lugares[0]?.opcion ?? "ninguno" } : {}) } };
+      if (q.task === "classify") return { output: { topic: "medios_de_pago", intent: "consulta", clear: true, matter: null, contraceptive: false, ...(data.servicios ? { services: data.servicios.slice(0, 1).map((o: { opcion: string }) => o.opcion) } : {}), ...(data.lugares ? { place: data.lugares[0]?.opcion ?? "ninguno" } : {}) } };
       if (q.task === "verify") return { output: { supported: true } };
-      if (q.task === "understand") return { output: { intent: "consulta", matter: null, more: false, queries: [{ kind: "horarios", place: "ninguno", days: ["dia_0"], services: [], product: false }] } };
+      if (q.task === "understand") return { output: { intent: "consulta", matter: null, more: false, contraceptive: false, queries: [{ kind: "horarios", place: "ninguno", days: ["dia_0"], services: [], product: false }] } };
       if (q.task === "compose") return { output: { sentences: [{ text: "Hoy TKL Inventada A abre {h1}.", facts: ["h1"] }], unanswered: [] } };
       if (q.task === "draft") {
         const entry = data.entradas[0];
@@ -257,7 +257,7 @@ async function main() {
         return { output: { text: `${String(q.body.model).includes("haiku") ? "Aceptamos" : "Sí, aceptamos"} ${entry.campos.medio}.`, citations: [entry.clave] } };
       }
       const first = data.mensajes.find((m: { texto: string }) => m.texto.includes("crema"));
-      return { output: { items: first ? [{ message: first.n, span: "una crema", product: "crema", presentation: null, concentration: null, quantity: "una", kind: "item" }] : [] } };
+      return { output: { items: first ? [{ message: first.n, span: "una crema", product: "crema", presentation: null, concentration: null, quantity: "una", kind: "item", contraceptive: false }] : [] } };
     });
     const built = buildAgentClientForTest({ VERCEL_ENV: "production", [API_KEY_ENV]: FAKE_KEY }, transport.fetch);
     assert.ok(built.ok);

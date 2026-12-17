@@ -28,9 +28,9 @@ const sentTo = (calls: ReturnType<typeof scriptedGeoClient>["calls"]) => calls.f
 test("el interruptor: apagada o sin servicio de mapas, no hay a quién llamar", () => {
   const { client } = scriptedGeoClient({});
   assert.equal(geoFor({}, client), null);
-  assert.equal(geoFor({ geolocation: false }, client), null);
-  assert.equal(geoFor({ geolocation: true }, undefined), null);
-  assert.equal(geoFor({ geolocation: true }, client), client);
+  assert.equal(geoFor({ geolocation: undefined }, client), null);
+  assert.equal(geoFor({ geolocation: "georef" }, undefined), null);
+  assert.equal(geoFor({ geolocation: "georef" }, client), client);
 });
 
 test("al servicio de mapas sale solo el lugar: ni el nombre, ni el teléfono, ni el DNI, ni el afiliado, ni el piso", async () => {
@@ -78,7 +78,7 @@ test("el envío no decide: sin zonas no llama; un barrio, una dirección sin ubi
   assert.deepEqual(area.calls, []);
   const cases: Array<[Parameters<typeof scriptedGeoClient>[0], string]> = [
     [{}, "no_ubicada"],
-    [{ places: { "Calle Inventada 1234": { ok: false, reason: "ambiguous" } } }, "no_ubicada"],
+    [{ places: { "Calle Inventada 1234": { ok: false, reason: "ambiguous" } } }, "ambigua"],
     [{ places: { "Calle Inventada 1234": { ok: false, reason: "error" } } }, "no_ubicada"],
     [{ places: { "Calle Inventada 1234": { ...HOME, precise: false } } }, "no_ubicada"],
     [{ places: { "Calle Inventada 1234": { ok: false, reason: "outside" } } }, "fuera_de_zona"],
@@ -94,7 +94,7 @@ test("el envío no decide: sin zonas no llama; un barrio, una dirección sin ubi
     const { client, calls } = scriptedGeoClient(script);
     const info = await deliveryFor(client, "Calle Inventada 1234", KNOWLEDGE);
     assert.equal(info?.result, result, JSON.stringify(script));
-    if (result === "no_ubicada" || result === "fuera_de_zona") {
+    if (result === "no_ubicada" || result === "ambigua" || result === "fuera_de_zona") {
       assert.deepEqual([info?.zone, info?.km, info?.fare], [null, null, null]);
       assert.equal(calls.some((c) => c.kind === "route"), false, "no se pide la distancia de una dirección sin zona");
     }
@@ -120,7 +120,7 @@ test("la ficha no acepta un envío que no cierra: una tarifa en duda, una distan
 test("un servicio de mapas que falla no rompe: no hay resultado", async () => {
   const broken: GeoClient = { locate: async () => { throw new Error("Calle Inventada 1234"); }, drivingKm: async () => { throw new Error("sin red"); } };
   assert.deepEqual(await locateMessage(broken, "Calle Inventada 1234"), { ok: false, reason: "error" });
-  assert.deepEqual(await nearestToMessage(broken, "Calle Inventada 1234", [{ id: "suc-a", point: { lat: -34.6, lng: -58.4 } }]), []);
+  assert.deepEqual(await nearestToMessage(broken, "Calle Inventada 1234", [{ id: "suc-a", point: { lat: -34.6, lng: -58.4 } }]), { ids: [], ask: null });
   assert.equal((await deliveryFor(broken, "Calle Inventada 1234", KNOWLEDGE))?.result, "no_ubicada");
   const halfBroken: GeoClient = { locate: async () => HOME, drivingKm: broken.drivingKm };
   assert.equal((await deliveryFor(halfBroken, "Calle Inventada 1234", KNOWLEDGE))?.result, "sin_distancia");
@@ -128,9 +128,20 @@ test("un servicio de mapas que falla no rompe: no hay resultado", async () => {
 
 test("la más cercana: sin coordenadas cargadas en ninguna sucursal no se llama", async () => {
   const { client, calls } = scriptedGeoClient({ places: { "Hospital Inventado": { ...HOME, precise: false } } });
-  assert.deepEqual(await nearestToMessage(client, "cerca del Hospital Inventado", [{ id: "suc-a", point: null }]), []);
+  assert.deepEqual(await nearestToMessage(client, "cerca del Hospital Inventado", [{ id: "suc-a", point: null }]), { ids: [], ask: null });
   assert.deepEqual(calls, []);
-  assert.deepEqual(await nearestToMessage(client, "cerca del Hospital Inventado", [{ id: "suc-a", point: { lat: -34.6, lng: -58.4 } }, { id: "suc-b", point: { lat: -34.2, lng: -58.9 } }]), ["suc-a"]);
+  assert.deepEqual(await nearestToMessage(client, "cerca del Hospital Inventado", [{ id: "suc-a", point: { lat: -34.6, lng: -58.4 } }, { id: "suc-b", point: { lat: -34.2, lng: -58.9 } }]), { ids: ["suc-a"], ask: null });
+});
+
+test("lo que falta para ubicarlo: la localidad si hay más de uno, la calle si la referencia no se conoce; con una falla, nada", async () => {
+  const branches = [{ id: "suc-a", point: { lat: -34.6, lng: -58.4 } }];
+  const ask = async (message: string, reason: "ambiguous" | "not_found" | "outside" | "error") =>
+    (await nearestToMessage({ locate: async () => ({ ok: false, reason }), drivingKm: async () => null }, message, branches)).ask;
+  assert.equal(await ask("Calle Inventada 1234", "ambiguous"), "locality");
+  assert.equal(await ask("cerca del Hospital Inventado", "not_found"), "street");
+  assert.equal(await ask("Calle Inventada 1234", "not_found"), null);
+  for (const reason of ["outside", "error"] as const) assert.equal(await ask("cerca del Hospital Inventado", reason), null);
+  assert.equal(await ask("no sé", "ambiguous"), null);
 });
 
 test("la nota del operador: zona, sucursal de salida, distancia y tarifa; al cambiar a retiro, lo del envío se va", () => {

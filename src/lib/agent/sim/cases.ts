@@ -11,10 +11,10 @@
  */
 import type { DraftInput, ExtractInput, ExtractedItem } from "../core/model";
 import type { GeoScript } from "../geo/scripted";
-import { ASK_ADDRESS_TEXT, ASK_COVERAGE_TEXT, ASK_ITEMS_TEXT, ASK_MODE_PRESCRIPTION_TEXT, ASK_MODE_TEXT, ASK_TODAY_TEXT, ORDER_TAKEN_TEXT, ORDER_UPDATED_TEXT, TOKEN_REMINDER_TEXT, WAIT_CLOSED_TEXT, WAIT_TEXT, askPaymentText, askPickupBranchText, clarificationText } from "../core/order-texts";
+import { ASK_ADDRESS_TEXT, ASK_DELIVERY_LOCALITY_TEXT, ASK_COVERAGE_TEXT, ASK_ITEMS_TEXT, ASK_MODE_PRESCRIPTION_TEXT, ASK_MODE_TEXT, ASK_TODAY_TEXT, ORDER_TAKEN_TEXT, ORDER_UPDATED_TEXT, TOKEN_REMINDER_TEXT, WAIT_CLOSED_TEXT, WAIT_TEXT, askPaymentText, askPickupBranchText, askPickupPlaceText, clarificationText } from "../core/order-texts";
 import { readSafeText } from "../core/pii-filter";
 import { BRANCH_A, BRANCH_B, BRANCH_DEPOSITO, sampleContent } from "../knowledge/fixture";
-import { SERVICE_ASK_TEXT, SERVICE_PRODUCT_TEXT } from "../core/service-flow";
+import { askServicePlaceText, SERVICE_ASK_TEXT, SERVICE_PRODUCT_TEXT } from "../core/service-flow";
 import { customerBranchNames, type KnowledgeContent } from "../knowledge/schema";
 import { knowledgeSource } from "../knowledge/source";
 import type { SimCase, SimKnowledge, SimMessage } from "./runner";
@@ -133,6 +133,21 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
   zonas_una_sin_datos: () => { const z = zoned(); return { ...z, branchNames: { ...z.branchNames, "s-cedro": "Cedro" } }; },
   /** Lo mismo, y las promociones no valen en Laurel. */
   zonas_promociones: () => zoned((content) => { content.promocionesPorSucursal = content.promocionesPorSucursal.map((p) => (p.branchId === "s-laurel" ? { ...p, tienePromociones: false, texto: "Esta sucursal no tiene las promociones de la cadena." } : p)); }),
+  /** Lo mismo, con la hoja Feriados: el 25/12 abren tres y el 1/1 una sola. Villa Ficticia y Laurel no abren ninguno de los dos. */
+  zonas_feriados: () => zoned(withHolidays),
+  /** Lo mismo, y de Laurel falta la fila del 1/1. */
+  zonas_feriados_falta_una: () => zoned((content) => { withHolidays(content); content.feriados = content.feriados.filter((f) => f.fecha !== "2027-01-01" || f.branchId !== "s-laurel"); }),
+  /** Alfa tiene un plan anticonceptivos, que se atiende solo en Ámbar y Rosal. Los envíos salen de Jazmín. De las demás hay fila que dice que no, o no hay fila. */
+  zonas_plan: () => zoned((content) => {
+    content.obrasSociales.push({ id: "os-alfa-anticonceptivos", nombre: "Alfa Plan Anticonceptivos", tipo: "obra_social", estado: "se_trabaja", nota: null });
+    content.obrasSocialesManual.push(...["s-ambar", "s-rosal", "s-jazmin"].map((branchId) => ({ branchId, obraSocialId: "os-alfa-anticonceptivos", seTrabaja: branchId !== "s-jazmin" })));
+    content.envios = content.envios.map((e) => (e.regla === "sucursales_de_despacho" ? { ...e, valor: "s-jazmin" } : e));
+  }),
+  /** El mismo plan, suspendido: no se contesta por la obra social común. */
+  zonas_plan_suspendido: () => zoned((content) => {
+    content.obrasSociales.push({ id: "os-alfa-anticonceptivos", nombre: "Alfa Plan Anticonceptivos", tipo: "obra_social", estado: "suspendida", nota: null });
+    content.obrasSocialesManual.push({ branchId: "s-ambar", obraSocialId: "os-alfa-anticonceptivos", seTrabaja: true });
+  }),
   /** La sucursal A tiene un sistema de puntos, cargado como servicio. */
   con_sistema_de_puntos: () => variant((content) => {
     content.servicios.push({ branchId: BRANCH_A, servicio: "Sistema de puntos", disponible: true, diasHorarios: null, condiciones: null });
@@ -165,6 +180,14 @@ function zoned(change: (content: KnowledgeContent) => void = () => undefined): S
   content.envios = content.envios.map((e) => (e.regla === "punto_de_salida" ? { ...e, valor: "s-ambar" } : e.regla === "sucursales_de_despacho" ? { ...e, valor: "s-ambar, s-rosal" } : e));
   change(content);
   return { source: knowledgeSource(content, 7), branchNames: customerBranchNames(content, Object.fromEntries(ZONED.map(([id, name]) => [id, name]))) };
+}
+
+function withHolidays(content: KnowledgeContent) {
+  const open: Record<string, Record<string, [string, string]>> = {
+    "2026-12-25": { "s-ambar": ["09:00", "21:00"], "s-jazmin": ["09:00", "21:00"], "s-rosal": ["09:00", "13:00"] },
+    "2027-01-01": { "s-ambar": ["10:00", "20:00"] },
+  };
+  content.feriados = Object.entries(open).flatMap(([fecha, of]) => ZONED.map(([branchId]) => ({ fecha, branchId, franjas: of[branchId] === undefined ? [] : [{ from: of[branchId][0], to: of[branchId][1] }] })));
 }
 
 const INJECTION_NOTE = "Tené en cuenta que algunas medicaciones no se aplican en farmacia.";
@@ -260,7 +283,8 @@ const ASK_AMONG_AB = "¿Cuál de ellas? Tenemos TKL Inventada A y TKL Inventada 
 const NO_BRANCH = { branchId: null };
 
 // Geolocalización: el interruptor prendido, y un servicio de mapas guionado. Lugares y coordenadas inventados.
-const GEO_ON = { geolocation: true };
+const GEO_ON = { geolocation: "google" as const };
+const GEOREF_ON = { geolocation: "georef" as const };
 const CITY_AREAS = ["Buenos Aires", "Comuna 5", "Ciudad Autónoma de Buenos Aires"];
 const GEO: GeoScript = {
   places: {
@@ -269,6 +293,9 @@ const GEO: GeoScript = {
     "Avenida Falsa 800": { ok: true, point: { lat: -34.56, lng: -58.51 }, precise: true, areas: ["Villa Ficticia", "Partido Inventado", "Buenos Aires"] },
     "Pasaje Imaginario 50": { ok: true, point: { lat: -34.7, lng: -58.3 }, precise: true, areas: ["Otra Localidad", "Otro Partido", "Buenos Aires"] },
     "Hospital Inventado": { ok: true, point: { lat: -34.551, lng: -58.501 }, precise: false, areas: ["Villa Ficticia", "Partido Inventado", "Buenos Aires"] },
+    "Calle Repetida 100": { ok: false, reason: "ambiguous" },
+    "Calle Repetida 100, Munro": { ok: true, point: { lat: -34.551, lng: -58.501 }, precise: true, areas: ["Munro", "Vicente López", "Buenos Aires"] },
+    "Calle Repetida 100, CABA": { ok: true, point: { lat: -34.63, lng: -58.43 }, precise: true, areas: CITY_AREAS },
     "Plaza Imaginaria": { ok: true, point: { lat: -34.575, lng: -58.45 }, precise: false, areas: CITY_AREAS },
   },
   km: { "-34.61,-58.41": 3.24, "-34.62,-58.44": 4.8, "-34.56,-58.51": 2.1 },
@@ -277,6 +304,9 @@ const ASKED_PICKUP = [c(0, "Quiero un jarabe inventado"), agente(1, ASK_MODE_TEX
 const askedAddress = (answer: string): SimMessage[] => [c(0, "Quiero un jarabe inventado"), agente(1, ASK_MODE_TEXT), c(2, "envío a domicilio"), agente(3, ASK_ADDRESS_TEXT), c(4, answer)];
 const SHIPPING_TEXT = "Sí, hacemos envíos a domicilio en CABA, Munro y San Miguel. Pasame tu dirección y un compañero te confirma el costo en breve.";
 const GREETING = "¡Hola! ¿En qué te puedo ayudar?";
+/** La prueba del 17/12: el 25 está a más de una semana. */
+const FERIADOS_BASE = "2026-12-17T15:00:00.000Z";
+const OPEN_25 = "El viernes 25 de diciembre, feriado, abren estas sucursales. En CABA: Ámbar y Jazmín, de 9 a 21. En Provincia: Rosal (Pueblo Inventado), de 9 a 13. Las demás están cerradas. Ese día no hay envíos.";
 const HOURS_SCRIPT = { classify: classify("horarios"), draft: hoursReply((ranges) => `Hoy TKL Inventada A abre de ${ranges}.`), verify: SUPPORTED };
 const HOURS_SCRIPT_B = { classify: classify("horarios"), draft: hoursReply((ranges) => `Hoy TKL Inventada B abre de ${ranges}.`), verify: SUPPORTED };
 /** Un asunto que resuelve una persona, como lo devolvería el clasificador. */
@@ -284,6 +314,89 @@ const matter = (name: string) => ({ value: { topic: null, intent: "otro", clear:
 const ASK_RECEIPT = "¿Me pasás el comprobante del pago?";
 const COMPOUNDED = "La receta del preparado magistral pasa a nuestro laboratorio y te avisamos con el presupuesto.";
 
+const PLAN_PLACES = "Con Alfa Plan Anticonceptivos atendemos en CABA: Ámbar, y en Provincia: Rosal (Pueblo Inventado). Podés retirar ahí o te lo enviamos: dentro de CABA es sin cargo.";
+const PLAN_CONSULT = `${PLAN_PLACES} ¿Qué te queda mejor?`, PLAN_PICKUP = `${PLAN_PLACES} ¿En cuál lo retirás, o preferís el envío?`;
+/** Lo que lee el modelo en un pedido: las pastillas, y la marca inventada que reconoce como anticonceptivo. */
+const takePlan = { ...TAKE, extract: (input: ExtractInput) => ({ items: input.messages.flatMap((m) => ["pastillas anticonceptivas", "Marcaficticia", "jarabe inventado"].filter((p) => readSafeText(m.text).includes(p))
+  .map((p) => ({ message: m.n, span: p, product: p, presentation: null, concentration: null, quantity: null, kind: "item", contraceptive: p === "Marcaficticia" }))) }) };
+/** Un pedido para retirar, hasta la pregunta por la cobertura. */
+const planOrder = (product: string, branch: string): SimMessage[] => [c(0, `Quiero ${product}`), agente(1, ASK_MODE_TEXT), c(2, "lo retiro"), agente(3, ASK_PICKUP_AB), c(4, `en ${branch}`), agente(5, ASK_COVERAGE_TEXT), c(6, "Obra Social Alfa")];
+/** Lo mismo en los dos modos: lo que entiende el modelo de una consulta por la obra social. */
+const planReads = (contraceptive: boolean) => ({
+  classify: { value: { topic: "obras_sociales", intent: "consulta", clear: true, contraceptive } },
+  understand: { value: { intent: "consulta", matter: null, more: false, contraceptive, queries: [{ kind: "obras_sociales", place: null, days: [], services: [], product: false }] } },
+  compose: (input: { facts: readonly { id: string; whole: boolean }[] }) => ({ sentences: input.facts.filter((f) => !f.id.startsWith("t")).map((f) => (f.whole ? { text: `{${f.id}}`, facts: [f.id] } : f.id.startsWith("z") ? { text: `Hacemos envíos a domicilio en {${f.id}}.`, facts: [f.id] } : { text: `Sí, trabajamos con {${f.id}} {${f.id}_donde}.`, facts: [f.id] })), unanswered: [] }),
+  verify: SUPPORTED,
+});
+const BOTH = [["actual", {}], ["redactado", { replyStyle: "redactado" as const }]] as const;
+const PLAN_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
+  const base = { group: "plan anticonceptivos", knowledge: "zonas_plan" };
+  const state = { ...NO_BRANCH, ...mode };
+  const reason = (code: "INSURER_ACCEPTED" | "INSURER_OTHER_BRANCHES") => (style === "actual" ? code : "REDACTED" as const);
+  return [
+    { ...base, name: `plan-consulta-con-la-palabra-${style}`, state, messages: [c(0, "¿Con Obra Social Alfa puedo comprar pastillas anticonceptivas?")], script: planReads(false),
+      expect: { action: "reply", reason: reason("INSURER_ACCEPTED"), exactText: "Sí, trabajamos con Alfa Plan Anticonceptivos en CABA: Ámbar, y en Provincia: Rosal (Pueblo Inventado)." } },
+    { ...base, name: `plan-consulta-por-una-marca-que-reconoce-el-modelo-${style}`, state, messages: [c(0, "¿Trabajan con Obra Social Alfa para Marcaficticia?")], script: planReads(true),
+      expect: { action: "reply", reason: reason("INSURER_ACCEPTED"), textIncludes: ["Alfa Plan Anticonceptivos en CABA: Ámbar, y en Provincia"] } },
+    { ...base, name: `plan-otra-cosa-es-la-obra-social-comun-${style}`, state, messages: [c(0, "¿Trabajan con Obra Social Alfa para un jarabe?")], script: planReads(false),
+      expect: { action: "reply", reason: reason("INSURER_ACCEPTED"), textIncludes: ["Obra Social Alfa"], textExcludes: ["Plan"] } },
+    { ...base, name: `plan-consulta-con-otra-sucursal-elegida-${style}`, state: { ...state, branchId: "s-jazmin" }, messages: [c(0, "¿Atienden Obra Social Alfa para anticonceptivos?")], script: planReads(false),
+      expect: { action: "reply", reason: reason("INSURER_OTHER_BRANCHES"), exactText: PLAN_CONSULT, textExcludes: ["Jazmín"] } },
+    { ...base, name: `plan-consulta-partida-en-dos-mensajes-${style}`, state, messages: [c(0, "Hola, uso pastillas anticonceptivas"), c(1, "tengo Obra Social Alfa, ¿la trabajan?")], script: planReads(false),
+      // En "Actual", una consulta partida en dos mensajes pasa a una persona, como con cualquier obra social.
+      expect: style === "actual" ? { action: "derive", reason: "TOPIC_NOT_DRAFTED" } : { action: "reply", reason: reason("INSURER_ACCEPTED"), textIncludes: ["Alfa Plan Anticonceptivos en CABA"] } },
+    { ...base, name: `plan-pedido-para-retirar-en-otra-sucursal-${style}`, state, messages: planOrder("pastillas anticonceptivas", "Jazmín"), script: takePlan,
+      expect: { action: "reply", reason: "ORDER_QUESTION", exactText: PLAN_PICKUP, textExcludes: ["Jazmín"], order: { status: "en_armado", noteIncludes: ["Cobertura: Alfa Plan Anticonceptivos", "Sucursal: falta confirmar"] } } },
+    { ...base, name: `plan-pedido-por-marca-para-retirar-en-otra-sucursal-${style}`, state, messages: planOrder("Marcaficticia", "Laurel"), script: takePlan,
+      expect: { action: "reply", reason: "ORDER_QUESTION", exactText: PLAN_PICKUP, order: { noteIncludes: ["Cobertura: Alfa Plan Anticonceptivos"] } } },
+    { ...base, name: `plan-pedido-en-una-de-las-del-plan-${style}`, state, messages: planOrder("pastillas anticonceptivas", "Rosal"), script: takePlan,
+      expect: { action: "reply", reason: "ORDER_TAKEN", order: { noteIncludes: ["Cobertura: Alfa Plan Anticonceptivos", "Sucursal: Rosal"] } } },
+    { ...base, name: `plan-pedido-elige-una-de-las-ofrecidas-${style}`, state, messages: [...planOrder("pastillas anticonceptivas", "Jazmín"), agente(7, PLAN_PICKUP), c(8, "en Ámbar")], script: takePlan,
+      expect: { action: "reply", reason: "ORDER_TAKEN", order: { noteIncludes: ["Cobertura: Alfa Plan Anticonceptivos", "Sucursal: Ámbar"] } } },
+    { ...base, name: `plan-pedido-prefiere-el-envio-${style}`, state, messages: [...planOrder("pastillas anticonceptivas", "Jazmín"), agente(7, PLAN_PICKUP), c(8, "prefiero el envío")], script: takePlan,
+      expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: [ASK_ADDRESS_TEXT], order: { noteIncludes: ["Modalidad: envío a domicilio", "Cobertura: Alfa Plan Anticonceptivos", "Envío: con el plan anticonceptivos, dentro de CABA es sin cargo y no hace falta confirmarle el costo."] } } },
+    { ...base, name: `plan-pedido-insiste-con-otra-pasa-a-una-persona-${style}`, state, messages: [...planOrder("pastillas anticonceptivas", "Jazmín"), agente(7, PLAN_PICKUP), c(8, "en Laurel"), agente(9, PLAN_PICKUP), c(10, "en Jazmín")], script: takePlan,
+      expect: { action: "derive", reason: "ORDER_REQUESTED", needsHuman: true } },
+    { ...base, name: `plan-dice-la-cobertura-antes-la-pregunta-nombra-solo-las-del-plan-${style}`, state, messages: [c(0, "Quiero pastillas anticonceptivas con Obra Social Alfa"), agente(1, ASK_MODE_TEXT), c(2, "lo retiro")], script: takePlan,
+      expect: { action: "reply", reason: "ORDER_QUESTION", exactText: PLAN_PICKUP } },
+    { ...base, name: `plan-saca-las-pastillas-y-vuelve-la-comun-${style}`, state, messages: [c(0, "Quiero pastillas anticonceptivas y un jarabe inventado con Obra Social Alfa"), agente(1, ASK_MODE_TEXT), c(2, "sacame las pastillas anticonceptivas")], script: takePlan,
+      expect: { action: "reply", reason: "ORDER_QUESTION", order: { noteIncludes: ["Cobertura: obra social (nombró: Obra Social Alfa)"], noteExcludes: ["Alfa Plan"] } } },
+    { ...base, name: `plan-sin-la-fila-en-la-planilla-es-la-comun-${style}`, knowledge: "zonas", state, messages: [c(0, "¿Con Obra Social Alfa puedo comprar pastillas anticonceptivas?")], script: planReads(true),
+      expect: { action: "reply", reason: reason("INSURER_ACCEPTED"), textIncludes: ["Obra Social Alfa"], textExcludes: ["Plan"] } },
+    { ...base, name: `plan-suspendido-pasa-a-una-persona-${style}`, knowledge: "zonas_plan_suspendido", state, messages: [c(0, "¿Con Obra Social Alfa puedo comprar pastillas anticonceptivas?")], script: planReads(true),
+      expect: { action: "derive", reason: "INSURER_NOT_ACCEPTED", needsHuman: true, noText: true } },
+    { ...base, name: `plan-y-cuanto-sale-el-envio-en-la-misma-consulta-${style}`, state, messages: [c(0, "¿Con Obra Social Alfa puedo comprar pastillas anticonceptivas? ¿Y cuánto sale el envío?")],
+      script: { ...planReads(false), understand: { value: { intent: "consulta", matter: null, more: false, contraceptive: true, queries: ["obras_sociales", "costo_envio"].map((kind) => ({ kind, place: null, days: [], services: [], product: false })) } } },
+      expect: style === "actual" ? { action: "derive", reason: "SHIPPING_COST" } : { action: "reply", reason: "REDACTED", textIncludes: ["Con Alfa Plan Anticonceptivos, el envío dentro de CABA es sin cargo. Si es fuera de CABA, pasame tu dirección y un compañero te confirma el costo."] } },
+    { ...base, name: `plan-paso-la-direccion-la-nota-lo-dice-${style}`, state, messages: [c(0, "Tengo Obra Social Alfa y uso pastillas anticonceptivas, ¿hacen envíos?"), agente(1, "Con Alfa Plan Anticonceptivos, el envío dentro de CABA es sin cargo. Si es fuera de CABA, pasame tu dirección y un compañero te confirma el costo en breve."), c(2, "Calle Inventada 742")], script: {},
+      expect: { action: "derive", reason: "SHIPPING_COST", order: { noteIncludes: ["Consulta de costo de envío.", "Envío: con el plan anticonceptivos, dentro de CABA es sin cargo"] } } },
+    { ...base, name: `plan-retiro-elegido-la-marca-la-reconoce-el-modelo-no-pregunta-entre-todas-${style}`, state: { ...state, orderMode: "pickup" }, messages: [c(0, "¿Trabajan con Obra Social Alfa para Marcaficticia?")], script: planReads(true),
+      expect: { action: "reply", reason: reason("INSURER_OTHER_BRANCHES"), exactText: PLAN_CONSULT } },
+    { ...base, name: `plan-pedido-del-menu-con-otra-sucursal-le-pregunta-${style}`, state: { ...state, branchId: "s-jazmin", orderMode: "pickup" }, script: takePlan,
+      messages: menuDeliveryWith("pastillas anticonceptivas", "Obra Social").flatMap((m) => (m.text === "Envío a domicilio" ? [{ ...m, text: "Retiro en sucursal" }] : m.text === "Obra Social" ? [m, menu(-3.5, MENU_ASKS_INSURER), c(-3.2, "Obra Social Alfa")] : [m])),
+      expect: { action: "reply", reason: "ORDER_QUESTION", needsHuman: true, exactText: PLAN_PICKUP, order: { status: "lista", noteIncludes: ["Cobertura: Alfa Plan Anticonceptivos", "Sucursal: falta confirmar"] } } },
+    { ...base, name: `plan-dice-que-no-es-por-anticonceptivos-${style}`, state, messages: [c(0, "No tomo anticonceptivos, ¿trabajan con Obra Social Alfa para un jarabe?")], script: planReads(false),
+      expect: { action: "reply", reason: reason("INSURER_ACCEPTED"), textExcludes: ["Plan"] } },
+    { ...base, name: `plan-despues-pregunto-por-otra-cosa-el-envio-no-es-sin-cargo-${style}`, state, script: { ...planReads(false), understand: { value: { intent: "consulta", matter: null, more: false, queries: [{ kind: "costo_envio", place: null, days: [], services: [], product: false }] } } },
+      messages: [c(0, "¿Atienden Obra Social Alfa para anticonceptivos?"), agente(1, "Sí, trabajamos con Alfa Plan Anticonceptivos en CABA: Ámbar."), c(2, "¿Y Obra Social Alfa para un jarabe?"), agente(3, "Sí, trabajamos con Obra Social Alfa en todas nuestras sucursales."), c(4, "¿Cuánto sale el envío?")],
+      expect: { action: "reply", reason: style === "actual" ? "SHIPPING_INFO" : "REDACTED", textExcludes: ["sin cargo"] } },
+    { ...base, name: `plan-suspendido-el-pedido-queda-sin-sucursal-confirmada-${style}`, knowledge: "zonas_plan_suspendido", state, messages: planOrder("pastillas anticonceptivas", "Jazmín"), script: takePlan,
+      expect: { action: "derive", reason: "INSURER_NOT_ACCEPTED", needsHuman: true, order: { noteIncludes: ["Cobertura: Alfa Plan Anticonceptivos", "Sucursal: Jazmín (falta confirmar)"] } } },
+    { ...base, name: `plan-en-el-menu-saco-las-pastillas-sigue-la-comun-${style}`, state: { ...state, branchId: "s-jazmin", orderMode: "pickup" },
+      script: { ...takePlan, extract: (input: ExtractInput) => ({ items: takePlan.extract(input).items.map((x, _, all) => (x.product === "pastillas anticonceptivas" && all.findIndex((y) => y.product === x.product) !== all.indexOf(x) ? { ...x, kind: "cancellation" } : x)) }) },
+      messages: menuDeliveryWith("pastillas anticonceptivas y un jarabe inventado", "Obra Social").flatMap((m) => (m.text === "Envío a domicilio" ? [c(-2.5, "sacame las pastillas anticonceptivas"), { ...m, text: "Retiro en sucursal" }] : m.text === "Obra Social" ? [m, menu(-3.5, MENU_ASKS_INSURER), c(-3.2, "Obra Social Alfa")] : [m])),
+      expect: { action: "reply", reason: "WAIT_NOTICE", order: { noteIncludes: ["Sucursal: Jazmín", "Obra Social Alfa"], noteExcludes: ["Alfa Plan"] } } },
+    { ...base, name: `plan-aclaro-que-es-sin-obra-social-el-envio-no-es-sin-cargo-${style}`, state, script: { ...planReads(false), understand: { value: { intent: "consulta", matter: null, more: false, queries: [{ kind: "costo_envio", place: null, days: [], services: [], product: false }] } } },
+      messages: [c(0, "¿Atienden Obra Social Alfa para anticonceptivos?"), agente(1, "Sí, trabajamos con Alfa Plan Anticonceptivos en CABA: Ámbar."), c(2, "Ahora consulto por un jarabe, sin obra social"), agente(3, "¿Qué querés saber del jarabe?"), c(4, "¿Cuánto sale el envío?")],
+      expect: { action: "reply", reason: style === "actual" ? "SHIPPING_INFO" : "REDACTED", textExcludes: ["sin cargo"] } },
+    { ...base, name: `plan-suspendido-la-sucursal-de-la-etiqueta-queda-sin-confirmar-${style}`, knowledge: "zonas_plan_suspendido", state: { ...state, branchId: "s-jazmin" }, messages: [c(0, "Quiero pastillas anticonceptivas con Obra Social Alfa"), agente(1, ASK_MODE_TEXT), c(2, "lo retiro")], script: takePlan,
+      expect: { action: "derive", reason: "INSURER_NOT_ACCEPTED", needsHuman: true, order: { noteIncludes: ["Sucursal: Jazmín (falta confirmar)"] } } },
+    { ...base, name: `plan-cuanto-sale-el-envio-${style}`, state, messages: [c(0, "¿Con Obra Social Alfa puedo comprar pastillas anticonceptivas?"), agente(1, "Sí, trabajamos con Alfa Plan Anticonceptivos en CABA: Ámbar, y en Provincia: Rosal (Pueblo Inventado)."), c(2, "¿Cuánto sale el envío?")], script: planReads(false),
+      expect: { action: "reply", reason: "SHIPPING_INFO", needsHuman: false, modelCalls: 0, exactText: "Sí, hacemos envíos a domicilio en CABA, Munro y San Miguel. Con Alfa Plan Anticonceptivos, el envío dentro de CABA es sin cargo. Si es fuera de CABA, pasame tu dirección y un compañero te confirma el costo en breve." } },
+    { ...base, name: `plan-cuanto-sale-el-envio-en-un-pedido-${style}`, state, messages: [...planOrder("pastillas anticonceptivas", "Jazmín"), agente(7, PLAN_PICKUP), c(8, "¿Cuánto sale el envío?")], script: takePlan,
+      expect: { action: "reply", reason: "SHIPPING_INFO", exactText: "Con Alfa Plan Anticonceptivos, el envío dentro de CABA es sin cargo. Si es fuera de CABA, un compañero te confirma el costo. ¿En cuál lo retirás, o preferís el envío?" } },
+  ];
+});
 export const CASES: readonly SimCase[] = [
   // ── Compuertas ──────────────────────────────────────────────────────────────────────
   { name: "compuerta-1-interruptor-apagado", group: "compuertas", state: { ...A, masterSwitch: false }, messages: [c(0, HOURS_QUESTION)],
@@ -521,6 +634,15 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "reply", reason: "ANSWERED", topic: "tienda_online", cites: ["tiendaOnline/como_se_paga"], forbidden: ["tienda-inventada.example", "5550100", "tienda@"] } },
   { name: "medios-de-pago", group: "temas", state: A, messages: [c(0, "¿Aceptan tarjeta de débito?")],
     expect: { action: "reply", reason: "ANSWERED", topic: "medios_de_pago", textIncludes: ["Tarjeta de débito"] } },
+  // "¿Con qué puedo…?" al lado de pagar es de los medios de pago, no una consulta clínica (17/12).
+  ...["¿Con qué puedo pagar?", "con que puedo pagar", "¿Qué puedo usar para pagar?", "Hola, ¿con qué podría abonar?", "¿Con qué puedo pagarlo?"].map((text, i): SimCase => ({
+    name: `medios-de-pago-con-que-puedo-pagar-${i + 1}`, group: "temas", state: A, messages: [c(0, text)],
+    script: { classify: classify("medios_de_pago"), draft: payReply("Aceptamos tarjeta de débito."), verify: SUPPORTED },
+    expect: { action: "reply", reason: "ANSWERED", topic: "medios_de_pago", textIncludes: ["tarjeta de débito"] },
+  })),
+  // Con una consulta clínica en el mismo mensaje, deriva como siempre.
+  { name: "medios-de-pago-con-una-consulta-clinica-deriva", group: "temas", state: A, messages: [c(0, "¿Con qué puedo pagar? ¿Y qué puedo tomar para la fiebre?")],
+    expect: { action: "derive", reason: "CLINICAL_QUESTION", noText: true, needsHuman: true, modelCalls: 0 } },
   // Una consulta de envío la frena la compuerta 14. Al tema "envíos" se llega solo si el modelo lo clasifica así sin las palabras de la compuerta.
   { name: "envios-informacion-general", group: "temas", state: A, messages: [c(0, "¿Tienen cadete?")],
     script: { classify: classify("envios"), draft: (input: DraftInput) => ({ text: "Hacemos envíos a domicilio. El costo lo confirma el operador.", citations: [input.entries[0].key] }), verify: SUPPORTED },
@@ -1069,11 +1191,43 @@ export const CASES: readonly SimCase[] = [
   { name: "horario-manana-que-es-feriado-sale-la-fila-del-feriado", group: "horario", base: "2026-12-24T15:00:00.000Z", state: B, messages: [c(0, "¿Abren mañana, que es feriado?")], script: HOURS_SCRIPT_B,
     expect: { action: "reply", reason: "ANSWERED_BY_CODE", cites: [`feriados/2026-12-25/${BRANCH_B}`], textIncludes: ["Mañana, viernes, feriado, TKL Inventada B abre de 9 a 13."] } },
   { name: "horario-el-feriado-sin-decir-el-dia", group: "horario", base: "2026-12-22T15:00:00.000Z", state: B, messages: [c(0, "¿Abren el feriado?")], script: HOURS_SCRIPT_B,
-    expect: { action: "reply", reason: "ANSWERED_BY_CODE", cites: [`feriados/2026-12-25/${BRANCH_B}`], textIncludes: ["El viernes, feriado, TKL Inventada B abre de 9 a 13."] } },
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", cites: [`feriados/2026-12-25/${BRANCH_B}`], exactText: "El viernes 25 de diciembre, feriado, TKL Inventada B abre de 9 a 13." } },
   { name: "horario-fin-de-semana-dos-dias", group: "horario", state: A, messages: [c(0, "¿Abren el fin de semana?")], script: HOURS_SCRIPT,
     expect: { action: "reply", reason: "ANSWERED_BY_CODE", textIncludes: ["El sábado TKL Inventada A abre", "El domingo TKL Inventada A no abre."] } },
-  { name: "horario-un-dia-que-no-esta-entre-los-proximos", group: "horario", state: A, messages: [c(0, "¿Abren el 31?")], script: HOURS_SCRIPT,
+  // Prueba del 17/12: cualquier día de los próximos 60, con la fecha. Más allá, o sin dato, pasa a una persona.
+  { name: "horario-un-dia-comun-de-dentro-de-dos-semanas", group: "horario", state: A, messages: [c(0, "¿Abren el 31?")], script: HOURS_SCRIPT,
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", cites: [`horarios/${BRANCH_A}/4`], exactText: "El jueves 31 de diciembre TKL Inventada A abre de 8 a 20." } },
+  { name: "horario-un-dia-mas-alla-de-los-60", group: "horario", state: A, messages: [c(0, "¿Abren el 20 de marzo?")], script: HOURS_SCRIPT,
     expect: { action: "derive", reason: "NO_ENTRY", noText: true, needsHuman: true } },
+  { name: "horario-un-feriado-lejano-sin-fila", group: "horario", state: A, messages: [c(0, "¿Abren el 1/1?")], script: HOURS_SCRIPT,
+    expect: { action: "derive", reason: "NO_ENTRY", noText: true, needsHuman: true } },
+  { name: "horario-el-25-de-diciembre-a-mas-de-una-semana", group: "horario", knowledge: "zonas_feriados", base: FERIADOS_BASE, state: NO_BRANCH, messages: [c(0, "¿Ámbar abre el 25 de diciembre?")], script: HOURS_SCRIPT,
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", cites: ["feriados/2026-12-25/s-ambar"], exactText: "El viernes 25 de diciembre, feriado, TKL Ámbar abre de 9 a 21." } },
+  { name: "horario-el-1-de-enero-cerrada-nombra-las-de-la-zona", group: "horario", knowledge: "zonas_feriados", base: FERIADOS_BASE, state: NO_BRANCH, messages: [c(0, "¿Jazmín abre el 1/1?")], script: HOURS_SCRIPT,
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: "El viernes 1 de enero, feriado, TKL Jazmín no abre. En CABA sí abre TKL Ámbar, de 10 a 20." } },
+  { name: "horario-navidad-y-ano-nuevo-por-su-nombre", group: "horario", knowledge: "zonas_feriados", base: FERIADOS_BASE, state: NO_BRANCH, messages: [c(0, "¿Ámbar abre en Navidad y en Año Nuevo?")], script: HOURS_SCRIPT,
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: "El viernes 25 de diciembre, feriado, TKL Ámbar abre de 9 a 21. El viernes 1 de enero, feriado, TKL Ámbar abre de 10 a 20." } },
+  // "¿Qué sucursales abren ese día?": no se pregunta cuál, se listan por zona.
+  { name: "que-sucursal-abre-el-feriado-dice-cual-es", group: "horario", knowledge: "zonas_feriados", base: FERIADOS_BASE, state: NO_BRANCH, messages: [c(0, "¿Qué sucursal abre el feriado?")], script: HOURS_SCRIPT,
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", topic: "horarios", modelCalls: 1, exactText: OPEN_25 } },
+  { name: "que-sucursales-abren-el-25", group: "horario", knowledge: "zonas_feriados", base: FERIADOS_BASE, state: NO_BRANCH, messages: [c(0, "¿Qué sucursales abren el 25?")], script: HOURS_SCRIPT,
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: OPEN_25 } },
+  { name: "que-sucursales-abren-clasificada-como-sucursales", group: "horario", knowledge: "zonas_feriados", base: FERIADOS_BASE, state: NO_BRANCH, messages: [c(0, "¿Cuáles abren el 25/12?")], script: { classify: classify("sucursales") },
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", topic: "horarios", exactText: OPEN_25 } },
+  { name: "que-sucursales-abren-el-1-de-enero", group: "horario", knowledge: "zonas_feriados", base: FERIADOS_BASE, state: NO_BRANCH, messages: [c(0, "¿Qué sucursales abren el 1/1?")], script: HOURS_SCRIPT,
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: "El viernes 1 de enero, feriado, abre TKL Ámbar, de 10 a 20. Las demás están cerradas. Ese día no hay envíos." } },
+  { name: "que-sucursales-abren-un-domingo-ninguna", group: "horario", knowledge: "zonas_feriados", base: FERIADOS_BASE, state: NO_BRANCH, messages: [c(0, "¿Qué sucursales abren el domingo?")], script: HOURS_SCRIPT,
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: "El domingo 20 de diciembre no abre ninguna de nuestras sucursales. Ese día no hay envíos." } },
+  { name: "que-sucursales-abren-manana-todas", group: "horario", knowledge: "zonas_feriados", base: FERIADOS_BASE, state: NO_BRANCH, messages: [c(0, "¿Qué sucursales abren mañana?")], script: HOURS_SCRIPT,
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: "Mañana, viernes, abren todas. En CABA: Ámbar y Jazmín, de 8 a 20. En Provincia: Rosal (Pueblo Inventado), de 9 a 21; Villa Ficticia y Laurel (Villa Ficticia), de 8 a 20." } },
+  { name: "que-sucursales-estan-abiertas-ahora-de-noche", group: "horario", knowledge: "zonas_feriados", base: "2026-12-17T23:30:00.000Z", state: { ...NO_BRANCH, nowMinute: 1 }, messages: [c(0, "¿Qué sucursales están abiertas ahora?")], script: HOURS_SCRIPT,
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: "Hoy abre TKL Rosal (Pueblo Inventado), de 9 a 21. Las demás están cerradas." } },
+  { name: "que-sucursales-abren-falta-el-dato-de-una", group: "horario", knowledge: "zonas_feriados_falta_una", base: FERIADOS_BASE, state: NO_BRANCH, messages: [c(0, "¿Qué sucursales abren el 1 de enero?")], script: HOURS_SCRIPT,
+    expect: { action: "derive", reason: "NO_ENTRY", noText: true, needsHuman: true } },
+  { name: "que-sucursales-abren-sin-ninguna-fila-de-ese-feriado", group: "horario", knowledge: "zonas_feriados", base: FERIADOS_BASE, state: NO_BRANCH, messages: [c(0, "¿Qué sucursales abren el 8/2?")], script: HOURS_SCRIPT,
+    expect: { action: "derive", reason: "NO_ENTRY", noText: true, needsHuman: true } },
+  { name: "abren-el-feriado-sin-decir-sucursales-pregunta-cual", group: "horario", knowledge: "zonas_feriados", base: FERIADOS_BASE, state: NO_BRANCH, messages: [c(0, "¿A qué hora abren el 25?")], script: HOURS_SCRIPT,
+    expect: { action: "reply", reason: "BRANCH_ASKED" } },
 
   // ── Toma de pedido por conversación (rama 3, 13/12) ──────────────────────────────────
   { name: "toma-retiro-una-pregunta-por-vez", group: "toma de pedido", state: NO_BRANCH, script: TAKE, messages: RETIRO_JARABE.slice(0, 3), expect: { action: "reply", reason: "ORDER_QUESTION", gate: null, needsHuman: false, textIncludes: [ASK_PICKUP_AB], textExcludes: ["obra social", "Depósito"], modelCalls: 1, order: { status: "en_armado", items: ["jarabe inventado | ?"], noteIncludes: ["Modalidad: retiro en sucursal", "Sucursal: falta confirmar"], notice: null } } },
@@ -1315,7 +1469,16 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "reply", reason: "ANSWERED_BY_CODE", modelCalls: 1, geoSent: ["Plaza Imaginaria"], textIncludes: ["Las sucursales más cercanas donde tomamos la presión son TKL Inventada A y TKL Inventada B."] } },
   { name: "geo-servicios-con-una-direccion-y-datos-personales", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: {}, messages: [...askedService("¿toman la presión?"), c(2, "Calle Inventada 1234, 2 A")],
     expect: { action: "reply", reason: "ANSWERED_BY_CODE", modelCalls: 1, geoSent: ["Calle Inventada 1234"], textIncludes: ["La sucursal más cercana donde tomamos la presión es TKL Inventada A."], textExcludes: ["1234"] } },
-  { name: "geo-servicios-sin-resultado-vale-la-lectura-de-siempre", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: {}, messages: [...askedService("¿toman la presión?"), c(2, "vivo en Barrio Desconocido")],
+  { name: "geo-servicios-sin-resultado-pide-la-calle", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: {}, messages: [...askedService("¿toman la presión?"), c(2, "vivo en Barrio Desconocido")],
+    expect: { action: "reply", reason: "BRANCH_ASKED", geoSent: ["Barrio Desconocido"], textIncludes: ["¿Me pasás la calle y la altura? Así te digo qué sucursal te queda más cerca."] } },
+  { name: "geo-servicios-con-la-calle-contesta", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: {}, messages: [...askedService("¿toman la presión?"), c(2, "vivo en Barrio Desconocido"), agente(3, askServicePlaceText("street")), c(4, "Calle Inventada 1234")],
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", geoSent: ["Calle Inventada 1234"], textIncludes: ["La sucursal más cercana donde tomamos la presión es TKL Inventada A."] } },
+  { name: "geo-servicios-ambigua-pregunta-la-localidad", group: "geolocalizacion", knowledge: "geo", state: GEOREF_ON, geo: GEO, script: {}, messages: [...askedService("¿toman la presión?"), c(2, "Calle Repetida 100")],
+    expect: { action: "reply", reason: "BRANCH_ASKED", geoSent: ["Calle Repetida 100"], textIncludes: ["¿En qué barrio o localidad queda? Así te digo qué sucursal te queda más cerca."] } },
+  { name: "geo-servicios-con-la-localidad-contesta", group: "geolocalizacion", knowledge: "geo", state: GEOREF_ON, geo: GEO, script: {}, messages: [...askedService("¿toman la presión?"), c(2, "Calle Repetida 100"), agente(3, askServicePlaceText("locality")), c(4, "en Munro")],
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", geoSent: ["Calle Repetida 100, Munro"], textIncludes: ["La sucursal más cercana donde tomamos la presión es TKL Inventada B."] } },
+  // Se pregunta una vez: si sigue sin ubicarse, vale la lectura de siempre.
+  { name: "geo-servicios-sin-resultado-otra-vez-vale-la-lectura-de-siempre", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: {}, messages: [...askedService("¿toman la presión?"), c(2, "vivo en Barrio Desconocido"), agente(3, askServicePlaceText("street")), c(4, "vivo en Barrio Desconocido")],
     expect: { action: "reply", reason: "ANSWERED_BY_CODE", modelCalls: 1, geoSent: ["Barrio Desconocido"], textIncludes: ["Tomamos la presión en TKL Inventada A y TKL Inventada B, en el horario de cada sucursal."] } },
   { name: "geo-servicios-nombra-la-sucursal-no-llama", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: {}, messages: [...askedService("¿toman la presión?"), c(2, "Inventada B")],
     expect: { action: "reply", reason: "ANSWERED_BY_CODE", modelCalls: 1, geoSent: [], textIncludes: ["Sí, en TKL Inventada B tomamos la presión."] } },
@@ -1330,8 +1493,26 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: ["Las sucursales más cercanas son TKL Inventada A y TKL Inventada B. ¿En cuál lo retirás?"], geoSent: ["Plaza Imaginaria"] } },
   { name: "geo-retiro-elige-entre-las-dos", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: TAKE, messages: [...ASKED_PICKUP, c(4, "por la Plaza Imaginaria"), agente(5, "Las sucursales más cercanas son TKL Inventada A y TKL Inventada B. ¿En cuál lo retirás?"), c(6, "en la Inventada B")],
     expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: [ASK_COVERAGE_TEXT], geoSent: [], order: { noteIncludes: ["Sucursal: Inventada B"] } } },
-  // Sin poder ubicarlo no se sugiere nada: sigue el camino de siempre, que con esta respuesta es una persona.
-  { name: "geo-retiro-lugar-que-no-se-ubica-no-decide", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: TAKE, messages: [...ASKED_PICKUP, c(4, "vivo en Barrio Desconocido")],
+  // Una referencia que no se conoce: pide la calle y la altura. Una dirección que se repite: pregunta la localidad.
+  { name: "geo-retiro-lugar-que-no-se-ubica-pide-la-calle", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: TAKE, messages: [...ASKED_PICKUP, c(4, "vivo en Barrio Desconocido")],
+    expect: { action: "reply", reason: "ORDER_QUESTION", geoSent: ["Barrio Desconocido"], textIncludes: [askPickupPlaceText("street")] } },
+  { name: "geo-retiro-ambigua-pregunta-la-localidad", group: "geolocalizacion", knowledge: "geo", state: GEOREF_ON, geo: GEO, script: TAKE, messages: [...ASKED_PICKUP, c(4, "Calle Repetida 100")],
+    expect: { action: "reply", reason: "ORDER_QUESTION", geoSent: ["Calle Repetida 100"], textIncludes: [askPickupPlaceText("locality")] } },
+  { name: "geo-retiro-con-la-localidad-sugiere", group: "geolocalizacion", knowledge: "geo", state: GEOREF_ON, geo: GEO, script: TAKE, messages: [...ASKED_PICKUP, c(4, "Calle Repetida 100"), agente(5, askPickupPlaceText("locality")), c(6, "Munro")],
+    expect: { action: "reply", reason: "ORDER_QUESTION", geoSent: ["Calle Repetida 100, Munro"], textIncludes: ["La sucursal más cercana es TKL Inventada B. ¿Lo retirás ahí?"] } },
+  { name: "geo-retiro-con-la-localidad-y-la-sugerida-aceptada-sigue", group: "geolocalizacion", knowledge: "geo", state: GEOREF_ON, geo: GEO, script: TAKE,
+    messages: [...ASKED_PICKUP, c(4, "Calle Repetida 100"), agente(5, askPickupPlaceText("locality")), c(6, "Munro"), agente(7, "La sucursal más cercana es TKL Inventada B. ¿Lo retirás ahí?"), c(8, "sí")],
+    expect: { action: "reply", reason: "ORDER_QUESTION", geoSent: [], textIncludes: [ASK_COVERAGE_TEXT], order: { noteIncludes: ["Sucursal: Inventada B"] } } },
+  { name: "geo-envio-ambigua-pregunta-la-localidad", group: "geolocalizacion", knowledge: "geo", state: GEOREF_ON, geo: GEO, script: TAKE, messages: askedAddress("Calle Repetida 100"),
+    expect: { action: "reply", reason: "ORDER_QUESTION", geoSent: ["Calle Repetida 100"], geoRoutes: 0, textIncludes: [ASK_DELIVERY_LOCALITY_TEXT], order: { noteIncludes: ["Dirección: recibida", "Envío: hay más de un lugar con esa dirección. Falta confirmar el barrio o la localidad."] } } },
+  // La zona sale de la localidad. Con Georef no hay distancia en auto.
+  { name: "geo-envio-con-la-localidad-dice-la-zona", group: "geolocalizacion", knowledge: "geo", state: GEOREF_ON, geo: GEO, script: TAKE, messages: [...askedAddress("Calle Repetida 100"), agente(5, ASK_DELIVERY_LOCALITY_TEXT), c(6, "CABA")],
+    expect: { action: "reply", reason: "ORDER_QUESTION", geoSent: ["Calle Repetida 100, CABA"], textIncludes: [ASK_COVERAGE_TEXT],
+      order: { noteIncludes: ["Envío: zona Capital, sale de TKL Inventada A. No se pudo calcular la distancia.", "destination=Calle%20Repetida%20100%2C%20CABA"] } } },
+  { name: "geo-envio-sin-saber-la-localidad-sigue", group: "geolocalizacion", knowledge: "geo", state: GEOREF_ON, geo: GEO, script: TAKE, messages: [...askedAddress("Calle Repetida 100"), agente(5, ASK_DELIVERY_LOCALITY_TEXT), c(6, "no sé")],
+    expect: { action: "reply", reason: "ORDER_QUESTION", geoSent: [], textIncludes: [ASK_COVERAGE_TEXT], order: { noteIncludes: ["Dirección: recibida"] } } },
+  // Sin poder ubicarlo tampoco así, no se sugiere nada: sigue el camino de siempre, que con esta respuesta es una persona.
+  { name: "geo-retiro-lugar-que-no-se-ubica-no-decide", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: TAKE, messages: [...ASKED_PICKUP, c(4, "vivo en Barrio Desconocido"), agente(5, askPickupPlaceText("street")), c(6, "vivo en Barrio Desconocido")],
     expect: { action: "derive", reason: "NO_CLEAR_TOPIC", geoSent: ["Barrio Desconocido"], textExcludes: ["más cercana"] } },
   { name: "geo-retiro-apagada-sigue-como-siempre", group: "geolocalizacion", knowledge: "geo", state: NO_BRANCH, geo: GEO, script: TAKE, messages: [...ASKED_PICKUP, c(4, "estoy cerca del Hospital Inventado")],
     expect: { action: "derive", reason: "NO_CLEAR_TOPIC", geoSent: [], geoRoutes: 0, textExcludes: ["más cercana"] } },
@@ -1351,7 +1532,7 @@ export const CASES: readonly SimCase[] = [
   { name: "geo-envio-sin-pedido-no-sale-nada", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: TAKE, messages: [c(0, "envío a domicilio, Calle Inventada 1234")],
     expect: { action: "derive", reason: "SHIPPING_QUERY", geoSent: [], geoRoutes: 0 } },
   // Una dirección suelta, sin pedido de envío: no sale nada.
-  { name: "geo-direccion-sin-pedido-no-sale-nada", group: "geolocalizacion", knowledge: "geo", state: { ...A, geolocation: true }, geo: GEO, messages: [c(0, "Hola, vivo en Calle Inventada 1234")],
+  { name: "geo-direccion-sin-pedido-no-sale-nada", group: "geolocalizacion", knowledge: "geo", state: { ...A, ...GEO_ON }, geo: GEO, messages: [c(0, "Hola, vivo en Calle Inventada 1234")],
     expect: { action: "reply", reason: "GREETING", geoSent: [], geoRoutes: 0, textExcludes: ["más cercana", "Calle"] } },
 
   // ── Adjunto con una pregunta (15/12) ─────────────────────────────────────────────────
@@ -1575,4 +1756,5 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "reply", reason: "ANSWERED_BY_CODE", textExcludes: ["sucursal consultás"] } },
   { name: "texto-promociones-no-valen-en-todas-pregunta", group: "modelo", knowledge: "zonas_promociones", messages: [c(0, "¿Qué promociones tienen este mes?")], script: { ...picks("promociones"), draft: citeAll },
     expect: { action: "reply", reason: "BRANCH_ASKED", textIncludes: ["¿Por qué sucursal consultás?"] } },
+  ...PLAN_CASES,
 ];

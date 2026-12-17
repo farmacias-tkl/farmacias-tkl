@@ -21,7 +21,8 @@ import type { ServiceOption } from "./choices";
 import type { Decision, DecisionReason } from "./decide";
 import { MAX_REDACTED_CHARS, checkComposed, type Fact, type RedactedRule } from "./facts";
 import { finalCheck, leakCodes } from "./final-check";
-import { branchLabel, hoursWeekText, openElsewhereText, rangesSaid, type HoursDay } from "./hours-text";
+import { openBranchesOn } from "./open-branches";
+import { branchLabel, dateSaid, hoursText, hoursWeekText, openElsewhereText, rangesSaid, type HoursDay } from "./hours-text";
 import { insurerTexts, isPlainName, type InsurerOutcome } from "./insurer-reply";
 import {
   MAX_QUERIES, QUERY_KINDS, TOPICS, type ComposeFact, type ComposeInput, type ComposeOutput, type KnowledgeSource, type ModelEntry, type ModelFailure, type QueryKind, type RawEntry, type SelectFailure, type Topic,
@@ -37,6 +38,8 @@ import { DEFAULT_SHIPPING_ZONES } from "./shipping";
 /** Cuántas sucursales de una zona entran en una respuesta con el dato de cada una. Con más, se pregunta cuál. */
 const MAX_PLACES = 3;
 const MAX_DAYS = 3;
+/** Los días que el modelo puede elegir uno por uno. */
+const DAYS_LISTED = 7;
 const MAX_PROMOS = 3;
 /** Cuántas promociones se le pasan al modelo, si el cliente no nombró un producto. */
 const MAX_PROMOS_SENT = 40;
@@ -52,7 +55,7 @@ export function dayOptions(now: Date): Array<{ id: string; name: string }> {
   const today = new Date(now.getTime() - 3 * 3_600_000).getUTCDay();
   const name = (i: number) => WEEKDAY_NAMES[(today + i) % 7];
   return [
-    ...Array.from({ length: 7 }, (_, i) => ({ id: `dia_${i}`, name: i === 0 ? `hoy (${name(0)})` : i === 1 ? `mañana (${name(1)})` : `el ${name(i)}` })),
+    ...Array.from({ length: DAYS_LISTED }, (_, i) => ({ id: `dia_${i}`, name: i === 0 ? `hoy (${name(0)})` : i === 1 ? `mañana (${name(1)})` : `el ${name(i)}` })),
     { id: "semana", name: "toda la semana, o de lunes a viernes" }, { id: "feriado", name: "un feriado" }, { id: "otro", name: "otro día o una fecha más adelante" },
   ];
 }
@@ -88,6 +91,8 @@ export interface RedactedContext {
   more: boolean;
   /** Lo que está sin contestar, como lo escribió el cliente. */
   text: string;
+  /** Pregunta qué sucursales abren un día, y no por una (open-branches.ts). */
+  whichOpen: boolean;
   /** Alguna parte la escribió otro día. */
   otherDay: boolean;
   /** Qué sucursales valen para esa consulta: una, varias de una zona, o ninguna. */
@@ -96,6 +101,8 @@ export interface RedactedContext {
   /** Las obras sociales y los programas por los que pregunta, y qué se puede decir de cada uno. */
   insurers: readonly string[];
   insurerAt(id: string, places: readonly string[]): InsurerOutcome;
+  /** El plan anticonceptivos con que consulta, si es ese: su envío dentro de CABA es sin cargo. */
+  plan: string | null;
   /** Ya se le preguntó de qué producto quiere el precio. */
   priceAsked: boolean;
   compose(input: Omit<ComposeInput, "messages">): Promise<{ ok: true; value: ComposeOutput } | { ok: false; failure: ModelFailure }>;
@@ -112,7 +119,7 @@ export interface RedactedContext {
 }
 
 /** Lo que hace falta recordar de una respuesta redactada para revalidarla antes de mandarla. */
-export interface RedactedInfo { queries: QueryKind[]; topics: Topic[]; pending: QueryKind[]; closing: string }
+export interface RedactedInfo { queries: QueryKind[]; topics: Topic[]; pending: QueryKind[]; closing: string; /** El plan anticonceptivos, si el cierre lo nombra. */ plan?: string }
 
 const isTopic = (kind: QueryKind): kind is Topic => (TOPICS as readonly string[]).includes(kind);
 /** De qué tema es lo que no es un tema: hace falta para el permiso. */
@@ -136,7 +143,9 @@ export async function redactedReply(c: RedactedContext): Promise<Decision> {
 async function reply(c: RedactedContext): Promise<Decision> {
   const { knowledge, now } = c;
   // El costo del envío no se dice: se contesta a dónde se llega, y el costo lo cierra el código.
-  const asked: Query[] = c.queries.slice(0, MAX_QUERIES).map((q) => ({ ...q }));
+  const read: Query[] = c.queries.slice(0, MAX_QUERIES).map((q) => ({ ...q }));
+  // "¿Qué sucursales abren el 25?" es de horarios, aunque la haya leído como una consulta por las sucursales.
+  const asked = !c.whichOpen ? read : read.some((q) => q.kind === "horarios") ? read.filter((q) => q.kind !== "sucursales") : read.map((q) => (q.kind === "sucursales" ? { ...q, kind: "horarios" as const } : q));
   const ownQueries = asked.length;
   if (asked.some((q) => q.kind === "costo_envio") && !asked.some((q) => q.kind === "envios")) asked.push({ kind: "envios", place: null, days: [], services: [], product: false });
   const kinds = asked.map((q) => q.kind);
@@ -145,7 +154,7 @@ async function reply(c: RedactedContext): Promise<Decision> {
   // Un servicio, solo si pregunta por un día: lo dijo el modelo, o está escrito y no hay otra consulta de la que pueda ser.
   const serviceDay = (q: Query) => q.kind === "servicios" && (q.days.length > 0 || (literal.length > 0 && !ownDays));
   const topics = [...new Set(asked.flatMap((q) => [topicOf(q.kind) ?? [], serviceDay(q) ? ["horarios" as const] : []].flat()))];
-  const info = (pending: QueryKind[] = [], closing = ""): { redacted: RedactedInfo } => ({ redacted: { queries: kinds, topics, pending, closing } });
+  const info = (pending: QueryKind[] = [], closing = ""): { redacted: RedactedInfo } => ({ redacted: { queries: kinds, topics, pending, closing, ...(c.plan !== null && pending.includes("costo_envio") ? { plan: c.plan } : {}) } });
   const known: Partial<Decision> = { ...c.known, ...info() };
   const derive = (reason: DecisionReason, extra: Partial<Decision> = {}) => c.derive(reason, { ...known, ...extra });
   const rejected = (failedRule: RedactedRule, secondReading: Decision["verification"]["secondReading"] = "not_run") => derive("DRAFT_REJECTED", { verification: { failedRule, secondReading } });
@@ -157,6 +166,12 @@ async function reply(c: RedactedContext): Promise<Decision> {
   if (dated.length > 0 && c.otherDay) return derive("DAY_CHANGED");
   const calendar = daysAhead(knowledge, c.branches, now);
   const holiday = calendar.find((d) => d.holiday);
+  // De un día a más de una semana el modelo solo puede decir "otro", o "un feriado": cuál es lo dice la fecha que está escrita (17/12).
+  const saysHoliday = askedDays(c.text)?.some((d) => d.kind === "holiday") ?? false;
+  const dayOf = (id: string) => calendar.find((d) => id === `dia_${d.offset}`);
+  const further = literal.filter((id) => (dayOf(id)?.offset ?? 0) >= DAYS_LISTED);
+  const furtherHolidays = further.filter((id) => dayOf(id)?.holiday);
+  for (const q of dated) q.days = q.days.flatMap((id) => (id === "otro" && further.length > 0 ? further : id === "feriado" && !saysHoliday && furtherHolidays.length > 0 ? furtherHolidays : [id]));
   for (const q of dated) q.days = [...new Set(q.days.map((id) => (id === "feriado" && holiday !== undefined ? `dia_${holiday.offset}` : id)))];
   if (literal.length > 0 && dated.length > 0) {
     const understood = new Set(dated.flatMap((q) => q.days));
@@ -222,6 +237,16 @@ async function reply(c: RedactedContext): Promise<Decision> {
     });
   };
 
+  /** Un día que se dice con su fecha ("el viernes 25 de diciembre, feriado"): la oración la escribe el código. */
+  const addDatedDay = (n: number, id: string, name: string, day: KnownDay): boolean => {
+    const found = knowledge.rangesOn?.(id, day.date) ?? null;
+    if (found === null) return false;
+    const near = found.ranges.length > 0 ? null : elsewhere(id, day.date, null);
+    const text = hoursText({ when: "next", dayName: day.dayName, holiday: day.holiday, ranges: found.ranges, date: dateSaid(day.date) }, name);
+    whole(n, near === null ? text : `${text} ${near.text}`, [found.key, ...(near?.keys ?? [])], [id, ...(near?.ids ?? [])]);
+    return true;
+  };
+
   /** El horario de esa sucursal para los días que pregunta. `false`: de alguno no hay dato, o son demasiados. */
   const addDays = (q: Query, n: number, id: string, name: string): boolean => {
     const selected = knowledge.select("horarios", id, now);
@@ -233,14 +258,26 @@ async function reply(c: RedactedContext): Promise<Decision> {
       return week !== null;
     }
     const wanted = q.days.length === 0 ? ["dia_0"] : q.days;
-    const found = wanted.flatMap((day) => days.find((d) => day === `dia_${d.day.offset}`) ?? []);
+    const found = wanted.flatMap((day) => dayOf(day) ?? []);
     if (found.length !== wanted.length || found.length > MAX_DAYS) return false;
-    for (const d of found) addHours(n, id, name, d);
+    // Con su fecha: los que están a más de una semana, y "el feriado", que hay que decir cuál es.
+    const withDate = (d: KnownDay) => d.offset >= DAYS_LISTED || (d.holiday && d.offset > 1 && saysHoliday);
+    const entry = (d: KnownDay) => days.find((e) => e.day.offset === d.offset);
+    if (found.some((d) => (withDate(d) ? (knowledge.rangesOn?.(id, d.date) ?? null) === null : entry(d) === undefined))) return false;
+    for (const d of found) { if (withDate(d)) addDatedDay(n, id, name, d); else addHours(n, id, name, entry(d) as HoursEntry); }
     return true;
   };
 
   const build: Record<Topic, (q: Query, n: number) => void> = {
     horarios: (q, n) => {
+      // Cuáles abren ese día (17/12): se listan, sin preguntar por cuál. Si de alguna no hay dato, no se contesta.
+      if (c.whichOpen) {
+        const days = (q.days.length === 0 ? ["dia_0"] : q.days).map(dayOf);
+        const open = days.map((d) => (d === undefined ? null : openBranchesOn(d, { knowledge, branches: c.branches, branchNames: c.branchNames, now })));
+        if (open.length > MAX_DAYS || open.some((o) => o === null)) return;
+        for (const o of open) if (o !== null) whole(n, o.text, o.keys, o.branchIds, true);
+        return;
+      }
       for (const id of places(q, "horarios")) {
         const name = nameOf(id);
         // Si de algún día no hay dato, no se contesta con los demás.
@@ -439,7 +476,7 @@ async function reply(c: RedactedContext): Promise<Decision> {
   const pending = [...new Set([...composed.pending.filter((n) => n <= ownQueries && !(askPrice && kinds[n - 1] === "precio")).map((n) => kinds[n - 1]), ...extra])];
   // Nada para decir: pasa a una persona, con el aviso de siempre.
   if (composed.text === "" && !askPrice && !pending.includes("costo_envio")) return derive(price !== undefined ? "PRICE_TO_PERSON" : "NO_ENTRY");
-  const closing = closingText(pending, answerWhen(knowledge, now));
+  const closing = closingText(pending, answerWhen(knowledge, now), c.plan);
   const text = [composed.text, closing, ...(askPrice ? [PRICE_ASK_TEXT] : [])].filter((t) => t !== "").join(" ");
   if (text.length > MAX_REPLY_CHARS) return rejected("TOO_LONG", secondReading);
   if (c.mentionsContact(text)) return rejected("PERSONAL_DATA_SHAPE", secondReading);
@@ -463,8 +500,10 @@ function safeFields(data: Readonly<Record<string, string>>, config: PiiFilterCon
   return fields;
 }
 
-/** Los siete días que vienen, con sus feriados: los del chat, o los del horario de cualquier sucursal. Sin ninguno, se sabe igual qué día es. */
+/** Los días que vienen, con sus feriados: los 60 que se contestan (17/12). Si no están, los del chat, o los del horario de cualquier sucursal. Sin ninguno, se sabe igual qué día es. */
 function daysAhead(knowledge: KnowledgeSource, branches: readonly KnownBranch[], now: Date): KnownDay[] {
+  const ahead = knowledge.daysAhead?.(now) ?? [];
+  if (ahead.length > 0) return ahead;
   const chat = knowledge.callCenter?.(now) ?? null;
   if (chat !== null) return chat.days.map(({ offset, date, dayName, holiday }) => ({ offset, date, dayName, holiday }));
   for (const b of branches) {

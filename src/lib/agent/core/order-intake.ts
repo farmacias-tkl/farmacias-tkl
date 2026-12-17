@@ -24,19 +24,21 @@ import { crossMessageCodes, finalCheck, type LeakCode } from "./final-check";
 import { HOME_DELIVERY_OPTION, MENU_LEAVE_ORDER_OPTIONS, MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION, PICKUP_OPTION, prescriptionLinkRegex } from "./gate-patterns";
 import { closedOrderRound, runGates } from "./gates";
 import { isGreetingOnly } from "./greeting";
+import { planBranches } from "./insurer-reply";
 import { readInsurers } from "./insurer-written";
 import type { AgentModel, ExtractOutput, KnowledgeSource, ModelMessage, ModelResult, ModelUsage } from "./model";
 import { saysCancellation } from "./operator-matters";
 import {
   addCommitment, addItem, cancelForm, commitmentKind, detailKey, emptyForm, eventsNotice, hasOrder, isActive, markReady, markTaken, matchOption, notePrescription, noteReceipt,
-  refreshClarifications, removeItem, setDetail, setField, setInsurers, setItemField, settleCommitments, settleModified, tickCommitments, type FormEvent, type FormItem, type Meta, type OrderForm,
+  planOf, refreshClarifications, removeItem, settlePlan, setDetail, setField, setInsurers, setItemField, settleCommitments, settleModified, tickCommitments, type FormEvent, type FormItem, type Meta, type OrderForm,
 } from "./order-form";
 import { checkItems, MAX_MESSAGES, SAYS_PRESCRIPTION, SAYS_RECEIPT, summarizeOrder, wellFormed, type OrderSummaryResult } from "./order-summary";
 import type { GeoClient } from "./geo";
 import { deliveryFor, geoFor, knownPlaces, nearestToMessage } from "./geo-locate";
-import { placeText } from "./geo-place";
+import { asksPlace, placeAt, placeText, type PlaceAsk, type PlaceText } from "./geo-place";
 import { NONE_OPEN_TODAY_TEXT, OPEN_TODAY_START, ORDER_TAKEN_TEXT, SUGGEST_PICKUP_ONE_END, SUGGEST_PICKUP_TWO_END, TOKEN_REMINDER_TEXT, askedIn, isWaitNotice, optionPromotionText } from "./order-texts";
 import { DEFAULT_PII_FILTER_CONFIG, PLACEHOLDER_LABELS, filterConversation, readSafeText, type FilteredMessage, type PiiCounts, type PiiFilterConfig } from "./pii-filter";
+import { isContraceptivePlan, namesContraceptive, PLAN_PICKUP_END, withContraceptivePlan } from "./plans";
 import { asksShippingAddress, bringsAddress } from "./shipping";
 import { asksForProduct, compiled, isMenuClosing } from "./text-rules";
 import type { ConversationSnapshot, OrderMode, SnapshotMessage } from "./types";
@@ -62,6 +64,8 @@ export interface IntakeResult {
   seededSummary: OrderSummaryResult | null;
   /** Las sucursales más cercanas al lugar que el cliente dio al contestar dónde retira. Vale para esta vuelta: no se guarda. */
   suggested: string[];
+  /** Lo que falta para ubicar el lugar que acaba de dar (17/12). */
+  askPlace: PlaceAsk | null;
   modelUsage: ModelUsage[];
   /** Si el control final frenó un mensaje antes de mandarlo al modelo: los códigos, nunca el texto. */
   leakCodes: LeakCode[];
@@ -130,7 +134,7 @@ const clone = (form: OrderForm): OrderForm => JSON.parse(JSON.stringify(form)) a
 export async function advanceOrderForm(prior: OrderForm | null, s: ConversationSnapshot, deps: IntakeDeps): Promise<IntakeResult> {
   const key = conversationKey(s);
   const start = segmentMs(s);
-  const untouched = (form: OrderForm): IntakeResult => ({ form, events: [], notice: null, consumed: form.turnConsumed, seededSummary: null, suggested: [], modelUsage: [], leakCodes: [], replaced: null });
+  const untouched = (form: OrderForm): IntakeResult => ({ form, events: [], notice: null, consumed: form.turnConsumed, seededSummary: null, suggested: [], askPlace: null, modelUsage: [], leakCodes: [], replaced: null });
   // Sin tramo conocido no se sabe qué es de esta compra y qué de una anterior: no se lee nada.
   const own = prior !== null && prior.conversationKey === key ? prior : null;
   if (start === null) return untouched(own ? clone(own) : emptyForm(key, 0));
@@ -157,7 +161,7 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
   const knowledge = deps.knowledge;
   const now = new Date(s.now).getTime();
   const known = new Set(form.events);
-  const result: IntakeResult = { form, events: [], notice: null, consumed: false, seededSummary: null, suggested: [], modelUsage: [], leakCodes: [], replaced: null };
+  const result: IntakeResult = { form, events: [], notice: null, consumed: false, seededSummary: null, suggested: [], askPlace: null, modelUsage: [], leakCodes: [], replaced: null };
   // Por reloj no hay ningún mensaje nuevo que ubicar: no sale nada al servicio de mapas.
   const geo = s.clock === true ? null : geoFor(s.config, deps.geo);
   const places = geo === null ? [] : knownPlaces(knowledge);
@@ -184,6 +188,8 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
   // Con un reclamo o una urgencia la conversación es de una persona: no se llama al modelo.
   const modelAllowed = knowledge !== null && !(gate.action === "derive" && (gate.gate === 9 || gate.gate === 10));
   const isPublic = (m: SnapshotMessage) => !m.isInternalNote && m.author !== "unknown";
+  /** Una pregunta por el lugar se hace una vez por tramo. */
+  const alreadyAsked = (ask: PlaceAsk) => all.some((m) => m.author === "agent" && m.at.getTime() >= start && asksPlace(m.text, ask));
   /** Si la tanda que se está leyendo es la última del cliente: la que disparó esta vuelta. */
   let readingLatest = true;
 
@@ -210,6 +216,12 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
     return checkItems(r.value, texts);
   }
 
+  const insurerName = (id: string) => knowledge?.insurerDisplayName(id) ?? id;
+  const shownBranch = (id: string) => `TKL ${(branches.find((b) => b.id === id)?.name ?? "").replace(/^tkl\s+/i, "")}`.trim();
+  /** Con un anticonceptivo en el pedido, la cobertura es el plan, y se retira solo donde se atiende (17/12). */
+  const withPlan = (meta: Meta) => { if (knowledge !== null) settlePlan(form, knowledge.insurers, (id) => planBranches(id, knowledge), insurerName, shownBranch, meta); };
+  /** La pregunta del plan ofrece también el envío: "prefiero el envío" lo elige. Con una sucursal nombrada, eligió esa. */
+  const prefersDelivery = (text: string, previous: SnapshotMessage | null) => form.asked?.kind === "pickup_branch" && (previous?.text ?? "").includes(PLAN_PICKUP_END) && !QUESTION.test(text) && matchBranch(text, branches, false).kind === "none";
   const active = () => form.items.filter((i) => i.status !== "quitado");
   /** El ítem al que se refiere ese producto: el de igual nombre, o el único que lo contiene o está contenido. */
   const itemFor = (product: string | null): FormItem | null => {
@@ -238,7 +250,7 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
     let said: OrderMode | null = null;
     for (const m of run) {
       const text = m.text ?? "";
-      const mode = text === "" || QUESTION.test(text) ? null : readMode(text, answering);
+      const mode = text === "" || QUESTION.test(text) ? null : readMode(text, answering || prefersDelivery(text, previous));
       const cancels = text !== "" && takesOut(text);
       const current = parts[parts.length - 1];
       if (current.length > 0 && (cancels || (mode !== null && said !== null && mode !== said))) parts.push([m]);
@@ -249,6 +261,7 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
     for (const part of parts) {
       form.turnConsumed = false;
       await readPart(part, previous);
+      if (part.length > 0) withPlan({ at: part[part.length - 1].at.getTime(), messageId: part[part.length - 1].id, by: "cliente" });
       consumed = consumed || form.turnConsumed;
     }
     form.turnConsumed = consumed;
@@ -262,6 +275,9 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
     const asks = QUESTION.test(raw);
     // La pregunta del agente que esta tanda contesta: tiene que ser lo último que se le dijo.
     const q = form.asked !== null && previous !== null && previous.author === "agent" && form.asked.messageId === previous.id ? form.asked : null;
+    /** Contesta en qué barrio o localidad queda la dirección que ya había dado: el lugar es esa dirección, ahí. */
+    const givesLocality = q !== null && asksPlace(previous?.text ?? null, "locality");
+    const place = (): PlaceText | null => (givesLocality ? placeAt(all, all.indexOf(last), places) : placeText(raw, places));
     let resolved = false;
     const took = (events: readonly FormEvent[]) => { if (events.length > 0) resolved = true; return events.length > 0; };
     const answered = () => { form.asked = null; };
@@ -295,7 +311,7 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
 
     // Modalidad. Sin que se le pregunte, solo si no es una consulta ("¿hacen envíos?").
     const answersLogistics = q !== null && (q.kind === "mode" || q.kind === "address" || q.kind === "pickup_branch");
-    const mode = raw === "" || (asks && !answersLogistics) ? null : readMode(raw, q?.kind === "mode");
+    const mode = raw === "" || (asks && !answersLogistics) ? null : readMode(raw, q?.kind === "mode" || (q !== null && prefersDelivery(raw, previous)));
     const modeChanged = mode !== null && took(setField(form, "mode", mode, "cliente", meta));
     if (q?.kind === "mode" && form.mode.value !== null) answered();
 
@@ -328,7 +344,10 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
         if (hours !== null && hours.day.when === "today" && hours.day.ranges.length === 0) return false;
         return covered.every((id) => knowledge.branchesAccepting(id).includes(b.id));
       }).map((b) => ({ id: b.id, point: knowledge.branchPoint?.(b.id) ?? null }));
-      result.suggested = await nearestToMessage(geo, raw, eligible, places);
+      const near = await nearestToMessage(geo, place(), eligible, places);
+      result.suggested = near.ids;
+      // Hay más de un lugar igual, o la referencia no se conoce: se le pregunta lo que falta.
+      if (near.ask !== null && !alreadyAsked(near.ask)) { result.askPlace = near.ask; resolved = true; }
       // Con una sugerencia para hacerle, lo que escribió queda leído como parte del pedido.
       if (result.suggested.length > 0) resolved = true;
     }
@@ -351,13 +370,16 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
       if (another) Reflect.deleteProperty(form, "delivery");
       // La zona, la distancia y la tarifa del envío, para la nota del operador. Solo con un pedido de envío
       // armado o una consulta por el costo del envío, y solo en la tanda que disparó esta vuelta: una vuelta, una búsqueda.
-      if (geo !== null && knowledge !== null && readingLatest && ((form.mode.value === "delivery" && hasOrder(form)) || shippingQuery) && (first || another)) {
-        const info = await deliveryFor(geo, raw, { zones: knowledge.deliveryZones?.() ?? [], doubtKm: knowledge.deliveryDoubtKm?.(), branchPoint: (id) => knowledge.branchPoint?.(id) ?? null, known: places });
+      if (geo !== null && knowledge !== null && readingLatest && ((form.mode.value === "delivery" && hasOrder(form)) || shippingQuery) && (first || another || givesLocality)) {
+        const info = await deliveryFor(geo, place(), { zones: knowledge.deliveryZones?.() ?? [], doubtKm: knowledge.deliveryDoubtKm?.(), branchPoint: (id) => knowledge.branchPoint?.(id) ?? null, known: places });
         if (info !== null) form.delivery = { ...info, messageId: meta.messageId };
+        if (info?.result === "ambigua" && !shippingQuery && !alreadyAsked("locality")) result.askPlace = "locality";
       }
       resolved = true;
       if (q?.kind === "address") answered();
     }
+    // No sabe en qué localidad queda la dirección que ya pasó: el pedido sigue, y lo confirma el operador.
+    else if (givesLocality && q?.kind === "address" && form.billing.address && raw !== "" && !asks && !modeChanged) { resolved = true; answered(); }
 
     // Cobertura: la resuelve el filtro, sobre la pregunta y esta respuesta.
     let turn;
@@ -371,9 +393,12 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
       if (coverage !== null) {
         took(setField(form, "coverage", coverage, "cliente", meta));
         // Otra obra social reemplaza a la que había: es un cambio, con su aviso si el pedido ya pasó.
-        const name = (id: string) => knowledge?.insurerDisplayName(id) ?? id;
         if (coverage !== "obra_social") { form.insurerIds = []; form.unlistedInsurer = false; form.writtenInsurer = null; }
-        else if (insurers.length > 0) { took(setInsurers(form, insurers, name, meta)); form.unlistedInsurer = false; form.writtenInsurer = null; }
+        else if (insurers.length > 0) {
+          if (insurers.some(isContraceptivePlan)) form.contraceptive = true;
+          // Repite la obra social con el plan ya puesto: no es un cambio.
+          const same = withContraceptivePlan(insurers, knowledge?.insurers ?? []).sort().join("|") === form.insurerIds.join("|");
+          if (!same) took(setInsurers(form, insurers, insurerName, meta)); form.unlistedInsurer = false; form.writtenInsurer = null; }
         resolved = true;
         if (q?.kind === "coverage") answered();
       }
@@ -417,7 +442,7 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
     const wanted = q?.kind === "items" || requests || (hasOrder(form) && !resolved && !asks && plain);
     if (wanted && plain) {
       const checked = await extract(run);
-      if (checked === null) { if (requests || q?.kind === "items") form.itemsUnread = true; }
+      if (checked === null) { if (requests || q?.kind === "items") { form.itemsUnread = true; if (namesContraceptive(raw)) form.contraceptive = true; } }
       else {
         if (checked.some((x) => x === null) && (requests || q?.kind === "items")) form.itemsUnread = true;
         for (const x of checked) {
@@ -425,7 +450,7 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
           const at: Meta = { ...meta, messageId: x.messageId };
           const { product, presentation, concentration, quantity } = x.fields;
           if (x.kind === "item" && product !== null) {
-            addItem(form, { product, presentation, concentration, quantity }, knowledge?.productClarification?.(product) ?? null, at);
+            addItem(form, { product, presentation, concentration, quantity, contraceptive: x.contraceptive }, knowledge?.productClarification?.(product) ?? null, at);
             form.started = true;
             resolved = true;
           } else if (x.kind === "cancellation") {
@@ -444,7 +469,7 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
               }
             } else if (product !== null) {
               // No se sabe de qué ítem es: queda como otro, para que lo confirme el operador.
-              addItem(form, { product, presentation, concentration, quantity }, knowledge?.productClarification?.(product) ?? null, at, "a_confirmar");
+              addItem(form, { product, presentation, concentration, quantity, contraceptive: x.contraceptive }, knowledge?.productClarification?.(product) ?? null, at, "a_confirmar");
               resolved = true;
             } else form.itemsUnread = true;
           }
@@ -468,7 +493,7 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
     // Un pedido por el menú es otra ficha (un cierre nuevo es un pedido nuevo, 07/12): lo anterior, del menú o del chat, no se mezcla.
     if (form.seeded.length > 0 || hasOrder(form)) {
       // Lo del envío y la obra social del pedido anterior tampoco se mezclan: son campos optativos, y la ficha vacía no los pisa.
-      for (const key of ["delivery", "writtenInsurer", "registeredInsurer"]) Reflect.deleteProperty(form, key);
+      for (const key of ["delivery", "writtenInsurer", "registeredInsurer", "contraceptive"]) Reflect.deleteProperty(form, key);
       Object.assign(form, emptyForm(key, start as number), { seeded: [...form.seeded], taken: false });
     }
     form.seeded.push(closing.id);
@@ -498,9 +523,12 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
         if (item.product.status !== "ok") { form.itemsUnread = true; continue; }
         const value = (f: typeof item.quantity) => (f.status === "ok" ? f.value : null);
         const product = item.product.value;
-        addItem(form, { product, presentation: value(item.presentation), concentration: value(item.concentration), quantity: value(item.quantity) }, knowledge?.productClarification?.(product) ?? null,
+        addItem(form, { product, presentation: value(item.presentation), concentration: value(item.concentration), quantity: value(item.quantity), contraceptive: item.note === "POSSIBLY_CANCELLED" ? false : item.contraceptive }, knowledge?.productClarification?.(product) ?? null,
           { ...menu, by: "cliente", messageId: item.messageId }, item.note === null || item.note === "CORRECTED" ? "vigente" : "a_confirmar");
       }
+      // Nombró el plan con todas las letras: vale aunque ningún producto se haya leído como un anticonceptivo.
+      if (form.insurerIds.some(isContraceptivePlan) && !form.items.some((i) => i.contraceptive === true)) form.contraceptive = true;
+      withPlan(menu);
       if (summary.needsHuman || summary.cancellationSeen || summary.extraction !== "ok") form.itemsUnread = true;
     }
     markReady(form, menu);
@@ -545,8 +573,9 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
       if (asked === null && form.asked !== null && isWaitNotice(m.text)) form.asked = { ...form.asked, messageId: m.id };
       else form.asked = asked === null ? null : { ...asked, messageId: m.id };
       if (asked !== null) {
-        const kind = asked.kind === "clarification" ? detailKey(asked.itemId as number, asked.detail as number) : asked.kind;
-        form.askedKinds.push(kind);
+        const kind = asked.kind === "clarification" ? detailKey(asked.itemId as number, asked.detail as number) : m.text.includes(PLAN_PICKUP_END) ? "plan_branch" : asked.kind;
+        // La pregunta por la localidad o la calle completa una respuesta: no cuenta como repetir la de la sucursal.
+        if (!asksPlace(m.text)) form.askedKinds.push(kind);
         // La promoción dicha junto con la pregunta es la oferta de la conversación.
         const item = asked.kind === "clarification" ? form.items.find((x) => x.id === asked.itemId) : undefined;
         const text = m.text;
@@ -577,9 +606,13 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
 
   // Lo que dice la etiqueta, si el cliente no dijo otra cosa.
   if (hasOrder(form) && isActive(form)) {
+    const plan = planOf(form);
     const label: Meta = { at: now, messageId: null, by: "menu" };
     if (form.mode.value === null && (s.orderMode === "pickup" || s.orderMode === "delivery")) setField(form, "mode", s.orderMode, "etiqueta", label);
-    if (form.mode.value === "pickup" && form.branch.value === null && typeof s.branchId === "string") setField(form, "branch", s.branchId, "etiqueta", label);
+    if (form.mode.value === "pickup" && form.branch.value === null && typeof s.branchId === "string" && (plan === null || knowledge === null || planBranches(plan, knowledge).length === 0 || planBranches(plan, knowledge).includes(s.branchId))) {
+      setField(form, "branch", s.branchId, "etiqueta", label);
+      withPlan(label);
+    }
     // La conversación está asignada a una persona: el pedido es suyo, haya escrito o no.
     if (s.assignee.kind === "human") markTaken(form, { at: now, messageId: null, by: "operador" });
   }

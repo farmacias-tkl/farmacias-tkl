@@ -62,6 +62,10 @@ test("el modelo dice que no nombra ninguna: ninguna, salvo que el filtro haya ta
   // Una calle que se llama como una sucursal no es la sucursal.
   assert.deepEqual(read("vivo en rosal 450, ¿aplican vacunas?", null, { masked: true }), { kind: "none" });
 });
+test("un día o una hora no son la altura de una calle", () => {
+  for (const t of ["¿Rosal abre el 25 de diciembre?", "¿Rosal abre el 25?", "rosal abre el 25/12", "¿Rosal hasta las 20?", "¿Rosal día 24?"]) assert.deepEqual(read(t), one("3"), t);
+  assert.deepEqual(read("estoy en rosal 450"), { kind: "none" });
+});
 test("la que nombra para descartarla no cuenta", () => {
   assert.deepEqual(read("no la de Tilo, ¿a qué hora cierra Rosal?", "sucursal_rosal"), one("3"));
   assert.deepEqual(read("la de Tilo no, ¿abren hoy? digo, no en Tilo", null), { kind: "conflict" });

@@ -85,7 +85,7 @@ test("sin trazas: el cliente se construye con OpenTelemetry apagado, diga lo que
 
 test("el pedido sale sin seguir redirecciones", async () => {
   const seen: unknown[] = [];
-  const inner = fakeTransport(() => ({ output: { topic: "horarios", intent: "consulta", clear: true, matter: null } }));
+  const inner = fakeTransport(() => ({ output: { topic: "horarios", intent: "consulta", clear: true, matter: null, contraceptive: false } }));
   const transport = (async (input: unknown, init?: RequestInit) => { seen.push(init?.redirect); return inner.fetch(input as never, init); }) as unknown as typeof fetch;
   const built = buildAgentClient(PROD, transport);
   assert.ok(built.ok);
@@ -152,7 +152,7 @@ test("el pedido va al servicio de Anthropic con la clave solo en su encabezado, 
   process.env.ANTHROPIC_BASE_URL = "https://otro-servidor.invalid";
   process.env.ANTHROPIC_AUTH_TOKEN = "token-del-entorno";
   try {
-    const transport = fakeTransport(() => ({ output: { topic: "horarios", intent: "consulta", clear: true, matter: null } }));
+    const transport = fakeTransport(() => ({ output: { topic: "horarios", intent: "consulta", clear: true, matter: null, contraceptive: false } }));
     const built = buildAgentClient(PROD, transport.fetch);
     assert.ok(built.ok);
     const model = anthropicModel({ client: built.client, conversationId: null, record: async () => {} });
@@ -179,7 +179,7 @@ test("el pedido va al servicio de Anthropic con la clave solo en su encabezado, 
 
 test("ningún pedido lleva marca de caché: el agente no usa caché, y la tabla de precios no tiene la escritura de 1 hora", async () => {
   const transport = fakeTransport((q) => ({
-    output: q.task === "classify" ? { topic: "horarios", intent: "consulta", clear: true, matter: null } : q.task === "draft" ? { text: "Hoy cerramos a la noche.", citations: ["e1"] }
+    output: q.task === "classify" ? { topic: "horarios", intent: "consulta", clear: true, matter: null, contraceptive: false } : q.task === "draft" ? { text: "Hoy cerramos a la noche.", citations: ["e1"] }
       : q.task === "verify" ? { supported: true } : { items: [] },
   }));
   const built = buildAgentClient(PROD, transport.fetch);
@@ -202,7 +202,7 @@ test("ningún pedido lleva marca de caché: el agente no usa caché, y la tabla 
 // ── La clave no aparece en ningún lado ───────────────────────────────────────────────
 
 const REPLIES: Array<[string, FakeReply]> = [
-  ["una respuesta buena", { output: { topic: "horarios", intent: "consulta", clear: true, matter: null } }],
+  ["una respuesta buena", { output: { topic: "horarios", intent: "consulta", clear: true, matter: null, contraceptive: false } }],
   ["una respuesta que no cumple el formato", { output: "no es JSON" }],
   ["una respuesta cortada", { output: { topic: "horarios" }, stopReason: "max_tokens" }],
   ["una negativa", { output: "", stopReason: "refusal" }],
@@ -231,7 +231,7 @@ for (const [name, reply] of REPLIES) {
 
 test("si el registro de la llamada falla con un error que trae la clave, el aviso tampoco la muestra", async () => {
   const { value, written } = await capturing(async () => {
-    const built = buildAgentClient(PROD, fakeTransport(() => ({ output: { topic: "horarios", intent: "consulta", clear: true, matter: null } })).fetch);
+    const built = buildAgentClient(PROD, fakeTransport(() => ({ output: { topic: "horarios", intent: "consulta", clear: true, matter: null, contraceptive: false } })).fetch);
     assert.ok(built.ok);
     const model = anthropicModel({ client: built.client, conversationId: null, record: async () => { throw new Error(`no se pudo guardar ${FAKE_KEY}`); } });
     return model.classify({ messages: messages(QUESTION), topics: TOPICS });

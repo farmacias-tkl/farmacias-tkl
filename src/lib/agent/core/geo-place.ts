@@ -8,12 +8,19 @@
  * No usa el detector de direcciones del filtro de datos personales: es otro módulo, y el
  * filtro (y la huella de la prueba de fuga) no cambian con este.
  */
+import { areaKey, isPublicPlace } from "./geo-areas";
 
 export interface PlaceText {
   text: string;
   /** `address`: calle y altura, o una esquina. `area`: un barrio, una localidad o un punto de referencia. */
   kind: "address" | "area";
+  /** La localidad o el barrio que dijo junto con la dirección: está al final de `text`, después de una coma. */
+  locality?: string;
+  /** Después de la dirección escribió algo que puede ser una localidad, y no se reconoce cuál. No está en `text`. */
+  unsure?: true;
 }
+/** La dirección sin la localidad. */
+export const streetOf = (place: PlaceText): string => (place.locality === undefined ? place.text : place.text.slice(0, place.text.length - place.locality.length - 2));
 
 /** Más largo que esto, el mensaje dice más que un lugar. */
 export const PLACE_MESSAGE_MAX_CHARS = 200;
@@ -27,6 +34,8 @@ const STARTS_PERSONAL = /^(?:soy(?! de )|habla|te escribe)(?![a-z])/;
 /** Un tipo de lugar: con una de estas palabras, lo que se nombra es una referencia y no una persona. */
 const PLACE_WORDS = "hospital|clinica|sanatorio|plaza|plazoleta|estacion|barrio|villa|parque|shopping|terminal|universidad|facultad|club|cancha|estadio|puente|rotonda|cementerio|municipalidad|iglesia|parroquia|escuela|colegio|mercado|supermercado|centro|aeropuerto|puerto|obelisco|peaje";
 const HAS_PLACE_WORD = new RegExp(`(?<![a-z])(?:${PLACE_WORDS})(?![a-z])`);
+/** "Barrio X", "Villa X". En el medio puede ser un apellido. */
+const STARTS_PLACE_WORD = new RegExp(`^(?:${PLACE_WORDS})(?![a-z])`);
 /**
  * Lo que viene antes del lugar y no es parte de él. Se saca del principio, las veces que haga
  * falta. Un artículo se saca solo delante de un tipo de lugar ("la plaza…"): en "La Loma" es parte del nombre.
@@ -63,7 +72,6 @@ function withoutLead(segment: string): { rest: string; where: boolean } {
 const wordsOf = (text: string) => fold(text).split(/[^a-z0-9]+/).filter((w) => w !== "");
 const isName = (text: string) => WORDS_ONLY.test(text) && wordsOf(text).every((w) => w.length >= 2 && !NOT_A_PLACE.has(w)) && wordsOf(text).some((w) => w.length >= 4);
 const digitsOf = (text: string) => text.replace(/[\s.\-/()]/g, "");
-const keyOf = (text: string) => wordsOf(text).join(" ");
 /** Un lado de una esquina: el nombre de una calle, o una calle con número ("Calle 12", "9 de Julio", "60"). Una altura (tres cifras o más) no. */
 function cornerSide(text: string): { ok: boolean; named: boolean } {
   const tokens = text.trim().split(/\s+/);
@@ -71,19 +79,47 @@ function cornerSide(text: string): { ok: boolean; named: boolean } {
   return { ok, named: tokens.some((t) => /^[\p{L}.]{4,}$/u.test(t)) };
 }
 
+const POSTAL_CODE = /^\(?[a-z]?\d{4}\)?\s+(?=\p{L})/iu;
+/** "Entre X y Z", "casi Z", "y Z": sigue hablando de la calle. */
+const STILL_STREET = /^(?:entre|casi|esquina|esq|y|e)(?![a-z])/;
+const THEN_CITY = /^(.+?)[\s-]+(?:c\.?a\.?b\.?a\.?|capital federal|capital)$/iu;
+/** La localidad que dice ese tramo, si es una conocida. "Palermo CABA" es Palermo. */
+function localityIn(segment: string, isKnown: (name: string) => boolean): { name: string } | "unsure" | null {
+  const { rest } = withoutLead(segment);
+  const name = rest.replace(POSTAL_CODE, "").replace(/[\s.]+$/, "").replace(/\s+/g, " ").trim();
+  if (name === "" || STILL_STREET.test(fold(name))) return null;
+  if (isKnown(name)) return { name };
+  const city = THEN_CITY.exec(name);
+  if (city) return { name: isKnown(city[1]) ? city[1].trim() : "CABA" };
+  return isName(name) ? "unsure" : null;
+}
+
 /**
  * El lugar que nombra ese mensaje, listo para geolocalizar. `null`: no hay un lugar que se pueda
- * separar de lo demás. `known`: las localidades y los barrios de la planilla; con ellos se
- * reconoce una localidad después de la dirección, o un barrio escrito solo.
+ * separar de lo demás. `known`: las localidades y los barrios de la planilla; con ellos, y con los
+ * nombres públicos del área (geo-areas.ts), se reconoce una localidad después de la dirección, o
+ * un barrio escrito solo.
  */
 export function placeText(message: string, known: readonly string[] = []): PlaceText | null {
   if (typeof message !== "string") return null;
   const whole = message.trim();
   if (whole === "" || whole.length > PLACE_MESSAGE_MAX_CHARS || /[?¿]/.test(whole)) return null;
-  const knownKeys = new Set(known.map(keyOf).filter((k) => k !== ""));
+  const knownKeys = new Set(known.map(areaKey).filter((k) => k !== ""));
+  const isKnown = (name: string) => knownKeys.has(areaKey(name)) || isPublicPlace(name);
   const segments = whole.split(/[\n;,]+/).map((s) => s.trim()).filter((s) => s !== "");
   /** Habla de la persona, o trae un número largo o un correo: ese tramo no sale. */
   const personal = (s: string) => s.includes("@") || STARTS_PERSONAL.test(fold(s)) || /\d{6,}/.test(digitsOf(s)) || PERSONAL.test(fold(s));
+  /** La dirección con la localidad que sigue: en el mismo tramo, o en alguno de los dos que vienen. */
+  const withLocality = (street: string, tail: string, next: number): PlaceText => {
+    let unsure = false;
+    for (const part of [tail, ...segments.slice(next, next + 2)]) {
+      if (part.trim() === "" || personal(part)) continue;
+      const said = localityIn(part, isKnown);
+      if (said === "unsure") unsure = true;
+      else if (said !== null) return { text: `${street}, ${said.name}`, kind: "address", locality: said.name };
+    }
+    return { text: street, kind: "address", ...(unsure ? { unsure: true as const } : {}) };
+  };
   let found: PlaceText | null = null;
   for (let i = 0; i < segments.length && found === null; i++) {
     const segment = segments[i];
@@ -91,34 +127,75 @@ export function placeText(message: string, known: readonly string[] = []): Place
     // Una esquina: dos calles, con nombre o con número.
     const corner = personal(segment) ? null : CORNER.exec(rest);
     if (corner) {
-      const left = cornerSide(corner[1]), right = cornerSide(corner[2]);
-      if (left.ok && right.ok && (left.named || right.named || /^calle(?![a-z])/.test(fold(rest)))) { found = { text: `${corner[1].trim()} y ${corner[2].trim()}`, kind: "address" }; break; }
+      const city = THEN_CITY.exec(corner[2]);
+      const second = (city ? city[1] : corner[2]).trim();
+      const left = cornerSide(corner[1]), right = cornerSide(second);
+      if (left.ok && right.ok && (left.named || right.named || /^calle(?![a-z])/.test(fold(rest)))) { found = withLocality(`${corner[1].trim()} y ${second}`.replace(/\s+/g, " "), city ? "CABA" : "", i + 1); break; }
     }
     const street = STREET_NUMBER.exec(rest);
     // Calle y altura: lo que sigue a la altura (piso, departamento, un teléfono) se corta.
     if (street && !PERSONAL.test(fold(street[1])) && !STARTS_PERSONAL.test(fold(segment)) && isStreet(street[1])) {
-      const after = fold(rest.slice(street[0].length));
+      const tail = rest.slice(street[0].length);
+      const after = fold(tail);
       // "600 mg" o "x 40": es un producto.
       if (UNIT_AFTER.test(after) || UNIT_WORD.test(wordsOf(street[1]).pop() ?? "")) continue;
       // Una altura y enseguida otra calle con número: no se sabe si es una esquina o una dirección.
       if (/^\s+(?:y|esquina|esq\.?)\s+\d/.test(after)) return null;
-      let text = `${street[1].trim()} ${street[2]}`;
-      // La localidad, si viene enseguida, separada por una coma, y es una de las de la planilla.
-      const next = segments[i + 1];
-      if (next !== undefined && !personal(next) && isName(next) && knownKeys.has(keyOf(next))) text = `${text}, ${next}`;
-      found = { text, kind: "address" };
+      // La localidad, si viene enseguida y es una de las conocidas.
+      found = withLocality(`${street[1].trim()} ${street[2]}`.replace(/\s+/g, " "), tail, i + 1);
       break;
     }
     if (personal(segment)) continue;
     // Un barrio o una referencia. Un nombre suelto puede ser el de una persona: sale solo si la planilla
     // lo conoce, si dice dónde ("vivo en…", "cerca de…") o si nombra un tipo de lugar ("Hospital…").
-    if (isName(rest) && (knownKeys.has(keyOf(rest)) || where || HAS_PLACE_WORD.test(fold(rest)))) found = { text: rest.trim(), kind: "area" };
+    if (isName(rest) && (isKnown(rest) || where || HAS_PLACE_WORD.test(fold(rest)))) found = { text: rest.trim(), kind: "area" };
   }
   if (found === null) return null;
   const text = found.text.replace(/\s+/g, " ").trim();
   // Lo que sale nunca lleva un número largo ni un correo.
   if (text.length > PLACE_MAX_CHARS || text.includes("@") || /\d{6,}/.test(digitsOf(text))) return null;
-  return { text, kind: found.kind };
+  return { ...found, text };
+}
+
+/** Las dos preguntas por el lugar (17/12): cuando hay más de uno igual, y cuando la referencia no se pudo ubicar. Una vez cada una. */
+export type PlaceAsk = "locality" | "street";
+export const PLACE_ASKS: Readonly<Record<PlaceAsk, string>> = { locality: "¿En qué barrio o localidad queda?", street: "¿Me pasás la calle y la altura?" };
+export const asksPlace = (text: string | null, which?: PlaceAsk): boolean =>
+  text !== null && (which === undefined ? Object.values(PLACE_ASKS).some((ask) => text.includes(ask)) : text.includes(PLACE_ASKS[which]));
+
+/**
+ * El lugar, cuando el cliente contesta en qué barrio o localidad queda: la dirección que había
+ * escrito antes de la pregunta, con esa localidad. Si contestó con una dirección entera, es esa.
+ */
+export function answeredPlace(answer: string, before: string, known: readonly string[] = []): PlaceText | null {
+  const own = placeText(answer, known);
+  if (own?.kind === "address") return own;
+  const first = answer.trim().split(/[\n;,]+/)[0] ?? "";
+  const { rest, where } = withoutLead(first);
+  const name = rest.replace(POSTAL_CODE, "").replace(/[\s.]+$/, "").replace(/\s+/g, " ").trim();
+  const city = THEN_CITY.exec(name);
+  const locality = city ? city[1].trim() : name;
+  if (answer.length > PLACE_MESSAGE_MAX_CHARS || /[?¿@]/.test(answer) || PERSONAL.test(fold(first)) || STARTS_PERSONAL.test(fold(first)) || !(isPublicPlace(locality) || isName(locality))) return own;
+  const prior = placeText(before, known);
+  // Un nombre que no se reconoce y no dice que sea un lugar puede ser el de una persona: no sale.
+  const isPlace = isPublicPlace(locality) || known.some((k) => areaKey(k) === areaKey(locality)) || where || STARTS_PLACE_WORD.test(fold(locality));
+  if (!isPlace) return prior?.kind === "address" ? { text: streetOf(prior), kind: "address", unsure: true } : own;
+  return prior?.kind === "address" ? { text: `${streetOf(prior)}, ${locality}`, kind: "address", locality } : { text: locality, kind: "area" };
+}
+
+interface Said { author: string; isInternalNote: boolean; text: string | null }
+/** El lugar que dice la tanda del cliente que termina en ese mensaje, leída con la pregunta que contesta. */
+export function placeAt(messages: readonly Said[], at: number, known: readonly string[] = []): PlaceText | null {
+  /** La tanda que termina ahí, y lo que hay justo antes. */
+  const run = (end: number) => {
+    const texts: string[] = [];
+    let i = end;
+    for (; i >= 0 && (messages[i].author === "customer" || messages[i].isInternalNote); i--) if (!messages[i].isInternalNote) texts.unshift(messages[i].text ?? "");
+    return { text: texts.join("\n").trim(), previous: i };
+  };
+  const said = run(at);
+  const asked = said.previous >= 0 ? messages[said.previous] : null;
+  return asked !== null && asked.author === "agent" && asksPlace(asked.text, "locality") ? answeredPlace(said.text, run(said.previous - 1).text, known) : placeText(said.text, known);
 }
 
 function isStreet(name: string): boolean {

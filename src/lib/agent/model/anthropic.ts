@@ -141,7 +141,8 @@ export const SYSTEM_PROMPTS: Record<BaseTask, string> = {
     "En place poné la opción de la lista lugares que nombra la última consulta, por su opcion, aunque esté escrita con errores: la sucursal si nombra una sucursal; si no, la localidad o el barrio. " +
     "Si la última consulta no nombra ninguno pero sigue hablando de un lugar que el cliente nombró antes (\"¿y mañana?\"), poné ese. Si no nombró ninguno, o el que nombró no está en la lista, poné ninguno: no elijas uno parecido ni cercano. " +
     "Nombrar una sucursal o un servicio no hace que haya más de un tema. " +
-    "Si no hay un tema claro, o hay más de uno, devolvé el tema vacío y clear en falso. No respondas la consulta. " + DATA_NOTE,
+    "Si no hay un tema claro, o hay más de uno, devolvé el tema vacío y clear en falso. No respondas la consulta. " +
+    "contraceptive es verdadero solo si el producto del que habla la consulta es un anticonceptivo hormonal (pastillas, inyectable, parche, anillo), por su nombre o por una marca que reconozcas con seguridad; un preservativo o la pastilla del día después no lo son. " + DATA_NOTE,
   draft:
     "Sos el asistente del chat de una cadena de farmacias. Respondé la última consulta del cliente usando SOLO lo que dicen las entradas. " +
     "En citations poné las claves de las entradas que respaldan cada dato de tu respuesta. Si las entradas no alcanzan, devolvé el texto vacío. " +
@@ -158,7 +159,8 @@ export const SYSTEM_PROMPTS: Record<BaseTask, string> = {
     "Por cada ítem: message es el número del mensaje; span es un solo tramo continuo de ese mensaje que contiene el producto y sus datos, y nada de otro producto; " +
     "product, presentation (comprimidos, jarabe, crema), concentration (600 mg) y quantity son fragmentos exactos que están dentro del span, o null si el cliente no lo dijo. " +
     "kind es item para un producto nuevo, correction si cambia un ítem anterior y cancellation si lo da de baja; en esos dos casos product es el producto tal como lo nombra ese mensaje, o null si no lo nombra. " +
-    "Si no hay ningún producto, devolvé la lista vacía. No interpretes recetas ni adjuntos. " + DATA_NOTE,
+    "Si no hay ningún producto, devolvé la lista vacía. No interpretes recetas ni adjuntos. " +
+    "contraceptive es verdadero solo si el producto del ítem es un anticonceptivo hormonal (pastillas, inyectable, parche, anillo), por su nombre o por una marca que reconozcas con seguridad; un preservativo o la pastilla del día después no lo son. " + DATA_NOTE,
 };
 
 /**
@@ -188,7 +190,8 @@ export const REDACTED_PROMPTS: Record<RedactedTask, string> = {
     "place es la opción de la lista lugares que vale para esa pregunta, aunque esté escrita con errores o el cliente la haya nombrado antes; si no nombró ninguna, o no está en la lista, ninguno: no elijas una parecida ni cercana. " +
     "days son las opciones de la lista dias por las que pregunta; si no dice ningún día, vacía. Si sigue una pregunta de antes sobre un día, ese día. " +
     "services son las opciones de la lista servicios por las que pregunta; si pregunta por aplicaciones sin decir cuál, la de aplicaciones en general. " +
-    "product es verdadero solo si se sabe de qué producto habla. " + DATA_NOTE,
+    "product es verdadero solo si se sabe de qué producto habla. " +
+    "contraceptive es verdadero solo si el producto del que habla es un anticonceptivo hormonal (pastillas, inyectable, parche, anillo), por su nombre o por una marca que reconozcas con seguridad; un preservativo o la pastilla del día después no lo son. " + DATA_NOTE,
   compose:
     "Sos quien redacta las respuestas del chat de una cadena de farmacias. Contestá en un solo mensaje, natural, las consultas del cliente, usando SOLO los datos de la lista. " +
     "Devolvé el mensaje en oraciones, en orden, y en facts de cada una los id de todos los datos que usa. Una oración no mezcla dos sucursales, dos horarios, ni un sí con un no. " +
@@ -207,17 +210,17 @@ export const taskSettings = (task: ModelTask): TaskSettings => ALL_TASKS[task];
 
 const topicEnum = z.enum(TOPICS);
 const SCHEMAS = {
-  classify: z.object({ topic: topicEnum.nullable(), intent: z.enum(INTENTS), clear: z.boolean(), matter: z.enum(MATTERS).nullable() }),
+  classify: z.object({ topic: topicEnum.nullable(), intent: z.enum(INTENTS), clear: z.boolean(), matter: z.enum(MATTERS).nullable(), contraceptive: z.boolean() }),
   draft: z.object({ text: z.string(), citations: z.array(z.string()) }),
   verify: z.object({ supported: z.boolean() }),
   extract: z.object({
     items: z.array(z.object({
       message: z.number(), span: z.string(), product: z.string().nullable(), presentation: z.string().nullable(), concentration: z.string().nullable(),
-      quantity: z.string().nullable(), kind: z.enum(["item", "correction", "cancellation"]),
+      quantity: z.string().nullable(), kind: z.enum(["item", "correction", "cancellation"]), contraceptive: z.boolean(),
     })),
   }),
   understand: z.object({
-    intent: z.enum(INTENTS), matter: z.enum(MATTERS).nullable(), more: z.boolean(),
+    intent: z.enum(INTENTS), matter: z.enum(MATTERS).nullable(), more: z.boolean(), contraceptive: z.boolean(),
     queries: z.array(z.object({ kind: z.enum(QUERY_KINDS), place: z.string(), days: z.array(z.string()), services: z.array(z.string()), product: z.boolean() })),
   }),
   compose: z.object({ sentences: z.array(z.object({ text: z.string(), facts: z.array(z.string()) })), unanswered: z.array(z.number()) }),

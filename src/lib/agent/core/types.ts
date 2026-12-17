@@ -29,6 +29,9 @@ export type OrderMode = "pickup" | "delivery";
 /** Apagado, solo sugerir, responder temas habilitados, ampliado (plan, 2.4). */
 export type AgentMode = "off" | "suggest" | "reply" | "extended";
 
+/** Los servicios de mapas que se pueden elegir (geo/provider.ts). */
+export type GeoProvider = "georef" | "google";
+
 export interface AgentConfig {
   mode: AgentMode;
   enabledTopics: readonly string[];
@@ -36,8 +39,8 @@ export interface AgentConfig {
   scopes: readonly ChannelScope[];
   /** Dominios de las plataformas de receta, como fragmentos de expresión (gate-patterns.ts). */
   prescriptionDomains: readonly string[];
-  /** El interruptor de la geolocalización (15/12). Sin el campo, apagada: no sale nada al servicio de mapas. */
-  geolocation?: boolean;
+  /** Con qué servicio se ubica lo que escribe el cliente (15/12 y 17/12). Sin el campo, apagada: no sale nada. */
+  geolocation?: GeoProvider;
   /** Cómo contesta las consultas informativas. Sin el campo, como siempre; "redactado" (17/12): el modelo redacta con los datos que le pasa el código (redacted.ts). */
   replyStyle?: "redactado";
 }
