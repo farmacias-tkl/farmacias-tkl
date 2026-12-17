@@ -163,6 +163,8 @@ export function revalidate(decision: Decision, whole: ConversationSnapshot, deps
 
   if (decision.action !== "reply" && decision.action !== "suggest") return { action: "keep", reason: "UNCHANGED" };
 
+  // "Hoy, 24 de diciembre, los envíos se entregan hasta…": al otro día ya no es hoy.
+  if (decision.text !== null && /Hoy, \d{1,2} de \p{L}+, (?:los envíos se entregan|no hay envíos)/u.test(decision.text) && arDay(decision.decidedAt) !== arDay(s.now)) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
   // Una pregunta del pedido que dice algo de este momento (el chat está cerrado, qué sucursales siguen abiertas): con otra hora se arma de nuevo.
   if (orderText && decision.text !== null && [OUT_OF_HOURS_PREFIX, OPEN_TODAY_START, NONE_OPEN_TODAY_TEXT].some((t) => (decision.text as string).includes(t))) {
     const callCenter = deps.knowledge?.callCenter?.(new Date(s.now)) ?? null;

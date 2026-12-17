@@ -23,6 +23,7 @@ import { MAX_REDACTED_CHARS, checkComposed, type Fact, type RedactedRule } from 
 import { finalCheck, leakCodes } from "./final-check";
 import { openBranchesOn } from "./open-branches";
 import { branchLabel, dateSaid, hoursText, hoursWeekText, openElsewhereText, rangesSaid, type HoursDay } from "./hours-text";
+import { specialShippingText } from "./special-shipping";
 import { insurerTexts, isPlainName, type InsurerOutcome } from "./insurer-reply";
 import {
   MAX_QUERIES, QUERY_KINDS, TOPICS, type ComposeFact, type ComposeInput, type ComposeOutput, type KnowledgeSource, type ModelEntry, type ModelFailure, type QueryKind, type RawEntry, type SelectFailure, type Topic,
@@ -383,11 +384,18 @@ async function reply(c: RedactedContext): Promise<Decision> {
       const zones = loaded.length > 0 ? loaded : DEFAULT_SHIPPING_ZONES;
       if (!zones.every(isPlainName)) return;
       add(n, "z", { kind: "envio", status: true, required: true, data: (m) => ({ envios: "a domicilio", zonas: m }), value: { text: joinNames(zones) }, usedKeys: [], usedBranchIds: [] });
-      // Los domingos y feriados no hay: se dice si pregunta por uno, o si hoy es uno.
       const days = q.days.flatMap((id) => calendar.find((d) => id === `dia_${d.offset}`) ?? []);
-      const off = (d: KnownDay) => d.holiday || d.dayName === "domingo";
       const today = calendar.find((d) => d.offset === 0);
-      const about = [...days.filter(off), ...(q.days.length === 0 && today !== undefined && off(today) ? [today] : [])];
+      // Un día de la hoja "Envíos en días especiales" (17/12): lo de ese día lo escribe el código. Se dice si pregunta por él, o si es hoy.
+      const special = knowledge.specialShippingDays?.() ?? [];
+      const specialOf = (d: KnownDay) => special.find((x) => x.date === d.date);
+      for (const day of new Set([...days, ...(q.days.length === 0 && today !== undefined ? [today] : [])].flatMap((d) => specialOf(d) ?? []))) {
+        add(n, "e", { kind: "frase", status: null, required: true, whole: true, data: (m) => ({ texto: m }), value: { text: specialShippingText(day, today?.date ?? "") }, usedKeys: [], usedBranchIds: [] });
+      }
+      // Los domingos y feriados no hay: se dice si pregunta por uno, o si hoy es uno.
+      const off = (d: KnownDay) => specialOf(d) !== undefined || d.holiday || d.dayName === "domingo";
+      const plainOff = (d: KnownDay) => specialOf(d) === undefined && off(d);
+      const about = [...days.filter(plainOff), ...(q.days.length === 0 && today !== undefined && plainOff(today) ? [today] : [])];
       if (about.length > 0 || q.days.includes("feriado") || q.days.includes("semana")) {
         add(n, "n", {
           kind: "envio", status: false, required: true, data: () => ({ cuando: "los domingos y feriados", estado: "no hay envíos" }),

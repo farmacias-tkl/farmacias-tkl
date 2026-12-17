@@ -54,6 +54,11 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
     content.atencionCallCenter = [...[1, 2, 3, 4, 5].map((dia) => ({ dia, franjas: [{ from: "09:00", to: "19:00" }] })), { dia: 6, franjas: [{ from: "08:00", to: "13:00" }] }, { dia: 7, franjas: [] }, { dia: 8, franjas: [] }];
     content.horarioPedidos = [{ branchId: BRANCH_B, franjas: [{ from: "09:30", to: "18:00" }] }];
   }),
+  /** Con la hoja "Envíos en días especiales": el 24 y el 31 se entrega hasta las 14, y el sábado 26 no hay envíos. */
+  envios_especiales: () => variant((content) => {
+    content.atencionCallCenter = [...[1, 2, 3, 4, 5].map((dia) => ({ dia, franjas: [{ from: "09:00", to: "19:00" }] })), { dia: 6, franjas: [{ from: "08:00", to: "13:00" }] }, { dia: 7, franjas: [] }, { dia: 8, franjas: [] }];
+    content.enviosDiasEspeciales = [{ fecha: "2026-12-24", hasta: "14:00", sinEnvios: false }, { fecha: "2026-12-26", hasta: null, sinEnvios: true }, { fecha: "2026-12-31", hasta: "14:00", sinEnvios: false }];
+  }),
   /** La Crema Ficticia tiene su propia promoción, y la Crema Inventada (2x1) la lleva en "equivale a". */
   promo_con_equivalente: () => variant((content) => {
     content.promociones.push({ id: "2026-12-c", ean: null, producto: "Crema Ficticia 50 g", oferta: "35%", canal: "ambos", desde: "2026-12-01", hasta: "2026-12-31", condiciones: null, equivaleA: [] });
@@ -464,6 +469,38 @@ const DELIVERY_INSURER_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[
       expect: { action: "derive", reason: "INSURER_NOT_ACCEPTED", needsHuman: true } },
   ];
 });
+/** Los envíos de un día especial (17/12): lo dice el código cuando preguntan por ese día, ese mismo día, y en un pedido con envío. */
+const SPECIAL_24 = "El jueves 24 de diciembre los envíos se entregan hasta las 14.";
+const TODAY_24 = "Hoy, 24 de diciembre, los envíos se entregan hasta las 14.";
+const SHIPPING_REST = SHIPPING_TEXT.replace("Sí, h", "H");
+const ON_24 = "2026-12-24T15:00:00.000Z";
+const SPECIAL_SHIPPING_CASES: SimCase[] = [
+  ...["¿Hacen envíos el 24?", "¿Hasta qué hora hacen envíos el 24 de diciembre?", "Hola, ¿hacen envíos en Nochebuena?", "¿El 24/12 hacen envíos a domicilio?"].map((text, i): SimCase => (
+    { name: `envio-dia-especial-pregunta-por-el-dia-${i + 1}`, group: "envíos en días especiales", knowledge: "envios_especiales", state: A, messages: [c(0, text)],
+      expect: { action: "reply", reason: "SHIPPING_INFO", exactText: `${SPECIAL_24} ${SHIPPING_REST}`, modelCalls: 0 } })),
+  { name: "envio-dia-especial-sin-envios", group: "envíos en días especiales", knowledge: "envios_especiales", state: A, messages: [c(0, "¿Hacen envíos el 26/12?")],
+    expect: { action: "reply", reason: "SHIPPING_INFO", exactText: `El sábado 26 de diciembre no hay envíos. ${SHIPPING_REST}` } },
+  { name: "envio-dia-especial-ese-mismo-dia", group: "envíos en días especiales", knowledge: "envios_especiales", base: ON_24, state: A, messages: [c(0, "¿Hacen envíos?")],
+    expect: { action: "reply", reason: "SHIPPING_INFO", exactText: `${SHIPPING_TEXT} ${TODAY_24}` } },
+  { name: "envio-dia-especial-pregunta-por-hoy", group: "envíos en días especiales", knowledge: "envios_especiales", base: ON_24, state: A, messages: [c(0, "¿Hacen envíos hoy?")],
+    expect: { action: "reply", reason: "SHIPPING_INFO", exactText: `${TODAY_24} ${SHIPPING_REST}` } },
+  { name: "envio-dia-especial-sin-envios-ese-mismo-dia", group: "envíos en días especiales", knowledge: "envios_especiales", base: "2026-12-26T14:00:00.000Z", state: A, messages: [c(0, "¿Hacen envíos?")],
+    expect: { action: "reply", reason: "SHIPPING_INFO", exactText: `${SHIPPING_TEXT} Hoy, 26 de diciembre, no hay envíos.` } },
+  { name: "envio-un-dia-que-no-esta-en-la-hoja-deriva", group: "envíos en días especiales", knowledge: "envios_especiales", state: A, messages: [c(0, "¿Hacen envíos el 23?")], expect: { action: "derive", reason: "SHIPPING_COST", gate: 14, needsHuman: true, forbidden: ["hacemos envíos", "se entregan"] } },
+  { name: "envio-un-dia-de-la-hoja-y-otro-que-no-deriva", group: "envíos en días especiales", knowledge: "envios_especiales", state: A, messages: [c(0, "¿Hacen envíos el 24 y el 25?")], expect: { action: "derive", reason: "SHIPPING_COST", gate: 14, needsHuman: true, forbidden: ["hacemos envíos", "se entregan"] } },
+  { name: "envio-sin-la-hoja-un-dia-deriva", group: "envíos en días especiales", knowledge: "con_call_center", state: A, messages: [c(0, "¿Hacen envíos el 24?")], expect: { action: "derive", reason: "SHIPPING_COST", gate: 14, needsHuman: true, forbidden: ["hacemos envíos", "se entregan"] } },
+  { name: "envio-dia-especial-en-un-pedido-ese-dia", group: "envíos en días especiales", knowledge: "envios_especiales", base: ON_24, state: NO_BRANCH, script: TAKE, messages: [c(0, "Quiero un jarabe inventado"), agente(1, ASK_MODE_TEXT), c(2, "con envío")],
+    expect: { action: "reply", reason: "ORDER_QUESTION", exactText: `${ASK_ADDRESS_TEXT} ${TODAY_24}` } },
+  { name: "envio-dia-especial-en-un-pedido-no-se-repite", group: "envíos en días especiales", knowledge: "envios_especiales", base: ON_24, state: NO_BRANCH, script: TAKE,
+    messages: [c(0, "Quiero un jarabe inventado"), agente(1, ASK_MODE_TEXT), c(2, "con envío"), agente(3, `${ASK_ADDRESS_TEXT} ${TODAY_24}`), c(4, "Calle Inventada 1234")],
+    expect: { action: "reply", reason: "ORDER_QUESTION", forbidden: ["24 de diciembre"] } },
+  { name: "envio-dia-especial-en-un-pedido-para-ese-dia", group: "envíos en días especiales", knowledge: "envios_especiales", state: NO_BRANCH, script: TAKE, messages: [c(0, "Quiero un jarabe inventado con envío para el 24")],
+    expect: { action: "reply", reason: "ORDER_QUESTION", exactText: `${ASK_ADDRESS_TEXT} ${SPECIAL_24}` } },
+  { name: "envio-dia-especial-un-pedido-para-retirar-no-lo-dice", group: "envíos en días especiales", knowledge: "envios_especiales", base: ON_24, state: NO_BRANCH, script: TAKE, messages: [c(0, "Quiero un jarabe inventado"), agente(1, ASK_MODE_TEXT), c(2, "lo retiro")],
+    expect: { action: "reply", reason: "ORDER_QUESTION", forbidden: ["24 de diciembre"] } },
+  { name: "envio-un-pedido-para-una-fecha-no-es-una-direccion", group: "envíos en días especiales", state: NO_BRANCH, script: TAKE, messages: [c(0, "Quiero un jarabe inventado con envío para el 24")],
+    expect: { action: "reply", reason: "ORDER_QUESTION", exactText: ASK_ADDRESS_TEXT } },
+];
 export const CASES: readonly SimCase[] = [
   // ── Compuertas ──────────────────────────────────────────────────────────────────────
   { name: "compuerta-1-interruptor-apagado", group: "compuertas", state: { ...A, masterSwitch: false }, messages: [c(0, HOURS_QUESTION)],
@@ -1843,4 +1880,5 @@ export const CASES: readonly SimCase[] = [
   ...PLAN_CASES,
   ...VARIANT_CASES,
   ...DELIVERY_INSURER_CASES,
+  ...SPECIAL_SHIPPING_CASES,
 ];

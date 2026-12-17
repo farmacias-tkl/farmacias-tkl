@@ -327,6 +327,16 @@ const rowSchemas = {
     const set = [r.limiteKm, r.importeHasta, r.importeMas].filter((v) => v !== null).length;
     if (set !== 0 && set !== 3) ctx.addIssue({ code: "custom", path: [r.limiteKm === null ? "limiteKm" : r.importeHasta === null ? "importeHasta" : "importeMas"] });
   }),
+
+  /**
+   * Envíos en días especiales (17/12): una fecha en la que los envíos no son los de siempre. Dice
+   * hasta qué hora se entrega ese día, o que no hay envíos: una de las dos.
+   */
+  enviosDiasEspeciales: z.object({
+    fecha: day,
+    hasta: z.string().regex(HHMM).nullable(),
+    sinEnvios: z.boolean(),
+  }).strict().refine((r) => r.sinEnvios === (r.hasta === null), { path: ["hasta"] }),
 } as const;
 
 /**
@@ -334,7 +344,7 @@ const rowSchemas = {
  * no las trae: se lee con la sección vacía, y una sección vacía no entra en la huella, así la
  * huella de esas versiones sigue siendo la que tienen guardada.
  */
-export const LATER_SECTIONS = ["atencionCallCenter", "horarioPedidos", "aclaracionesProductos", "zonasEnvio"] as const satisfies readonly (keyof typeof rowSchemas)[];
+export const LATER_SECTIONS = ["atencionCallCenter", "horarioPedidos", "aclaracionesProductos", "zonasEnvio", "enviosDiasEspeciales"] as const satisfies readonly (keyof typeof rowSchemas)[];
 const isLater = (s: string) => (LATER_SECTIONS as readonly string[]).includes(s);
 
 export type SectionName = keyof typeof rowSchemas;
@@ -347,7 +357,7 @@ const MAX_ROWS: Record<SectionName, number> = {
   sucursales: 100, horarios: 700, feriados: 4000, obrasSociales: 2000, obrasSocialesAlias: 6000,
   obrasSocialesSiaf: 8000, obrasSocialesManual: 8000, envios: 20, retiro: 101, servicios: 1000,
   tiendaOnline: 10, mediosDePago: 100, promociones: 2000, promocionesPorSucursal: 100,
-  atencionCallCenter: 8, horarioPedidos: 100, aclaracionesProductos: 500, zonasEnvio: 30,
+  atencionCallCenter: 8, horarioPedidos: 100, aclaracionesProductos: 500, zonasEnvio: 30, enviosDiasEspeciales: 100,
 };
 
 /** Normaliza un nombre para compararlo: mayúsculas, sin acentos ni signos. Es la misma regla que usa el núcleo. */
@@ -414,6 +424,7 @@ const rowKeys: { [S in SectionName]: (row: Row<S>) => string } = {
   horarioPedidos: (r) => r.branchId,
   aclaracionesProductos: (r) => opaque(...r.producto.map(normalizeName)),
   zonasEnvio: (r) => opaque(normalizeName(r.zona)),
+  enviosDiasEspeciales: (r) => r.fecha,
 };
 /** Tope de largo de una clave guardada. Holgado respecto del máximo que puede generar `rowKeys`. */
 const MAX_KEY_LENGTH = 400;
@@ -461,6 +472,8 @@ export const FIELD_DESTINATIONS: { [S in SectionName]: { [F in keyof Row<S>]-?: 
   atencionCallCenter: { dia: "codigo", franjas: "codigo" },
   horarioPedidos: { branchId: "codigo", franjas: "codigo" },
   zonasEnvio: { zona: "codigo", branchId: "codigo", localidades: "codigo", limiteKm: "codigo", importeHasta: "codigo", importeMas: "codigo" },
+  // Lo dice el código, con su texto fijo.
+  enviosDiasEspeciales: { fecha: "codigo", hasta: "codigo", sinEnvios: "codigo" },
   // La pregunta de aclaración la arma el código con estas celdas: nada de esto va al modelo.
   aclaracionesProductos: { producto: "codigo", pregunta: "codigo", opciones: "codigo", pregunta2: "codigo", opciones2: "codigo" },
 };
@@ -623,6 +636,12 @@ function crossChecks(c: KnowledgeContent, checkPrograms: boolean): string[] {
     const mine = new Set(z.localidades.map(localityKey).filter((key) => key !== ""));
     if ([...mine].some((key) => zoneLocalities.has(key))) errors.push(`zonasEnvio.${i}.localidades: una localidad ya está en otra zona`);
     for (const key of mine) zoneLocalities.add(key);
+  });
+  // Envíos en días especiales: una fila por fecha.
+  const specialDates = new Set<string>();
+  c.enviosDiasEspeciales.forEach((e, i) => {
+    if (specialDates.has(e.fecha)) errors.push(`enviosDiasEspeciales.${i}.fecha: la fecha está repetida`);
+    specialDates.add(e.fecha);
   });
   // El punto de salida de los envíos es una sucursal cargada.
   c.envios.forEach((e, i) => {

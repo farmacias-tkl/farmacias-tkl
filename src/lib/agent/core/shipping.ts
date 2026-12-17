@@ -13,6 +13,7 @@
  * consulta es. PURO.
  */
 import { SHIPPING_QUERY_PATTERNS } from "./gate-patterns";
+import { withoutDates, withoutDays } from "./asked-day";
 import { isClosingOnly } from "./closing";
 import { placeText } from "./geo-place";
 import { isGreetingOnly } from "./greeting";
@@ -92,7 +93,9 @@ const isPlaceOrFiller = (text: string): boolean => text.split(/,|\s+[yo]\s+/u).e
 });
 
 /** Una consulta general, entera: lo que la rodea no agrega nada que haya que contestar. */
-function isGeneralSentence(sentence: string, talkingOfShipping: boolean): boolean {
+function isGeneralSentence(written: string, talkingOfShipping: boolean, daysAnswered?: (sentence: string) => boolean): boolean {
+  // El día por el que pregunta, si es uno de los que el código sabe contestar, no saca la consulta de acá. "¿Hasta qué hora…?" de ese día, tampoco.
+  const sentence = daysAnswered?.(written) === true ? withoutDays(written).replace(/(?<!\p{L})(?:hasta|a|en)\s+qu[eé]\s+hora(?:rio)?s?(?!\p{L})/giu, " ").replace(/\s+/g, " ") : written;
   if (BEYOND.test(sentence) || OF_SOMETHING.test(sentence) || some(patterns.when, sentence)) return false;
   if (ONLY_PRICE.test(sentence)) return talkingOfShipping;
   const found = [SHIPPING_REACH.exec(sentence), SHIPPING_COST.exec(sentence)].filter((m) => m !== null).sort((a, b) => a.index - b.index);
@@ -151,7 +154,7 @@ export const asksShippingAddress = (m: SnapshotMessage): boolean => m.author ===
 const ASKS = /[?¿]|^\s*(?:(?:hola|buenas|gracias|y|ok|dale)[\s,.!]+)*(?:(?:a|hasta|desde|en|de|con|por)\s+)?(?:qu[eé]|cu[aá]l(?:es)?|cu[aá]ndo|cu[aá]nt[oa]s?|d[oó]nde|c[oó]mo|qui[eé]n|tienen|hacen|aceptan|trabajan|atienden|abren|cierran|hay)(?!\p{L})/iu;
 const NOT_YET = word("todav[ií]a no|no (?:la |lo |te )?(?:s[eé]|tengo|paso|digo|quiero|hace falta)|despu[eé]s te (?:la |lo )?(?:paso|digo|mando)|ahora te (?:la |lo )?(?:paso|digo|mando)|lo (?:pienso|veo)|nada");
 /** ¿Ese texto trae una dirección? Una calle con altura, o una esquina. */
-export const bringsAddress = (text: string): boolean => placeText(text)?.kind === "address" || /\p{L}{3,}[^\d?]{0,12}\s\d{2,5}(?!\d)/u.test(text);
+export const bringsAddress = (written: string): boolean => { const text = withoutDates(written); return placeText(text)?.kind === "address" || /\p{L}{3,}[^\d?]{0,12}\s\d{2,5}(?!\d)/u.test(text); };
 
 /** Después de que el agente le pidió la dirección para el envío: ¿la pasó, o contestó con un lugar? */
 export function answersShippingAddress(s: ConversationSnapshot): boolean {
@@ -173,8 +176,9 @@ export const shippingSaid = (s: ConversationSnapshot): string[] => { const asked
 /**
  * ¿Lo que está sin contestar es una consulta general de envío, y nada más? Es lo que contesta el
  * código. Con una dirección en la misma consulta, con otra pregunta, o si ya se le contestó, no.
+ * `daysAnswered`: si los días que nombra esa oración son de los que el código sabe contestar.
  */
-export function isGeneralShippingTurn(s: ConversationSnapshot): boolean {
+export function isGeneralShippingTurn(s: ConversationSnapshot, daysAnswered?: (sentence: string) => boolean): boolean {
   if (askedAddressAt(s) !== -1) return false;
   let from = s.messages.length;
   while (from > 0 && (s.messages[from - 1].author === "customer" || s.messages[from - 1].isInternalNote)) from--;
@@ -184,7 +188,7 @@ export function isGeneralShippingTurn(s: ConversationSnapshot): boolean {
   if (customerSaid(s).some((m) => m.index < from && asksShipping(m.text))) return false;
   let general = false;
   for (const sentence of turn.flatMap((m) => (m.text as string).split(SENTENCES))) {
-    if (isGeneralSentence(sentence, general)) general = true;
+    if (isGeneralSentence(sentence, general, daysAnswered)) general = true;
     else if (!isFiller(sentence)) return false;
   }
   return general && !turn.some((m) => bringsAddress(m.text as string));

@@ -281,6 +281,28 @@ void (async () => {
     assert.equal((await at("¿Qué horario tiene Ámbar de lunes a viernes?", "Ámbar", ["semana"], "2026-12-18T15:00:00.000Z")).action, "derive");
   });
 
+  await test("envíos en un día especial: lo dice el código, cuando preguntan por ese día y ese mismo día", async () => {
+    const k = "envios_especiales";
+    const zones = "Hacemos envíos a domicilio en CABA, Munro y San Miguel.";
+    const script = (days: string[]): Script => ({ understand: reads([{ kind: "envios", days }]), compose: writes(["Hacemos envíos a domicilio en {z1}.", "z1"], ["{e1}", "e1"]), verify: YES });
+    const r = await run([c(0, "¿Hacen envíos el 24?")], script(["otro"]), { k });
+    assert.equal(r.decision.text, `${zones} El jueves 24 de diciembre los envíos se entregan hasta las 14.`);
+    assert.equal(r.decision.needsHuman, false, "no queda nada para una persona");
+    assert.equal((await run([c(0, "¿Hacen envíos el 26/12?")], script(["otro"]), { k })).decision.text, `${zones} El sábado 26 de diciembre no hay envíos.`);
+    // Ese mismo día, sin preguntar por el día.
+    assert.equal((await run([c(0, "¿Hacen envíos?")], script([]), { k, base: "2026-12-24T15:00:00.000Z" })).decision.text, `${zones} Hoy, 24 de diciembre, los envíos se entregan hasta las 14.`);
+    // Si el modelo no lo pone, no sale.
+    const silent = await run([c(0, "¿Hacen envíos el 24?")], { ...script(["otro"]), compose: writes(["Sí, el 24 hacemos envíos a domicilio en {z1}.", "z1"]) }, { k });
+    assert.equal(silent.decision.action, "derive");
+    // Un día que no está en la hoja: lo confirma una persona, como siempre.
+    const other = await run([c(0, "¿Hacen envíos el 23?")], { understand: reads([{ kind: "envios", days: ["otro"] }]), compose: writes(["Hacemos envíos a domicilio en {z1}.", "z1"]), verify: YES }, { k });
+    assert.equal(other.decision.needsHuman, true);
+    // Sin la hoja, el 24 es un día como cualquier otro.
+    const before = await run([c(0, "¿Hacen envíos el 24?")], { understand: reads([{ kind: "envios", days: ["otro"] }]), compose: writes(["Hacemos envíos a domicilio en {z1}.", "z1"]), verify: YES });
+    assert.equal(before.decision.needsHuman, true);
+    assert.ok(!(before.decision.text ?? "").includes("se entregan"));
+  });
+
   console.log(`\nredacted: ${passed} ok, ${failures.length} fail`);
   if (failures.length > 0) process.exit(1);
 })();

@@ -14,6 +14,7 @@
  * PURO: recibe el contenido y el calendario; no lee la base.
  */
 import { AR_HOLIDAYS_2026 } from "../../holidays/ar-2026";
+import type { SpecialShippingDay } from "../core/special-shipping";
 import { AR_HOLIDAYS_2027 } from "../../holidays/ar-2027";
 import type { InsurerAtBranch, KnowledgeInsurer, KnowledgeSource, RawEntry, SelectResult, Topic } from "../core/model";
 import { joinOfferTexts, promotionOfferText, promotionParts } from "./offer-text";
@@ -250,6 +251,7 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
     name: z.zona, originBranchId: z.branchId, localities: [...z.localidades],
     fare: z.limiteKm !== null && z.importeHasta !== null && z.importeMas !== null ? { limitKm: toNumber(z.limiteKm), upTo: toNumber(z.importeHasta), beyond: toNumber(z.importeMas) } : null,
   }));
+  const specialShippingDays = (): SpecialShippingDay[] => content.enviosDiasEspeciales.map((e) => ({ date: e.fecha, until: e.hasta })).sort((a, b) => (a.date < b.date ? -1 : 1));
   /** El margen de duda de la hoja Envíos; sin la regla, el de siempre. */
   const deliveryDoubtKm = (): number => {
     const written = content.envios.find((e) => e.regla === "margen_de_duda_km")?.valor ?? null;
@@ -350,5 +352,5 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
     return Array.from({ length: DAYS_ANSWERED + 1 }, (_, offset) => { const date = addDays(today, offset); return { offset, date, dayName: DAY_NAMES[weekday(date) - 1], holiday: calendar.isHoliday(date) }; });
   }
 
-  return { version, services, hoursToday, rangesOn, daysAhead, insurers, insurerAtBranch, insurerDisplayName, branchesAccepting, allBranchIds, publicBranchIds, branchLocality, branchNeighborhoods, branchPoint, deliveryZones, deliveryDoubtKm, branchAddress, callCenter, orderHours, openBranchesNow, insurerAsksToken, productClarification, optionPromotion, paymentMethods, dispatchBranchIds: dispatch, select, approvedText, joinApproved: joinOfferTexts, stillHolds };
+  return { version, services, hoursToday, rangesOn, daysAhead, insurers, insurerAtBranch, insurerDisplayName, branchesAccepting, allBranchIds, publicBranchIds, branchLocality, branchNeighborhoods, branchPoint, deliveryZones, specialShippingDays, deliveryDoubtKm, branchAddress, callCenter, orderHours, openBranchesNow, insurerAsksToken, productClarification, optionPromotion, paymentMethods, dispatchBranchIds: dispatch, select, approvedText, joinApproved: joinOfferTexts, stillHolds };
 }

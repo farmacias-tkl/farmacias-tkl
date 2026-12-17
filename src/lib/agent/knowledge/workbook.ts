@@ -93,6 +93,8 @@ export const SHEETS: readonly SheetDef[] = [
   { section: "zonasEnvio", name: "Zonas de envío", columns: ["zona", "sucursal de salida", "localidades", "hasta km", "importe hasta", "importe más"], prefilled: [], optionalSheet: true,
     optional: ["hasta km", "importe hasta", "importe más"],
     fields: { zona: "zona", branchId: "sucursal de salida", localidades: "localidades", limiteKm: "hasta km", importeHasta: "importe hasta", importeMas: "importe más" } },
+  { section: "enviosDiasEspeciales", name: "Envíos en días especiales", columns: ["fecha", "se entrega hasta", "sin envíos"], prefilled: [], optionalSheet: true,
+    fields: { fecha: "fecha", hasta: "se entrega hasta", sinEnvios: "sin envíos" } },
 ];
 
 const README_SHEET = "Leeme";
@@ -183,6 +185,7 @@ const README = [
   ["Direcciones, \"barrios cercanos\": los barrios desde los que conviene esa sucursal, separados por coma. El agente reconoce la zona por la localidad y por estos barrios. Un barrio puede ir en varias sucursales."],
   ["Direcciones, \"latitud\" y \"longitud\": dónde está la sucursal, en grados decimales (por ejemplo -34,6037 y -58,3816). Van las dos o ninguna. Con ellas el agente puede sugerir la sucursal más cercana."],
   ["Zonas de envío: una fila por zona. \"sucursal de salida\": el id o el nombre de la sucursal de la que salen los envíos de la zona. \"localidades\": las localidades o partidos que incluye, separados por coma (para la ciudad, CABA). Las tarifas son opcionales y van las tres: \"hasta km\", \"importe hasta\" e \"importe más\"."],
+  ["Envíos en días especiales: una fila por fecha en la que los envíos no son los de siempre, como el 24/12 o el 31/12. \"se entrega hasta\": hasta qué hora se entregan los envíos ese día. Si ese día no hay envíos, \"sin envíos\" va en sí y la hora queda vacía. El agente lo dice cuando le preguntan por los envíos de ese día, ese mismo día, y en un pedido con envío."],
   ["Servicios, \"condiciones\": si tiene texto, el agente lo agrega tal cual al final de cada respuesta sobre ese servicio."],
   ["Servicios, \"sucursal alternativa\": solo en una fila con \"disponible\" en no. Va el id o el nombre de la sucursal que se le recomienda al cliente; tiene que tener ese servicio disponible. Vacía: el agente nombra todas las que lo tienen."],
   ["Atención del Call Center: el horario del Call Center principal (el WhatsApp de la cadena), una fila por día y una para los feriados. Un día en que no atiende va con \"cerrado\" en sí. Un día sin completar queda sin dato."],
@@ -587,6 +590,15 @@ export function importWorkbook(file: Uint8Array, input: { branches: TemplateBran
     push("zonasEnvio", r, { zona: zona!, branchId: branchId!, localidades, limiteKm: number("hasta km"), importeHasta: number("importe hasta"), importeMas: number("importe más") });
   });
 
+  eachRow("enviosDiasEspeciales", (r) => {
+    const fecha = r.day("fecha", true);
+    const hasta = r.hour("se entrega hasta");
+    const sinEnvios = r.yesNo("sin envíos") === true;
+    if (!r.failed && !sinEnvios && hasta === null) r.fail("se entrega hasta", "falta el dato: hasta qué hora se entrega ese día, o \"sí\" en \"sin envíos\"");
+    if (!r.failed && sinEnvios && hasta !== null) r.fail("se entrega hasta", "un día sin envíos no lleva hora");
+    push("enviosDiasEspeciales", r, { fecha: fecha!, hasta, sinEnvios });
+  });
+
   eachRow("obrasSociales", (r) => {
     const id = r.required("identificador");
     const nombre = r.text("nombre", true);
@@ -793,6 +805,13 @@ class RowReader {
     const v = asYesNo(this.get(column));
     if (v === "invalid") { this.fail(column, "tiene que ser sí o no"); return null; }
     if (v === null && required) this.fail(column, "falta el dato");
+    return v;
+  }
+
+  /** Una hora sola, "HH:MM". */
+  hour(column: string): string | null {
+    const v = asHour(this.get(column), false);
+    if (v === "invalid") { this.fail(column, "la hora no es válida"); return null; }
     return v;
   }
 

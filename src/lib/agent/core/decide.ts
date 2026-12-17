@@ -59,6 +59,8 @@ import type { GeoClient } from "./geo";
 import { geoFor, knownPlaces, nearestToMessage } from "./geo-locate";
 import { asksPlace, placeAt, type PlaceAsk } from "./geo-place";
 import { ASK_DELIVERY_ZONE_START, SAYS_DELIVERY, zoneNamedIn } from "./delivery-zone";
+import { specialDaysAsked, specialShippingText } from "./special-shipping";
+import { withoutDates } from "./asked-day";
 import { isWaiting, nextOrderStep, WAIT_MINUTES, waitNoticeText, type OrderReason, type OrderTemplate } from "./order-flow";
 import { hasOrder, isActive, planOf, type OrderForm } from "./order-form";
 import { ASK_ADDRESS_TEXT, ASK_MODE_TEXT, outOfHoursLead } from "./order-texts";
@@ -361,8 +363,26 @@ export async function decideWithForm(whole: ConversationSnapshot, deps: DecideDe
       d = { ...d, text, usedKeys: [...d.usedKeys, ...step.usedKeys], usedBranchNames: { ...d.usedBranchNames, ...step.usedBranchNames } };
     }
   }
+  d = withSpecialShipping(d, s, deps, order?.form ?? null);
   const notice = hoursNoticeFor(d, whole, deps);
   return notice === null ? d : { ...d, ...notice };
+}
+
+/**
+ * En un pedido con envío (17/12): lo que dice la hoja "Envíos en días especiales" de hoy, y del día
+ * para el que lo pide. Va al final de lo que se le contesta, una sola vez por tramo.
+ */
+function withSpecialShipping(d: Decision, s: ConversationSnapshot, deps: DecideDeps, form: OrderForm | null): Decision {
+  const special = deps.knowledge?.specialShippingDays?.() ?? [];
+  if (special.length === 0 || form === null || d.action !== "reply" || d.text === null || d.reason === "WAIT_NOTICE") return d;
+  if (!hasOrder(form) || !isActive(form) || form.mode.value !== "delivery") return d;
+  const today = arDay(new Date(s.now));
+  const said = saidInSegment(s);
+  const named = said.filter((m) => m.author === "customer").flatMap((m) => specialDaysAsked(m.text as string, today, special).days);
+  const days = special.filter((day) => day.date === today || named.includes(day));
+  const texts = days.map((day) => specialShippingText(day, today)).filter((text) => !(d.text as string).includes(text) && !said.some((m) => m.author === "agent" && (m.text as string).includes(text)));
+  const text = [d.text, ...texts].join(" ");
+  return texts.length === 0 || text.length > MAX_REPLY_CHARS || leakCodes(text).length > 0 ? d : { ...d, text };
 }
 
 /** Lo que el cliente escribe mientras espera y no es una consulta ni un asunto: un saludo, o que insiste. */
@@ -552,16 +572,27 @@ export function shippingInfoFor(s: ConversationSnapshot, knowledge: KnowledgeSou
     return text.length > MAX_REPLY_CHARS || leakCodes(text).length > 0 || mentionsContact(text, [...(s.contactNames ?? [])]) ? null : text;
   }
   if (knowledge === null || (form !== null && hasOrder(form)) || s.orderMode === "pickup" || s.orderMode === "delivery") return null;
-  if (asksForProduct(s.messages, s.segmentStartAt) || orderedInSegment(s.messages, s.segmentStartAt) || !isGeneralShippingTurn(s)) return null;
+  // Un día por el que pregunta: si está en la hoja "Envíos en días especiales", se le dice lo de ese día. De otro día no se contesta.
+  const now = new Date(s.now);
+  const special = knowledge.specialShippingDays?.() ?? [];
+  const todayISO = arDay(now);
+  const answered = (text: string) => { const days = specialDaysAsked(text, todayISO, special); return days.days.length > 0 && !days.other; };
+  if (asksForProduct(s.messages, s.segmentStartAt) || orderedInSegment(s.messages, s.segmentStartAt) || !isGeneralShippingTurn(s, answered)) return null;
+  const visible = saidInSegment(s);
+  const days = specialDaysAsked(visible.slice(lastIndex(visible, (m) => m.author !== "customer") + 1).map((m) => m.text as string).join("\n"), todayISO, special);
+  if (days.other) return null;
   const loaded = knowledge.deliveryZones?.().map((zone) => zone.name) ?? [];
   const zones = loaded.length > 0 ? loaded : DEFAULT_SHIPPING_ZONES;
   if (!zones.every(isPlainName)) return null;
-  const now = new Date(s.now);
   const callCenter = knowledge.callCenter?.(now) ?? null;
   const today = callCenter?.days.find((day) => day.offset === 0) ?? null;
-  const parts = [shippingInfoText(zones, plan)];
-  // Sin la hoja del Call Center se sabe igual qué día es; el feriado, no.
-  if (today !== null ? today.holiday || today.dayName === "domingo" : new Date(now.getTime() - 3 * 3_600_000).getUTCDay() === 0) parts.push(NO_SHIPPING_DAYS_TEXT);
+  const info = shippingInfoText(zones, plan);
+  // Si pregunta por un día, primero va lo de ese día, y lo demás sin el "sí" adelante: ese día puede no haber.
+  const parts = days.days.length > 0 ? [...days.days.map((day) => specialShippingText(day, todayISO)), info.replace(/^Sí, h/, "H")] : [info];
+  const todaySpecial = special.find((day) => day.date === todayISO);
+  // Lo de hoy: lo que dice la hoja, si hoy está. Si no, los domingos y feriados no hay. Sin la hoja del Call Center se sabe igual qué día es; el feriado, no.
+  if (todaySpecial !== undefined) { if (days.days.length === 0) parts.push(specialShippingText(todaySpecial, todayISO)); }
+  else if (today !== null ? today.holiday || today.dayName === "domingo" : new Date(now.getTime() - 3 * 3_600_000).getUTCDay() === 0) parts.push(NO_SHIPPING_DAYS_TEXT);
   if (callCenter !== null && today !== null && today.ranges !== null && !isOpenAt(today.ranges, callCenter.time) && !noticeAlreadySaid(s, knowledge, OUT_OF_HOURS_PREFIX, now)) {
     const resumes = resumesText(callCenter.days, callCenter.time);
     if (resumes !== null) parts.push(outOfHoursLead(resumes));
@@ -580,7 +611,7 @@ export function redactedShipping(s: ConversationSnapshot, form: OrderForm | null
   if (asksForProduct(s.messages, s.segmentStartAt) || orderedInSegment(s.messages, s.segmentStartAt) || answersShippingAddress(s)) return false;
   const said = shippingSaid(s);
   // Uno por uno: un envío en curso no lo tapa otra pregunta que venga después.
-  return !saysInProgress(said) && !said.some((text) => bringsAddress(text) || SHORT_ADDRESS.test(text));
+  return !saysInProgress(said) && !said.some((text) => bringsAddress(text) || SHORT_ADDRESS.test(withoutDates(text)));
 }
 /**
  * En el modo actual (17/12), una consulta por una obra social con envío ("¿la trabajan con envío a Munro?") no es

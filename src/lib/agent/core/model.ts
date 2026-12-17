@@ -14,6 +14,7 @@ import type { KnownDay } from "./asked-day";
 import type { SafeText } from "./pii-filter";
 import type { ServiceRow } from "./service-flow";
 import type { DeliveryZone, GeoPoint } from "./geo";
+import type { SpecialShippingDay } from "./special-shipping";
 
 // ── Listas cerradas ──────────────────────────────────────────────────────────────────
 
@@ -244,6 +245,8 @@ export interface KnowledgeSource {
   branchPoint?(branchId: string): GeoPoint | null;
   /** Las zonas de envío de la planilla, con su sucursal de salida y sus tarifas. Vacía: no hay. */
   deliveryZones?(): DeliveryZone[];
+  /** Los días en que los envíos no son los de siempre (hoja "Envíos en días especiales"), en orden. Vacía: no hay. */
+  specialShippingDays?(): SpecialShippingDay[];
   /** Cuánto alrededor del límite de una tarifa no se decide. */
   deliveryDoubtKm?(): number;
   /** La dirección cargada de una sucursal que atiende público; `null` si no atiende público o no tiene dirección. */
