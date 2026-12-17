@@ -18,7 +18,7 @@ import {
   type BranchCoverage, type KnowledgeContent, type KnowledgeDocument, type SectionName,
 } from "./schema";
 import { KnowledgeInvalidError, confirmKnowledgeVersion, loadCurrentKnowledge, type ConfirmResult } from "./service";
-import { SHEETS, buildTemplateWorkbook, formatIssue, importWorkbook, upcomingHolidays, type ImportCounts, type TemplateBranch } from "./workbook";
+import { SHEETS, buildTemplateWorkbook, formatIssue, importWorkbook, specialDays, upcomingHolidays, type ImportCounts, type TemplateBranch } from "./workbook";
 
 /**
  * Tope del detalle de la vista previa, en caracteres. La vista previa muestra TODAS las entradas
@@ -138,6 +138,15 @@ function buildWarnings(content: KnowledgeContent, counts: ImportCounts, changes:
   const loaded = new Set(content.feriados.map((f) => `${f.fecha}/${f.branchId}`));
   const holidays = upcomingHolidays(today).filter((h) => publicBranches.some((b) => !loaded.has(`${h.date}/${b}`)));
   if (holidays.length > 0) w.push(`${plural(holidays.length, "feriado no tiene", "feriados no tienen")} dato para alguna sucursal. En esos días el agente deriva.`);
+
+  // Un día que no es feriado (17/12): vale a propósito para un cierre anticipado, y también puede ser una fecha mal escrita.
+  const special = specialDays(content, publicBranches, today);
+  if (special.length > 0) {
+    const said = (date: string) => date.split("-").reverse().join("/");
+    const usual = special.filter((d) => d.missing.length > 0).map((d) => `${d.missing.map(name).join(", ")} (${said(d.date)})`);
+    w.push(`Feriados tiene ${special.length === 1 ? "un día que no es feriado nacional" : `${special.length} días que no son feriado nacional`}: ${special.map((d) => said(d.date)).join(", ")}. `
+      + `${special.length === 1 ? "Ese día" : "Esos días"} vale el horario cargado ahí.${usual.length > 0 ? ` Sin fila, con su horario de siempre: ${usual.join("; ")}.` : ""} Si la fecha está mal, corregila.`);
+  }
 
   if (counts.siafSinDecidir > 0) w.push(`${plural(counts.siafSinDecidir, "fila", "filas")} de "Obras sociales en SIAF" sin obra social o sin "se trabaja": no se importan.`);
   if (counts.promocionesConMesPorDefecto > 0) w.push(`${plural(counts.promocionesConMesPorDefecto, "promoción", "promociones")} sin fechas: se les puso el mes en curso completo.`);

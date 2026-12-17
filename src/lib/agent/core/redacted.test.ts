@@ -269,6 +269,18 @@ void (async () => {
     assert.equal((await at("¿Ámbar abre el 25 de diciembre?", "Ámbar", ["dia_1"])).verification.failedRule, "DAY_CONFLICT");
   });
 
+  await test("un día con horario especial que no es feriado: con su fecha, y sin decir que es feriado", async () => {
+    const at = async (text: string, place: string | null, days: string[], base = D17) => (await run([c(0, text)], { understand: reads([{ kind: "horarios", ...(place === null ? {} : { place }), days }]), compose: writes(["{f1}", "f1"]), verify: YES }, { k: "zonas_dia_especial", base })).decision;
+    const MONDAY = "2026-12-21T15:00:00.000Z", said = "El jueves 24 de diciembre TKL Ámbar abre de 9 a 13.";
+    assert.equal((await at("¿Ámbar abre el 24 de diciembre?", "Ámbar", ["otro"])).text, said);
+    assert.equal((await at("¿Ámbar abre en Nochebuena?", "Ámbar", ["dia_3"], MONDAY)).text, said);
+    assert.equal((await at("¿A qué hora abre Ámbar el jueves?", "Ámbar", ["dia_3"], MONDAY)).text, said);
+    assert.equal((await at("¿Laurel abre el 24?", "Laurel", ["otro"])).text, "El jueves 24 de diciembre TKL Laurel abre de 8 a 20.");
+    assert.equal((await at("¿Qué sucursales abren el 24?", null, ["otro"])).text, "El jueves 24 de diciembre abren estas sucursales. En CABA: Ámbar y Jazmín, de 9 a 13. En Provincia: Villa Ficticia y Laurel (Villa Ficticia), de 8 a 20. Las demás están cerradas.");
+    // La semana que lo incluye no es la de siempre: pasa a una persona, como con un feriado.
+    assert.equal((await at("¿Qué horario tiene Ámbar de lunes a viernes?", "Ámbar", ["semana"], "2026-12-18T15:00:00.000Z")).action, "derive");
+  });
+
   console.log(`\nredacted: ${passed} ok, ${failures.length} fail`);
   if (failures.length > 0) process.exit(1);
 })();

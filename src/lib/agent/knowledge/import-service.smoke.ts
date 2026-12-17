@@ -137,6 +137,14 @@ async function main() {
       assert.ok(p.warnings.some((w) => w.includes("feriado")));
     });
 
+    await check("avisos: un día con horario especial que no es feriado se dice cuál es, y quién queda con el de siempre", async () => {
+      const t = filled();
+      add(t, "Feriados", { ...A, fecha: "24/12/2026", feriado: "Nochebuena", abre: "9:00", cierra: "13:00" });
+      const p = await preview(build(t));
+      if (!p.ok) throw new Error(p.errors.join(" | "));
+      assert.ok(p.warnings.includes("Feriados tiene un día que no es feriado nacional: 24/12/2026. Ese día vale el horario cargado ahí. Sin fila, con su horario de siempre: Sucursal Inventada B (24/12/2026). Si la fecha está mal, corregila."));
+    });
+
     await check("una planilla con errores no devuelve huella: no se puede confirmar", async () => {
       const t = filled();
       set(t, "Horarios", { ...A, "día": "lunes" }, { "abre 1": "tarde" });

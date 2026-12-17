@@ -260,9 +260,9 @@ async function reply(c: RedactedContext): Promise<Decision> {
     const wanted = q.days.length === 0 ? ["dia_0"] : q.days;
     const found = wanted.flatMap((day) => dayOf(day) ?? []);
     if (found.length !== wanted.length || found.length > MAX_DAYS) return false;
-    // Con su fecha: los que están a más de una semana, y "el feriado", que hay que decir cuál es.
-    const withDate = (d: KnownDay) => d.offset >= DAYS_LISTED || (d.holiday && d.offset > 1 && saysHoliday);
     const entry = (d: KnownDay) => days.find((e) => e.day.offset === d.offset);
+    // Con su fecha: los que están a más de una semana, "el feriado", que hay que decir cuál es, y un día con horario especial.
+    const withDate = (d: KnownDay) => d.offset >= DAYS_LISTED || (d.offset > 1 && ((d.holiday && saysHoliday) || entry(d)?.hours.special === true));
     if (found.some((d) => (withDate(d) ? (knowledge.rangesOn?.(id, d.date) ?? null) === null : entry(d) === undefined))) return false;
     for (const d of found) { if (withDate(d)) addDatedDay(n, id, name, d); else addHours(n, id, name, entry(d) as HoursEntry); }
     return true;

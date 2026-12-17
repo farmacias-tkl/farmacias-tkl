@@ -72,6 +72,30 @@ test("feriados: con fila se usa la del feriado; sin fila, hoy deriva y un día s
   assert.deepEqual(before.entries.filter((e) => e.noData).map((e) => e.key), [`sin-dato/${BRANCH_A}/2026-12-25`]);
 });
 
+test("un día que no es feriado con su fila en Feriados: vale esa fila, con la fecha y sin decir que es feriado; sin fila, el horario de siempre", () => {
+  const content = sampleContent();
+  content.feriados.push({ fecha: "2026-12-24", branchId: BRANCH_A, franjas: [{ from: "09:00", to: "13:00" }] });
+  const special = knowledgeSource(content, 3);
+  const onEve = new Date("2026-12-24T15:00:00.000Z");
+  const key = `feriados/2026-12-24/${BRANCH_A}`;
+  const eve = special.select("horarios", BRANCH_A, onEve);
+  assert.ok(eve.ok);
+  assert.deepEqual([eve.entries[0].key, eve.entries[0].fields.fecha, eve.entries[0].fields.franjas], [key, "hoy, jueves, con horario especial", "de 09:00 a 13:00"]);
+  assert.deepEqual(eve.entries[0].hours, { when: "today", dayName: "jueves", holiday: false, special: true, ranges: [{ from: "09:00", to: "13:00" }] });
+  // A más de un día lleva la fecha: "el jueves" solo parecería el horario de todos los jueves.
+  const before = special.select("horarios", BRANCH_A, new Date("2026-12-21T15:00:00.000Z"));
+  assert.ok(before.ok);
+  assert.deepEqual([before.entries[3].key, before.entries[3].fields.fecha, before.entries[3].hours?.date], [key, "el jueves 24 de diciembre, con horario especial", "24 de diciembre"]);
+  assert.equal(before.entries[3].day?.holiday, false);
+  // De la B no hay fila para el 24: su jueves de siempre.
+  assert.equal(special.rangesOn?.(BRANCH_B, "2026-12-24")?.key, `horarios/${BRANCH_B}/4`);
+  assert.equal(special.rangesOn?.(BRANCH_A, "2026-12-24")?.key, key);
+  assert.deepEqual(special.hoursToday?.(BRANCH_A, onEve)?.key, key);
+  // Abiertas en este momento, y lo que ya se dijo al pasar el cierre: con el horario de ese día.
+  assert.ok(special.openBranchesNow?.(onEve).some((b) => b.id === BRANCH_A && b.until === "13:00"));
+  assert.equal(special.stillHolds([key], onEve, new Date("2026-12-24T16:30:00.000Z")), false);
+});
+
 test("feriados: un año sin calendario no es un año sin feriados", () => {
   assert.equal(keys(source.select("horarios", BRANCH_A, new Date("2028-03-01T15:00:00.000Z"))), "OUT_OF_CALENDAR");
   assert.deepEqual([NATIONAL_CALENDAR.hasYear(2026), NATIONAL_CALENDAR.hasYear(2027), NATIONAL_CALENDAR.hasYear(2028)], [true, true, false]);

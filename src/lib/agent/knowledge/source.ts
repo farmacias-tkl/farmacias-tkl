@@ -9,6 +9,7 @@
  *   - Sin fila para esa sucursal y ese día ................. NO_ENTRY
  *   - Fecha de un año sin calendario de feriados ........... OUT_OF_CALENDAR
  *   - Feriado sin fila para esa sucursal ................... HOLIDAY_WITHOUT_ROW
+ *   Un día que no es feriado puede tener fila en Feriados (24/12, 31/12): vale esa. Sin fila, el horario de siempre.
  *
  * PURO: recibe el contenido y el calendario; no lee la base.
  */
@@ -17,6 +18,7 @@ import { AR_HOLIDAYS_2027 } from "../../holidays/ar-2027";
 import type { InsurerAtBranch, KnowledgeInsurer, KnowledgeSource, RawEntry, SelectResult, Topic } from "../core/model";
 import { joinOfferTexts, promotionOfferText, promotionParts } from "./offer-text";
 import { HOLIDAY_ROW, type CallCenterDay, type CallCenterWeekRow } from "../core/call-center-hours";
+import { dateSaid } from "../core/hours-text";
 import { isOwnSchedule, serviceKindOf, type ServiceRow } from "../core/service-flow";
 import { DEFAULT_DOUBT_KM, type DeliveryZone, type GeoPoint } from "../core/geo";
 import { activePromotions, arDayISO, dispatchBranchIds, entryKey, insurerKind, normalizeName, programNames, type DayRanges, type KnowledgeContent } from "./schema";
@@ -80,14 +82,21 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
     return rows.every((r) => r.seTrabaja) ? "se_trabaja" : rows.some((r) => r.seTrabaja) ? "sin_dato" : "no_se_trabaja";
   }
 
-  /** El horario de una sucursal en un día concreto: la fila del feriado si es feriado, la del día de la semana si no. */
+  /** El horario de una sucursal en un día concreto: la fila de esa fecha en Feriados si hay, sea feriado o no; la del día de la semana si no. Un feriado sin fila no usa la del día. */
   function hoursOn(branchId: string, dayISO: string, label: string, day: { when: "today" | "tomorrow" | "next"; dayName: string }): HoursDay {
     if (!calendar.hasYear(Number(dayISO.slice(0, 4))) || calendar.isUncertain?.(dayISO)) return { ok: false, reason: "OUT_OF_CALENDAR" };
     const dia = weekday(dayISO);
+    const ownRow = content.feriados.find((f) => f.fecha === dayISO && f.branchId === branchId);
     if (calendar.isHoliday(dayISO)) {
-      const row = content.feriados.find((f) => f.fecha === dayISO && f.branchId === branchId);
+      const row = ownRow;
       if (!row) return { ok: false, reason: "HOLIDAY_WITHOUT_ROW" };
       return { ok: true, entry: { key: entryKey("feriados", row), typedKey: "", fields: { fecha: `${label}, feriado`, franjas: rangesText(row.franjas) }, optional: [], hours: { ...day, holiday: true, ranges: row.franjas } } };
+    }
+    if (ownRow) {
+      // Con la fecha: "el jueves" solo parecería el horario de todos los jueves.
+      const date = day.when === "next" ? dateSaid(dayISO) : null;
+      const when = date === null ? label : `el ${day.dayName} ${date}`;
+      return { ok: true, entry: { key: entryKey("feriados", ownRow), typedKey: "", fields: { fecha: `${when}, con horario especial`, franjas: rangesText(ownRow.franjas) }, optional: [], hours: { ...day, ...(date === null ? {} : { date }), holiday: false, special: true, ranges: ownRow.franjas } } };
     }
     const row = content.horarios.find((h) => h.branchId === branchId && h.dia === dia);
     if (!row) return { ok: false, reason: "NO_ENTRY" };

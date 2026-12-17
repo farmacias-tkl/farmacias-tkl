@@ -155,7 +155,10 @@ const rowSchemas = {
    */
   horarios: z.object({ branchId: id, dia: z.number().int().min(1).max(7), franjas: dayRanges }).strict(),
 
-  /** Qué hace una sucursal en un feriado. Sin fila = sin dato, no "cerrado". */
+  /**
+   * Qué hace una sucursal en un feriado. Sin fila = sin dato, no "cerrado". También admite un día que
+   * no es feriado y tiene otro horario (24/12, 31/12): ahí, sin fila vale el horario de siempre.
+   */
   feriados: z.object({ fecha: day, branchId: id, franjas: dayRanges }).strict(),
 
   /**
