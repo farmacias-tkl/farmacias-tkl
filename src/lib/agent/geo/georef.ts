@@ -94,10 +94,12 @@ export function georefClient(options: GeorefOptions = {}): GeoClient {
 
   /** Elige entre lo que volvió: dentro del área que se atiende, y un solo lugar. */
   const choose = (found: Found[], precise: boolean, cut: boolean): GeoLookup => {
+    // Vino cortada: el que falta puede ser el bueno.
+    if (cut) return { ok: false, reason: "ambiguous" };
     if (found.length === 0) return { ok: false, reason: "not_found" };
     const here = found.filter((f) => inside(f.point));
     if (here.length === 0) return { ok: false, reason: "outside" };
-    if (cut || here.some((f) => haversineKm(f.point, here[0].point) > SAME_PLACE_KM)) return { ok: false, reason: "ambiguous" };
+    if (here.some((f) => haversineKm(f.point, here[0].point) > SAME_PLACE_KM)) return { ok: false, reason: "ambiguous" };
     return { ok: true, point: here[0].point, precise, areas: here[0].areas };
   };
 
@@ -111,14 +113,15 @@ export function georefClient(options: GeorefOptions = {}): GeoClient {
     const answers = await Promise.all([...areas.values()].map(async (area) => ({ area, got: await request("direcciones", { direccion: street, ...filterOf(area) }) })));
     if (answers.some((a) => a.got === null)) return { ok: false, reason: "error" };
 
-    const number = /\s(\d{1,5})$/.exec(street)?.[1] ?? null;
+    // "Calle 12 y 60" es una esquina: lo que sigue a la "y" con una o dos cifras es otra calle, no una altura.
+    const number = /\sy\s+(?:calle\s+)?\d{1,2}$/i.test(street) ? null : /\s(\d{1,5})$/.exec(street)?.[1] ?? null;
     const sides = number === null ? street.split(/\s+y\s+/i) : [street.slice(0, street.length - number.length)];
     const all: Found[] = [];
     for (const { area, got } of answers) for (const row of got?.rows ?? []) {
       const point = pointOf(row.ubicacion);
       const main = nameOf(row.calle), cross = nameOf(row.calle_cruce_1);
       const height = isObject(row.altura) ? row.altura.valor : null;
-      if (number !== null && height !== null && height !== undefined && String(height) !== number) continue;
+      if (number !== null && String(height ?? "") !== number) continue;
       const match = sides.length === 2
         ? worst(matchStreet(sides[0], main), matchStreet(sides[1], cross)) ?? worst(matchStreet(sides[0], cross), matchStreet(sides[1], main))
         : matchStreet(sides[0], main);
@@ -131,6 +134,9 @@ export function georefClient(options: GeorefOptions = {}): GeoClient {
     // Dijo el barrio o la localidad, no el partido entero: entre calles iguales vale la de ahí.
     const said = place.locality === undefined ? null : searchArea(place.locality).locality;
     const there = said === null ? [] : found.filter((f) => f.locality !== null && samePlaceName(f.locality, said));
+    // Es de otra localidad del mismo partido: no es la dirección que dijo. En la ciudad, Georef no da el barrio.
+    const elsewhere = said !== null && !searchArea(place.locality as string).whole && there.length === 0 && found.length > 0 && searchArea(place.locality as string).province !== "02" && found.every((f) => f.locality !== null);
+    if (elsewhere) return { ok: false, reason: "not_found" };
     return choose(there.length > 0 ? there : found, true, answers.some((a) => a.got?.cut === true));
   }
 

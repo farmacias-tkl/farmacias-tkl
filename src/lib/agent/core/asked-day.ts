@@ -42,6 +42,8 @@ const RANGE = new RegExp(`${B}(?:${DAY} (?:a|al|hasta|hasta el) (?:el )?${DAY}|t
 const TOMORROW = new RegExp(`(?<!${B}(?:la|esta|a|de|por|media) )${B}manana${E}`);
 const TODAY = new RegExp(`${B}(?:hoy|ahora|esta (?:manana|tarde|noche)|en este momento)${E}`);
 
+const DAY_AND_DATE = new RegExp(`${B}(?:el )?(?:${WEEKDAYS.join("|")}),? (?:el )?(?=\\d{1,2}(?:/\\d{1,2}| de (?:${MONTHS.join("|")})|\\s*(?:$|[?!.,;)]| (?:y|o) (?:el )?(?:${WEEKDAYS.join("|")}))))`, "g");
+
 const FEASTS: ReadonlyArray<[string, number, number]> = [["nochebuena", 24, 12], ["navidad", 25, 12], ["(?:fin de ano|ano viejo)", 31, 12], ["ano nuevo", 1, 1]];
 
 /** "De lunes a viernes", "todos los días": pregunta por la semana. La que viene puede tener otro horario: esa no. */
@@ -56,6 +58,8 @@ export function asksOtherWeek(text: string): boolean { const t = fold(text); ret
 export function askedDays(text: string): AskedDay[] | null {
   let t = fold(text);
   if (RANGE.test(t)) return null;
+  // "El viernes 25 de diciembre" es una fecha, no el próximo viernes. Un número que sigue con una hora ("lunes 9 a 13") no.
+  t = t.replace(DAY_AND_DATE, "el ");
   const found: AskedDay[] = [];
   if (new RegExp(`${B}pasado manana${E}`).test(t)) { found.push({ kind: "offset", days: 2 }); t = t.replace(/pasado manana/g, " "); }
   if (TOMORROW.test(t)) found.push({ kind: "offset", days: 1 });

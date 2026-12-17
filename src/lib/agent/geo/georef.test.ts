@@ -21,10 +21,11 @@ function test(name: string, fn: () => Promise<void> | void) {
   ));
 }
 
-interface Row { street: string; cross?: string; number?: number; locality?: string | null; partido?: string; province?: "02" | "06"; lat?: number | null; lng?: number | null }
+/** `number`: la altura que devuelve. Sin decirlo, la que se pidió; `null`, ninguna. */
+interface Row { street: string; cross?: string; number?: number | null; locality?: string | null; partido?: string; province?: "02" | "06"; lat?: number | null; lng?: number | null }
 const PROVINCES = { "02": "Ciudad Autónoma de Buenos Aires", "06": "Buenos Aires" };
 const address = (r: Row) => ({
-  calle: { nombre: r.street }, calle_cruce_1: { nombre: r.cross ?? null }, calle_cruce_2: { nombre: null }, altura: { valor: r.number ?? null },
+  calle: { nombre: r.street }, calle_cruce_1: { nombre: r.cross ?? null }, calle_cruce_2: { nombre: null }, altura: { valor: r.number },
   localidad: { nombre: r.locality ?? null }, departamento: { nombre: r.partido ?? "Comuna 5" }, provincia: { id: r.province ?? "02", nombre: PROVINCES[r.province ?? "02"] },
   ubicacion: { lat: r.lat === undefined ? -34.6 : r.lat, lon: r.lng === undefined ? -58.42 : r.lng },
 });
@@ -37,7 +38,9 @@ function fake(answer: (path: string, params: Params) => unknown, status = 200) {
     assert.equal(url.origin, "https://apis.datos.gob.ar");
     const path = url.pathname.replace("/georef/api/v2.1", ""), params = Object.fromEntries(url.searchParams);
     sent.push({ path, params, cache: init?.cache ?? null });
-    const body = answer(path, params);
+    const body = answer(path, params) as { direcciones?: Array<{ altura: { valor?: number | null } }> };
+    const asked = Number(/\s(\d{3,5})$/.exec(params.direccion ?? "")?.[1]) || null;
+    for (const row of body?.direcciones ?? []) if (row.altura.valor === undefined) row.altura.valor = asked;
     return { ok: status === 200, status, json: async () => body };
   }) as unknown as typeof fetch;
   return { sent, client: georefClient({ fetch: fetchFake }) };
@@ -83,6 +86,7 @@ test("el nombre de la calle tiene que coincidir: ni por una parte, ni por pareci
   assert.ok(both.ok && both.point.lat === -34.6);
   // La altura que volvió tiene que ser la que se pidió.
   assert.equal((await typo("Inventada", { street: "AV INVENTADA", number: 500 })).ok, false);
+  assert.equal((await typo("Inventada", { street: "AV INVENTADA", number: null })).ok, false, "vino la calle sola");
 });
 
 test("dos lugares a más de 1 km: ambiguo; cerca uno de otro, no; sin coordenadas, no se usa; fuera del área, tampoco", async () => {
@@ -94,6 +98,14 @@ test("dos lugares a más de 1 km: ambiguo; cerca uno de otro, no; sin coordenada
   // Si la respuesta vino cortada, puede faltar otra calle igual.
   const cut = fake(() => ({ ...rows({ street: "INVENTADA" }), total: 900 }));
   assert.deepEqual(await cut.client.locate(place("Inventada 1234, CABA")), { ok: false, reason: "ambiguous" });
+  const cutOutside = fake(() => ({ ...rows({ street: "INVENTADA", lat: -31.4, lng: -64.2 }), total: 900 }));
+  assert.deepEqual(await cutOutside.client.locate(place("Inventada 1234, CABA")), { ok: false, reason: "ambiguous" });
+});
+
+test("de otra localidad del mismo partido no es la dirección que dijo", async () => {
+  const munro = { street: "FICTICIO", number: 2100, locality: "Munro", partido: "Vicente López", province: "06" as const, lat: -34.55, lng: -58.53 };
+  assert.deepEqual(await fake(() => rows(munro)).client.locate(place("Ficticio 2100, Florida")), { ok: false, reason: "not_found" });
+  assert.equal((await fake(() => rows({ ...munro, locality: null })).client.locate(place("Ficticio 2100, Florida"))).ok, true);
 });
 
 test("una esquina: las dos calles tienen que ser las que dijo", async () => {
@@ -101,6 +113,9 @@ test("una esquina: las dos calles tienen que ser las que dijo", async () => {
   assert.equal((await client.locate(place("Ficticia y Santa Inventada, CABA"))).ok, true);
   assert.equal(sent[0].params.direccion, "Ficticia y Santa Inventada");
   assert.deepEqual(await fake(() => rows({ street: "AV SANTA INVENTADA", cross: "OTRA" })).client.locate(place("Ficticia y Santa Inventada, CABA")), { ok: false, reason: "not_found" });
+  // Dos calles con número: la segunda no es una altura.
+  const numbered = (cross: string) => fake(() => rows({ street: "CALLE 12", cross, number: null })).client.locate(place("Calle 12 y 60, CABA"));
+  assert.deepEqual([(await numbered("CALLE 60")).ok, (await numbered("CALLE 55")).ok], [true, false]);
 });
 
 test("un barrio o una localidad: el centro que da el servicio, con el nombre exacto; la ciudad entera es ambigua", async () => {

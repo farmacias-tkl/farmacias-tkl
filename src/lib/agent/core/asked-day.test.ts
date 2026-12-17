@@ -78,6 +78,14 @@ test("pregunta por otra semana: la que viene, o una con fechas (16/12)", () => {
 });
 test("pregunta por la semana: un rango o todos los días; la que viene, no (16/12)", () => {
   for (const text of ["¿Qué horario tienen de lunes a viernes?", "¿Abren todos los días?", "¿y entre semana?"]) assert.equal(asksWeek(text), true, text);
+});
+
+test("el día de la semana con su fecha es esa fecha, no el próximo con ese nombre", () => {
+  const date = (day: number, month: number | null) => [{ kind: "date", day, month, year: null }];
+  assert.deepEqual(askedDays("¿Qué sucursales abren el viernes 25 de diciembre?"), date(25, 12));
+  assert.deepEqual(askedDays("¿abren viernes 25/12?"), date(25, 12));
+  assert.deepEqual(askedDays("¿A qué hora cierran el viernes 25?"), date(25, null));
+  for (const text of ["¿abren lunes 9 a 13?", "¿el lunes a las 9 abren?", "¿abren el lunes?"]) assert.deepEqual(askedDays(text), [{ kind: "weekday", name: "lunes" }], text);
   for (const text of ["¿Abren el lunes?", "¿Y mañana?", "¿Qué horario hacen la semana que viene?", "¿A qué hora cierran hoy?"]) assert.equal(asksWeek(text), false, text);
 });
 

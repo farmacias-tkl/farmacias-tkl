@@ -338,7 +338,7 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
   /** Un feriado figura aunque su fecha no esté confirmada: de ese día `rangesOn` no da nada, y no se contesta con el siguiente. */
   function daysAhead(at: Date) {
     const today = arDayISO(at);
-    return Array.from({ length: DAYS_ANSWERED }, (_, offset) => { const date = addDays(today, offset); return { offset, date, dayName: DAY_NAMES[weekday(date) - 1], holiday: calendar.isHoliday(date) }; });
+    return Array.from({ length: DAYS_ANSWERED + 1 }, (_, offset) => { const date = addDays(today, offset); return { offset, date, dayName: DAY_NAMES[weekday(date) - 1], holiday: calendar.isHoliday(date) }; });
   }
 
   return { version, services, hoursToday, rangesOn, daysAhead, insurers, insurerAtBranch, insurerDisplayName, branchesAccepting, allBranchIds, publicBranchIds, branchLocality, branchNeighborhoods, branchPoint, deliveryZones, deliveryDoubtKm, branchAddress, callCenter, orderHours, openBranchesNow, insurerAsksToken, productClarification, optionPromotion, paymentMethods, dispatchBranchIds: dispatch, select, approvedText, joinApproved: joinOfferTexts, stillHolds };

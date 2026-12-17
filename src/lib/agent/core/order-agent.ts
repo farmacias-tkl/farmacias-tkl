@@ -76,6 +76,7 @@ export async function decideWithOrder(whole: ConversationSnapshot, deps: DecideD
   const shown: OrderForm = decision.reason === "ORDER_TAKEN" && decision.action === "reply" && form.status === "en_armado" ? { ...form, status: "lista" } : form;
   const noteDeps = {
     insurerName: (id: string) => deps.knowledge?.insurerDisplayName(id) ?? null,
+    planShipping: deps.knowledge !== null && planInTalk(s, deps.knowledge, form) !== null,
     branchName: (id: string) => (Object.hasOwn(names, id) ? String(names[id]) : null),
     // El link al recorrido se arma acá, con la dirección como está en la conversación: en la ficha no queda.
     route: (originBranchId: string, messageId: string | null) => {
@@ -88,6 +89,6 @@ export async function decideWithOrder(whole: ConversationSnapshot, deps: DecideD
     },
   };
   // Sin un pedido, una consulta por el costo del envío lleva su propia nota (17/12).
-  const note = hasOrder(form) ? renderFormNote(shown, noteDeps) : decision.action === "derive" && decision.reason === "SHIPPING_COST" ? renderShippingNote(form, { ...noteDeps, planShipping: deps.knowledge !== null && planInTalk(s, deps.knowledge, form) !== null }) : null;
+  const note = hasOrder(form) ? renderFormNote(shown, noteDeps) : decision.action === "derive" && decision.reason === "SHIPPING_COST" ? renderShippingNote(form, noteDeps) : null;
   return { decision, order: { form, events: intake.events, notice: intake.notice, note, summary: intake.seededSummary, modelUsage: intake.modelUsage, leakCodes: intake.leakCodes, replaced: intake.replaced } };
 }

@@ -74,7 +74,7 @@ import {
 } from "./pii-filter";
 import { joinKey } from "../channel/types";
 import { MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION } from "./gate-patterns";
-import { INSURER_UNDER_REVIEW_ORDER_TEXT, INSURER_UNDER_REVIEW_TEXT, STATES_AN_AMOUNT, insurerOutcome, isPlainName, type InsurerMode, type InsurerOutcome, type InsurerTemplate } from "./insurer-reply";
+import { INSURER_UNDER_REVIEW_ORDER_TEXT, INSURER_UNDER_REVIEW_TEXT, STATES_AN_AMOUNT, insurerOutcome, isPlainName, planBranches, type InsurerMode, type InsurerOutcome, type InsurerTemplate } from "./insurer-reply";
 import { checkDraft, INSURER_DENIAL, MAX_REPLY_CHARS, type PostRule } from "./post-rules";
 import type { RedactedRule } from "./facts";
 import { asksPrice, dayOptions, PRICE_ASK_TEXT, readQueries, redactedReply, type Query, type RedactedInfo } from "./redacted";
@@ -497,24 +497,34 @@ export function hoursNoticeFor(d: Decision, s: ConversationSnapshot, deps: Pick<
   return withNotice("HANDOFF", HANDOFF_TEXT);
 }
 
+/** Lo público de este tramo, con texto. */
+const saidInSegment = (s: ConversationSnapshot): SnapshotMessage[] => { const from = segmentMs(s); return publicOf(s).filter((m) => m.text !== null && (from === null || new Date(m.at).getTime() >= from)); };
+/**
+ * ¿Venía hablando de un anticonceptivo? Vale lo último que el agente le contestó de una obra
+ * social (si fue el plan, o la común por otra cosa) y lo que el cliente escribió después.
+ */
+function contraceptiveTalk(s: ConversationSnapshot, knowledge: KnowledgeSource): boolean {
+  const said = saidInSegment(s);
+  const names = knowledge.insurers.flatMap((i) => { const name = knowledge.insurerDisplayName(i.id); return name === null ? [] : [{ name, plan: isContraceptivePlan(i.id) }]; });
+  const at = lastIndex(said, (m) => m.author === "agent" && names.some(({ name }) => (m.text as string).includes(name)));
+  return (at !== -1 && names.some(({ name, plan }) => plan && (said[at].text as string).includes(name))) || said.slice(at + 1).some((m) => m.author === "customer" && namesContraceptive(m.text as string));
+}
+
 /**
  * El plan anticonceptivos (plans.ts) con que el cliente pide o consulta, por su nombre: el del
  * pedido, el que el agente ya le nombró en este tramo, o el de la obra social y el anticonceptivo
  * que escribió. `null`: ninguno, o la planilla no lo tiene o no dice dónde se atiende.
  */
 export function planInTalk(s: ConversationSnapshot, knowledge: KnowledgeSource, form: OrderForm | null): string | null {
-  const usable = (id: string) => { const name = knowledge.insurerDisplayName(id); return name !== null && isPlainName(name) && knowledge.branchesAccepting(id).length > 0 ? name : null; };
+  const usable = (id: string) => { const name = knowledge.insurerDisplayName(id); return name !== null && isPlainName(name) && planBranches(id, knowledge).length > 0 ? name : null; };
   if (form !== null && hasOrder(form)) { const plan = planOf(form); return plan === null ? null : usable(plan); }
   const plans = knowledge.insurers.filter((i) => i.kind === "obra_social" && isContraceptivePlan(i.id)).flatMap((i) => usable(i.id) ?? []);
-  if (plans.length === 0) return null;
-  const from = segmentMs(s);
-  const said = publicOf(s).filter((m) => m.text !== null && (from === null || new Date(m.at).getTime() >= from));
-  const told = plans.find((name) => said.some((m) => m.author === "agent" && (m.text as string).includes(name)));
+  if (plans.length === 0 || !contraceptiveTalk(s, knowledge)) return null;
+  const said = saidInSegment(s);
+  const told = [...said].reverse().flatMap((m) => (m.author === "agent" ? plans.find((name) => (m.text as string).includes(name)) ?? [] : []))[0];
   if (told !== undefined) return told;
-  const customer = said.filter((m) => m.author === "customer");
-  if (!customer.some((m) => namesContraceptive(m.text as string))) return null;
   try {
-    const read = filterConversation(customer, { ...DEFAULT_PII_FILTER_CONFIG, prescriptionDomains: s.config.prescriptionDomains, insurers: knowledge.insurers, contactNames: [...(s.contactNames ?? [])] });
+    const read = filterConversation(said.filter((m) => m.author === "customer"), { ...DEFAULT_PII_FILTER_CONFIG, prescriptionDomains: s.config.prescriptionDomains, insurers: knowledge.insurers, contactNames: [...(s.contactNames ?? [])] });
     const plan = withContraceptivePlan(read.insurerIds, knowledge.insurers).find(isContraceptivePlan);
     return plan === undefined ? null : usable(plan);
   } catch { return null; }
@@ -864,7 +874,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     // "¿Y para anticonceptivos?": es la que venía nombrando, si es una sola.
     if (contraceptive && askedInsurers.length === 0 && namedInsurers.length === 1 && isContraceptivePlan(namedInsurers[0])) askedInsurers = [...namedInsurers];
   };
-  const saidBefore = publicMessages.some((m) => m.author === "customer" && m.text !== null && (segmentStart === null || m.at.getTime() >= segmentStart) && namesContraceptive(m.text));
+  const saidBefore = knowledgeOrNull !== null && contraceptiveTalk(s, knowledgeOrNull);
   settleInsurers(planNow || saidBefore);
   if (asked.unlistedInsurer) return underReview();
   // Qué se puede decir de cada una, según la modalidad (insurer-reply.ts). Si de alguna no se
@@ -1359,7 +1369,8 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   // "Hoy" es el día en que escribió el cliente: si ya es otro día, no se sabe a cuál se refiere.
   if (topic === "horarios" && unanswered.some((m) => arDay(m.at) !== arDay(now))) return derive("DAY_CHANGED", known);
   // Las que abren ese día (17/12): no se pregunta cuál. Se listan, o pasa a una persona si de alguna no hay dato.
-  if (topic === "horarios" && whichOpen && branches !== null) {
+  if (topic === "horarios" && whichOpen) {
+    if (branches === null) return derive("NO_ENTRY", known);
     const days = unansweredSays(asksOtherWeek) ? null : resolveDays(askedDays(turnQuery) ?? [], knowledge.daysAhead?.(now) ?? []);
     const open = (days ?? []).map((day) => openBranchesOn(day, { knowledge, branches, branchNames, now }));
     const text = open.map((o) => o?.text ?? "").join(" ");

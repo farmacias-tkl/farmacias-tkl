@@ -26,8 +26,8 @@ test("la común pasa a ser el plan, si la planilla lo tiene", () => {
   assert.deepEqual([isContraceptivePlan(PLAN), isContraceptivePlan("os-alfa"), isContraceptivePlan("-anticonceptivos")], [true, false, false]);
 });
 test("las palabras", () => {
-  for (const t of ["pastillas anticonceptivas", "un ANTICONCEPTIVO", "anticonceptibas", "anticonseptivos", "tomo anticoncepción oral", "anovulatorios"]) assert.equal(namesContraceptive(t), true, t);
-  for (const t of ["preservativos", "un jarabe", "la pastilla del día después", "anticonceptivo de emergencia", "concepto"]) assert.equal(namesContraceptive(t), false, t);
+  for (const t of ["pastillas anticonceptivas", "un ANTICONCEPTIVO", "anticonceptibas", "anticonseptivos", "tomo anticoncepción oral", "anovulatorios", "no consigo mis anticonceptivos", "¿no tienen anticonceptivos?"]) assert.equal(namesContraceptive(t), true, t);
+  for (const t of ["preservativos", "un jarabe", "la pastilla del día después", "anticonceptivo de emergencia", "concepto", "No tomo anticonceptivos, es para un jarabe", "no es un anticonceptivo"]) assert.equal(namesContraceptive(t), false, t);
 });
 test("qué se contesta, según cómo lo recibe", () => {
   const { source, branchNames } = KNOWLEDGE.zonas_plan();

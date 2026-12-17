@@ -24,6 +24,7 @@ import { crossMessageCodes, finalCheck, type LeakCode } from "./final-check";
 import { HOME_DELIVERY_OPTION, MENU_LEAVE_ORDER_OPTIONS, MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION, PICKUP_OPTION, prescriptionLinkRegex } from "./gate-patterns";
 import { closedOrderRound, runGates } from "./gates";
 import { isGreetingOnly } from "./greeting";
+import { planBranches } from "./insurer-reply";
 import { readInsurers } from "./insurer-written";
 import type { AgentModel, ExtractOutput, KnowledgeSource, ModelMessage, ModelResult, ModelUsage } from "./model";
 import { saysCancellation } from "./operator-matters";
@@ -218,7 +219,7 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
   const insurerName = (id: string) => knowledge?.insurerDisplayName(id) ?? id;
   const shownBranch = (id: string) => `TKL ${(branches.find((b) => b.id === id)?.name ?? "").replace(/^tkl\s+/i, "")}`.trim();
   /** Con un anticonceptivo en el pedido, la cobertura es el plan, y se retira solo donde se atiende (17/12). */
-  const withPlan = (meta: Meta) => { if (knowledge !== null) settlePlan(form, knowledge.insurers, (id) => knowledge.branchesAccepting(id), insurerName, shownBranch, meta); };
+  const withPlan = (meta: Meta) => { if (knowledge !== null) settlePlan(form, knowledge.insurers, (id) => planBranches(id, knowledge), insurerName, shownBranch, meta); };
   /** La pregunta del plan ofrece también el envío: "prefiero el envío" lo elige. Con una sucursal nombrada, eligió esa. */
   const prefersDelivery = (text: string, previous: SnapshotMessage | null) => form.asked?.kind === "pickup_branch" && (previous?.text ?? "").includes(PLAN_PICKUP_END) && !QUESTION.test(text) && matchBranch(text, branches, false).kind === "none";
   const active = () => form.items.filter((i) => i.status !== "quitado");
@@ -522,7 +523,7 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
         if (item.product.status !== "ok") { form.itemsUnread = true; continue; }
         const value = (f: typeof item.quantity) => (f.status === "ok" ? f.value : null);
         const product = item.product.value;
-        addItem(form, { product, presentation: value(item.presentation), concentration: value(item.concentration), quantity: value(item.quantity), contraceptive: item.contraceptive }, knowledge?.productClarification?.(product) ?? null,
+        addItem(form, { product, presentation: value(item.presentation), concentration: value(item.concentration), quantity: value(item.quantity), contraceptive: item.note === "POSSIBLY_CANCELLED" ? false : item.contraceptive }, knowledge?.productClarification?.(product) ?? null,
           { ...menu, by: "cliente", messageId: item.messageId }, item.note === null || item.note === "CORRECTED" ? "vigente" : "a_confirmar");
       }
       // Nombró el plan con todas las letras: vale aunque ningún producto se haya leído como un anticonceptivo.
@@ -608,7 +609,7 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
     const plan = planOf(form);
     const label: Meta = { at: now, messageId: null, by: "menu" };
     if (form.mode.value === null && (s.orderMode === "pickup" || s.orderMode === "delivery")) setField(form, "mode", s.orderMode, "etiqueta", label);
-    if (form.mode.value === "pickup" && form.branch.value === null && typeof s.branchId === "string" && (plan === null || knowledge === null || knowledge.branchesAccepting(plan).length === 0 || knowledge.branchesAccepting(plan).includes(s.branchId))) setField(form, "branch", s.branchId, "etiqueta", label);
+    if (form.mode.value === "pickup" && form.branch.value === null && typeof s.branchId === "string" && (plan === null || knowledge === null || planBranches(plan, knowledge).length === 0 || planBranches(plan, knowledge).includes(s.branchId))) setField(form, "branch", s.branchId, "etiqueta", label);
     // La conversación está asignada a una persona: el pedido es suyo, haya escrito o no.
     if (s.assignee.kind === "human") markTaken(form, { at: now, messageId: null, by: "operador" });
   }

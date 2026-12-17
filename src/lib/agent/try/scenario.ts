@@ -121,8 +121,9 @@ function parseScenario(v: unknown, options: TryOptions): TryScenario | null {
   if (v.replyStyle !== undefined && v.replyStyle !== "redactado") return null;
   const replyStyle = v.replyStyle === "redactado" ? { replyStyle: "redactado" as const } : {};
   if (v.waiting !== undefined && typeof v.waiting !== "boolean") return null;
-  const provider = GEO_PROVIDERS.find((p) => p === v.geolocation);
-  if (v.geolocation !== undefined && provider === undefined) return null;
+  // Una pantalla abierta de antes manda sí o no: era Google.
+  const provider = v.geolocation === true ? "google" as const : GEO_PROVIDERS.find((p) => p === v.geolocation);
+  if (v.geolocation !== undefined && v.geolocation !== false && provider === undefined) return null;
   const geolocation = provider === undefined ? {} : { geolocation: provider };
   const waiting = v.waiting === true;
   const kind = TRY_KINDS.find((k) => k === v.kind);

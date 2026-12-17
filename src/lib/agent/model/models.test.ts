@@ -58,11 +58,11 @@ const NO_LOG = { conversationId: null, record: async () => {} };
 // ── Anthropic, con cliente falso ─────────────────────────────────────────────────────
 
 test("clasificar: arma el pedido con el texto ya filtrado, la lista de temas y salida estructurada", async () => {
-  const { client, requests, options } = fakeClient(() => response({ topic: "horarios", intent: "consulta", clear: true, matter: null }));
+  const { client, requests, options } = fakeClient(() => response({ topic: "horarios", intent: "consulta", clear: true, matter: null, contraceptive: false }));
   let clock = 1000;
   const model = anthropicModel({ ...NO_LOG, client, now: () => (clock += 250) });
   const r = await model.classify({ messages: safeMessages("Hola, mi dni es 30.555.000. ¿A qué hora cierran?"), topics: TOPICS });
-  assert.deepEqual(r, { ok: true, value: { topic: "horarios", intent: "consulta", clear: true, matter: null }, usage: { task: "classify", model: DEFAULT_TASKS.classify.model, inputTokens: 120, outputTokens: 30, ms: 250 } });
+  assert.deepEqual(r, { ok: true, value: { topic: "horarios", intent: "consulta", clear: true, matter: null, contraceptive: false }, usage: { task: "classify", model: DEFAULT_TASKS.classify.model, inputTokens: 120, outputTokens: 30, ms: 250 } });
   assert.equal(requests.length, 1);
   // Sin reintentos del SDK: ante una falla el agente deriva.
   assert.deepEqual(options, [{ maxRetries: 0 }]);
@@ -81,7 +81,7 @@ test("clasificar: arma el pedido con el texto ya filtrado, la lista de temas y s
 test("clasificar con las listas cerradas: manda las opciones, y solo se puede devolver una de ellas (16/12)", async () => {
   const services = [{ id: "aplicacion_de_vacunas", name: safe("Aplicación de vacunas") }, { id: "aplicaciones_en_general", name: safe("Aplicaciones en general, sin decir cuál") }];
   const places = [{ id: "sucursal_tilo", kind: "sucursal" as const, name: safe("Tilo") }, { id: "zona_loma_falsa", kind: "barrio" as const, name: safe("Loma Falsa") }];
-  const base = { topic: "servicios", intent: "consulta", clear: true, matter: null };
+  const base = { topic: "servicios", intent: "consulta", clear: true, matter: null, contraceptive: false };
   const ask = async (value: unknown) => {
     const { client, requests } = fakeClient(() => response(value));
     const r = await anthropicModel({ ...NO_LOG, client }).classify({ messages: safeMessages("Hola, ¿hacen aplicaciones?"), topics: TOPICS, services, places });
@@ -119,7 +119,7 @@ test("redactar y verificar: mandan las entradas con su clave; verificar no manda
 });
 
 test("extraer el pedido: manda solo los mensajes, y una respuesta fuera del esquema no da un valor", async () => {
-  const items = [{ message: 1, span: "dos ibuprofeno", product: "ibuprofeno", presentation: null, concentration: null, quantity: "dos", kind: "item" }];
+  const items = [{ message: 1, span: "dos ibuprofeno", product: "ibuprofeno", presentation: null, concentration: null, quantity: "dos", kind: "item", contraceptive: false }];
   const { client, requests } = fakeClient(() => response({ items }));
   const r = await anthropicModel({ ...NO_LOG, client }).extract({ messages: safeMessages("quiero dos ibuprofeno") });
   assert.deepEqual(r.ok && r.value, { items });
@@ -136,10 +136,10 @@ test("extraer el pedido: manda solo los mensajes, y una respuesta fuera del esqu
 test("una negativa, una respuesta cortada, vacía o que no cumple el esquema no dan un valor", async () => {
   const cases: [ParseResponse, string][] = [
     [response(null, "refusal"), "refusal"],
-    [response({ topic: "horarios", intent: "consulta", clear: true, matter: null }, "refusal"), "refusal"],
-    [response({ topic: "horarios", intent: "consulta", clear: true, matter: null }, "max_tokens"), "invalid_output"],
+    [response({ topic: "horarios", intent: "consulta", clear: true, matter: null, contraceptive: false }, "refusal"), "refusal"],
+    [response({ topic: "horarios", intent: "consulta", clear: true, matter: null, contraceptive: false }, "max_tokens"), "invalid_output"],
     [response(null), "invalid_output"],
-    [response({ topic: "farmacias_de_turno", intent: "consulta", clear: true, matter: null }), "invalid_output"],
+    [response({ topic: "farmacias_de_turno", intent: "consulta", clear: true, matter: null, contraceptive: false }), "invalid_output"],
     [response({ topic: "horarios", intent: "consulta" }), "invalid_output"],
     [response("horarios"), "invalid_output"],
   ];

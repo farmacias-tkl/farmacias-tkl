@@ -169,12 +169,15 @@ export function answeredPlace(answer: string, before: string, known: readonly st
   const own = placeText(answer, known);
   if (own?.kind === "address") return own;
   const first = answer.trim().split(/[\n;,]+/)[0] ?? "";
-  const { rest } = withoutLead(first);
+  const { rest, where } = withoutLead(first);
   const name = rest.replace(POSTAL_CODE, "").replace(/[\s.]+$/, "").replace(/\s+/g, " ").trim();
   const city = THEN_CITY.exec(name);
   const locality = city ? city[1].trim() : name;
   if (answer.length > PLACE_MESSAGE_MAX_CHARS || /[?¿@]/.test(answer) || PERSONAL.test(fold(first)) || STARTS_PERSONAL.test(fold(first)) || !(isPublicPlace(locality) || isName(locality))) return own;
   const prior = placeText(before, known);
+  // Un nombre que no se reconoce y no dice que sea un lugar puede ser el de una persona: no sale.
+  const isPlace = isPublicPlace(locality) || known.some((k) => areaKey(k) === areaKey(locality)) || where || HAS_PLACE_WORD.test(fold(locality));
+  if (!isPlace) return prior?.kind === "address" ? { text: streetOf(prior), kind: "address", unsure: true } : own;
   return prior?.kind === "address" ? { text: `${streetOf(prior)}, ${locality}`, kind: "address", locality } : { text: locality, kind: "area" };
 }
 

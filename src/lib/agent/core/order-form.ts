@@ -266,7 +266,9 @@ export function settlePlan(f: OrderForm, insurers: readonly KnowledgeInsurer[], 
   const plan = planOf(f), branch = f.branch.value;
   if (plan === null || branch === null || f.mode.value !== "pickup" || f.taken) return events;
   const at = accepting(plan);
-  if (at.length === 0 || at.includes(branch)) return events;
+  if (at.includes(branch)) return events;
+  // No se sabe dónde se atiende, o está suspendido: la sucursal queda escrita, sin confirmar, y lo ve una persona.
+  if (at.length === 0) { if (f.branch.state === "confirmado") f.branch = { ...f.branch, state: "falta_confirmar" }; return events; }
   f.branch = field("falta_confirmar");
   return [...events, record(f, meta, "sucursal", branchName(branch), PENDING, true)];
 }
@@ -365,7 +367,7 @@ export function addItem(f: OrderForm, input: ItemInput, clarification: ItemClari
     presentation: stated(input.presentation, details.length > 0 ? "a_confirmar" : "falta_confirmar", meta.messageId),
     concentration: stated(input.concentration, "falta_confirmar", meta.messageId),
     quantity: stated(input.quantity, "falta_confirmar", meta.messageId),
-    details, status, messageId: meta.messageId, ...(input.contraceptive === true || namesContraceptive(input.product) ? { contraceptive: true as const } : {}),
+    details, status, messageId: meta.messageId, ...(input.contraceptive ?? namesContraceptive(input.product) ? { contraceptive: true as const } : {}),
   };
   f.items.push(item);
   record(f, meta, "ítem agregado", null, input.product, true);
@@ -537,19 +539,20 @@ export interface NoteDeps {
   branchName(id: string): string | null;
   /** El link al recorrido en el mapa, desde la sucursal de salida hasta la dirección de ese mensaje. `null`: no se puede armar. */
   route?(originBranchId: string, messageId: string | null): string | null;
-  /** La consulta de envío es con el plan anticonceptivos (17/12). */
+  /** El pedido o la consulta es con el plan anticonceptivos, y se trabaja (17/12). */
   planShipping?: boolean;
 }
 
 /** Lo del envío, para el operador. Al cliente no se le dice: el costo lo confirma una persona. */
 function deliveryLines(d: NonNullable<OrderForm["delivery"]>, deps: NoteDeps): string[] {
+  const plan = deps.planShipping === true;
   if (d.result === "fuera_de_zona") return ["Envío: la dirección está fuera de zona de envío."];
   if (d.result === "ambigua") return ["Envío: hay más de un lugar con esa dirección. Falta confirmar el barrio o la localidad."];
   if (d.result === "no_ubicada" || d.zone === null || d.originBranchId === null) return ["Envío: no se pudo ubicar la dirección en el mapa."];
   const name = deps.branchName(d.originBranchId);
   const origin = name === null ? "una sucursal sin nombre cargado" : `TKL ${name.replace(/^tkl\s+/i, "")}`;
   const km = d.km === null ? null : `Distancia en auto: ${String(d.km).replace(".", ",")} km.`;
-  const fare = d.result === "ok" && d.fare !== null ? `Tarifa de la planilla: $${d.fare.toLocaleString("es-AR")}, a confirmar por el operador.`
+  const fare = d.result === "ok" && d.fare !== null ? `Tarifa de la planilla${plan ? ", si es fuera de CABA" : ""}: $${d.fare.toLocaleString("es-AR")}, a confirmar por el operador.`
     : d.result === "duda" ? "Está en el margen de duda de la tarifa: la define el operador."
     : d.result === "sin_tarifa" ? "La zona no tiene tarifa cargada." : null;
   const line = [`Envío: zona ${d.zone}, sale de ${origin}.`, ...(km === null || fare === null ? ["No se pudo calcular la distancia."] : [km, fare])].join(" ");
@@ -573,7 +576,7 @@ export function renderFormNote(f: OrderForm, deps: NoteDeps): string {
   if (f.mode.value === "delivery") {
     lines.push(`Dirección: ${f.billing.address ? "recibida" : "falta"}`);
     if (f.billing.address && f.delivery) lines.push(...deliveryLines(f.delivery, deps));
-    if (planOf(f) !== null) lines.push(PLAN_SHIPPING_NOTE);
+    if (deps.planShipping === true) lines.push(PLAN_SHIPPING_NOTE);
   }
   else if (f.branch.state !== "no_aplica") {
     const name = f.branch.value === null ? null : deps.branchName(f.branch.value);

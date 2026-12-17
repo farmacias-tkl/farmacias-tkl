@@ -76,7 +76,7 @@ const INSISTS = word("y mi pedido|mi pedido\\s*\\?|me (?:atienden|pueden atender
  * se puede pagar (17/12).
  */
 const CLINICAL = word(
-  "qu[eé] (?:puedo|podr[ií]a|me conviene|debo|deber[ií]a|tengo que|le puedo|le doy|le damos|tomo|me pongo)(?: (?:tomar|dar|darle|aplicar|poner|ponerle))?(?= |\\?|$)(?! el colectivo)(?! (?:pagar|abonar|(?:usar|hacer) para (?:pagar|abonar))(?![a-záéíóúñ]))"
+  "qu[eé] (?:puedo|podr[ií]a|me conviene|debo|deber[ií]a|tengo que|le puedo|le doy|le damos|tomo|me pongo)(?: (?:tomar|dar|darle|aplicar|poner|ponerle))?(?= |\\?|$)(?! el colectivo)(?! (?:(?:pagar|abonar)(?:l[eo]s?|las?|te|se)?|(?:usar|hacer) para (?:pagar|abonar)(?:l[eo]s?|las?|te|se)?)(?![a-záéíóúñ]))"
   + "|qu[eé] cantidad (?:de [a-záéíóúñ ]{1,30})?(?:le doy|le damos|tomo|tomar|se toma|debo|tengo que)"
   + "|qu[eé] (?:me |le |nos )?(?:recomiend[a-zá]*|recomend[a-zá]*|aconsej[a-zá]*|suger[a-zá]*|conviene)"
   + "|(?:se puede|puedo|puede|podr[ií]a) (?:tomar|tomarlo|tomarla|mezclar|combinar|darle)"

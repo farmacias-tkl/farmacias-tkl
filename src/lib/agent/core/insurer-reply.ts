@@ -126,10 +126,14 @@ export function isProgramName(name: string): boolean {
  */
 export const STATES_AN_AMOUNT = /%|\$|(?<!\p{L})(?:por\s+ciento|mitad|medio\s+precio|gratis|gratuit[oa]s?|pesos?)(?!\p{L})/iu;
 
+/** Dónde se atiende el plan anticonceptivos. Vacía: está suspendido, o ninguna sucursal figura. */
+export const planBranches = (insurerId: string, knowledge: KnowledgeSource): string[] =>
+  (knowledge.insurers.find((i) => i.id === insurerId)?.status === "se_trabaja" ? [...knowledge.branchesAccepting(insurerId)] : []);
+
 /** El plan anticonceptivos del pedido, escrito para el texto, con las sucursales que lo atienden. `null`: falta un nombre o no hay ninguna. */
 export function planPlacesFor(insurerId: string, knowledge: KnowledgeSource, branchNames: Readonly<Record<string, string>>): { plan: string; where: string; branchIds: string[] } | null {
   const plan = knowledge.insurerDisplayName(insurerId);
-  const branchIds = knowledge.branchesAccepting(insurerId);
+  const branchIds = planBranches(insurerId, knowledge);
   const where = branchIds.length === 0 ? null : placesText(branchIds, { knowledge, mode: "pickup", branchId: null, branchNames });
   return plan === null || !isPlainName(plan) || where === null ? null : { plan, where, branchIds };
 }
@@ -195,7 +199,8 @@ function coverageOutcome(insurerId: string, c: InsurerContext): InsurerOutcome {
   // El plan anticonceptivos (17/12) se atiende en algunas sucursales: si la elegida no es una de esas, o no hay ninguna
   // elegida para retirar, se nombran las que sí y se ofrece también el envío. Nunca se dice cuál no, ni si falta el dato.
   if (isContraceptivePlan(insurerId)) {
-    const accepting = c.knowledge.branchesAccepting(insurerId);
+    const accepting = planBranches(insurerId, c.knowledge);
+    if (c.knowledge.insurers.find((i) => i.id === insurerId)?.status !== "se_trabaja") return { ok: false, reason: "INSURER_NOT_ACCEPTED" };
     if (accepting.length === 0) return { ok: false, reason: "INSURER_NO_DATA" };
     // El envío sale igual, despache la sucursal que despache: lo atienden las del plan.
     if (c.mode === "delivery") return { ok: true, template: "INSURER_ACCEPTED_DELIVERY", text: `Sí, trabajamos con ${name}. El ${PLAN_SHIPPING}. ${OPERATOR_CONFIRMS}`, branchIds: accepting, named: [], all: false };
