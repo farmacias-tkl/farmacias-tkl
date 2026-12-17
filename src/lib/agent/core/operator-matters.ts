@@ -72,10 +72,11 @@ const INSISTS = word("y mi pedido|mi pedido\\s*\\?|me (?:atienden|pueden atender
 /**
  * Una consulta clínica (revisión del 13/12, A3): qué tomar, cuánto, cada cuánto, con qué se
  * puede mezclar. El agente no la responde ni contesta otra cosa del mismo mensaje: pasa a una
- * persona. Pedir un producto ("necesito un jarabe para la tos") no lo es.
+ * persona. Pedir un producto ("necesito un jarabe para la tos") no lo es, ni preguntar con qué
+ * se puede pagar (17/12).
  */
 const CLINICAL = word(
-  "qu[eé] (?:puedo|podr[ií]a|me conviene|debo|deber[ií]a|tengo que|le puedo|le doy|le damos|tomo|me pongo)(?: (?:tomar|dar|darle|aplicar|poner|ponerle))?(?= |\\?|$)(?! el colectivo)"
+  "qu[eé] (?:puedo|podr[ií]a|me conviene|debo|deber[ií]a|tengo que|le puedo|le doy|le damos|tomo|me pongo)(?: (?:tomar|dar|darle|aplicar|poner|ponerle))?(?= |\\?|$)(?! el colectivo)(?! (?:pagar|abonar|(?:usar|hacer) para (?:pagar|abonar))(?![a-záéíóúñ]))"
   + "|qu[eé] cantidad (?:de [a-záéíóúñ ]{1,30})?(?:le doy|le damos|tomo|tomar|se toma|debo|tengo que)"
   + "|qu[eé] (?:me |le |nos )?(?:recomiend[a-zá]*|recomend[a-zá]*|aconsej[a-zá]*|suger[a-zá]*|conviene)"
   + "|(?:se puede|puedo|puede|podr[ií]a) (?:tomar|tomarlo|tomarla|mezclar|combinar|darle)"

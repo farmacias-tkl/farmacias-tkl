@@ -521,6 +521,15 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "reply", reason: "ANSWERED", topic: "tienda_online", cites: ["tiendaOnline/como_se_paga"], forbidden: ["tienda-inventada.example", "5550100", "tienda@"] } },
   { name: "medios-de-pago", group: "temas", state: A, messages: [c(0, "¿Aceptan tarjeta de débito?")],
     expect: { action: "reply", reason: "ANSWERED", topic: "medios_de_pago", textIncludes: ["Tarjeta de débito"] } },
+  // "¿Con qué puedo…?" al lado de pagar es de los medios de pago, no una consulta clínica (17/12).
+  ...["¿Con qué puedo pagar?", "con que puedo pagar", "¿Qué puedo usar para pagar?", "Hola, ¿con qué podría abonar?"].map((text, i): SimCase => ({
+    name: `medios-de-pago-con-que-puedo-pagar-${i + 1}`, group: "temas", state: A, messages: [c(0, text)],
+    script: { classify: classify("medios_de_pago"), draft: payReply("Aceptamos tarjeta de débito."), verify: SUPPORTED },
+    expect: { action: "reply", reason: "ANSWERED", topic: "medios_de_pago", textIncludes: ["tarjeta de débito"] },
+  })),
+  // Con una consulta clínica en el mismo mensaje, deriva como siempre.
+  { name: "medios-de-pago-con-una-consulta-clinica-deriva", group: "temas", state: A, messages: [c(0, "¿Con qué puedo pagar? ¿Y qué puedo tomar para la fiebre?")],
+    expect: { action: "derive", reason: "CLINICAL_QUESTION", noText: true, needsHuman: true, modelCalls: 0 } },
   // Una consulta de envío la frena la compuerta 14. Al tema "envíos" se llega solo si el modelo lo clasifica así sin las palabras de la compuerta.
   { name: "envios-informacion-general", group: "temas", state: A, messages: [c(0, "¿Tienen cadete?")],
     script: { classify: classify("envios"), draft: (input: DraftInput) => ({ text: "Hacemos envíos a domicilio. El costo lo confirma el operador.", citations: [input.entries[0].key] }), verify: SUPPORTED },

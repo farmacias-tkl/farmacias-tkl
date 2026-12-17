@@ -195,6 +195,8 @@ void (async () => {
     assert.equal(promo.decision.reason, "REDACTED", JSON.stringify(promo.decision));
     const pay = await run([c(0, "¿cómo se puede pagar?")], { understand: reads([{ kind: "medios_de_pago" }]), compose: (i: ComposeInput) => ({ sentences: [{ text: `Podés pagar con ${readSafeText(i.facts[0].fields.medio)}.`, facts: [i.facts[0].id] }], unanswered: [] }), verify: YES });
     assert.match(pay.decision.text ?? "", /^Podés pagar con /);
+    const payWith = await run([c(0, "¿Con qué puedo pagar?")], { understand: reads([{ kind: "medios_de_pago" }]), compose: (i: ComposeInput) => ({ sentences: [{ text: `Podés pagar con ${readSafeText(i.facts[0].fields.medio)}.`, facts: [i.facts[0].id] }], unanswered: [] }), verify: YES });
+    assert.deepEqual([payWith.decision.action, payWith.decision.reason], ["reply", "REDACTED"]);
     const chat = await run([c(0, "¿hasta qué hora atienden por acá?")], { understand: reads([{ kind: "atencion_por_chat" }]), compose: writes(["{f1}", "f1"]) });
     assert.match(chat.decision.text ?? "", /lunes a viernes/i);
     assert.deepEqual(tasks(chat), ["understand", "compose"], "un texto del código no necesita la segunda lectura");
