@@ -437,6 +437,25 @@ test("rama 2 · el aviso de fuera de horario se mantiene mientras siga cerrado; 
   assert.equal(r(new Date(night.getTime() + 60_000), withSheet, { config: { ...CONFIG, mode: "suggest" } }), "recalculate:MODE_NO_LONGER_ALLOWS");
 });
 
+test("17/12 · el aviso de que responde una persona se mantiene en horario; si cerró el chat o ya se dijo, se decide de nuevo", async () => {
+  const content = sampleContent();
+  content.atencionCallCenter = [1, 2, 3, 4, 5].map((dia) => ({ dia, franjas: [{ from: "09:00", to: "19:00" }] }));
+  const withSheet = knowledgeSource(content, 7);
+  const messages = [msg("customer", 0, "¿Me recomendás algo para la tos?")];
+  const decision = await decide(snap(messages), { model: scriptedModel({}), knowledge: withSheet, branchNames: BN });
+  assert.deepEqual([decision.action, decision.template], ["derive", "HANDOFF"]);
+  const r = (list: SnapshotMessage[], o: Partial<ConversationSnapshot> = {}) => { const v = revalidate(decision, snap(list, o), { knowledge: withSheet, branchNames: BN }); return `${v.action}:${v.reason}`; };
+  assert.equal(r(messages), "keep:UNCHANGED");
+  assert.equal(r(messages, { now: new Date("2026-12-15T22:30:00.000Z") }), "recalculate:CITED_DATA_EXPIRED");
+  const said = [...messages, msg("agent", 1, "Un compañero del equipo te responde en breve.")];
+  assert.equal(r(said), "recalculate:CITED_DATA_EXPIRED");
+  // Decidido de nuevo, sigue pasando a una persona, sin el texto, y esa decisión se mantiene.
+  const next = await decide(snap(said), { model: scriptedModel({}), knowledge: withSheet, branchNames: BN });
+  assert.deepEqual([next.action, next.text], ["derive", null]);
+  const kept = revalidate(next, snap(said), { knowledge: withSheet, branchNames: BN });
+  assert.equal(`${kept.action}:${kept.reason}`, "keep:UNCHANGED");
+});
+
 test("adjunto con pregunta (15/12): la respuesta se mantiene con la compuerta 13 por detrás; una respuesta común no vale si después aparece un adjunto", async () => {
   const withFile: SnapshotMessage[] = [{ ...msg("customer", 0, "¿A qué hora cierran hoy?"), attachment: "image" }];
   const decision = await decide(snap(withFile), { model: scriptedModel(HOURS), knowledge: KNOWLEDGE, branchNames: BN });

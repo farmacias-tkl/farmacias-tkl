@@ -45,10 +45,11 @@ import { answersOnlyBranch, askBranchAmongText, askBranchText, matchBranch, read
 import { askedDays, asksOtherWeek, asksWeek, resolveDays, type KnownDay } from "./asked-day";
 import { FAREWELL_START, farewellText, isClosingOnly } from "./closing";
 import { finalCheck, finalCheckMessages, leakCodes, type LeakCode } from "./final-check";
+import { HANDOFF_TEXT, handoffSaid, withoutHandoff } from "./handoff";
 import { GREETING_TEXT, isGreetingOnly } from "./greeting";
 import { branchLabel, hoursText, hoursWeekText, joinHoursTexts, namesOnlyBranch, openElsewhereText, type HoursDay } from "./hours-text";
 import { othersInZone } from "./branch-list";
-import { ORDER_HOURS_PREFIX, OUT_OF_HOURS_PREFIX, chatDayText, chatWeekText, isOpenAt, nextOpening, orderHoursText, outOfHoursText, resumesText, type CallCenterDay } from "./call-center-hours";
+import { ORDER_HOURS_PREFIX, OUT_OF_HOURS_PREFIX, chatDayText, chatWeekText, isOpenAt, nextOpening, openNowText, orderHoursText, outOfHoursText, resumesAfterNoShippingDay, resumesText, type CallCenterDay } from "./call-center-hours";
 import { asksAddress, asksSeveralBranches, branchAddressText, mentionsBranch, withoutStreetWord } from "./branch-address";
 import { relevantPromotions } from "./promo-relevance";
 import { asksCap, asksCapClearly, asksClinical, COMPOUNDED_TEXT, insistsInText, MATTER_RULES, matterAction, matterInText, PAYMENT_RECEIPT_TEXT, saysCancellation, type MatterReason, type MatterTemplate } from "./operator-matters";
@@ -115,7 +116,7 @@ export type DecisionReason =
   | "DECISION_EXPIRED";
 
 /** Respuestas que arma el código con un texto fijo. El texto lo pone quien ejecuta la decisión, con la redacción aprobada. */
-export type DecisionTemplate = InsurerTemplate | "ASSISTANT_IDENTITY" | "GREETING" | "ASK_BRANCH" | "ASK_BRANCH_AMONG" | "ASK_SERVICE_BRANCH" | "SERVICE" | "SERVICE_PRODUCT" | "HOURS" | "BRANCH_ADDRESS" | "CHAT_HOURS" | "OUT_OF_HOURS" | "ORDER_HOURS" | "FAREWELL" | "SHIPPING_INFO" | MatterTemplate | OrderTemplate;
+export type DecisionTemplate = InsurerTemplate | "ASSISTANT_IDENTITY" | "GREETING" | "ASK_BRANCH" | "ASK_BRANCH_AMONG" | "ASK_SERVICE_BRANCH" | "SERVICE" | "SERVICE_PRODUCT" | "HOURS" | "BRANCH_ADDRESS" | "CHAT_HOURS" | "HANDOFF" | "OUT_OF_HOURS" | "ORDER_HOURS" | "FAREWELL" | "SHIPPING_INFO" | MatterTemplate | OrderTemplate;
 
 export interface Decision {
   action: DecisionAction;
@@ -328,7 +329,9 @@ export const ANSWERS: readonly DecisionReason[] = ["ANSWERED", "ANSWERED_BY_CODE
  * lo pasa al equipo. Si en el medio el cliente consulta otra cosa, se le contesta y la pregunta
  * que seguía va al final de esa respuesta.
  */
-export async function decideWithForm(s: ConversationSnapshot, deps: DecideDeps, order: OrderTurn | null): Promise<Decision> {
+export async function decideWithForm(whole: ConversationSnapshot, deps: DecideDeps, order: OrderTurn | null): Promise<Decision> {
+  // El aviso "te responden en breve" no contesta nada: se decide como si no estuviera.
+  const s = withoutHandoff(whole);
   let d = s.clock === true ? await decideOnClock(s, deps, order) : await decideTurn(s, deps, order);
   d = waitDecision(d, s, deps, order?.form ?? null) ?? d;
   if (order !== null && deps.knowledge !== null && d.action === "reply" && d.text !== null && ANSWERS.includes(d.reason)
@@ -343,7 +346,7 @@ export async function decideWithForm(s: ConversationSnapshot, deps: DecideDeps, 
       d = { ...d, text, usedKeys: [...d.usedKeys, ...step.usedKeys], usedBranchNames: { ...d.usedBranchNames, ...step.usedBranchNames } };
     }
   }
-  const notice = hoursNoticeFor(d, s, deps);
+  const notice = hoursNoticeFor(d, whole, deps);
   return notice === null ? d : { ...d, ...notice };
 }
 
@@ -450,7 +453,15 @@ export function hoursNoticeFor(d: Decision, s: ConversationSnapshot, deps: Pick<
   if (callCenter === null || today === null || today.ranges === null) return null;
   if (!isOpenAt(today.ranges, callCenter.time)) {
     const resumes = resumesText(callCenter.days, callCenter.time);
-    return resumes === null || said(OUT_OF_HOURS_PREFIX) ? null : withNotice("OUT_OF_HOURS", outOfHoursText(resumes));
+    if (resumes === null || said(OUT_OF_HOURS_PREFIX)) return null;
+    const yesterday = knowledge.callCenter?.(new Date(now.getTime() - 24 * 3_600_000))?.days.find((day) => day.offset === 0);
+    const notice = [outOfHoursText(resumes), ...(resumesAfterNoShippingDay(callCenter.days, callCenter.time, yesterday?.holiday === true) ? [NO_SHIPPING_DAYS_TEXT] : [])].join(" ");
+    // Las sucursales abiertas ahora, con su horario de hoy. Una sin un nombre que se pueda escribir no se nombra; y si no entran, el aviso sale igual.
+    const open = openNowText((knowledge.openBranchesNow?.(now) ?? []).flatMap((b) => {
+      const name = deps.branchNames && Object.hasOwn(deps.branchNames, b.id) ? String(deps.branchNames[b.id]) : "";
+      return isPlainName(name) ? [{ name, until: b.until }] : [];
+    }).sort((a, b) => a.name.localeCompare(b.name, "es")));
+    return (open === null ? null : withNotice("OUT_OF_HOURS", `${notice} ${open}`)) ?? withNotice("OUT_OF_HOURS", notice);
   }
   // La sucursal de la decisión: puede ser la que el cliente eligió por chat, sin etiqueta todavía.
   const branchId = d.answerBranchId ?? d.branchId ?? (typeof s.branchId === "string" ? s.branchId : null);
@@ -459,8 +470,12 @@ export function hoursNoticeFor(d: Decision, s: ConversationSnapshot, deps: Pick<
   const orderHours = branchId === null || !isOrder ? null : knowledge.orderHours?.(branchId) ?? null;
   const names = deps.branchNames ?? {};
   const name = branchId !== null && Object.hasOwn(names, branchId) ? String(names[branchId]) : null;
-  if (orderHours === null || name === null || !isPlainName(name) || isOpenAt(orderHours, callCenter.time) || said(ORDER_HOURS_PREFIX)) return null;
-  return withNotice("ORDER_HOURS", orderHoursText(name, orderHours, callCenter.time));
+  if (orderHours !== null && name !== null && isPlainName(name) && !isOpenAt(orderHours, callCenter.time)) {
+    return said(ORDER_HOURS_PREFIX) ? null : withNotice("ORDER_HOURS", orderHoursText(name, orderHours, callCenter.time));
+  }
+  // En horario (17/12): que le responde una persona. Un reclamo no lo lleva: va con su texto. Y solo si el cliente escribió lo último.
+  if (d.claim !== null || d.gate === 9 || s.clock === true || handoffSaid(s) || lastPublicMessage(s)?.fromCustomer !== true) return null;
+  return withNotice("HANDOFF", HANDOFF_TEXT);
 }
 
 /**

@@ -4,7 +4,7 @@
  *   npx tsx src/lib/agent/core/call-center-hours.test.ts
  */
 import assert from "node:assert/strict";
-import { chatDayText, chatWeekText, isOpenAt, nextOpening, orderHoursText, outOfHoursText, resumesText, OUT_OF_HOURS_PREFIX, type CallCenterDay } from "./call-center-hours";
+import { chatDayText, chatWeekText, isOpenAt, nextOpening, orderHoursText, openNowText, outOfHoursText, resumesAfterNoShippingDay, resumesText, OUT_OF_HOURS_PREFIX, type CallCenterDay } from "./call-center-hours";
 
 let passed = 0;
 const failures: string[] = [];
@@ -35,6 +35,21 @@ test("el horario de un día: hoy, mañana, otro día, cerrado y feriado", () => 
   assert.equal(chatDayText({ ...mon, ranges: [{ from: "09:30", to: "13:00" }, { from: "16:00", to: "20:30" }] }), "Hoy atendemos por este chat de 9:30 a 13 y de 16 a 20:30.");
   // Sin dato de ese día no hay oración.
   assert.equal(chatDayText({ ...mon, ranges: null }), null);
+});
+
+test("17/12 · el aviso de fuera de horario suma los envíos y las sucursales abiertas, solo si corresponde", () => {
+  // Retoma el día después de un domingo o de un feriado.
+  assert.equal(resumesAfterNoShippingDay(days(6), "15:00", false), true);
+  assert.equal(resumesAfterNoShippingDay(days(7), "10:00", false), true);
+  assert.equal(resumesAfterNoShippingDay(days(3, [0]), "10:00", false), true);
+  assert.equal(resumesAfterNoShippingDay(days(2), "20:30", false), false);
+  // El mismo lunes temprano, y un día común temprano con feriado o sin feriado la víspera.
+  assert.deepEqual([resumesAfterNoShippingDay(days(1), "08:00", false), resumesAfterNoShippingDay(days(3), "08:00", true), resumesAfterNoShippingDay(days(3), "08:00", false)], [true, true, false]);
+  // No se sabe cuándo retoma.
+  assert.equal(resumesAfterNoShippingDay(days(6, [], [1]), "15:00", false), false);
+  assert.equal(openNowText([]), null);
+  assert.equal(openNowText([{ name: "Inventada A", until: "20:00" }]), "Si lo necesitás hoy, ahora está abierta: TKL Inventada A (hasta las 20).");
+  assert.equal(openNowText([{ name: "Inventada A", until: "20:00" }, { name: "TKL Inventada B", until: "20:30" }]), "Si lo necesitás hoy, ahora están abiertas: TKL Inventada A (hasta las 20), TKL Inventada B (hasta las 20:30).");
 });
 
 test("el horario de la semana junta los días seguidos con el mismo horario", () => {

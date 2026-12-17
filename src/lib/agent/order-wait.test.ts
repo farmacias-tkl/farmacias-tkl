@@ -5,6 +5,7 @@
  *   npx tsx src/lib/agent/order-wait.test.ts
  */
 import assert from "node:assert/strict";
+import { HANDOFF_TEXT } from "./core/handoff";
 import type { Decision } from "./core/decide";
 import { DEFAULT_PRESCRIPTION_DOMAINS, HOME_DELIVERY_OPTION, MENU_CLOSING_PREFIX, MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION } from "./core/gate-patterns";
 import type { ExtractInput } from "./core/model";
@@ -207,7 +208,7 @@ test("un reclamo o una urgencia en la espera: no se responde el tema, se deriva 
   assert.equal(later.decision.text, null);
   const u = await takenByChat();
   const urgent = await u.say("es urgente, si no me voy a otra farmacia");
-  assert.deepEqual([short(urgent.decision), urgent.decision.priority, urgent.decision.text], ["derive:URGENT", true, null]);
+  assert.deepEqual([short(urgent.decision), urgent.decision.priority, urgent.decision.text], ["derive:URGENT", true, HANDOFF_TEXT]);
 });
 
 test("fuera del horario del chat: el aviso dice que el pedido está recibido y cuándo se retoma", async () => {
@@ -234,12 +235,12 @@ test("'¿hay alguien?' es una insistencia, no una urgencia: el aviso y prioridad
     const t = closedByMenu();
     await t.decideNow();
     const r = await t.say(text);
-    assert.deepEqual([short(r.decision), r.decision.text, r.decision.priority], ["derive:URGENT", null, true], text);
+    assert.deepEqual([short(r.decision), r.decision.text, r.decision.priority], ["derive:URGENT", HANDOFF_TEXT, true], text);
   }
   // Sin un pedido esperando, "¿hay alguien?" pasa a una persona con prioridad, como toda insistencia.
   const u = conversation({}, reads("otro"));
   const r = await u.say("¿hay alguien?");
-  assert.deepEqual([r.decision.action, r.decision.text, r.decision.priority, r.decision.reason === "URGENT"], ["derive", null, true, false]);
+  assert.deepEqual([r.decision.action, r.decision.text, r.decision.priority, r.decision.reason === "URGENT"], ["derive", HANDOFF_TEXT, true, false]);
 });
 
 test("sin permiso para responder (solo sugerir, o sin el tema de pedidos): no hay aviso automático, y la insistencia se deriva con prioridad", async () => {
@@ -320,11 +321,11 @@ test("lo que trae otra cosa además del saludo o la insistencia no se tapa con e
   // Una consulta clínica con una insistencia al final: es de una persona.
   const v = await takenByChat();
   r = await v.say("¿Qué dosis tomo? ¿Me atienden?");
-  assert.deepEqual([r.decision.action, r.decision.text], ["derive", null]);
+  assert.deepEqual([r.decision.action, r.decision.text], ["derive", HANDOFF_TEXT]);
   // Un saludo con un adjunto: no se sabe qué es, lo mira una persona.
   const w = await takenByChat();
   r = await w.say("Hola", { attachment: "image" });
-  assert.deepEqual([r.decision.action, r.decision.text], ["derive", null]);
+  assert.deepEqual([r.decision.action, r.decision.text], ["derive", HANDOFF_TEXT]);
 });
 
 test("con el menú otra vez con la palabra, o sin tramo conocido, no hay aviso", async () => {
