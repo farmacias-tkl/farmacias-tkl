@@ -156,7 +156,8 @@ function sentCalls<T extends { task: string }>(calls: readonly T[], repeated: re
 export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResult> {
   const parsed = parseTryRequest(body, deps.options, deps.now);
   if (!parsed.ok) return parsed;
-  const before = tryBudget(await deps.loadSpend());
+  const style = parsed.request.scenario.replyStyle;
+  const before = tryBudget(await deps.loadSpend(), undefined, style);
   if (!before.canRun) return { ok: false, code: "budget", budget: before };
 
   const { base, messages, state } = buildTryConversation(parsed.request, deps.options, deps.now);
@@ -194,6 +195,9 @@ export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResul
     draft: guarded("draft", (i: Parameters<AgentModel["draft"]>[0]) => inner.draft(i)),
     verify: guarded("verify", (i: Parameters<AgentModel["verify"]>[0]) => inner.verify(i)),
     extract: guarded("extract", (i: Parameters<AgentModel["extract"]>[0]) => inner.extract(i)),
+    // Las del modo redactado (17/12).
+    ...(inner.understand ? { understand: guarded("understand", inner.understand.bind(inner)) } : {}),
+    ...(inner.compose ? { compose: guarded("compose", inner.compose.bind(inner)) } : {}),
   };
   // Como en una conversación real (core/turn.ts): antes de mandar, la decisión se revalida con la hora de ahora y el
   // conocimiento vigente en ese momento. Si algo cambió, se decide de nuevo en el mismo turno, una vez.
@@ -220,7 +224,7 @@ export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResul
         return revalidate(decision, withOrderForm(snapshotNow(), form), { knowledge: fresh.source, branchNames: fresh.branchNames }, form);
       },
       // La reserva de antes fue para una decisión: para otra, se vuelve a mirar el tope con lo ya gastado.
-      mayDecideAgain: async () => { try { return tryBudget(await deps.loadSpend()).canRun; } catch { return false; } },
+      mayDecideAgain: async () => { try { return tryBudget(await deps.loadSpend(), undefined, style).canRun; } catch { return false; } },
     });
   } catch (e) { if (e instanceof RecordFailed) return { ok: false, code: "record_failed" }; throw e; }
   const { decision, value: result, check, redecided } = made;
@@ -279,6 +283,6 @@ export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResul
   };
   // El gasto de después se lee de nuevo: es lo que quedó registrado. Si la lectura falla, se informa el de antes.
   let budget = before;
-  try { budget = tryBudget(await deps.loadSpend()); } catch { /* queda el de antes */ }
+  try { budget = tryBudget(await deps.loadSpend(), undefined, style); } catch { /* queda el de antes */ }
   return { ok: true, turn, budget };
 }

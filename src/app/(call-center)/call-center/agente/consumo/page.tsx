@@ -9,7 +9,7 @@ import { loadTryUsage, loadUsageSummary, monthRange, type UsageRow, type UsageSu
 export const metadata = { title: "Call Center — Consumo del modelo" };
 export const dynamic = "force-dynamic";
 
-const TASK_TEXT: Record<string, string> = { classify: "Clasificar", draft: "Redactar", verify: "Verificar", extract: "Resumen del pedido", other: "Otra" };
+const TASK_TEXT: Record<string, string> = { classify: "Clasificar", draft: "Redactar", verify: "Verificar", extract: "Resumen del pedido", understand: "Entender la consulta (redactado)", compose: "Redactar con los datos (redactado)", other: "Otra" };
 const number = new Intl.NumberFormat("es-AR");
 /** Millonésimas de dólar a dólares. Por debajo de un centavo se muestran más decimales. */
 function usd(microUsd: number): string {

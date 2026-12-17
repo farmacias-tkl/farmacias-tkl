@@ -25,7 +25,7 @@ import { TRY_DAILY_CAP_MICRO_USD, arDayStart, loadTrySpend, tryBudget, worstCall
 import { choiceLabel, REASON_LABELS } from "./display";
 import { ASK_COVERAGE_TEXT, ASK_ITEMS_TEXT, ASK_MODE_PRESCRIPTION_TEXT, ASK_MODE_TEXT, ORDER_TAKEN_TEXT, ORDER_UPDATED_TEXT, TOKEN_REMINDER_TEXT, WAIT_TEXT } from "../core/order-texts";
 import { emptyForm } from "../core/order-form";
-import { CLOCK_STEP_MS, MAX_CHAT_MESSAGES, MAX_MESSAGE_CHARS, MAX_SESSION_MS, MENU_TEXTS, chatPayload, parseTryRequest, presetMessages, type TryOptions, type TryScenario } from "./scenario";
+import { stylesOf, withStyle, buildTryConversation, CLOCK_STEP_MS, MAX_CHAT_MESSAGES, MAX_MESSAGE_CHARS, MAX_SESSION_MS, MENU_TEXTS, chatPayload, parseTryRequest, presetMessages, type TryOptions, type TryScenario } from "./scenario";
 import { TRY_CALL_MAX_MS, TRY_TURN_BUDGET_MS, runTryTurn, tryOptionsOf, type TryDeps, type TryResult } from "./service";
 import { MODEL_CALL_TIMEOUT_MS } from "../model/client";
 
@@ -921,6 +921,45 @@ test("la geolocalización arranca apagada: con la casilla y un servicio de mapas
   // La casilla es un sí o un no.
   assert.deepEqual(parseTryRequest(request(scenarioOf("si"), chat), options, NOW), { ok: false, code: "invalid" });
   assert.deepEqual(chatPayload(STARTED, { kind: "nueva", branchId: null, coverage: { type: "sin_contestar" }, order: null, geolocation: true }, []).scenario.geolocation, true);
+});
+
+// ── El modo redactado (17/12) ────────────────────────────────────────────────────────
+
+test("el interruptor: cada modo manda lo suyo, y con los dos salen dos pedidos", () => {
+  const scenario = { kind: "nueva" as const, branchId: null, coverage: { type: "sin_contestar" as const }, order: null };
+  assert.deepEqual([stylesOf("actual"), stylesOf("redactado"), stylesOf("los_dos")], [["actual"], ["redactado"], ["actual", "redactado"]]);
+  assert.deepEqual([withStyle(scenario, "actual"), withStyle(scenario, "redactado").replyStyle], [scenario, "redactado"]);
+  const parsed = (replyStyle: unknown) => parseTryRequest(request({ ...scenario, replyStyle }, [msg("Hola")]), OPTIONS, NOW);
+  const ok = parsed("redactado");
+  assert.ok(ok.ok && ok.request.scenario.replyStyle === "redactado" && buildTryConversation(ok.request, OPTIONS, NOW).state.replyStyle === "redactado");
+  for (const bad of ["actual", "los_dos", true, null]) assert.deepEqual(parsed(bad), { ok: false, code: "invalid" }, String(bad));
+});
+
+test("el modo redactado con el cliente real: entiende, redacta con los datos y verifica, y la marca la completa el código", async () => {
+  const reply = (q: FakeRequest): FakeReply => {
+    if (q.task === "understand") return { output: { intent: "consulta", matter: null, more: false, queries: [{ kind: "horarios", place: "ninguno", days: ["dia_0"], services: [], product: false }] } };
+    if (q.task === "compose") return { output: { sentences: [{ text: "Hoy TKL Inventada A abre {h1}.", facts: ["h1"] }], unanswered: [] } };
+    return { output: { supported: true } };
+  };
+  const { transport, deps, rows } = setup(reply);
+  const chat = [msg("¿a qué hora cierran hoy?")];
+  const turn = turnOf(await runTryTurn(request({ ...NEW, replyStyle: "redactado" }, chat), deps));
+  assert.equal(turn.reply, "Hoy TKL Inventada A abre de 8 a 20.");
+  assert.deepEqual([turn.reason, turn.writtenBy], ["REDACTED", "modelo"]);
+  assert.deepEqual(transport.requests.map((q) => [q.task, q.body.model]), [["understand", "claude-haiku-5-5"], ["compose", "claude-sonnet-5-5"], ["verify", "claude-haiku-5-5"]]);
+  assert.deepEqual(rows.map((r) => r.task), ["understand", "compose", "verify"]);
+  // Al redactar van los datos de la consulta, con la marca y sin el valor.
+  const composed = JSON.parse(String((transport.requests[1].body.messages as Array<{ content: string }>)[0].content));
+  assert.deepEqual(composed.datos.map((d: { id: string; campos: { abre: string } }) => [d.id, d.campos.abre]), [["h1", "{h1}"]]);
+  // Un lugar que no es de la lista no es una salida válida: el cliente la rechaza y deriva.
+  const { deps: other } = setup((q) => (q.task === "understand" ? { output: { intent: "consulta", matter: null, more: false, queries: [{ kind: "horarios", place: "Inventada A", days: [], services: [], product: false }] } } : reply(q)));
+  const wrong = turnOf(await runTryTurn(request({ ...NEW, replyStyle: "redactado" }, chat), other));
+  assert.deepEqual([wrong.action, wrong.reason], ["derive", "MODEL_ERROR"]);
+});
+
+test("el tope reserva el máximo del modo que se prueba", () => {
+  assert.ok(worstTurnMicroUsd(undefined, "redactado") > 0 && worstTurnMicroUsd(undefined, "redactado") < TRY_DAILY_CAP_MICRO_USD / 4);
+  assert.equal(tryBudget({ pricedMicroUsd: TRY_DAILY_CAP_MICRO_USD - worstTurnMicroUsd(undefined, "redactado") + 1, unpricedCalls: 0 }, undefined, "redactado").canRun, false);
 });
 
 test("el servicio de mapas se arma solo con la clave del servidor", () => {
