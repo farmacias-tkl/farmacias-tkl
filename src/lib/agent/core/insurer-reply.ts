@@ -5,8 +5,12 @@
  *
  *   Retiro en una sucursal   se mira esa sucursal. Si la trabaja, se confirma nombrándola. Si
  *                            no, y otras sí, se ofrecen esas para retirar. Si ninguna, deriva.
- *   Envío a domicilio        sin nombrar sucursales. Se miran las sucursales de despacho (dato
- *                            de la planilla). Si alguna la trabaja, se confirma. Si no, deriva.
+ *   Envío a domicilio        sin nombrar sucursales. Se mira la sucursal que despacha a la zona
+ *                            del cliente (hoja "Zonas de envío", 17/12). Si la trabaja, se
+ *                            confirma; si no, deriva. Sin saber la zona: si la trabajan todas
+ *                            las que despachan, se confirma; si ninguna, deriva; si depende de
+ *                            la zona, se le pregunta. Sin esa hoja, o en un pedido cuya zona no
+ *                            se pudo saber, valen las sucursales de despacho de la hoja Envíos.
  *                            Vale también si antes hizo una consulta y recibió un "sí": no se
  *                            rechaza la venta, la sigue un operador.
  *   Consulta, o sin modalidad   el cliente pregunta si se atiende, o no se sabe todavía si
@@ -31,11 +35,12 @@
  * PURO.
  */
 import { branchesInText } from "./branch-list";
+import { askDeliveryZoneText } from "./delivery-zone";
 import type { InsurerAtBranch, KnowledgeSource } from "./model";
 import { isContraceptivePlan, planConsultText, PLAN_SHIPPING } from "./plans";
 import type { OrderMode } from "./types";
 
-export type InsurerTemplate = "INSURER_ACCEPTED_PICKUP" | "INSURER_OTHER_BRANCHES" | "INSURER_ACCEPTED_DELIVERY" | "INSURER_ACCEPTED_CHAIN" | "PROGRAM_ACCEPTED" | "INSURER_UNDER_REVIEW" | "INSURER_UNDER_REVIEW_ORDER";
+export type InsurerTemplate = "INSURER_ACCEPTED_PICKUP" | "INSURER_OTHER_BRANCHES" | "INSURER_ACCEPTED_DELIVERY" | "INSURER_ACCEPTED_CHAIN" | "PROGRAM_ACCEPTED" | "INSURER_ASK_ZONE" | "INSURER_UNDER_REVIEW" | "INSURER_UNDER_REVIEW_ORDER";
 
 /** Retiro, envío, o una consulta sin pedido. `null`: no se sabe cuál de las tres. */
 export type InsurerMode = OrderMode | "inquiry";
@@ -108,7 +113,21 @@ export interface InsurerContext {
    * el conocimiento no tiene los nombres, y puede no tener una sucursal que quedó sin cargar.
    */
   branchNames: Readonly<Record<string, string>>;
+  /**
+   * En un envío, la sucursal que despacha a la zona del cliente. `null`: no se sabe la zona.
+   * Sin el campo, o sin la hoja "Zonas de envío", valen las sucursales de despacho de la hoja Envíos.
+   */
+  deliveryOriginId?: string | null;
 }
+
+/** Las sucursales que cuentan para un envío, y si depende de una zona que no se sabe. */
+function deliveryBranches(c: InsurerContext): { ids: readonly string[]; unknownZone: boolean } {
+  const origins = [...new Set((c.knowledge.deliveryZones?.() ?? []).map((zone) => zone.originBranchId))].filter((id) => c.knowledge.publicBranchIds.includes(id));
+  if (origins.length === 0 || c.deliveryOriginId === undefined) return { ids: c.knowledge.dispatchBranchIds, unknownZone: false };
+  return c.deliveryOriginId === null ? { ids: origins, unknownZone: true } : { ids: [c.deliveryOriginId], unknownZone: false };
+}
+/** La pregunta por la zona del envío. */
+const askZone = (name: string): InsurerOutcome => ({ ok: true, template: "INSURER_ASK_ZONE", text: askDeliveryZoneText(name), branchIds: [], named: [], all: false });
 
 /**
  * El nombre de un programa, tal como está en la planilla: puede llevar el laboratorio entre
@@ -176,12 +195,14 @@ function programOutcome(insurerId: string, c: InsurerContext): InsurerOutcome {
     return { ok: true, template: "INSURER_OTHER_BRANCHES", text: insurerTexts.otherBranches(where, name, others.length === 1), branchIds: others, named: others, all: false };
   }
 
-  // Envío: las sucursales de despacho. Consulta, o sin modalidad: todas las que atienden público.
-  const branches = c.mode === "delivery" ? c.knowledge.dispatchBranchIds : c.knowledge.publicBranchIds;
+  // Envío: la sucursal que despacha a su zona. Consulta, o sin modalidad: todas las que atienden público.
+  const delivery = c.mode === "delivery" ? deliveryBranches(c) : null;
+  const branches = delivery?.ids ?? c.knowledge.publicBranchIds;
   if (branches.length === 0) return { ok: false, reason: "INSURER_NO_DATA" };
   const states = branches.map((id) => c.knowledge.insurerAtBranch(insurerId, id));
   const accepting = branches.filter((_, i) => states[i] === "se_trabaja");
   if (accepting.length === 0) return none(states);
+  if (delivery?.unknownZone === true && accepting.length < branches.length) return askZone(name);
   if (c.mode === "delivery" || accepting.length === branches.length) return accepted(accepting);
   // Una consulta y no están todas: se dice en cuáles.
   const where = placesText(accepting, c);
@@ -262,10 +283,12 @@ function coverageOutcome(insurerId: string, c: InsurerContext): InsurerOutcome {
   }
 
   if (c.mode === "delivery") {
-    const dispatch = c.knowledge.dispatchBranchIds;
+    const { ids: dispatch, unknownZone } = deliveryBranches(c);
     if (dispatch.length === 0) return { ok: false, reason: "INSURER_NO_DATA" };
     const states = dispatch.map((id) => c.knowledge.insurerAtBranch(insurerId, id));
     const accepting = dispatch.filter((_, i) => states[i] === "se_trabaja");
+    // No se sabe a qué zona va, y no todas las que despachan la trabajan: se le pregunta.
+    if (unknownZone && accepting.length > 0 && accepting.length < dispatch.length) return askZone(name);
     if (accepting.length > 0) return { ok: true, template: "INSURER_ACCEPTED_DELIVERY", text: insurerTexts.delivery(name), branchIds: accepting, named: [], all: false };
     return { ok: false, reason: states.every((state) => state === "no_se_trabaja") ? "INSURER_NOT_ACCEPTED" : "INSURER_NO_DATA" };
   }

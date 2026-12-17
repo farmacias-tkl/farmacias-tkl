@@ -150,6 +150,18 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
   }),
   /** Alfa tiene una variante, Alfa Delta, que es otra fila y se atiende solo en Rosal. */
   zonas_variante: () => zoned(withVariant),
+  /**
+   * Con la hoja "Zonas de envío": a CABA despacha Ámbar, a Pueblo Inventado Rosal y a Villa Ficticia Laurel. Alfa no se trabaja
+   * en Laurel; Épsilon, en las tres que despachan; Zeta, en ninguna de ellas; el Programa Gamma, en todas menos Laurel.
+   */
+  zonas_envio: () => zoned((content) => {
+    content.zonasEnvio = [["CABA", "s-ambar"], ["Pueblo Inventado", "s-rosal"], ["Villa Ficticia", "s-laurel"]].map(([zona, branchId]) => ({ zona, branchId, localidades: [zona], limiteKm: null, importeHasta: null, importeMas: null }));
+    content.obrasSociales.push(
+      { id: "os-epsilon", nombre: "Obra Social Épsilon", tipo: "obra_social", estado: "se_trabaja", nota: null }, { id: "os-zeta", nombre: "Obra Social Zeta", tipo: "obra_social", estado: "se_trabaja", nota: null },
+      { id: "prog-gamma", nombre: "Programa Gamma", tipo: "programa", estado: "se_trabaja", nota: null });
+    const at: Record<string, string[]> = { "os-epsilon": ["s-ambar", "s-rosal", "s-laurel"], "os-zeta": ["s-jazmin", "s-villa"], "prog-gamma": ["s-ambar", "s-jazmin", "s-rosal", "s-villa"] };
+    for (const [obraSocialId, ids] of Object.entries(at)) content.obrasSocialesManual.push(...ZONED.map(([branchId]) => ({ branchId, obraSocialId, seTrabaja: ids.includes(branchId) })));
+  }),
   /** El mismo plan, suspendido: no se contesta por la obra social común. */
   zonas_plan_suspendido: () => zoned((content) => {
     content.obrasSociales.push({ id: "os-alfa-anticonceptivos", nombre: "Alfa Plan Anticonceptivos", tipo: "obra_social", estado: "suspendida", nota: null });
@@ -425,6 +437,31 @@ const VARIANT_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
       expect: { action: "reply", reason, textIncludes: ["Obra Social Alfa"], textExcludes: ["Delta"] } },
     { ...base, name: `variante-en-un-pedido-${style}`, messages: [c(0, "Quiero un jarabe inventado, tengo Obra Social Alfa (Delta)")], script: takePlan,
       expect: { action: "reply", reason: "ORDER_QUESTION", order: { noteIncludes: ["Cobertura: obra social (nombró: Alfa Delta)"], noteExcludes: ["Obra Social Alfa"] } } },
+  ];
+});
+/** Una obra social con envío (17/12): se mira la sucursal que despacha a la zona del cliente; si no se sabe la zona y depende de ella, se pregunta. */
+const DELIVERY_INSURER_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
+  const base = { group: "obra social con envío", knowledge: "zonas_envio", state: { ...NO_BRANCH, ...mode }, script: planReads(false) };
+  const reason = style === "actual" ? "INSURER_ACCEPTED" as const : "REDACTED" as const;
+  const yes = "Sí, trabajamos con Obra Social Alfa. Un operador te confirma la cobertura de tu receta.";
+  const ask = "¿A qué barrio o localidad sería el envío? Así te confirmo si trabajamos con Obra Social Alfa en esa zona.";
+  const asked = [c(0, "¿Trabajan con Obra Social Alfa con envío a domicilio?"), agente(1, ask)];
+  return [
+    { ...base, name: `os-envio-a-una-zona-que-la-trabaja-${style}`, messages: [c(0, "¿Trabajan con Obra Social Alfa con envío a Palermo?")], expect: { action: "reply", reason, exactText: yes } },
+    { ...base, name: `os-envio-a-una-zona-que-no-la-trabaja-pasa-a-una-persona-${style}`, messages: [c(0, "¿Trabajan con Obra Social Alfa con envío a Villa Ficticia?")], expect: { action: "derive", reason: "INSURER_NOT_ACCEPTED", noText: true } },
+    { ...base, name: `os-envio-sin-zona-la-pregunta-${style}`, messages: asked.slice(0, 1), expect: { action: "reply", reason: "BRANCH_ASKED", exactText: ask, needsHuman: false } },
+    { ...base, name: `os-envio-contesta-la-zona-${style}`, messages: [...asked, c(2, "Palermo")], expect: { action: "reply", reason: "INSURER_ACCEPTED", exactText: yes, modelCalls: 0 } },
+    { ...base, name: `os-envio-contesta-una-zona-que-no-la-trabaja-${style}`, messages: [...asked, c(2, "a Villa Ficticia")], expect: { action: "derive", reason: "INSURER_NOT_ACCEPTED", noText: true } },
+    { ...base, name: `os-envio-contesta-un-lugar-fuera-de-las-zonas-${style}`, messages: [...asked, c(2, "Ciudad Imaginaria")], expect: { action: "derive", reason: "INSURER_NO_DATA", noText: true } },
+    { ...base, name: `os-envio-no-pregunta-la-zona-dos-veces-${style}`, messages: [...asked, c(2, "¿Pero trabajan con Obra Social Alfa con envío?")], expect: { action: "derive", reason: "INSURER_NO_DATA" } },
+    { ...base, name: `os-envio-en-todas-las-que-despachan-no-pregunta-${style}`, messages: [c(0, "¿Trabajan con Obra Social Épsilon con envío a domicilio?")], expect: { action: "reply", reason, exactText: "Sí, trabajamos con Obra Social Épsilon. Un operador te confirma la cobertura de tu receta." } },
+    { ...base, name: `os-envio-en-ninguna-de-las-que-despachan-${style}`, messages: [c(0, "¿Trabajan con Obra Social Zeta con envío a domicilio?")], expect: { action: "derive", reason: "INSURER_NOT_ACCEPTED", noText: true } },
+    { ...base, name: `os-envio-con-la-etiqueta-de-envio-pregunta-la-zona-${style}`, state: { ...base.state, orderMode: "delivery" }, messages: [c(0, "¿Trabajan con Obra Social Alfa?")], expect: { action: "reply", reason: "BRANCH_ASKED", exactText: ask } },
+    { ...base, name: `os-sin-envio-la-consulta-de-siempre-${style}`, messages: [c(0, "¿Trabajan con Obra Social Alfa?")], expect: { action: "reply", reason, textIncludes: ["en CABA: Ámbar y Jazmín"] } },
+    { ...base, name: `os-envio-en-un-pedido-sin-la-zona-sigue-el-pedido-${style}`, script: takePlan, messages: [c(0, "Quiero un jarabe inventado con Obra Social Alfa"), agente(1, ASK_MODE_TEXT), c(2, "con envío")],
+      expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: [ASK_ADDRESS_TEXT] } },
+    { ...base, name: `os-envio-en-un-pedido-la-direccion-dice-la-zona-${style}`, script: takePlan, messages: [c(0, "Quiero un jarabe inventado con Obra Social Alfa"), agente(1, ASK_MODE_TEXT), c(2, "con envío"), agente(3, ASK_ADDRESS_TEXT), c(4, "Calle Supuesta 450, Villa Ficticia")],
+      expect: { action: "derive", reason: "INSURER_NOT_ACCEPTED", needsHuman: true } },
   ];
 });
 export const CASES: readonly SimCase[] = [
@@ -1805,4 +1842,5 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "reply", reason: "BRANCH_ASKED", textIncludes: ["¿Por qué sucursal consultás?"] } },
   ...PLAN_CASES,
   ...VARIANT_CASES,
+  ...DELIVERY_INSURER_CASES,
 ];

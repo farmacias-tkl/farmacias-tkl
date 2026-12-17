@@ -111,6 +111,8 @@ export interface RedactedContext {
   /** La pregunta por la sucursal, si todavía se puede hacer. `zone`: entre esas. */
   askBranch(topic: Topic, zone: readonly string[]): Decision | null;
   askServiceBranch(): Decision | null;
+  /** La pregunta por la zona del envío, para contestar por una obra social. `null`: ya se hizo, o el modo no deja. */
+  askZone(text: string): Decision | null;
   /** Qué deja hacer el modo con esos temas. */
   allowed(topics: readonly Topic[]): "reply" | "suggest" | null;
   derive(reason: DecisionReason, extra?: Partial<Decision>): Decision;
@@ -305,6 +307,13 @@ async function reply(c: RedactedContext): Promise<Decision> {
       for (const insurer of c.insurers) {
         const outcome = c.insurerAt(insurer, ids);
         if (!outcome.ok) throw new Stop(derive(outcome.reason, { gate: 15, topic: "obras_sociales" }));
+        // Depende de a qué zona va el envío: se le pregunta, una vez, y se contesta después.
+        if (outcome.template === "INSURER_ASK_ZONE") {
+          const zoneQuestion = c.askZone(outcome.text);
+          if (zoneQuestion === null) throw new Stop(derive("INSURER_NO_DATA", { gate: 15, topic: "obras_sociales" }));
+          question ??= zoneQuestion;
+          continue;
+        }
         const name = knowledge.insurerDisplayName(insurer) ?? "";
         const start = `Sí, trabajamos con ${name} `;
         // La consulta por una que se trabaja se redacta. Los demás textos (un retiro, un envío, un programa, otra sucursal) son los aprobados, enteros.

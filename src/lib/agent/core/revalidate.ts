@@ -13,7 +13,7 @@
  *
  * PURO.
  */
-import { ANSWERS, attachmentWithQuestion, conversationKey, redactedShipping, effectiveAction, effectiveBranchId, hoursNoticeFor, identityAction, shippingInfoFor, lastCustomerMessageId, lastPublicMessage, looseOrderSummaryAllowed, segmentMs, type Decision } from "./decide";
+import { ANSWERS, attachmentWithQuestion, conversationKey, insurerShippingTurn, redactedShipping, effectiveAction, effectiveBranchId, hoursNoticeFor, identityAction, shippingInfoFor, lastCustomerMessageId, lastPublicMessage, looseOrderSummaryAllowed, segmentMs, type Decision } from "./decide";
 import { runGates, windowClosed, type SilentReason } from "./gates";
 import type { KnowledgeSource } from "./model";
 import { CHAT_WEEK_PREFIX, OUT_OF_HOURS_PREFIX, isOpenAt } from "./call-center-hours";
@@ -131,7 +131,7 @@ export function revalidate(decision: Decision, whole: ConversationSnapshot, deps
       // Y la respuesta a una consulta general de envío (17/12): sale con la 14 por detrás.
       || (gate.gate === 14 && decision.reason === "SHIPPING_INFO"))
       // En el modo redactado la consulta de envío sigue, y lo que se decida sale con la 14 por detrás (o la 15, si frenó la obra social).
-      || (gate.gate === 14 && (decision.gate === 14 || decision.gate === 15) && redactedShipping(s, form ?? null));
+      || (gate.gate === 14 && (decision.gate === 14 || decision.gate === 15) && (redactedShipping(s, form ?? null) || (decision.topic === "obras_sociales" && insurerShippingTurn(s, deps.knowledge, form ?? null))));
   if (!sameGate) return { action: "recalculate", reason: "GATE_CHANGED" };
   // El aviso de la espera: con el menú otra vez con la palabra o la ventana cerrada no se manda, salga por la compuerta que salga.
   if (decision.reason === "WAIT_NOTICE" && (s.status === "pending" || windowClosed(s))) return { action: "recalculate", reason: "GATE_CHANGED" };

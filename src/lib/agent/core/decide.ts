@@ -58,6 +58,7 @@ import { menuInCharge, runGates, windowClosed, type DeriveReason, type SilentRea
 import type { GeoClient } from "./geo";
 import { geoFor, knownPlaces, nearestToMessage } from "./geo-locate";
 import { asksPlace, placeAt, type PlaceAsk } from "./geo-place";
+import { ASK_DELIVERY_ZONE_START, SAYS_DELIVERY, zoneNamedIn } from "./delivery-zone";
 import { isWaiting, nextOrderStep, WAIT_MINUTES, waitNoticeText, type OrderReason, type OrderTemplate } from "./order-flow";
 import { hasOrder, isActive, planOf, type OrderForm } from "./order-form";
 import { ASK_ADDRESS_TEXT, ASK_MODE_TEXT, outOfHoursLead } from "./order-texts";
@@ -581,6 +582,23 @@ export function redactedShipping(s: ConversationSnapshot, form: OrderForm | null
   // Uno por uno: un envío en curso no lo tapa otra pregunta que venga después.
   return !saysInProgress(said) && !said.some((text) => bringsAddress(text) || SHORT_ADDRESS.test(text));
 }
+/**
+ * En el modo actual (17/12), una consulta por una obra social con envío ("¿la trabajan con envío a Munro?") no es
+ * una consulta por el costo: se intenta contestar por la obra social, y si no sale eso, pasa a una persona como
+ * siempre. También cuando el cliente contesta a qué zona va. Hace falta la hoja "Zonas de envío". También la usa la revalidación.
+ */
+export function insurerShippingTurn(s: ConversationSnapshot, knowledge: KnowledgeSource | null, form: OrderForm | null): boolean {
+  if (knowledge === null || (knowledge.deliveryZones?.() ?? []).length === 0 || (form !== null && hasOrder(form))) return false;
+  if (asksForProduct(s.messages, s.segmentStartAt) || orderedInSegment(s.messages, s.segmentStartAt) || saysInProgress(shippingSaid(s))) return false;
+  const visible = saidInSegment(s);
+  const at = lastIndex(visible, (m) => m.author !== "customer");
+  const run = visible.slice(at + 1);
+  if (run.length === 0) return false;
+  if (at !== -1 && visible[at].author === "agent" && (visible[at].text as string).includes(ASK_DELIVERY_ZONE_START)) return true;
+  try {
+    return filterConversation(run, { ...DEFAULT_PII_FILTER_CONFIG, prescriptionDomains: s.config.prescriptionDomains, insurers: knowledge.insurers, contactNames: [...(s.contactNames ?? [])] }).insurerIds.length > 0;
+  } catch { return false; }
+}
 /** "a Rivadavia 7": una altura de una cifra no tiene forma de dirección para el filtro, y en este modo el texto va al modelo. Una hora o una cantidad ("a las 9", "en menos de 2") no es. */
 const SHORT_ADDRESS = /(?<!\p{L})(?:a|al|en|hasta|para|por)\s+(?:la\s+)?(?:\p{L}[\p{L}.]*\s+){1,4}(?<!(?<!\p{L})(?:a|de|en|la|las|los|el|unas|unos|cada|por|con|y)\s+)(?:n[°ºo.]*\s*)?\d(?!\d|\s*(?:hs?|horas?|min|minutos?|d[ií]as?|semanas?|mes|meses|km|cuadras?)(?!\p{L}))/iu;
 
@@ -608,7 +626,7 @@ export function attachmentWithQuestion(s: ConversationSnapshot): boolean {
   return texts.every((t) => (QUESTION_WORDS.test(t) || isGreetingOnly(t)) && matterInText(t) === null && !insistsInText(t));
 }
 
-async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: OrderTurn | null, attachmentAside = false): Promise<Decision> {
+async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: OrderTurn | null, attachmentAside = false, insurerAside = false): Promise<Decision> {
   // Lo que se lee de la foto se lee una sola vez, acá: si quien llama la cambia mientras el
   // modelo trabaja, la decisión sigue siendo de una sola sucursal y una sola hora.
   const now = new Date(s.now);
@@ -696,7 +714,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   const shippingPasses = redacted && gate.action === "derive" && gate.gate === 14 && redactedShipping(s, form);
   if (shippingPasses) Object.assign(base, { gate: 14, orderSummaryAllowed: s.segmentStartAt !== null });
   // El envío del plan anticonceptivos lo contesta el código en los dos modos (17/12): dentro de CABA no hay costo que confirmar.
-  if (gate.action === "derive" && gate.gate === 14 && (!redacted || (knowledgeOrNull !== null && planInTalk(s, knowledgeOrNull, form) !== null))) {
+  if (gate.action === "derive" && gate.gate === 14 && !insurerAside && (!redacted || (knowledgeOrNull !== null && planInTalk(s, knowledgeOrNull, form) !== null))) {
     const text = shippingInfoFor(s, knowledgeOrNull, form);
     const allowed = effectiveAction(s.config.mode, "envios", s.config.enabledTopics);
     // Con el tema apagado pasa a una persona, como siempre. En "solo sugerir", la sugerencia queda con la conversación marcada.
@@ -704,8 +722,21 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
       return { ...base, action: allowed as "reply" | "suggest", needsHuman: allowed !== "reply", reason: "SHIPPING_INFO", template: "SHIPPING_INFO", gate: gate.gate, topic: "envios", intent: "consulta", text, topicEnabled: s.config.enabledTopics.includes("envios") };
     }
   }
-  if (gate.action === "derive" && !shippingPasses) {
+  // Una obra social con envío, en el modo actual: si se puede contestar por la obra social (o preguntarle la zona), va eso.
+  // Con una copia de la ficha: si al final deriva por el envío, lo que esa lectura haya anotado no queda.
+  let asideUsage: ModelUsage[] = [];
+  if (gate.action === "derive" && gate.gate === 14 && !redacted && !insurerAside && insurerShippingTurn(s, knowledgeOrNull, form)) {
+    const aside = order === null ? null : { ...order, form: structuredClone(order.form) };
+    const answer = await decideTurn(s, deps, aside, attachmentAside, true);
+    if (answer.topic === "obras_sociales" && (answer.gate === 15 || answer.reason === "INSURER_ACCEPTED" || answer.reason === "PROGRAM_ACCEPTED" || answer.template === "INSURER_ASK_ZONE")) {
+      if (order !== null && aside !== null) Object.assign(order.form, aside.form);
+      return { ...answer, gate: answer.gate ?? 14 };
+    }
+    asideUsage = answer.modelUsage;
+  }
+  if (gate.action === "derive" && !shippingPasses && !insurerAside) {
     return derive(gate.reason, {
+      modelUsage: asideUsage,
       gate: gate.gate,
       // Un reclamo, una urgencia, un cliente que insiste o un pago mientras el menú sigue a cargo: prioridad para el operador.
       priority: gate.reason === "CLAIM" || gate.reason === "URGENT" || gate.reason === "INSISTING" || gate.reason === "PAYMENT_IN_MENU",
@@ -949,18 +980,38 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     base.answerBranchId = here;
   };
 
+  // Con envío, una obra social se contesta por la sucursal que despacha a la zona del cliente (17/12): la que ubicó
+  // el pedido, o la que nombra en lo que escribió, de lo último a lo primero. En un pedido cuya zona no se sabe
+  // vale la lista de despacho, como antes: la dirección se le pide igual, y con ella se vuelve a mirar.
+  const deliveryZones = knowledgeOrNull?.deliveryZones?.() ?? [];
+  const zoneAsked = lastAgentText !== null && sinceLastReply.length > 0 && lastAgentText.includes(ASK_DELIVERY_ZONE_START);
+  const deliveryTalk = deliveryZones.length > 0 && (zoneAsked || (asked.insurerIds.length > 0 && SAYS_DELIVERY.test(turnQuery)));
+  const deliveryOriginId = ((): string | null | undefined => {
+    if (deliveryZones.length === 0) return undefined;
+    const inOrder = form !== null && hasOrder(form);
+    if (inOrder && form.delivery?.originBranchId != null) return form.delivery.originBranchId;
+    const zonePlaces = { zones: deliveryZones, branches: branches ?? [] };
+    const said = publicMessages.filter((m) => m.author === "customer" && m.text !== null && inThisSegment(m));
+    for (let i = said.length - 1; i >= 0; i--) {
+      const zone = zoneNamedIn(said[i].text as string, zonePlaces, (zoneAsked && sinceLastReply.some((m) => m.id === said[i].id)) || (inOrder && bringsAddress(said[i].text as string)));
+      if (zone !== null) return zone.originBranchId;
+    }
+    return inOrder ? undefined : null;
+  })();
   const outcomes = new Map<string, Extract<InsurerOutcome, { ok: true }>>();
   const insurerAt = (id: string, at: string | null, zoneIds: readonly string[], asMode: InsurerMode | null = null): InsurerOutcome => {
     if (knowledgeOrNull === null) return { ok: false, reason: "INSURER_NO_DATA" };
     // Con un envío en marcha, si pregunta por una sucursal o una zona, la respuesta es por esa y no por las que despachan.
     // "¿Para el envío a X?": X es a dónde va, y la respuesta es la del envío.
-    const about: InsurerMode = asMode ?? (insurerMode === "delivery" && spoken.kind === "branches" && spoken.current && !/env[ií]|delivery|reparto|domicilio|mand(?:an|en|ar)|llev(?:an|en|ar)/i.test(turnQuery) ? "inquiry" : insurerMode);
+    // Sin modalidad, "¿la trabajan con envío a X?" también es la del envío, si la planilla dice de dónde sale cada zona (17/12).
+    const about: InsurerMode = asMode ?? (insurerMode === "delivery" && spoken.kind === "branches" && spoken.current && !SAYS_DELIVERY.test(turnQuery) ? "inquiry" : insurerMode === "inquiry" && deliveryTalk ? "delivery" : insurerMode);
     // En una consulta por una zona se contesta con todas las de ahí, aunque se sepa la sucursal.
-    const outcome = insurerOutcome(id, { knowledge: knowledgeOrNull, mode: about, branchId: about === "inquiry" && zoneIds.length > 1 ? null : at, zoneIds, branchNames });
+    const outcome = insurerOutcome(id, { knowledge: knowledgeOrNull, mode: about, branchId: about === "inquiry" && zoneIds.length > 1 ? null : at, zoneIds, branchNames, deliveryOriginId });
     // Los nombres los carga una persona: el texto armado se mira igual que cualquier texto que sale.
     return outcome.ok && (outcome.text.length > MAX_REPLY_CHARS || leakCodes(outcome.text).length > 0 || INSURER_DENIAL.test(outcome.text) || mentionsContact(outcome.text, contactNames))
       ? { ok: false, reason: "INSURER_NO_DATA" } : outcome;
   };
+  const zoneAskedBefore = publicMessages.some((m) => m.author === "agent" && m.text !== null && inThisSegment(m) && m.text.includes(ASK_DELIVERY_ZONE_START));
   let askPickup: () => Decision | null = () => null;
   if (namedInsurers.length > 0) {
     if (!knowledgeOrNull) return derive("INSURER_NO_DATA", { gate: 15, topic: "obras_sociales" });
@@ -998,6 +1049,21 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   };
   if (!knowledgeOrNull) return derive("KNOWLEDGE_NOT_LOADED");
   const knowledge = knowledgeOrNull;
+  // Contestó a qué zona va el envío: la respuesta por la obra social que había preguntado la arma el código, sin modelo.
+  // Si en vez de eso pregunta otra cosa, o trae algo para una persona, sigue el camino de siempre.
+  if (zoneAsked && !(form !== null && hasOrder(form)) && asked.insurerIds.length === 0 && !unanswered.some((m) => m.text !== null && (/[?¿]/.test(m.text) || matterInText(m.text) !== null || insistsInText(m.text)))) {
+    const about = { gate: 15, topic: "obras_sociales" as const, intent: "consulta" as const, topicEnabled: enabledTopics.includes("obras_sociales") };
+    const before = publicMessages.slice(0, lastReply);
+    let read;
+    try { read = filterConversation(before.slice(lastIndex(before, (m) => m.author !== "customer") + 1), filterConfig); } catch { return invalid; }
+    const asking = withoutVariantBase(read.insurerIds);
+    const ids = planNow || saidBefore ? withContraceptivePlan(asking, listed) : asking;
+    if (ids.length !== 1 || deliveryOriginId == null) return derive(ids.length !== 1 ? "TOPIC_NOT_DRAFTED" : "INSURER_NO_DATA", about);
+    const outcome = insurerAt(ids[0], null, [], "delivery");
+    const allowed = effectiveAction(mode, "obras_sociales", enabledTopics);
+    if (!outcome.ok || outcome.template === "INSURER_ASK_ZONE" || allowed === null) return derive(outcome.ok ? "INSURER_NO_DATA" : outcome.reason, about);
+    return { ...base, ...about, ...handoff, action: allowed, reason: outcome.template === "PROGRAM_ACCEPTED" ? "PROGRAM_ACCEPTED" : "INSURER_ACCEPTED", template: outcome.template, text: withIdentity(outcome.text) };
+  }
 
   // La toma de pedido. Lo que el cliente escribió ya lo leyó el código como parte del pedido
   // (contestó una pregunta, nombró un producto, mandó la receta): sigue la próxima pregunta, sin
@@ -1266,6 +1332,10 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
       plan: planInTalk(s, knowledge, form) ?? askedInsurers.filter(isContraceptivePlan).map((id) => knowledge.insurerDisplayName(id))[0] ?? null,
       insurers: askedInsurers.length > 0 ? askedInsurers : namedInsurers.length === 1 ? namedInsurers : [],
       insurerAt: (id, ids) => insurerAt(id, ids.length === 1 ? ids[0] : null, ids.length > 1 ? ids : []),
+      askZone: (text) => {
+        const allowed = effectiveAction(mode, "obras_sociales", enabledTopics);
+        return zoneAskedBefore || allowed === null ? null : { ...base, ...known, ...handoff, topic: "obras_sociales", topicEnabled: enabledTopics.includes("obras_sociales"), action: allowed, reason: "BRANCH_ASKED", template: "INSURER_ASK_ZONE", text: withIdentity(text) };
+      },
       // Con un pedido en marcha la próxima pregunta es la del pedido.
       priceAsked: orderInProgress || publicMessages.some((m) => m.author === "agent" && inThisSegment(m) && m.text !== null && m.text.includes(PRICE_ASK_TEXT)),
       compose: (input) => call("compose", async () => (deps.model.compose ? deps.model.compose({ ...input, messages: messages() }) : { ok: false as const, failure: "error" as const, usage: null })),
@@ -1327,6 +1397,10 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     if (unanswered.length !== 1 || askedInsurers.length !== 1) return derive("TOPIC_NOT_DRAFTED", known);
     const outcome = outcomes.get(askedInsurers[0]);
     if (!outcome) return derive("TOPIC_NOT_DRAFTED", known);
+    // Depende de a qué zona va el envío: se le pregunta, una vez.
+    if (outcome.template === "INSURER_ASK_ZONE") {
+      return zoneAskedBefore ? derive("INSURER_NO_DATA", { ...known, gate: 15 }) : { ...base, ...known, ...handoff, action, reason: "BRANCH_ASKED", template: outcome.template, text: withIdentity(outcome.text) };
+    }
     const reason = outcome.template === "INSURER_OTHER_BRANCHES" ? "INSURER_OTHER_BRANCHES" : outcome.template === "PROGRAM_ACCEPTED" ? "PROGRAM_ACCEPTED" : "INSURER_ACCEPTED";
     // Con qué nombres se armó el texto: si una sucursal cambia de nombre, la revalidación lo ve.
     // Solo los que figuran en el texto, que ya pasaron el control de nombres.
