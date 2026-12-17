@@ -60,6 +60,7 @@ import { geoFor, knownPlaces, nearestToMessage } from "./geo-locate";
 import { asksPlace, placeAt, type PlaceAsk } from "./geo-place";
 import { ASK_DELIVERY_ZONE_START, SAYS_DELIVERY, zoneNamedIn } from "./delivery-zone";
 import { specialDaysAsked, specialShippingText } from "./special-shipping";
+import { benefitText, benefitsNamed, readBenefitTurn, type Benefit } from "./benefits";
 import { withoutDates } from "./asked-day";
 import { isWaiting, nextOrderStep, WAIT_MINUTES, waitNoticeText, type OrderReason, type OrderTemplate } from "./order-flow";
 import { hasOrder, isActive, planOf, type OrderForm } from "./order-form";
@@ -1029,9 +1030,20 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     }
     return inOrder ? undefined : null;
   })();
+  // Los descuentos y beneficios de la planilla (17/12). El texto de cada uno lo arma el código (benefits.ts), y se mira como cualquier texto que sale.
+  const benefitList = knowledgeOrNull?.benefits?.(new Date(s.now)) ?? [];
+  const benefitSaid = (b: Benefit, at: string | null, namedBranchId: string | null, days: readonly KnownDay[]): string | "branch" | null => {
+    const r = benefitText(b, { branchId: at, namedBranchId, branchNames, publicBranchIds: knowledgeOrNull?.publicBranchIds ?? [], asked: days });
+    if (r === null || r.kind === "branch") return r === null ? null : "branch";
+    return r.text.length > MAX_REPLY_CHARS || leakCodes(r.text).length > 0 || mentionsContact(r.text, contactNames) ? null : r.text;
+  };
   const outcomes = new Map<string, Extract<InsurerOutcome, { ok: true }>>();
   const insurerAt = (id: string, at: string | null, zoneIds: readonly string[], asMode: InsurerMode | null = null): InsurerOutcome => {
     if (knowledgeOrNull === null) return { ok: false, reason: "INSURER_NO_DATA" };
+    // Un beneficio cargado también como obra social: va el texto del beneficio, que dice dónde vale, y no "sí, trabajamos con…".
+    const linked = benefitList.find((b) => b.insurerId === id);
+    const linkedText = linked === undefined ? null : benefitSaid(linked, at, null, []);
+    if (linkedText !== null && linkedText !== "branch") return { ok: true, template: "BENEFIT_INFO", text: linkedText, branchIds: [], named: [], all: false };
     // Con un envío en marcha, si pregunta por una sucursal o una zona, la respuesta es por esa y no por las que despachan.
     // "¿Para el envío a X?": X es a dónde va, y la respuesta es la del envío.
     // Sin modalidad, "¿la trabajan con envío a X?" también es la del envío, si la planilla dice de dónde sale cada zona (17/12).
@@ -1080,6 +1092,32 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   };
   if (!knowledgeOrNull) return derive("KNOWLEDGE_NOT_LOADED");
   const knowledge = knowledgeOrNull;
+  // Nombra un beneficio de la hoja "Descuentos y beneficios" y no pregunta nada más (17/12): la respuesta la arma el código, sin modelo,
+  // con el permiso del tema Promociones. Con un pedido, un producto, un precio u otra consulta en el mismo turno, sigue el camino de siempre.
+  const benefitsOpen = benefitList.length > 0 && !(form !== null && hasOrder(form)) && !orderInProgress && unanswered.length > 0
+    && unanswered.every((m) => m.text !== null && m.attachment === null && inThisSegment(m) && matterInText(m.text) === null && !insistsInText(m.text));
+  const safeTurn = benefitsOpen ? asked.messages.map((m) => readSafeText(m.text)) : [];
+  const benefitTurn = !benefitsOpen ? null : readBenefitTurn(safeTurn, { benefits: benefitList, insurerIds: asked.insurerIds, branchNames: (branches ?? []).flatMap((b) => [b.name, ...(b.locality === null ? [] : [b.locality])]) });
+  if (benefitTurn !== null) {
+    const about = { topic: "promociones" as const, intent: "consulta" as const, topicEnabled: enabledTopics.includes("promociones") };
+    const allowed = effectiveAction(mode, "promociones", enabledTopics);
+    // Si pregunta con qué se suma, la hoja lo tiene que decir. Si no lo dice, lo contesta una persona.
+    const targets = benefitTurn.targets;
+    if (allowed === null || targets === "unknown" || benefitTurn.benefits.some((b) => targets.some((target) => !b.adds.includes(target) && !b.notAdds.includes(target)))) return derive("TOPIC_NOT_DRAFTED", about);
+    const place = readNamedPlace({ ...placeInput, choice: undefined });
+    const namedBranchId = place.kind === "branches" && place.current && place.ids.length === 1 ? place.ids[0] : null;
+    // El día por el que pregunta, si es uno que se puede saber. "El feriado" lo dice el texto de siempre.
+    const dayAsks = (askedDays(turnQuery) ?? []).filter((day) => day.kind !== "holiday");
+    const days = dayAsks.length === 0 ? [] : resolveDays(dayAsks, knowledge.daysAhead?.(new Date(s.now)) ?? []) ?? [];
+    const texts = benefitTurn.benefits.map((b) => benefitSaid(b, here, namedBranchId, days));
+    // Cambia con la sucursal y no se sabe cuál es: se le pregunta.
+    if (texts.includes("branch")) return askBranch("promociones", { ...about, ...handoff }) ?? derive("BRANCH_NOT_IDENTIFIED", about);
+    const text = texts.join(" ");
+    if (texts.includes(null) || text.length > MAX_REPLY_CHARS) return derive("TOPIC_NOT_DRAFTED", about);
+    return { ...base, ...about, ...handoff, action: allowed, reason: "ANSWERED_BY_CODE", template: "BENEFIT_INFO", text: withIdentity(text) };
+  }
+  // Con otra consulta en el mismo turno: en el modo redactado, el texto de cada beneficio nombrado va como un dato entero.
+  const benefitFacts = !benefitsOpen ? [] : benefitsNamed(safeTurn.join(" . "), benefitList, asked.insurerIds).flatMap((b) => { const text = benefitSaid(b, here, null, []); return text === null || text === "branch" ? [] : [{ text, insurerId: b.insurerId }]; });
   // Contestó a qué zona va el envío: la respuesta por la obra social que había preguntado la arma el código, sin modelo.
   // Si en vez de eso pregunta otra cosa, o trae algo para una persona, sigue el camino de siempre.
   if (zoneAsked && !(form !== null && hasOrder(form)) && asked.insurerIds.length === 0 && !unanswered.some((m) => m.text !== null && (/[?¿]/.test(m.text) || matterInText(m.text) !== null || insistsInText(m.text)))) {
@@ -1363,6 +1401,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
       plan: planInTalk(s, knowledge, form) ?? askedInsurers.filter(isContraceptivePlan).map((id) => knowledge.insurerDisplayName(id))[0] ?? null,
       insurers: askedInsurers.length > 0 ? askedInsurers : namedInsurers.length === 1 ? namedInsurers : [],
       insurerAt: (id, ids) => insurerAt(id, ids.length === 1 ? ids[0] : null, ids.length > 1 ? ids : []),
+      benefits: benefitFacts,
       askZone: (text) => {
         const allowed = effectiveAction(mode, "obras_sociales", enabledTopics);
         return zoneAskedBefore || allowed === null ? null : { ...base, ...known, ...handoff, topic: "obras_sociales", topicEnabled: enabledTopics.includes("obras_sociales"), action: allowed, reason: "BRANCH_ASKED", template: "INSURER_ASK_ZONE", text: withIdentity(text) };

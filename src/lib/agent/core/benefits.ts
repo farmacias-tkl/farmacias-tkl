@@ -18,6 +18,7 @@ import { withoutDays, type KnownDay } from "./asked-day";
 import { joinNames } from "./branch-list";
 import { branchLabel, dateSaid } from "./hours-text";
 import { isPlainName } from "./insurer-reply";
+import { asksShipping } from "./shipping";
 
 export type BenefitCategory = "medicamentos" | "perfumeria_masiva" | "perfumeria" | "dermocosmetica" | "toda_la_compra";
 export type BenefitPlace = "mostrador" | "envio" | "tienda_online";
@@ -169,6 +170,12 @@ const ALLOWED = new Set((
   + "CUANTO CUANDO DONDE SUCURSAL SUCURSALES LOCAL LOCALES TODAS TODOS TODA ALGUN ALGUNA CUALQUIER COMPRA COMPRAS SUMA SUMAN SUMAR ACUMULA ACUMULAN ACUMULAR ACUMULABLE COMBINA COMBINAN COMBINAR PUEDE PUEDEN PUEDO JUNTO JUNTOS ENCIMA APARTE "
   + "OBRA SOCIAL OBRAS SOCIALES PREPAGA MUTUAL COBERTURA EFECTIVO CONTADO PROMO PROMOS PROMOCION PROMOCIONES OFERTA OFERTAS PAGO PAGANDO PAGAR PAGAS MEDICAMENTOS REMEDIOS PERFUMERIA DERMOCOSMETICA MOSTRADOR ENVIO ENVIOS DOMICILIO ONLINE TIENDA WEB FERIADO FERIADOS %"
 ).split(" "));
+/** Lo que puede decir una oración que no nombra el beneficio sin ser otra consulta: un saludo, o con qué se suma ("¿y con la obra social?"). */
+const AROUND = new Set((
+  "HOLA BUENAS BUENOS BUEN DIA DIAS TARDE TARDES NOCHE NOCHES COMO ESTAS ESTAN TODO BIEN QUE TAL QUERIA QUISIERA QUIERO CONSULTAR CONSULTARTE CONSULTARLES PREGUNTAR PREGUNTARTE SABER UNA UN CONSULTA PREGUNTA POR FAVOR PORFA GRACIAS MUCHAS "
+  + "DISCULPA DISCULPEN PERDON OK DALE AH BUENO GENIAL Y O SI SE EL LA LOS LAS CON DE DEL A AL EN ME TAMBIEN ADEMAS ES SON MI TENGO APLICA VALE SIRVE DESCUENTO DESCUENTOS SUMA SUMAN SUMAR ACUMULA ACUMULAN ACUMULAR ACUMULABLE COMBINA COMBINAN COMBINAR "
+  + "PUEDE PUEDEN PUEDO JUNTO JUNTOS OBRA SOCIAL OBRAS SOCIALES PREPAGA MUTUAL COBERTURA EFECTIVO CONTADO PROMO PROMOS PROMOCION PROMOCIONES OFERTA OFERTAS"
+).split(" "));
 const COMBINES = /(?<![A-Z])(?:SUMA|SUMAN|SUMAR|ACUMULA|ACUMULAN|ACUMULAR|ACUMULABLE|COMBINA|COMBINAN|COMBINAR|JUNTO|JUNTOS|ADEMAS|ENCIMA|APARTE)(?![A-Z])/;
 const SAYS_INSURER = /(?<![A-Z])(?:OBRAS? SOCIAL(?:ES)?|PREPAGA|MUTUAL|COBERTURA)(?![A-Z])/;
 const SAYS_PROMOTION = /(?<![A-Z])(?:PROMOS?|PROMOCION(?:ES)?|OFERTAS?)(?![A-Z])/;
@@ -188,12 +195,17 @@ export function readBenefitTurn(texts: readonly string[], o: { benefits: readonl
   const joined = texts.join(" . ");
   const benefits = benefitsNamed(joined, o.benefits, o.insurerIds);
   if (benefits.length === 0 || OTHER_MARK.test(joined)) return null;
-  // Lo que queda después de sacar los días, los nombres de los beneficios y los de las sucursales.
-  let rest = ` ${fold(withoutDays(joined.replace(INSURER_MARK, " ")))} `;
+  // Una consulta de envío al lado ("¿hacen envíos y tienen descuento con…?") es otra consulta.
+  if (asksShipping(joined)) return null;
+  // Oración por oración: lo que queda después de sacar los días, los nombres de los beneficios y los de las sucursales. La que nombra el
+  // beneficio puede preguntar por él; las demás solo pueden acompañarla.
   const known = [...benefits.flatMap((b) => [b.name, ...b.aliases]), ...o.branchNames].map(fold).filter(Boolean).sort((a, b) => b.length - a.length);
-  for (const name of known) rest = rest.split(` ${name} `).join("  ");
-  const words = rest.split(" ").filter(Boolean);
-  if (words.some((word) => !ALLOWED.has(word))) return null;
+  for (const sentence of joined.split(/[.?!¿¡\n]+/)) {
+    const names = sentence.includes("[OBRA SOCIAL]") || benefitsNamed(sentence, benefits, []).length > 0;
+    let rest = ` ${fold(withoutDays(sentence.replace(INSURER_MARK, " ")))} `;
+    for (const name of known) rest = rest.split(` ${name} `).join("  ");
+    if (rest.split(" ").filter(Boolean).some((word) => !(names ? ALLOWED : AROUND).has(word))) return null;
+  }
   const folded = fold(joined.replace(INSURER_MARK, " "));
   const others = o.insurerIds.filter((id) => !benefits.some((b) => b.insurerId === id)).length;
   if (!COMBINES.test(folded) && others === 0) return { benefits, targets: [] };

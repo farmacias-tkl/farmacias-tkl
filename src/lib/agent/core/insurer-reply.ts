@@ -40,7 +40,7 @@ import type { InsurerAtBranch, KnowledgeSource } from "./model";
 import { isContraceptivePlan, planConsultText, PLAN_SHIPPING } from "./plans";
 import type { OrderMode } from "./types";
 
-export type InsurerTemplate = "INSURER_ACCEPTED_PICKUP" | "INSURER_OTHER_BRANCHES" | "INSURER_ACCEPTED_DELIVERY" | "INSURER_ACCEPTED_CHAIN" | "PROGRAM_ACCEPTED" | "INSURER_ASK_ZONE" | "INSURER_UNDER_REVIEW" | "INSURER_UNDER_REVIEW_ORDER";
+export type InsurerTemplate = "INSURER_ACCEPTED_PICKUP" | "INSURER_OTHER_BRANCHES" | "INSURER_ACCEPTED_DELIVERY" | "INSURER_ACCEPTED_CHAIN" | "PROGRAM_ACCEPTED" | "INSURER_ASK_ZONE" | "BENEFIT_INFO" | "INSURER_UNDER_REVIEW" | "INSURER_UNDER_REVIEW_ORDER";
 
 /** Retiro, envío, o una consulta sin pedido. `null`: no se sabe cuál de las tres. */
 export type InsurerMode = OrderMode | "inquiry";

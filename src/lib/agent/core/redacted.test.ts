@@ -303,6 +303,26 @@ void (async () => {
     assert.ok(!(before.decision.text ?? "").includes("se entregan"));
   });
 
+  await test("un beneficio junto con otra consulta: el texto del beneficio lo escribe el código y va con lo demás", async () => {
+    const k = "beneficios";
+    const wallet = "Con Billetera Inventada, los lunes tenés 20% de descuento en medicamentos, sobre el precio de venta al público. Si ese día es feriado, no aplica. Vale solo en el mostrador. No se suma al descuento de la obra social, al descuento por efectivo ni a las promociones.";
+    const zones = "Hacemos envíos a domicilio en CABA, Munro y San Miguel.";
+    const compose = writes(["Hacemos envíos a domicilio en {z1}.", "z1"], ["{f1}", "f1"]);
+    const state = { branchId: null };
+    for (const queries of [[{ kind: "envios" }, { kind: "promociones" }], [{ kind: "envios" }]]) {
+      const r = await run([c(0, "¿Hacen envíos? ¿Y tienen descuento con Billetera Inventada?")], { understand: reads(queries), compose, verify: YES }, { k, state });
+      assert.equal(r.decision.text, `${zones} ${wallet}`, JSON.stringify(queries));
+      assert.equal(r.decision.action, "reply");
+    }
+    // Si el modelo no lo pone, el descuento no sale: lo confirma una persona.
+    const silent = await run([c(0, "¿Hacen envíos? ¿Y tienen descuento con Billetera Inventada?")], { understand: reads([{ kind: "envios" }, { kind: "promociones" }]), compose: writes(["Hacemos envíos a domicilio en {z1}.", "z1"]), verify: YES }, { k, state });
+    assert.equal(silent.decision.text, `${zones} Lo de las promociones te lo confirma un compañero.`);
+    assert.equal(silent.decision.needsHuman, true);
+    // Y si el modelo escribe el descuento por su cuenta, tampoco.
+    const own = await run([c(0, "¿Hacen envíos? ¿Y tienen descuento con Billetera Inventada?")], { understand: reads([{ kind: "envios" }, { kind: "promociones" }]), compose: writes(["Hacemos envíos a domicilio en {z1}.", "z1"], ["Con Billetera Inventada tenés 20% los lunes.", "f1"]), verify: YES }, { k, state });
+    assert.equal(own.decision.action, "derive");
+  });
+
   console.log(`\nredacted: ${passed} ok, ${failures.length} fail`);
   if (failures.length > 0) process.exit(1);
 })();

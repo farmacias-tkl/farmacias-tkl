@@ -77,6 +77,12 @@ test("con otra cosa en la misma consulta, no", () => {
   assert.equal(turn("Quiero comprar 2 cremas con Club Inventado"), null);
   assert.equal(turn("Billetera Inventada, mi DNI es [DOCUMENTO]"), null);
   assert.equal(turn("¿Tienen descuentos?"), null, "sin nombrar ninguno");
+  assert.equal(turn("¿Hacen envíos? ¿Y tienen descuento con Billetera Inventada?"), null, "otra pregunta, en otra oración");
+  assert.equal(turn("¿Hacen envíos y tienen descuento con Billetera Inventada?"), null, "otra pregunta, en la misma");
+  assert.equal(turn("¿Tienen descuento con Billetera Inventada? ¿Tienen promociones?"), null);
+  // Lo que sigue a la consulta sin cambiarla: un saludo, un día, con qué se suma.
+  assert.deepEqual(turn("Hola, buenas tardes. ¿Tienen descuento con Billetera Inventada? ¿Y hoy? Gracias"), [["Billetera Inventada"], []]);
+  assert.deepEqual(turn("¿Tienen descuento con Billetera Inventada? ¿Y se suma con la obra social?"), [["Billetera Inventada"], ["obra_social"]]);
 });
 test("si pregunta con qué se suma, con qué", () => {
   assert.deepEqual(turn("¿Billetera Inventada se suma con la obra social?"), [["Billetera Inventada"], ["obra_social"]]);

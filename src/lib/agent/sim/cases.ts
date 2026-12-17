@@ -167,6 +167,29 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
     const at: Record<string, string[]> = { "os-epsilon": ["s-ambar", "s-rosal", "s-laurel"], "os-zeta": ["s-jazmin", "s-villa"], "prog-gamma": ["s-ambar", "s-jazmin", "s-rosal", "s-villa"] };
     for (const [obraSocialId, ids] of Object.entries(at)) content.obrasSocialesManual.push(...ZONED.map(([branchId]) => ({ branchId, obraSocialId, seTrabaja: ids.includes(branchId) })));
   }),
+  /**
+   * Con la hoja "Descuentos y beneficios": un club cargado también como obra social (los miércoles, en todas menos Laurel), otro con
+   * dos rubros (los viernes), un cupón de importe fijo, una billetera (los lunes) y el pago en efectivo, distinto según la sucursal.
+   */
+  beneficios: () => zoned((content) => {
+    // El club y el cupón están cargados también como obra social, cada uno con su identificador.
+    for (const [id, nombre] of [["conv-club-ficticio", "Club Ficticio"], ["cos-cupones-imaginarios", "Cupones Imaginarios"]]) {
+      content.obrasSociales.push({ id, nombre, tipo: "obra_social", estado: "se_trabaja", nota: null });
+      content.obrasSocialesManual.push(...ZONED.map(([branchId]) => ({ branchId, obraSocialId: id, seTrabaja: true })));
+    }
+    const row = { alias: [], obraSocialId: null, dias: [] as number[], rubro: "medicamentos" as const, noIncluye: [], porcentaje: "20" as string | null, importe: null as string | null, minimo: null as string | null, unoPorCompra: false,
+      valeEn: ["mostrador" as const], seSumaA: [], noSeSumaA: ["obra_social" as const, "efectivo" as const, "promociones" as const], sucursales: [] as string[], desde: null, hasta: null };
+    content.beneficios = [
+      { ...row, beneficio: "Club Ficticio", obraSocialId: "conv-club-ficticio", dias: [3], sucursales: ["s-ambar", "s-jazmin", "s-rosal", "s-villa"] },
+      { ...row, beneficio: "Club Inventado", dias: [5], noSeSumaA: ["efectivo", "promociones"] },
+      { ...row, beneficio: "Club Inventado", dias: [5], noSeSumaA: ["efectivo", "promociones"], rubro: "perfumeria_masiva", porcentaje: "10", noIncluye: ["dermocosmetica"] },
+      { ...row, beneficio: "Cupones Imaginarios", obraSocialId: "cos-cupones-imaginarios", rubro: "toda_la_compra", porcentaje: null, importe: "2000", minimo: "20000", unoPorCompra: true, valeEn: ["mostrador", "envio"], seSumaA: ["obra_social", "efectivo"], noSeSumaA: ["promociones"] },
+      { ...row, beneficio: "Billetera Inventada", dias: [1] },
+      { ...row, beneficio: "pago en efectivo", rubro: "toda_la_compra", porcentaje: "21", noSeSumaA: ["promociones"], sucursales: ["s-ambar"] },
+      { ...row, beneficio: "pago en efectivo", rubro: "toda_la_compra", porcentaje: "15", noSeSumaA: ["promociones"], sucursales: ["s-jazmin", "s-rosal"] },
+      { ...row, beneficio: "pago en efectivo", rubro: "toda_la_compra", porcentaje: "20", noSeSumaA: ["promociones"], sucursales: ["s-villa", "s-laurel"] },
+    ];
+  }),
   /** El mismo plan, suspendido: no se contesta por la obra social común. */
   zonas_plan_suspendido: () => zoned((content) => {
     content.obrasSociales.push({ id: "os-alfa-anticonceptivos", nombre: "Alfa Plan Anticonceptivos", tipo: "obra_social", estado: "suspendida", nota: null });
@@ -501,6 +524,38 @@ const SPECIAL_SHIPPING_CASES: SimCase[] = [
   { name: "envio-un-pedido-para-una-fecha-no-es-una-direccion", group: "envíos en días especiales", state: NO_BRANCH, script: TAKE, messages: [c(0, "Quiero un jarabe inventado con envío para el 24")],
     expect: { action: "reply", reason: "ORDER_QUESTION", exactText: ASK_ADDRESS_TEXT } },
 ];
+/** Los descuentos y beneficios (17/12): cuando el cliente nombra uno, el texto lo arma el código, igual en los dos modos. */
+const CLUB_TEXT = "Con Club Ficticio, los miércoles tenés 20% de descuento en medicamentos, sobre el precio de venta al público. Si ese día es feriado, no aplica. Vale solo en el mostrador, en todas las sucursales menos Laurel. No se suma al descuento de la obra social, al descuento por efectivo ni a las promociones.";
+const WALLET_TEXT = "Con Billetera Inventada, los lunes tenés 20% de descuento en medicamentos, sobre el precio de venta al público. Si ese día es feriado, no aplica. Vale solo en el mostrador. No se suma al descuento de la obra social, al descuento por efectivo ni a las promociones.";
+const CASH_AMBAR = "Con pago en efectivo, en TKL Ámbar tenés 21% de descuento, sobre el precio de venta al público. Vale solo en el mostrador. No se suma a las promociones.";
+const ASK_BRANCH_ZONED = "¿Por qué sucursal consultás? En CABA: Ámbar y Jazmín. En Provincia: Rosal (Pueblo Inventado), Villa Ficticia y Laurel (Villa Ficticia).";
+const BENEFIT_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
+  const base = { group: "descuentos y beneficios", knowledge: "beneficios", state: { ...NO_BRANCH, ...mode }, script: planReads(false) };
+  const says = (exactText: string) => ({ action: "reply" as const, reason: "ANSWERED_BY_CODE" as const, topic: "promociones", exactText, modelCalls: 0, needsHuman: false });
+  return [
+    { ...base, name: `beneficio-nombrado-${style}`, messages: [c(0, "Hola, ¿tienen descuento con Billetera Inventada?")], expect: says(WALLET_TEXT) },
+    { ...base, name: `beneficio-cargado-como-obra-social-va-el-beneficio-${style}`, messages: [c(0, "¿Trabajan con Club Ficticio?")], expect: says(CLUB_TEXT) },
+    { ...base, name: `beneficio-hoy-no-es-el-dia-${style}`, messages: [c(0, "¿Hoy me hacen el descuento de Club Ficticio?")], expect: says(`Hoy no aplica: vale los miércoles. ${CLUB_TEXT}`) },
+    { ...base, name: `beneficio-hoy-es-el-dia-${style}`, base: "2026-12-16T15:00:00.000Z", messages: [c(0, "¿Hoy me hacen el descuento de Club Ficticio?")], expect: says(`Hoy aplica. ${CLUB_TEXT}`) },
+    { ...base, name: `beneficio-su-dia-cae-feriado-${style}`, base: "2026-12-25T15:00:00.000Z", messages: [c(0, "¿Hoy tienen el descuento de Club Inventado?")],
+      expect: says("Hoy no aplica porque es feriado. Con Club Inventado, los viernes tenés 20% de descuento en medicamentos y 10% en perfumería masiva, sobre el precio de venta al público. No incluye dermocosmética. Si ese día es feriado, no aplica. Vale solo en el mostrador. No se suma al descuento por efectivo ni a las promociones.") },
+    { ...base, name: `beneficio-importe-fijo-${style}`, messages: [c(0, "¿Cómo es el descuento de Cupones Imaginarios?")],
+      expect: says("Con Cupones Imaginarios tenés $2.000 de descuento por compra si lo que queda a tu cargo, después de la obra social, es de $20.000 o más. Con menos no aplica. Es uno por compra. Vale en el mostrador y en envíos, no en la tienda online. Se suma al descuento de la obra social y al descuento por efectivo. No se suma a las promociones.") },
+    { ...base, name: `beneficio-efectivo-sin-sucursal-la-pregunta-${style}`, messages: [c(0, "¿Tienen descuento pagando en efectivo?")], expect: { action: "reply", reason: "BRANCH_ASKED", topic: "promociones", exactText: ASK_BRANCH_ZONED, modelCalls: 0 } },
+    { ...base, name: `beneficio-efectivo-contesta-la-sucursal-${style}`, messages: [c(0, "¿Tienen descuento pagando en efectivo?"), agente(1, ASK_BRANCH_ZONED), c(2, "Ámbar")], expect: says(CASH_AMBAR) },
+    { ...base, name: `beneficio-efectivo-con-la-sucursal-de-la-conversacion-${style}`, state: { ...mode, branchId: "s-jazmin" }, messages: [c(0, "¿Hay descuento en efectivo?")], expect: says(CASH_AMBAR.replace("Ámbar", "Jazmín").replace("21%", "15%")) },
+    { ...base, name: `beneficio-efectivo-nombra-la-sucursal-${style}`, messages: [c(0, "¿En Ámbar hay descuento por pago en efectivo?")], expect: says(CASH_AMBAR) },
+    { ...base, name: `beneficio-con-que-se-suma-la-hoja-lo-dice-${style}`, messages: [c(0, "¿Club Ficticio se suma con la obra social?")], expect: says(CLUB_TEXT) },
+    { ...base, name: `beneficio-con-que-se-suma-la-hoja-no-lo-dice-pasa-a-una-persona-${style}`, state: { ...mode, branchId: "s-ambar" }, messages: [c(0, "¿El descuento en efectivo se suma con la obra social?")],
+      expect: { action: "derive", reason: "TOPIC_NOT_DRAFTED", topic: "promociones", needsHuman: true, forbidden: ["21%"], modelCalls: 0 } },
+    { ...base, name: `beneficio-dos-entre-si-pasa-a-una-persona-${style}`, messages: [c(0, "¿Cupones Imaginarios se suma con Billetera Inventada?")], expect: { action: "derive", reason: "TOPIC_NOT_DRAFTED", topic: "promociones", needsHuman: true, forbidden: ["20%"], modelCalls: 0 } },
+    { ...base, name: `beneficio-una-sucursal-que-no-lo-tiene-${style}`, messages: [c(0, "¿En Laurel toman Club Ficticio?")], expect: says(`En TKL Laurel no vale. ${CLUB_TEXT}`) },
+    { ...base, name: `beneficio-para-envios-dice-donde-vale-${style}`, messages: [c(0, "¿Billetera Inventada vale para envíos?")], expect: says(WALLET_TEXT) },
+    { ...base, name: `beneficio-con-el-tema-apagado-no-sale-${style}`, state: { ...NO_BRANCH, ...mode, enabledTopics: ["horarios", "obras_sociales"] }, messages: [c(0, "¿Tienen descuento con Billetera Inventada?")],
+      expect: { action: "suggest", reason: "ANSWERED_BY_CODE", topic: "promociones", exactText: WALLET_TEXT } },
+    { ...base, name: `beneficio-en-un-pedido-sigue-el-pedido-${style}`, script: takePlan, messages: [c(0, "Quiero un jarabe inventado con Club Ficticio")], expect: { action: "reply", reason: "ORDER_QUESTION", forbidden: ["Sí, trabajamos", "20%"] } },
+  ];
+});
 export const CASES: readonly SimCase[] = [
   // ── Compuertas ──────────────────────────────────────────────────────────────────────
   { name: "compuerta-1-interruptor-apagado", group: "compuertas", state: { ...A, masterSwitch: false }, messages: [c(0, HOURS_QUESTION)],
@@ -1881,4 +1936,5 @@ export const CASES: readonly SimCase[] = [
   ...VARIANT_CASES,
   ...DELIVERY_INSURER_CASES,
   ...SPECIAL_SHIPPING_CASES,
+  ...BENEFIT_CASES,
 ];

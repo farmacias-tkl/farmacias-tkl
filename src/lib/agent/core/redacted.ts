@@ -112,6 +112,8 @@ export interface RedactedContext {
   /** La pregunta por la sucursal, si todavía se puede hacer. `zone`: entre esas. */
   askBranch(topic: Topic, zone: readonly string[]): Decision | null;
   askServiceBranch(): Decision | null;
+  /** Los beneficios que nombra el cliente (hoja "Descuentos y beneficios"), con el texto ya armado por el código. */
+  benefits?: ReadonlyArray<{ text: string; insurerId: string | null }>;
   /** La pregunta por la zona del envío, para contestar por una obra social. `null`: ya se hizo, o el modo no deja. */
   askZone(text: string): Decision | null;
   /** Qué deja hacer el modo con esos temas. */
@@ -151,6 +153,12 @@ async function reply(c: RedactedContext): Promise<Decision> {
   const asked = !c.whichOpen ? read : read.some((q) => q.kind === "horarios") ? read.filter((q) => q.kind !== "sucursales") : read.map((q) => (q.kind === "sucursales" ? { ...q, kind: "horarios" as const } : q));
   const ownQueries = asked.length;
   if (asked.some((q) => q.kind === "costo_envio") && !asked.some((q) => q.kind === "envios")) asked.push({ kind: "envios", place: null, days: [], services: [], product: false });
+  // Un beneficio nombrado (17/12): su texto va entero, con la consulta por promociones; si el modelo no leyó una, se agrega. Con un producto en la
+  // consulta no va: no se confirma un beneficio para una compra. El que está cargado como obra social, y se pregunta por ella, va con esa consulta.
+  const viaInsurer = (insurerId: string | null) => insurerId !== null && c.insurers.includes(insurerId) && asked.some((q) => q.kind === "obras_sociales");
+  const benefits = asked.some((q) => q.product) ? [] : (c.benefits ?? []).filter((b) => !viaInsurer(b.insurerId)).map((b) => b.text);
+  if (benefits.length > 0 && !asked.some((q) => q.kind === "promociones")) asked.push({ kind: "promociones", place: null, days: [], services: [], product: false });
+  let benefitsSaid = false;
   const kinds = asked.map((q) => q.kind);
   const literal = readLiteralDays(c.text, daysAhead(knowledge, c.branches, now));
   const ownDays = asked.some((q) => q.kind === "horarios" || q.kind === "envios" || q.kind === "atencion_por_chat");
@@ -415,6 +423,8 @@ async function reply(c: RedactedContext): Promise<Decision> {
     medios_de_pago: (_, n) => rowsOf("medios_de_pago", null, n),
     tienda_online: (_, n) => rowsOf("tienda_online", null, n),
     promociones: (q, n) => {
+      // Nombró un beneficio: va su texto, y no las promociones de productos.
+      if (benefits.length > 0) { if (!benefitsSaid) for (const text of benefits) whole(n, text, []); benefitsSaid = true; return; }
       const ids = c.placeOf(q);
       const at = ids.length === 1 ? ids[0] : null;
       const everywhere = at === null && Object.keys(c.branchNames).every((id) => knowledge.allBranchIds.includes(id));
