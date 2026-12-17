@@ -5,7 +5,7 @@
  *   npx tsx src/lib/agent/order-wait.test.ts
  */
 import assert from "node:assert/strict";
-import { HANDOFF_TEXT } from "./core/handoff";
+import { CLAIM_TEXT, HANDOFF_TEXT } from "./core/handoff";
 import type { Decision } from "./core/decide";
 import { DEFAULT_PRESCRIPTION_DOMAINS, HOME_DELIVERY_OPTION, MENU_CLOSING_PREFIX, MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION } from "./core/gate-patterns";
 import type { ExtractInput } from "./core/model";
@@ -202,7 +202,7 @@ test("un operador tomó la conversación o escribió: el agente se calla, tambi�
 test("un reclamo o una urgencia en la espera: no se responde el tema, se deriva con prioridad", async () => {
   const t = await takenByChat();
   const r = await t.say("quiero hacer un reclamo, me cobraron de más");
-  assert.deepEqual([short(r.decision), r.decision.priority, r.decision.text], ["derive:CLAIM", true, null]);
+  assert.deepEqual([short(r.decision), r.decision.priority, r.decision.text], ["derive:CLAIM", true, CLAIM_TEXT]);
   // Con el reclamo en la conversación tampoco sale el aviso automático.
   const later = await t.wait(20);
   assert.equal(later.decision.text, null);

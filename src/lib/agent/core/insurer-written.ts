@@ -26,6 +26,8 @@ export interface InsurersRead {
   written: { text: string | null } | null;
   /** Cuando el menú le pidió el nombre, contestó que es particular. */
   isPrivate: boolean;
+  /** La que el menú mostró como registrada ("Tus datos son: … Obra social: …"). `text` en `null`: no se puede copiar. */
+  registered: { text: string | null } | null;
 }
 
 const word = (source: string) => new RegExp(`(?<![\\p{L}\\p{Nd}])(?:${source})(?![\\p{L}\\p{Nd}])`, "iu");
@@ -40,6 +42,9 @@ const SAYS_COVERED = /^\s*(?:(?:tengo|es|con|la|mi)\s+)*(?:obra\s+social|prepaga
 /** Habla de la receta o del pedido: no es el nombre de una obra social. */
 const OTHER_MATTER = word("recetas?|fotos?|imagen|adjunt\\p{L}+|credencial|(?:te|les?) (?:paso|mando|env[ií]o)|ah[ií] (?:va|te)|quiero|necesito|quisiera");
 const NAMES_ONE = word("tengo|obra social|prepaga|es");
+
+/** Los datos que el menú ya tenía de ese cliente, uno por renglón. */
+const REGISTERED = /^\s*Tus datos son:[\s\S]*?^[*_\s]*Obra social:[*_]*[ \t]*([^\r\n]*)/imu;
 
 const REPLY_CHARS = 500;
 const fold = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^\p{L}\p{Nd}]+/gu, " ").trim();
@@ -119,9 +124,15 @@ function named(text: string, names: ReadonlyArray<{ id: string; name: string }>)
 /** Lee, en orden, lo que contestó cuando le preguntaron por la obra social y lo que nombró en otra parte. */
 export function readInsurers(messages: readonly SnapshotMessage[], insurers: readonly KnowledgeInsurer[], config: PiiFilterConfig): InsurersRead {
   const names = shortNames(insurers);
-  const result: InsurersRead = { ids: [], written: null, isPrivate: false };
+  const result: InsurersRead = { ids: [], written: null, isPrivate: false, registered: null };
   const visible = messages.filter((m) => !m.isInternalNote && m.author !== "unknown");
   const add = (ids: readonly string[]) => { result.ids = [...new Set([...result.ids, ...ids])]; };
+  for (const m of visible) {
+    const name = m.author === "bot" ? REGISTERED.exec(m.text ?? "")?.[1].replace(/[*_]/g, "").trim() : undefined;
+    if (name === undefined) continue;
+    const [id] = idsIn(name, names);
+    result.registered = name === "" || SAYS_PRIVATE.test(name) ? null : { text: id !== undefined ? insurers.find((o) => o.id === id)?.names[0] ?? null : showable(name, config) };
+  }
   for (let i = 0; i < visible.length;) {
     const asked = i > 0 && visible[i - 1].author !== "customer" ? visible[i - 1].text ?? "" : "";
     if (visible[i].author !== "customer") { i++; continue; }
@@ -174,16 +185,19 @@ export interface CoverageLine {
   unlisted: boolean;
   /** Cómo la escribió, si se puede copiar. */
   written: string | null;
+  /** La que el menú mostró como registrada, si no indicó otra. */
+  registered: { text: string | null } | null;
   hasPrescription: boolean;
   /** Lo que se muestra si no se sabe la cobertura. */
   pending: string;
 }
 
-/** La cobertura del pedido, en palabras. Nunca se omite si la indicó, y si no, se dice. */
+/** La cobertura del pedido, en palabras. Nunca se omite si la indicó. Si no, la que tenía registrada el menú; y si no hay ninguna, se dice. */
 export function coverageLine(c: CoverageLine): string {
   const base = c.value === null ? c.pending : c.value === "obra_social" ? "obra social" : "particular";
   const wrote = c.written === null ? "escribió algo que no está en la lista; ver la conversación" : `escribió: ${c.written}; no está en la lista`;
   if (c.names.length > 0) return `${base} (nombró: ${c.names.join(" / ")})${c.unlisted ? ` — también ${wrote}` : ""}`;
-  if (c.value === "obra_social") return `${base} (${c.unlisted ? wrote : c.hasPrescription ? "no la indicó; ver receta" : "no la indicó"})`;
+  const registered = c.registered === null ? null : c.registered.text === null ? "registrada en el menú; ver la conversación" : `registrada en el menú: ${c.registered.text}`;
+  if (c.value === "obra_social") return `${base} (${c.unlisted ? wrote : registered !== null ? registered : c.hasPrescription ? "no la indicó; ver receta" : "no la indicó"})`;
   return c.unlisted ? `${base} — también ${wrote}` : base;
 }

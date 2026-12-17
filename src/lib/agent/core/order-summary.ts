@@ -83,6 +83,8 @@ export interface OrderSummary {
   unlistedInsurer: boolean;
   /** Cómo escribió la que no está en la lista (17/12). `null`: no hay, o lo que escribió no se puede copiar. */
   writtenInsurer: string | null;
+  /** La que el menú mostró como registrada (17/12). `text` en `null`: no se puede copiar. */
+  registeredInsurer: { text: string | null } | null;
   /** Lo que nombró y no está en la lista es un bono o programa de laboratorio. */
   unlistedProgram: boolean;
   /** Contestó la pregunta de la cobertura nombrando solo programas: no declaró una obra social. */
@@ -321,7 +323,7 @@ export async function summarizeOrder(s: ConversationSnapshot, deps: OrderSummary
     insurerIds: coverage === "obra_social" ? distinct([...filtered.insurerIds.filter((id) => !isProgram(id)), ...told.ids]).sort() : [],
     // Un programa no es la cobertura: el operador tiene que verlo aunque el cliente pague particular.
     programIds: [...new Set([...filtered.insurerIds, ...filtered.coverageReplyIds])].filter(isProgram).sort(),
-    unlistedInsurer: filtered.unlistedProgram || told.written !== null, writtenInsurer: told.written?.text ?? null, unlistedProgram: filtered.unlistedProgram,
+    unlistedInsurer: filtered.unlistedProgram || told.written !== null, writtenInsurer: told.written?.text ?? null, registeredInsurer: told.registered, unlistedProgram: filtered.unlistedProgram,
     coverageIsProgram: filtered.coverageReplyIds.length > 0 && filtered.coverageReplyIds.every(isProgram),
     coverageUnlistedProgram: filtered.coverageReplyUnlistedProgram,
     branchId: snapshotBranch, branchIds, prescriptionProviders,
@@ -464,7 +466,7 @@ export function renderOrderNote(summary: OrderSummary, deps: { knowledge: Knowle
   // Las nombró en la conversación; cuál es la suya lo confirma el operador.
   const wrote = summary.unlistedInsurer && (!summary.unlistedProgram || summary.writtenInsurer !== null);
   const coverage = coverageLine({
-    value: summary.coverage.status === "ok" ? summary.coverage.value : null, names: insurers, unlisted: wrote, written: summary.writtenInsurer,
+    value: summary.coverage.status === "ok" ? summary.coverage.value : null, names: insurers, unlisted: wrote, written: summary.writtenInsurer, registered: summary.registeredInsurer,
     hasPrescription: summary.prescriptionProviders.length > 0 || summary.attachments > summary.receipts, pending: field(summary.coverage, (v) => COVERAGE_TEXT[v]),
   });
   const declaredInsurer = summary.coverage.status === "ok" && summary.coverage.value === "obra_social";

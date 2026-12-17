@@ -45,7 +45,7 @@ import { answersOnlyBranch, askBranchAmongText, askBranchText, matchBranch, read
 import { askedDays, asksOtherWeek, asksWeek, resolveDays, type KnownDay } from "./asked-day";
 import { FAREWELL_START, farewellText, isClosingOnly } from "./closing";
 import { finalCheck, finalCheckMessages, leakCodes, type LeakCode } from "./final-check";
-import { HANDOFF_TEXT, handoffSaid, withoutHandoff } from "./handoff";
+import { CLAIM_TEXT, HANDOFF_TEXT, claimClosedText, claimSaid, handoffSaid, isClaimingNow, withoutHandoff } from "./handoff";
 import { GREETING_TEXT, isGreetingOnly } from "./greeting";
 import { branchLabel, hoursText, hoursWeekText, joinHoursTexts, namesOnlyBranch, openElsewhereText, type HoursDay } from "./hours-text";
 import { othersInZone } from "./branch-list";
@@ -116,7 +116,7 @@ export type DecisionReason =
   | "DECISION_EXPIRED";
 
 /** Respuestas que arma el código con un texto fijo. El texto lo pone quien ejecuta la decisión, con la redacción aprobada. */
-export type DecisionTemplate = InsurerTemplate | "ASSISTANT_IDENTITY" | "GREETING" | "ASK_BRANCH" | "ASK_BRANCH_AMONG" | "ASK_SERVICE_BRANCH" | "SERVICE" | "SERVICE_PRODUCT" | "HOURS" | "BRANCH_ADDRESS" | "CHAT_HOURS" | "HANDOFF" | "OUT_OF_HOURS" | "ORDER_HOURS" | "FAREWELL" | "SHIPPING_INFO" | MatterTemplate | OrderTemplate;
+export type DecisionTemplate = InsurerTemplate | "ASSISTANT_IDENTITY" | "GREETING" | "ASK_BRANCH" | "ASK_BRANCH_AMONG" | "ASK_SERVICE_BRANCH" | "SERVICE" | "SERVICE_PRODUCT" | "HOURS" | "BRANCH_ADDRESS" | "CHAT_HOURS" | "HANDOFF" | "CLAIM_NOTICE" | "OUT_OF_HOURS" | "ORDER_HOURS" | "FAREWELL" | "SHIPPING_INFO" | MatterTemplate | OrderTemplate;
 
 export interface Decision {
   action: DecisionAction;
@@ -451,18 +451,23 @@ export function hoursNoticeFor(d: Decision, s: ConversationSnapshot, deps: Pick<
   const today = callCenter?.days.find((day) => day.offset === 0) ?? null;
   // Sin el dato de hoy no se sabe si está atendiendo: no se dice nada.
   if (callCenter === null || today === null || today.ranges === null) return null;
+  // Un reclamo lleva su propio texto (17/12), una vez por día, y solo si el cliente escribió lo último.
+  const claiming = d.gate === 9 && isClaimingNow(s);
+  if (claiming && (claimSaid(s) || s.clock === true || lastPublicMessage(s)?.fromCustomer !== true)) return null;
   if (!isOpenAt(today.ranges, callCenter.time)) {
     const resumes = resumesText(callCenter.days, callCenter.time);
-    if (resumes === null || said(OUT_OF_HOURS_PREFIX)) return null;
+    if (resumes === null || (!claiming && said(OUT_OF_HOURS_PREFIX))) return null;
+    const template = claiming ? "CLAIM_NOTICE" : "OUT_OF_HOURS";
     const yesterday = knowledge.callCenter?.(new Date(now.getTime() - 24 * 3_600_000))?.days.find((day) => day.offset === 0);
-    const notice = [outOfHoursText(resumes), ...(resumesAfterNoShippingDay(callCenter.days, callCenter.time, yesterday?.holiday === true) ? [NO_SHIPPING_DAYS_TEXT] : [])].join(" ");
+    const notice = [claiming ? claimClosedText(resumes) : outOfHoursText(resumes), ...(resumesAfterNoShippingDay(callCenter.days, callCenter.time, yesterday?.holiday === true) ? [NO_SHIPPING_DAYS_TEXT] : [])].join(" ");
     // Las sucursales abiertas ahora, con su horario de hoy. Una sin un nombre que se pueda escribir no se nombra; y si no entran, el aviso sale igual.
     const open = openNowText((knowledge.openBranchesNow?.(now) ?? []).flatMap((b) => {
       const name = deps.branchNames && Object.hasOwn(deps.branchNames, b.id) ? String(deps.branchNames[b.id]) : "";
       return isPlainName(name) ? [{ name, until: b.until }] : [];
     }).sort((a, b) => a.name.localeCompare(b.name, "es")));
-    return (open === null ? null : withNotice("OUT_OF_HOURS", `${notice} ${open}`)) ?? withNotice("OUT_OF_HOURS", notice);
+    return (open === null ? null : withNotice(template, `${notice} ${open}`)) ?? withNotice(template, notice);
   }
+  if (claiming) return withNotice("CLAIM_NOTICE", CLAIM_TEXT);
   // La sucursal de la decisión: puede ser la que el cliente eligió por chat, sin etiqueta todavía.
   const branchId = d.answerBranchId ?? d.branchId ?? (typeof s.branchId === "string" ? s.branchId : null);
   // Tiene que haber un pedido: una consulta por el costo del envío no lo es.
@@ -473,8 +478,8 @@ export function hoursNoticeFor(d: Decision, s: ConversationSnapshot, deps: Pick<
   if (orderHours !== null && name !== null && isPlainName(name) && !isOpenAt(orderHours, callCenter.time)) {
     return said(ORDER_HOURS_PREFIX) ? null : withNotice("ORDER_HOURS", orderHoursText(name, orderHours, callCenter.time));
   }
-  // En horario (17/12): que le responde una persona. Un reclamo no lo lleva: va con su texto. Y solo si el cliente escribió lo último.
-  if (d.claim !== null || d.gate === 9 || s.clock === true || handoffSaid(s) || lastPublicMessage(s)?.fromCustomer !== true) return null;
+  // En horario (17/12): que le responde una persona. Solo si el cliente escribió lo último.
+  if (s.clock === true || handoffSaid(s) || lastPublicMessage(s)?.fromCustomer !== true) return null;
   return withNotice("HANDOFF", HANDOFF_TEXT);
 }
 

@@ -62,7 +62,7 @@ export function revalidate(decision: Decision, whole: ConversationSnapshot, deps
   }
   // El aviso de fuera de horario (o del horario de pedidos) dice algo de este momento: si el modo
   // ya no deja mandarlo, si ya abrió, o si "mañana" ya es hoy, se decide de nuevo.
-  if (decision.action === "derive" && decision.text !== null && (decision.template === "OUT_OF_HOURS" || decision.template === "ORDER_HOURS" || decision.template === "HANDOFF")) {
+  if (decision.action === "derive" && decision.text !== null && (decision.template === "OUT_OF_HOURS" || decision.template === "ORDER_HOURS" || decision.template === "HANDOFF" || decision.template === "CLAIM_NOTICE")) {
     if (identityAction(s.config.mode, s.config.enabledTopics) !== "reply") return { action: "recalculate", reason: "MODE_NO_LONGER_ALLOWS" };
     const still = hoursNoticeFor({ ...decision, text: null, template: null }, whole, deps);
     if (still === null || still.text !== decision.text) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };

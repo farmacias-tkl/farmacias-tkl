@@ -94,6 +94,8 @@ export interface OrderForm {
   unlistedInsurer: boolean;
   /** Cómo escribió la que no está en la lista (17/12). Falta en las fichas anteriores. */
   writtenInsurer?: string | null;
+  /** La que el menú mostró como registrada (17/12). `text` en `null`: no se puede copiar. */
+  registeredInsurer?: { text: string | null } | null;
   prescription: { received: boolean; providers: string[]; attachments: number };
   forToday: FormField<boolean>;
   payment: FormField<string>;
@@ -544,7 +546,7 @@ export function renderFormNote(f: OrderForm, deps: NoteDeps): string {
   }
   const names = (ids: readonly string[]) => ids.map((id) => deps.insurerName(id)).filter((n): n is string => n !== null);
   const coverage = [
-    coverageLine({ value: f.coverage.value, names: names(f.insurerIds), unlisted: f.unlistedInsurer, written: f.writtenInsurer ?? null, hasPrescription: f.prescription.received, pending: PENDING }),
+    coverageLine({ value: f.coverage.value, names: names(f.insurerIds), unlisted: f.unlistedInsurer, written: f.writtenInsurer ?? null, registered: f.registeredInsurer ?? null, hasPrescription: f.prescription.received, pending: PENDING }),
     ...(names(f.programIds).length > 0 ? [`programa de descuento (nombró: ${names(f.programIds).join(" / ")})`] : []),
   ];
   lines.push(`Cobertura: ${coverage.join(" — ")}`);
@@ -604,7 +606,9 @@ const strings = (v: unknown, max: number, each = 300): v is string[] => Array.is
 export function parseOrderForm(v: unknown): OrderForm | null {
   if (!isObject(v)) return null;
   // Lo del envío es optativo: una ficha de antes de la geolocalización no lo trae.
-  const { delivery, writtenInsurer, ...rest } = v;
+  const { delivery, writtenInsurer, registeredInsurer, ...rest } = v;
+  if (registeredInsurer !== undefined && registeredInsurer !== null && !(isObject(registeredInsurer) && exact(registeredInsurer, ["text"])
+    && (registeredInsurer.text === null || (typeof registeredInsurer.text === "string" && isCopyable(registeredInsurer.text))))) return null;
   if (writtenInsurer !== undefined && writtenInsurer !== null && !(typeof writtenInsurer === "string" && isCopyable(writtenInsurer))) return null;
   if (delivery !== undefined && !(isObject(delivery) && exact(delivery, ["result", "zone", "originBranchId", "km", "fare", "messageId"]) && (DELIVERY_RESULTS as readonly unknown[]).includes(delivery.result)
     && optional(delivery.zone, 120) && optional(delivery.originBranchId, 64) && optional(delivery.messageId, 100)

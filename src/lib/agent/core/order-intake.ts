@@ -488,6 +488,7 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
       form.programIds = [...summary.programIds];
       form.unlistedInsurer = summary.unlistedInsurer;
       form.writtenInsurer = summary.writtenInsurer;
+      form.registeredInsurer = summary.registeredInsurer;
       // Un adjunto que el cliente llama comprobante no es una receta.
       const receipts = all.slice(round.from, round.closing).filter((m) => m.author === "customer" && isPublic(m) && m.attachment !== null && m.text !== null && SAYS_RECEIPT.test(m.text) && !SAYS_PRESCRIPTION.test(m.text)).length;
       if (receipts > 0) noteReceipt(form, menu);
