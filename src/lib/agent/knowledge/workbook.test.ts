@@ -8,7 +8,7 @@ import * as XLSX from "xlsx";
 import { BRANCH_A, BRANCH_B, sampleContent } from "./fixture";
 import { contentHash, customerBranchNames, insurerKind } from "./schema";
 import { buildSiafProposal } from "./obras-sociales-proposal";
-import { SHEETS, SIAF_REST_SHEET, buildTemplateWorkbook, formatIssue, importWorkbook, monthBounds, upcomingHolidays, workbookBranches, type WorkbookImport } from "./workbook";
+import { SHEETS, SIAF_REST_SHEET, buildTemplateWorkbook, formatIssue, importWorkbook, monthBounds, specialDays, upcomingHolidays, workbookBranches, type WorkbookImport } from "./workbook";
 import { XLSX_LIMITS, openXlsxSafely } from "./xlsx-safe";
 
 let passed = 0;
@@ -163,6 +163,22 @@ test("horas, fechas y sí/no escritos como los guarda Excel dan lo mismo", () =>
   const r = run(t);
   assert.equal(r.ok, true, r.ok ? "" : r.issues.map(formatIssue).join(" | "));
   if (r.ok) assert.equal(contentHash(r.content), contentHash(sampleContent()));
+});
+
+test("Feriados admite un día que no es feriado, con el nombre que se escriba; la hoja Léeme lo explica", () => {
+  const t = filled();
+  add(t, "Feriados", { ...A, fecha: "24/12/2026", feriado: "Nochebuena", abre: "9:00", cierra: "13:00" });
+  const r = run(t);
+  assert.ok(r.ok, r.ok ? "" : r.issues.map(formatIssue).join(" | "));
+  assert.deepEqual(r.content.feriados.filter((f) => f.fecha === "2026-12-24"), [{ fecha: "2026-12-24", branchId: BRANCH_A, franjas: [{ from: "09:00", to: "13:00" }] }]);
+  assert.ok(Object.values(templateTables()).flat(2).some((cell) => typeof cell === "string" && cell.includes("24/12")));
+});
+
+test("los días especiales que vienen: cuántas sucursales tienen fila y cuáles no; un feriado nacional, un día pasado o un año sin calendario no cuentan", () => {
+  const content = sampleContent();
+  const at = (fecha: string, branchId: string) => ({ fecha, branchId, franjas: [] });
+  content.feriados.push(at("2026-12-24", BRANCH_A), at("2026-12-31", BRANCH_A), at("2026-12-31", BRANCH_B), at("2026-11-30", BRANCH_A), at("2028-01-01", BRANCH_A));
+  assert.deepEqual(specialDays(content, [BRANCH_A, BRANCH_B], "2026-12-04"), [{ date: "2026-12-24", missing: [BRANCH_B] }, { date: "2026-12-31", missing: [] }]);
 });
 
 test("reordenar las filas no cambia la huella", () => {

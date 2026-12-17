@@ -125,9 +125,10 @@ export function openNowText(open: ReadonlyArray<{ name: string; until: string }>
 export const ORDER_HOURS_PREFIX = "Los pedidos para";
 /**
  * Después del último cierre de pedidos del día dice además qué puede hacer. Antes de que abran,
- * solo el horario: se toman hoy mismo, y no se sabe si el local ya abrió.
+ * solo el horario: se toman hoy mismo, y no se sabe si el local ya abrió. Con el local cerrado
+ * (`storeOpen` en `false`) no se le dice que puede comprar ahí.
  */
-export function orderHoursText(branchName: string, ranges: Ranges, hhmm: string): string {
+export function orderHoursText(branchName: string, ranges: Ranges, hhmm: string, storeOpen = true): string {
   const hours = `${ORDER_HOURS_PREFIX} ${branchLabel(branchName)} se toman ${rangesText(ranges)}.`;
-  return ranges.every((r) => r.to <= hhmm) ? `${hours} Podés comprar en la sucursal, o lo tomamos cuando vuelva a abrir el sector de pedidos.` : hours;
+  return ranges.every((r) => r.to <= hhmm) ? `${hours} ${storeOpen ? "Podés comprar en la sucursal, o lo" : "Lo"} tomamos cuando vuelva a abrir el sector de pedidos.` : hours;
 }

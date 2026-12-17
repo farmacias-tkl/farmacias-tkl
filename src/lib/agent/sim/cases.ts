@@ -135,6 +135,11 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
   zonas_promociones: () => zoned((content) => { content.promocionesPorSucursal = content.promocionesPorSucursal.map((p) => (p.branchId === "s-laurel" ? { ...p, tienePromociones: false, texto: "Esta sucursal no tiene las promociones de la cadena." } : p)); }),
   /** Lo mismo, con la hoja Feriados: el 25/12 abren tres y el 1/1 una sola. Villa Ficticia y Laurel no abren ninguno de los dos. */
   zonas_feriados: () => zoned(withHolidays),
+  /** Lo mismo, y el 24/12, que no es feriado, cierran antes Ámbar y Jazmín y no abre Rosal. Villa Ficticia y Laurel no tienen fila: su horario de siempre. */
+  zonas_dia_especial: () => zoned((content) => {
+    withHolidays(content);
+    content.feriados.push(...["s-ambar", "s-jazmin", "s-rosal"].map((branchId) => ({ fecha: "2026-12-24", branchId, franjas: branchId === "s-rosal" ? [] : [{ from: "09:00", to: "13:00" }] })));
+  }),
   /** Lo mismo, y de Laurel falta la fila del 1/1. */
   zonas_feriados_falta_una: () => zoned((content) => { withHolidays(content); content.feriados = content.feriados.filter((f) => f.fecha !== "2027-01-01" || f.branchId !== "s-laurel"); }),
   /** Alfa tiene un plan anticonceptivos, que se atiende solo en Ámbar y Rosal. Los envíos salen de Jazmín. De las demás hay fila que dice que no, o no hay fila. */
@@ -307,6 +312,7 @@ const GREETING = "¡Hola! ¿En qué te puedo ayudar?";
 /** La prueba del 17/12: el 25 está a más de una semana. */
 const FERIADOS_BASE = "2026-12-17T15:00:00.000Z";
 const OPEN_25 = "El viernes 25 de diciembre, feriado, abren estas sucursales. En CABA: Ámbar y Jazmín, de 9 a 21. En Provincia: Rosal (Pueblo Inventado), de 9 a 13. Las demás están cerradas. Ese día no hay envíos.";
+const OPEN_24 = "El jueves 24 de diciembre abren estas sucursales. En CABA: Ámbar y Jazmín, de 9 a 13. En Provincia: Villa Ficticia y Laurel (Villa Ficticia), de 8 a 20. Las demás están cerradas.";
 const HOURS_SCRIPT = { classify: classify("horarios"), draft: hoursReply((ranges) => `Hoy TKL Inventada A abre de ${ranges}.`), verify: SUPPORTED };
 const HOURS_SCRIPT_B = { classify: classify("horarios"), draft: hoursReply((ranges) => `Hoy TKL Inventada B abre de ${ranges}.`), verify: SUPPORTED };
 /** Un asunto que resuelve una persona, como lo devolvería el clasificador. */
@@ -1226,6 +1232,21 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "derive", reason: "NO_ENTRY", noText: true, needsHuman: true } },
   { name: "que-sucursales-abren-sin-ninguna-fila-de-ese-feriado", group: "horario", knowledge: "zonas_feriados", base: FERIADOS_BASE, state: NO_BRANCH, messages: [c(0, "¿Qué sucursales abren el 8/2?")], script: HOURS_SCRIPT,
     expect: { action: "derive", reason: "NO_ENTRY", noText: true, needsHuman: true } },
+  // Un día con horario especial que no es feriado (17/12): el 24/12, cargado en la hoja Feriados.
+  { name: "dia-especial-el-24-a-una-semana", group: "horario", knowledge: "zonas_dia_especial", base: FERIADOS_BASE, state: NO_BRANCH, messages: [c(0, "¿Ámbar abre el 24 de diciembre?")], script: HOURS_SCRIPT,
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", cites: ["feriados/2026-12-24/s-ambar"], exactText: "El jueves 24 de diciembre TKL Ámbar abre de 9 a 13." } },
+  { name: "dia-especial-por-su-nombre-dentro-de-la-semana", group: "horario", knowledge: "zonas_dia_especial", base: "2026-12-21T15:00:00.000Z", state: NO_BRANCH, messages: [c(0, "¿Ámbar abre en Nochebuena?")], script: HOURS_SCRIPT,
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", cites: ["feriados/2026-12-24/s-ambar"], exactText: "El jueves 24 de diciembre TKL Ámbar abre de 9 a 13." } },
+  { name: "dia-especial-el-jueves-lleva-la-fecha", group: "horario", knowledge: "zonas_dia_especial", base: "2026-12-21T15:00:00.000Z", state: NO_BRANCH, messages: [c(0, "¿A qué hora abre Ámbar el jueves?")], script: HOURS_SCRIPT,
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: "El jueves 24 de diciembre TKL Ámbar abre de 9 a 13." } },
+  { name: "dia-especial-hoy-cierra-antes", group: "horario", knowledge: "zonas_dia_especial", base: "2026-12-24T13:00:00.000Z", state: NO_BRANCH, messages: [c(0, "¿Hasta qué hora abre Ámbar hoy?")], script: HOURS_SCRIPT,
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: "Hoy TKL Ámbar abre de 9 a 13." } },
+  { name: "dia-especial-sin-fila-usa-el-horario-de-siempre", group: "horario", knowledge: "zonas_dia_especial", base: FERIADOS_BASE, state: NO_BRANCH, messages: [c(0, "¿Laurel abre el 24/12?")], script: HOURS_SCRIPT,
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: "El jueves 24 de diciembre TKL Laurel abre de 8 a 20." } },
+  { name: "que-sucursales-abren-un-dia-especial", group: "horario", knowledge: "zonas_dia_especial", base: FERIADOS_BASE, state: NO_BRANCH, messages: [c(0, "¿Qué sucursales abren el 24?")], script: HOURS_SCRIPT,
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: OPEN_24 } },
+  { name: "el-feriado-sigue-siendo-el-nacional-aunque-haya-un-dia-especial-antes", group: "horario", knowledge: "zonas_dia_especial", base: FERIADOS_BASE, state: NO_BRANCH, messages: [c(0, "¿Qué sucursal abre el feriado?")], script: HOURS_SCRIPT,
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: OPEN_25 } },
   { name: "abren-el-feriado-sin-decir-sucursales-pregunta-cual", group: "horario", knowledge: "zonas_feriados", base: FERIADOS_BASE, state: NO_BRANCH, messages: [c(0, "¿A qué hora abren el 25?")], script: HOURS_SCRIPT,
     expect: { action: "reply", reason: "BRANCH_ASKED" } },
 
@@ -1487,6 +1508,8 @@ export const CASES: readonly SimCase[] = [
   // Retiro: sugiere la más cercana, y el cliente la confirma.
   { name: "geo-retiro-sugiere-la-mas-cercana", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: TAKE, messages: [...ASKED_PICKUP, c(4, "estoy cerca del Hospital Inventado")],
     expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: ["La sucursal más cercana es TKL Inventada B. ¿Lo retirás ahí?"], textExcludes: ["km"], geoSent: ["Hospital Inventado"], geoRoutes: 0 } },
+  { name: "geo-retiro-para-hoy-no-sugiere-una-que-ya-cerro", group: "geolocalizacion", knowledge: "geo", base: "2026-12-15T17:00:00.000Z", state: GEO_ON, geo: GEO, script: TAKE, messages: [c(0, "Quiero un jarabe inventado para hoy"), ...ASKED_PICKUP.slice(1), c(4, "estoy cerca del Hospital Inventado")],
+    expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: ["La sucursal más cercana es TKL Inventada A. ¿Lo retirás ahí?"], textExcludes: ["Inventada B"], geoSent: ["Hospital Inventado"] } },
   { name: "geo-retiro-acepta-la-sugerida", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: TAKE, messages: [...ASKED_PICKUP, c(4, "estoy cerca del Hospital Inventado"), agente(5, "La sucursal más cercana es TKL Inventada B. ¿Lo retirás ahí?"), c(6, "sí, dale")],
     expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: [ASK_COVERAGE_TEXT], geoSent: [], order: { noteIncludes: ["Sucursal: Inventada B"] } } },
   { name: "geo-retiro-dos-casi-igual-de-cerca", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: GEO, script: TAKE, messages: [...ASKED_PICKUP, c(4, "por la Plaza Imaginaria")],

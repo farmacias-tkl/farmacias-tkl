@@ -89,6 +89,8 @@ test("los avisos", () => {
   assert.ok(outOfHoursText("hoy a las 9").startsWith(OUT_OF_HOURS_PREFIX));
   // Después del cierre de pedidos del día; antes de que abran, solo el horario (el local puede estar cerrado, y se toman hoy).
   assert.equal(orderHoursText("Inventada B", [{ from: "09:30", to: "18:00" }], "18:30"), "Los pedidos para TKL Inventada B se toman de 9:30 a 18. Podés comprar en la sucursal, o lo tomamos cuando vuelva a abrir el sector de pedidos.");
+  // Con el local ya cerrado no se lo manda a comprar ahí (un 24/12 que cierra a las 13).
+  assert.equal(orderHoursText("Inventada B", [{ from: "09:30", to: "18:00" }], "18:30", false), "Los pedidos para TKL Inventada B se toman de 9:30 a 18. Lo tomamos cuando vuelva a abrir el sector de pedidos.");
   assert.equal(orderHoursText("Inventada B", [{ from: "09:30", to: "18:00" }], "09:05"), "Los pedidos para TKL Inventada B se toman de 9:30 a 18.");
   // La próxima apertura, con su fecha: sirve para saber si un aviso anterior es del mismo cierre.
   assert.deepEqual(nextOpening(days(6), "15:00"), { date: "2026-12-16", from: "09:00", offset: 2, dayName: "lunes" });

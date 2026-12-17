@@ -46,6 +46,8 @@ export interface HoursDay {
   /** "25 de diciembre": va cuando el nombre del día no alcanza para saber cuál es (17/12). */
   date?: string;
   holiday: boolean;
+  /** No es feriado, pero tiene su propia fila en la hoja Feriados (un 24/12 que cierra antes): no es el horario de siempre (17/12). */
+  special?: true;
   /** Vacío: ese día no abre. Las horas, como están cargadas ("08:30"). */
   ranges: ReadonlyArray<{ from: string; to: string }>;
 }
@@ -97,11 +99,11 @@ export const hoursTextUnnamed = (day: HoursDay): string => sentence(day, "");
 /**
  * El horario de la semana, para "de lunes a viernes" o "todos los días" (16/12): los siete días
  * que vienen, juntando los seguidos con el mismo horario. `null` si falta alguno, o si uno es
- * feriado: esa semana no es la de siempre.
+ * feriado o tiene un horario especial: esa semana no es la de siempre.
  */
 export function hoursWeekText(days: readonly HoursDay[], branchName: string): string | null {
   const week = WEEK.map((name) => days.find((d) => d.dayName === name));
-  if (days.length !== WEEK.length || week.some((d) => d === undefined || d.holiday)) return null;
+  if (days.length !== WEEK.length || week.some((d) => d === undefined || d.holiday || d.special)) return null;
   const plural = (i: number) => (i >= 5 ? `${WEEK[i]}s` : WEEK[i]);
   const list = (parts: readonly string[]) => (parts.length <= 1 ? parts.join("") : `${parts.slice(0, -1).join(", ")} y ${parts[parts.length - 1]}`);
   const groups: Array<{ from: number; to: number; said: string }> = [];

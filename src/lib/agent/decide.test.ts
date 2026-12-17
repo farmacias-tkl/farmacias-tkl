@@ -1749,12 +1749,12 @@ test("17/12 · en horario, al pasar a una persona sin escribirle nada, le avisa 
   assert.equal(none.decision.text, null);
 });
 
-test("rama 2 · un pedido para una sucursal con horario de pedidos propio, fuera de ese horario: avisa que puede comprar en la sucursal o que se toma al día siguiente", async () => {
+test("rama 2 · un pedido para una sucursal con horario de pedidos propio, fuera de ese horario: avisa cuándo se toma; que puede comprar en la sucursal, solo si el local sigue abierto", async () => {
   const evening = arTime("18:30");
   const order = (branchId: string, now: Date) => run([c(minuteOf(now) - 2, "Quiero pedir dos ibuprofeno 600 para retirar")], { classify: { value: { topic: null, intent: "pedido", clear: true } } }, { now, branchId, orderMode: "pickup" }, withCallCenter());
   const late = await order(BRANCH_B, evening);
   assert.deepEqual([late.decision.needsHuman, late.decision.template, late.decision.text],
-    [true, "ORDER_HOURS", "Los pedidos para TKL Inventada B se toman de 9:30 a 18. Podés comprar en la sucursal, o lo tomamos cuando vuelva a abrir el sector de pedidos."]);
+    [true, "ORDER_HOURS", "Los pedidos para TKL Inventada B se toman de 9:30 a 18. Lo tomamos cuando vuelva a abrir el sector de pedidos."], "ese día el local cerró a las 13");
   // Dentro de ese horario, o para una sucursal sin horario propio, no hay aviso.
   assert.equal((await order(BRANCH_B, arTime("17:00"))).decision.template, "HANDOFF");
   assert.equal((await order(BRANCH_A, evening)).decision.template, "HANDOFF");

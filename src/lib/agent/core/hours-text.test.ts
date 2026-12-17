@@ -80,6 +80,7 @@ test("las que sí abren ese día, juntando las del mismo horario (16/12)", () =>
 });
 test("la semana: junta los días seguidos con el mismo horario y dice cuáles no abre (16/12)", () => {
   assert.equal(hoursWeekText(weekOf((i) => (i < 5 ? [["08:00", "20:00"]] : i === 5 ? [["09:00", "13:00"]] : [])), "Inventada"), "TKL Inventada abre de lunes a viernes de 8 a 20 y los sábados de 9 a 13. Los domingos no abre.");
+  assert.equal(hoursWeekText(weekOf(() => [["08:30", "20:30"]]).map((d, i) => (i === 3 ? { ...d, special: true as const } : d)), "Inventada"), null, "con un día especial no es la semana de siempre");
   assert.equal(hoursWeekText(weekOf(() => [["08:30", "20:30"]]), "Inventada"), "TKL Inventada abre todos los días de 8:30 a 20:30.");
   // Empiece por el día que empiece la lista, el orden es el de la semana.
   assert.equal(hoursWeekText(weekOf((i) => (i < 5 ? [["08:00", "20:00"]] : [])).reverse(), "Inventada"), "TKL Inventada abre de lunes a viernes de 8 a 20. Los sábados y domingos no abre.");

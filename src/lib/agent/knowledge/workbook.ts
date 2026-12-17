@@ -141,6 +141,18 @@ export function upcomingHolidays(fromDay: string): Array<{ date: string; name: s
     .sort((a, b) => (a.date < b.date ? -1 : 1));
 }
 
+/**
+ * Los días que vienen y están en la hoja Feriados sin ser feriado nacional (un 24/12 que cierra
+ * antes, o una fecha mal escrita), con las sucursales que no tienen fila ese día. De un año sin
+ * calendario no se sabe qué días son feriado: no se listan.
+ */
+export function specialDays(content: KnowledgeContent, branchIds: readonly string[], fromDay: string): Array<{ date: string; missing: string[] }> {
+  const national = new Set([...AR_HOLIDAYS_2026, ...AR_HOLIDAYS_2027].map((h) => h.date));
+  const years = new Set([...national].map((date) => date.slice(0, 4)));
+  const dates = [...new Set(content.feriados.map((f) => f.fecha))].filter((date) => date >= fromDay && years.has(date.slice(0, 4)) && !national.has(date)).sort();
+  return dates.map((date) => ({ date, missing: branchIds.filter((id) => !content.feriados.some((f) => f.fecha === date && f.branchId === id)) }));
+}
+
 // ---------------------------------------------------------------------------
 // Planilla modelo
 // ---------------------------------------------------------------------------
@@ -154,6 +166,7 @@ const README = [
   ["Horas: 9:00, 13:30. Para medianoche como cierre, escribir 24:00 como texto."],
   ["Fechas: 31/12/2026."],
   ["Una fila que queda sin completar no se importa."],
+  ["Feriados: también sirve para un día que no es feriado y tiene otro horario, como el 24/12 o el 31/12. Agregar una fila por sucursal con la fecha, el nombre (por ejemplo Nochebuena) y el horario de ese día. La sucursal que no tenga fila ese día usa su horario de siempre."],
   ["No cargar teléfonos, correos ni documentos en ninguna celda: la carga se frena."],
   ["La única excepción es el contacto de la tienda online, que es del negocio: en la hoja \"Tienda online\", el WhatsApp va en la columna \"whatsapp\" de su fila y el correo en la columna \"correo\" de la suya. En \"texto\" siguen sin poder ir."],
   ["Tienda online, \"whatsapp\": con + y código de país, por ejemplo +54 9 11 y el número. Escribirlo como texto."],
