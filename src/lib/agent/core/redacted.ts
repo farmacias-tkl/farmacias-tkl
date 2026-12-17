@@ -101,6 +101,8 @@ export interface RedactedContext {
   /** Las obras sociales y los programas por los que pregunta, y qué se puede decir de cada uno. */
   insurers: readonly string[];
   insurerAt(id: string, places: readonly string[]): InsurerOutcome;
+  /** El plan anticonceptivos con que consulta, si es ese: su envío dentro de CABA es sin cargo. */
+  plan: string | null;
   /** Ya se le preguntó de qué producto quiere el precio. */
   priceAsked: boolean;
   compose(input: Omit<ComposeInput, "messages">): Promise<{ ok: true; value: ComposeOutput } | { ok: false; failure: ModelFailure }>;
@@ -117,7 +119,7 @@ export interface RedactedContext {
 }
 
 /** Lo que hace falta recordar de una respuesta redactada para revalidarla antes de mandarla. */
-export interface RedactedInfo { queries: QueryKind[]; topics: Topic[]; pending: QueryKind[]; closing: string }
+export interface RedactedInfo { queries: QueryKind[]; topics: Topic[]; pending: QueryKind[]; closing: string; /** El plan anticonceptivos, si el cierre lo nombra. */ plan?: string }
 
 const isTopic = (kind: QueryKind): kind is Topic => (TOPICS as readonly string[]).includes(kind);
 /** De qué tema es lo que no es un tema: hace falta para el permiso. */
@@ -152,7 +154,7 @@ async function reply(c: RedactedContext): Promise<Decision> {
   // Un servicio, solo si pregunta por un día: lo dijo el modelo, o está escrito y no hay otra consulta de la que pueda ser.
   const serviceDay = (q: Query) => q.kind === "servicios" && (q.days.length > 0 || (literal.length > 0 && !ownDays));
   const topics = [...new Set(asked.flatMap((q) => [topicOf(q.kind) ?? [], serviceDay(q) ? ["horarios" as const] : []].flat()))];
-  const info = (pending: QueryKind[] = [], closing = ""): { redacted: RedactedInfo } => ({ redacted: { queries: kinds, topics, pending, closing } });
+  const info = (pending: QueryKind[] = [], closing = ""): { redacted: RedactedInfo } => ({ redacted: { queries: kinds, topics, pending, closing, ...(c.plan !== null && pending.includes("costo_envio") ? { plan: c.plan } : {}) } });
   const known: Partial<Decision> = { ...c.known, ...info() };
   const derive = (reason: DecisionReason, extra: Partial<Decision> = {}) => c.derive(reason, { ...known, ...extra });
   const rejected = (failedRule: RedactedRule, secondReading: Decision["verification"]["secondReading"] = "not_run") => derive("DRAFT_REJECTED", { verification: { failedRule, secondReading } });
@@ -474,7 +476,7 @@ async function reply(c: RedactedContext): Promise<Decision> {
   const pending = [...new Set([...composed.pending.filter((n) => n <= ownQueries && !(askPrice && kinds[n - 1] === "precio")).map((n) => kinds[n - 1]), ...extra])];
   // Nada para decir: pasa a una persona, con el aviso de siempre.
   if (composed.text === "" && !askPrice && !pending.includes("costo_envio")) return derive(price !== undefined ? "PRICE_TO_PERSON" : "NO_ENTRY");
-  const closing = closingText(pending, answerWhen(knowledge, now));
+  const closing = closingText(pending, answerWhen(knowledge, now), c.plan);
   const text = [composed.text, closing, ...(askPrice ? [PRICE_ASK_TEXT] : [])].filter((t) => t !== "").join(" ");
   if (text.length > MAX_REPLY_CHARS) return rejected("TOO_LONG", secondReading);
   if (c.mentionsContact(text)) return rejected("PERSONAL_DATA_SHAPE", secondReading);

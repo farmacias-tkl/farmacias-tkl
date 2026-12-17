@@ -32,6 +32,7 @@
  */
 import { branchesInText } from "./branch-list";
 import type { InsurerAtBranch, KnowledgeSource } from "./model";
+import { isContraceptivePlan, planConsultText, PLAN_SHIPPING } from "./plans";
 import type { OrderMode } from "./types";
 
 export type InsurerTemplate = "INSURER_ACCEPTED_PICKUP" | "INSURER_OTHER_BRANCHES" | "INSURER_ACCEPTED_DELIVERY" | "INSURER_ACCEPTED_CHAIN" | "PROGRAM_ACCEPTED" | "INSURER_UNDER_REVIEW" | "INSURER_UNDER_REVIEW_ORDER";
@@ -125,6 +126,14 @@ export function isProgramName(name: string): boolean {
  */
 export const STATES_AN_AMOUNT = /%|\$|(?<!\p{L})(?:por\s+ciento|mitad|medio\s+precio|gratis|gratuit[oa]s?|pesos?)(?!\p{L})/iu;
 
+/** El plan anticonceptivos del pedido, escrito para el texto, con las sucursales que lo atienden. `null`: falta un nombre o no hay ninguna. */
+export function planPlacesFor(insurerId: string, knowledge: KnowledgeSource, branchNames: Readonly<Record<string, string>>): { plan: string; where: string; branchIds: string[] } | null {
+  const plan = knowledge.insurerDisplayName(insurerId);
+  const branchIds = knowledge.branchesAccepting(insurerId);
+  const where = branchIds.length === 0 ? null : placesText(branchIds, { knowledge, mode: "pickup", branchId: null, branchNames });
+  return plan === null || !isPlainName(plan) || where === null ? null : { plan, where, branchIds };
+}
+
 /** Esas sucursales, escritas para el texto. `null`: alguna no tiene un nombre que se pueda escribir. */
 function placesText(ids: readonly string[], c: InsurerContext, last: "y" | "o" = "y"): string | null {
   const nameOf = (id: string) => (Object.hasOwn(c.branchNames, id) && isPlainName(String(c.branchNames[id])) ? String(c.branchNames[id]) : null);
@@ -183,6 +192,19 @@ function coverageOutcome(insurerId: string, c: InsurerContext): InsurerOutcome {
   // La suspendida manda sobre cualquier sucursal.
   if (insurer.status !== "se_trabaja") return { ok: false, reason: "INSURER_NOT_ACCEPTED" };
   if (c.mode === null) return { ok: false, reason: "INSURER_MODE_UNKNOWN" };
+  // El plan anticonceptivos (17/12) se atiende en algunas sucursales: si la elegida no es una de esas, o no hay ninguna
+  // elegida para retirar, se nombran las que sí y se ofrece también el envío. Nunca se dice cuál no, ni si falta el dato.
+  if (isContraceptivePlan(insurerId)) {
+    const accepting = c.knowledge.branchesAccepting(insurerId);
+    if (accepting.length === 0) return { ok: false, reason: "INSURER_NO_DATA" };
+    // El envío sale igual, despache la sucursal que despache: lo atienden las del plan.
+    if (c.mode === "delivery") return { ok: true, template: "INSURER_ACCEPTED_DELIVERY", text: `Sí, trabajamos con ${name}. El ${PLAN_SHIPPING}. ${OPERATOR_CONFIRMS}`, branchIds: accepting, named: [], all: false };
+    if (c.branchId !== null ? !accepting.includes(c.branchId) : c.mode === "pickup") {
+      const where = placesText(accepting, c);
+      if (where === null) return { ok: false, reason: "INSURER_NO_DATA" };
+      return { ok: true, template: "INSURER_OTHER_BRANCHES", text: planConsultText(name, where), branchIds: accepting, named: accepting, all: false };
+    }
+  }
   const branchName = (id: string) => (Object.hasOwn(c.branchNames, id) && isPlainName(String(c.branchNames[id])) ? c.branchNames[id] : null);
 
   if (c.mode === "inquiry") {

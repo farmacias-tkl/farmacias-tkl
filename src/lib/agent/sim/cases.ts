@@ -137,6 +137,16 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
   zonas_feriados: () => zoned(withHolidays),
   /** Lo mismo, y de Laurel falta la fila del 1/1. */
   zonas_feriados_falta_una: () => zoned((content) => { withHolidays(content); content.feriados = content.feriados.filter((f) => f.fecha !== "2027-01-01" || f.branchId !== "s-laurel"); }),
+  /** Alfa tiene un plan anticonceptivos, que se atiende solo en Ámbar y Rosal. Los envíos salen de Jazmín. De las demás hay fila que dice que no, o no hay fila. */
+  zonas_plan: () => zoned((content) => {
+    content.obrasSociales.push({ id: "os-alfa-anticonceptivos", nombre: "Alfa Plan Anticonceptivos", tipo: "obra_social", estado: "se_trabaja", nota: null });
+    content.obrasSocialesManual.push(...["s-ambar", "s-rosal", "s-jazmin"].map((branchId) => ({ branchId, obraSocialId: "os-alfa-anticonceptivos", seTrabaja: branchId !== "s-jazmin" })));
+    content.envios = content.envios.map((e) => (e.regla === "sucursales_de_despacho" ? { ...e, valor: "s-jazmin" } : e));
+  }),
+  /** El mismo plan, suspendido: no se contesta por la obra social común. */
+  zonas_plan_suspendido: () => zoned((content) => {
+    content.obrasSociales.push({ id: "os-alfa-anticonceptivos", nombre: "Alfa Plan Anticonceptivos", tipo: "obra_social", estado: "suspendida", nota: null });
+  }),
   /** La sucursal A tiene un sistema de puntos, cargado como servicio. */
   con_sistema_de_puntos: () => variant((content) => {
     content.servicios.push({ branchId: BRANCH_A, servicio: "Sistema de puntos", disponible: true, diasHorarios: null, condiciones: null });
@@ -303,6 +313,73 @@ const matter = (name: string) => ({ value: { topic: null, intent: "otro", clear:
 const ASK_RECEIPT = "¿Me pasás el comprobante del pago?";
 const COMPOUNDED = "La receta del preparado magistral pasa a nuestro laboratorio y te avisamos con el presupuesto.";
 
+const PLAN_PLACES = "Con Alfa Plan Anticonceptivos atendemos en CABA: Ámbar, y en Provincia: Rosal (Pueblo Inventado). Podés retirar ahí o te lo enviamos: dentro de CABA es sin cargo.";
+const PLAN_CONSULT = `${PLAN_PLACES} ¿Qué te queda mejor?`, PLAN_PICKUP = `${PLAN_PLACES} ¿En cuál lo retirás, o preferís el envío?`;
+/** Lo que lee el modelo en un pedido: las pastillas, y la marca inventada que reconoce como anticonceptivo. */
+const takePlan = { ...TAKE, extract: (input: ExtractInput) => ({ items: input.messages.flatMap((m) => ["pastillas anticonceptivas", "Marcaficticia", "jarabe inventado"].filter((p) => readSafeText(m.text).includes(p))
+  .map((p) => ({ message: m.n, span: p, product: p, presentation: null, concentration: null, quantity: null, kind: "item", contraceptive: p === "Marcaficticia" }))) }) };
+/** Un pedido para retirar, hasta la pregunta por la cobertura. */
+const planOrder = (product: string, branch: string): SimMessage[] => [c(0, `Quiero ${product}`), agente(1, ASK_MODE_TEXT), c(2, "lo retiro"), agente(3, ASK_PICKUP_AB), c(4, `en ${branch}`), agente(5, ASK_COVERAGE_TEXT), c(6, "Obra Social Alfa")];
+/** Lo mismo en los dos modos: lo que entiende el modelo de una consulta por la obra social. */
+const planReads = (contraceptive: boolean) => ({
+  classify: { value: { topic: "obras_sociales", intent: "consulta", clear: true, contraceptive } },
+  understand: { value: { intent: "consulta", matter: null, more: false, contraceptive, queries: [{ kind: "obras_sociales", place: null, days: [], services: [], product: false }] } },
+  compose: (input: { facts: readonly { id: string; whole: boolean }[] }) => ({ sentences: input.facts.filter((f) => !f.id.startsWith("t")).map((f) => (f.whole ? { text: `{${f.id}}`, facts: [f.id] } : f.id.startsWith("z") ? { text: `Hacemos envíos a domicilio en {${f.id}}.`, facts: [f.id] } : { text: `Sí, trabajamos con {${f.id}} {${f.id}_donde}.`, facts: [f.id] })), unanswered: [] }),
+  verify: SUPPORTED,
+});
+const BOTH = [["actual", {}], ["redactado", { replyStyle: "redactado" as const }]] as const;
+const PLAN_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
+  const base = { group: "plan anticonceptivos", knowledge: "zonas_plan" };
+  const state = { ...NO_BRANCH, ...mode };
+  const reason = (code: "INSURER_ACCEPTED" | "INSURER_OTHER_BRANCHES") => (style === "actual" ? code : "REDACTED" as const);
+  return [
+    { ...base, name: `plan-consulta-con-la-palabra-${style}`, state, messages: [c(0, "¿Con Obra Social Alfa puedo comprar pastillas anticonceptivas?")], script: planReads(false),
+      expect: { action: "reply", reason: reason("INSURER_ACCEPTED"), exactText: "Sí, trabajamos con Alfa Plan Anticonceptivos en CABA: Ámbar, y en Provincia: Rosal (Pueblo Inventado)." } },
+    { ...base, name: `plan-consulta-por-una-marca-que-reconoce-el-modelo-${style}`, state, messages: [c(0, "¿Trabajan con Obra Social Alfa para Marcaficticia?")], script: planReads(true),
+      expect: { action: "reply", reason: reason("INSURER_ACCEPTED"), textIncludes: ["Alfa Plan Anticonceptivos en CABA: Ámbar, y en Provincia"] } },
+    { ...base, name: `plan-otra-cosa-es-la-obra-social-comun-${style}`, state, messages: [c(0, "¿Trabajan con Obra Social Alfa para un jarabe?")], script: planReads(false),
+      expect: { action: "reply", reason: reason("INSURER_ACCEPTED"), textIncludes: ["Obra Social Alfa"], textExcludes: ["Plan"] } },
+    { ...base, name: `plan-consulta-con-otra-sucursal-elegida-${style}`, state: { ...state, branchId: "s-jazmin" }, messages: [c(0, "¿Atienden Obra Social Alfa para anticonceptivos?")], script: planReads(false),
+      expect: { action: "reply", reason: reason("INSURER_OTHER_BRANCHES"), exactText: PLAN_CONSULT, textExcludes: ["Jazmín"] } },
+    { ...base, name: `plan-consulta-partida-en-dos-mensajes-${style}`, state, messages: [c(0, "Hola, uso pastillas anticonceptivas"), c(1, "tengo Obra Social Alfa, ¿la trabajan?")], script: planReads(false),
+      // En "Actual", una consulta partida en dos mensajes pasa a una persona, como con cualquier obra social.
+      expect: style === "actual" ? { action: "derive", reason: "TOPIC_NOT_DRAFTED" } : { action: "reply", reason: reason("INSURER_ACCEPTED"), textIncludes: ["Alfa Plan Anticonceptivos en CABA"] } },
+    { ...base, name: `plan-pedido-para-retirar-en-otra-sucursal-${style}`, state, messages: planOrder("pastillas anticonceptivas", "Jazmín"), script: takePlan,
+      expect: { action: "reply", reason: "ORDER_QUESTION", exactText: PLAN_PICKUP, textExcludes: ["Jazmín"], order: { status: "en_armado", noteIncludes: ["Cobertura: Alfa Plan Anticonceptivos", "Sucursal: falta confirmar"] } } },
+    { ...base, name: `plan-pedido-por-marca-para-retirar-en-otra-sucursal-${style}`, state, messages: planOrder("Marcaficticia", "Laurel"), script: takePlan,
+      expect: { action: "reply", reason: "ORDER_QUESTION", exactText: PLAN_PICKUP, order: { noteIncludes: ["Cobertura: Alfa Plan Anticonceptivos"] } } },
+    { ...base, name: `plan-pedido-en-una-de-las-del-plan-${style}`, state, messages: planOrder("pastillas anticonceptivas", "Rosal"), script: takePlan,
+      expect: { action: "reply", reason: "ORDER_TAKEN", order: { noteIncludes: ["Cobertura: Alfa Plan Anticonceptivos", "Sucursal: Rosal"] } } },
+    { ...base, name: `plan-pedido-elige-una-de-las-ofrecidas-${style}`, state, messages: [...planOrder("pastillas anticonceptivas", "Jazmín"), agente(7, PLAN_PICKUP), c(8, "en Ámbar")], script: takePlan,
+      expect: { action: "reply", reason: "ORDER_TAKEN", order: { noteIncludes: ["Cobertura: Alfa Plan Anticonceptivos", "Sucursal: Ámbar"] } } },
+    { ...base, name: `plan-pedido-prefiere-el-envio-${style}`, state, messages: [...planOrder("pastillas anticonceptivas", "Jazmín"), agente(7, PLAN_PICKUP), c(8, "prefiero el envío")], script: takePlan,
+      expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: [ASK_ADDRESS_TEXT], order: { noteIncludes: ["Modalidad: envío a domicilio", "Cobertura: Alfa Plan Anticonceptivos", "Envío: con el plan anticonceptivos, dentro de CABA es sin cargo y no hace falta confirmarle el costo."] } } },
+    { ...base, name: `plan-pedido-insiste-con-otra-pasa-a-una-persona-${style}`, state, messages: [...planOrder("pastillas anticonceptivas", "Jazmín"), agente(7, PLAN_PICKUP), c(8, "en Laurel"), agente(9, PLAN_PICKUP), c(10, "en Jazmín")], script: takePlan,
+      expect: { action: "derive", reason: "ORDER_REQUESTED", needsHuman: true } },
+    { ...base, name: `plan-dice-la-cobertura-antes-la-pregunta-nombra-solo-las-del-plan-${style}`, state, messages: [c(0, "Quiero pastillas anticonceptivas con Obra Social Alfa"), agente(1, ASK_MODE_TEXT), c(2, "lo retiro")], script: takePlan,
+      expect: { action: "reply", reason: "ORDER_QUESTION", exactText: PLAN_PICKUP } },
+    { ...base, name: `plan-saca-las-pastillas-y-vuelve-la-comun-${style}`, state, messages: [c(0, "Quiero pastillas anticonceptivas y un jarabe inventado con Obra Social Alfa"), agente(1, ASK_MODE_TEXT), c(2, "sacame las pastillas anticonceptivas")], script: takePlan,
+      expect: { action: "reply", reason: "ORDER_QUESTION", order: { noteIncludes: ["Cobertura: obra social (nombró: Obra Social Alfa)"], noteExcludes: ["Alfa Plan"] } } },
+    { ...base, name: `plan-sin-la-fila-en-la-planilla-es-la-comun-${style}`, knowledge: "zonas", state, messages: [c(0, "¿Con Obra Social Alfa puedo comprar pastillas anticonceptivas?")], script: planReads(true),
+      expect: { action: "reply", reason: reason("INSURER_ACCEPTED"), textIncludes: ["Obra Social Alfa"], textExcludes: ["Plan"] } },
+    { ...base, name: `plan-suspendido-pasa-a-una-persona-${style}`, knowledge: "zonas_plan_suspendido", state, messages: [c(0, "¿Con Obra Social Alfa puedo comprar pastillas anticonceptivas?")], script: planReads(true),
+      expect: { action: "derive", reason: "INSURER_NOT_ACCEPTED", needsHuman: true, noText: true } },
+    { ...base, name: `plan-y-cuanto-sale-el-envio-en-la-misma-consulta-${style}`, state, messages: [c(0, "¿Con Obra Social Alfa puedo comprar pastillas anticonceptivas? ¿Y cuánto sale el envío?")],
+      script: { ...planReads(false), understand: { value: { intent: "consulta", matter: null, more: false, contraceptive: true, queries: ["obras_sociales", "costo_envio"].map((kind) => ({ kind, place: null, days: [], services: [], product: false })) } } },
+      expect: style === "actual" ? { action: "derive", reason: "SHIPPING_COST" } : { action: "reply", reason: "REDACTED", textIncludes: ["Con Alfa Plan Anticonceptivos, el envío dentro de CABA es sin cargo. Si es fuera de CABA, pasame tu dirección y un compañero te confirma el costo."] } },
+    { ...base, name: `plan-paso-la-direccion-la-nota-lo-dice-${style}`, state, messages: [c(0, "Tengo Obra Social Alfa y uso pastillas anticonceptivas, ¿hacen envíos?"), agente(1, "Con Alfa Plan Anticonceptivos, el envío dentro de CABA es sin cargo. Si es fuera de CABA, pasame tu dirección y un compañero te confirma el costo en breve."), c(2, "Calle Inventada 742")], script: {},
+      expect: { action: "derive", reason: "SHIPPING_COST", order: { noteIncludes: ["Consulta de costo de envío.", "Envío: con el plan anticonceptivos, dentro de CABA es sin cargo"] } } },
+    { ...base, name: `plan-retiro-elegido-la-marca-la-reconoce-el-modelo-no-pregunta-entre-todas-${style}`, state: { ...state, orderMode: "pickup" }, messages: [c(0, "¿Trabajan con Obra Social Alfa para Marcaficticia?")], script: planReads(true),
+      expect: { action: "reply", reason: reason("INSURER_OTHER_BRANCHES"), exactText: PLAN_CONSULT } },
+    { ...base, name: `plan-pedido-del-menu-con-otra-sucursal-le-pregunta-${style}`, state: { ...state, branchId: "s-jazmin", orderMode: "pickup" }, script: takePlan,
+      messages: menuDeliveryWith("pastillas anticonceptivas", "Obra Social").flatMap((m) => (m.text === "Envío a domicilio" ? [{ ...m, text: "Retiro en sucursal" }] : m.text === "Obra Social" ? [m, menu(-3.5, MENU_ASKS_INSURER), c(-3.2, "Obra Social Alfa")] : [m])),
+      expect: { action: "reply", reason: "ORDER_QUESTION", needsHuman: true, exactText: PLAN_PICKUP, order: { status: "lista", noteIncludes: ["Cobertura: Alfa Plan Anticonceptivos", "Sucursal: falta confirmar"] } } },
+    { ...base, name: `plan-cuanto-sale-el-envio-${style}`, state, messages: [c(0, "¿Con Obra Social Alfa puedo comprar pastillas anticonceptivas?"), agente(1, "Sí, trabajamos con Alfa Plan Anticonceptivos en CABA: Ámbar, y en Provincia: Rosal (Pueblo Inventado)."), c(2, "¿Cuánto sale el envío?")], script: planReads(false),
+      expect: { action: "reply", reason: "SHIPPING_INFO", needsHuman: false, modelCalls: 0, exactText: "Sí, hacemos envíos a domicilio en CABA, Munro y San Miguel. Con Alfa Plan Anticonceptivos, el envío dentro de CABA es sin cargo. Si es fuera de CABA, pasame tu dirección y un compañero te confirma el costo en breve." } },
+    { ...base, name: `plan-cuanto-sale-el-envio-en-un-pedido-${style}`, state, messages: [...planOrder("pastillas anticonceptivas", "Jazmín"), agente(7, PLAN_PICKUP), c(8, "¿Cuánto sale el envío?")], script: takePlan,
+      expect: { action: "reply", reason: "SHIPPING_INFO", exactText: "Con Alfa Plan Anticonceptivos, el envío dentro de CABA es sin cargo. Si es fuera de CABA, un compañero te confirma el costo. ¿En cuál lo retirás, o preferís el envío?" } },
+  ];
+});
 export const CASES: readonly SimCase[] = [
   // ── Compuertas ──────────────────────────────────────────────────────────────────────
   { name: "compuerta-1-interruptor-apagado", group: "compuertas", state: { ...A, masterSwitch: false }, messages: [c(0, HOURS_QUESTION)],
@@ -1662,4 +1739,5 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "reply", reason: "ANSWERED_BY_CODE", textExcludes: ["sucursal consultás"] } },
   { name: "texto-promociones-no-valen-en-todas-pregunta", group: "modelo", knowledge: "zonas_promociones", messages: [c(0, "¿Qué promociones tienen este mes?")], script: { ...picks("promociones"), draft: citeAll },
     expect: { action: "reply", reason: "BRANCH_ASKED", textIncludes: ["¿Por qué sucursal consultás?"] } },
+  ...PLAN_CASES,
 ];

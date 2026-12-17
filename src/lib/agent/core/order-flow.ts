@@ -15,7 +15,9 @@ import { isOpenAt, resumesText } from "./call-center-hours";
 import type { KnowledgeSource } from "./model";
 import type { PlaceAsk } from "./geo-place";
 import { TOKEN_REMINDER_TEXT } from "./pii-filter";
-import { hasOrder, missingStep, type OrderForm } from "./order-form";
+import { planPlacesFor } from "./insurer-reply";
+import { hasOrder, missingStep, planOf, type OrderForm } from "./order-form";
+import { planPickupText } from "./plans";
 import {
   ASK_ADDRESS_TEXT, ASK_COVERAGE_TEXT, ASK_ITEMS_TEXT, ASK_MODE_PRESCRIPTION_TEXT, ASK_MODE_TEXT, ASK_TODAY_TEXT, ORDER_TAKEN_TEXT, ORDER_UPDATED_TEXT, askPaymentText,
   ASK_DELIVERY_LOCALITY_TEXT, askPickupBranchText, askPickupPlaceText, suggestPickupText, clarificationText, openTodayText, optionPromotionText, outOfHoursLead, WAIT_CLOSED_TEXT, WAIT_CLOSED_UNKNOWN_TEXT, WAIT_TEXT,
@@ -94,6 +96,9 @@ export function nextOrderStep(form: OrderForm, ctx: OrderStepContext): OrderStep
     return ctx.consumed ? { kind: "updated", text: ORDER_UPDATED_TEXT, template: "ORDER_UPDATED", usedKeys, usedBranchNames } : { kind: "none" };
   }
 
+  // El plan anticonceptivos (17/12) se retira solo donde se atiende: de las otras no se nombra ninguna.
+  const planId = planOf(form);
+  const plan = planId === null || form.mode.value === "delivery" || ctx.branches === null ? null : planPlacesFor(planId, knowledge, Object.fromEntries(ctx.branches.map((b) => [b.id, b.name])));
   let text: string;
   let template: OrderTemplate;
   // La dirección del envío puede ser de más de un lugar: se pregunta la localidad antes de seguir.
@@ -106,11 +111,12 @@ export function nextOrderStep(form: OrderForm, ctx: OrderStepContext): OrderStep
     template = prescriptionOnly ? "ORDER_ASK_MODE_PRESCRIPTION" : "ORDER_ASK_MODE";
   } else if (step.kind === "pickup_branch") {
     if (ctx.branches === null || ctx.branches.length === 0) return { kind: "stuck" };
-    const all = ctx.branches;
+    if (planId !== null && plan === null) return { kind: "stuck" };
+    const all = plan === null ? ctx.branches : ctx.branches.filter((b) => plan.branchIds.includes(b.id));
     const near = (ctx.suggested ?? []).flatMap((id) => all.filter((b) => b.id === id));
     const askPlace = near.length > 0 ? null : ctx.askPlace ?? null;
     if (askPlace === null) named(near.length > 0 ? near : all);
-    text = askPlace !== null ? askPickupPlaceText(askPlace) : near.length > 0 ? suggestPickupText(near.map((b) => b.name)) : askPickupBranchText(all);
+    text = askPlace !== null ? askPickupPlaceText(askPlace) : near.length > 0 ? suggestPickupText(near.map((b) => b.name)) : plan !== null ? planPickupText(plan.plan, plan.where) : askPickupBranchText(all);
     template = "ORDER_ASK_BRANCH";
   } else if (step.kind === "address") { text = ASK_ADDRESS_TEXT; template = "ORDER_ASK_ADDRESS"; }
   else if (step.kind === "coverage") { text = ASK_COVERAGE_TEXT; template = "ORDER_ASK_COVERAGE"; }
@@ -137,7 +143,7 @@ export function nextOrderStep(form: OrderForm, ctx: OrderStepContext): OrderStep
 
   // Lo necesita hoy y el chat está cerrado: las sucursales que siguen abiertas, una vez.
   if (closed && form.forToday.value === true && !form.askedKinds.includes("open_today") && knowledge.openBranchesNow && ctx.branches !== null) {
-    const open = knowledge.openBranchesNow(now).flatMap((o) => { const b = ctx.branches?.find((x) => x.id === o.id); return b ? [{ branch: b, until: o.until }] : []; });
+    const open = knowledge.openBranchesNow(now).flatMap((o) => { const b = ctx.branches?.find((x) => x.id === o.id && (plan === null || plan.branchIds.includes(x.id))); return b ? [{ branch: b, until: o.until }] : []; });
     named(open.map((o) => o.branch));
     text = `${openTodayText(open.map((o) => ({ name: o.branch.name, until: o.until })))} ${text}`;
   }

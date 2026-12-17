@@ -59,9 +59,10 @@ import type { GeoClient } from "./geo";
 import { geoFor, knownPlaces, nearestToMessage } from "./geo-locate";
 import { asksPlace, placeAt, type PlaceAsk } from "./geo-place";
 import { isWaiting, nextOrderStep, WAIT_MINUTES, waitNoticeText, type OrderReason, type OrderTemplate } from "./order-flow";
-import { hasOrder, isActive, type OrderForm } from "./order-form";
-import { outOfHoursLead } from "./order-texts";
-import { answersShippingAddress, asksShippingAddress, bringsAddress, DEFAULT_SHIPPING_ZONES, isGeneralShippingTurn, NO_SHIPPING_DAYS_TEXT, shippingInfoText, saysInProgress, shippingReason, shippingSaid, type ShippingReason } from "./shipping";
+import { hasOrder, isActive, planOf, type OrderForm } from "./order-form";
+import { ASK_ADDRESS_TEXT, ASK_MODE_TEXT, outOfHoursLead } from "./order-texts";
+import { isContraceptivePlan, namesContraceptive, PLAN_PICKUP_END, withContraceptivePlan } from "./plans";
+import { answersShippingAddress, asksShippingAddress, bringsAddress, DEFAULT_SHIPPING_ZONES, isGeneralShippingTurn, NO_SHIPPING_DAYS_TEXT, planOrderShippingText, shippingInfoText, saysInProgress, shippingReason, shippingSaid, type ShippingReason } from "./shipping";
 import {
   INTENTS, MATTERS, QUERY_KINDS, TOPICS, type AgentModel, type ClassifyOutput, type Intent, type KnowledgeSource, type Matter, type ModelEntry, type ModelFailure, type ModelMessage, type ModelResult,
   type ModelUsage, type SelectFailure, type Topic,
@@ -497,12 +498,44 @@ export function hoursNoticeFor(d: Decision, s: ConversationSnapshot, deps: Pick<
 }
 
 /**
+ * El plan anticonceptivos (plans.ts) con que el cliente pide o consulta, por su nombre: el del
+ * pedido, el que el agente ya le nombró en este tramo, o el de la obra social y el anticonceptivo
+ * que escribió. `null`: ninguno, o la planilla no lo tiene o no dice dónde se atiende.
+ */
+export function planInTalk(s: ConversationSnapshot, knowledge: KnowledgeSource, form: OrderForm | null): string | null {
+  const usable = (id: string) => { const name = knowledge.insurerDisplayName(id); return name !== null && isPlainName(name) && knowledge.branchesAccepting(id).length > 0 ? name : null; };
+  if (form !== null && hasOrder(form)) { const plan = planOf(form); return plan === null ? null : usable(plan); }
+  const plans = knowledge.insurers.filter((i) => i.kind === "obra_social" && isContraceptivePlan(i.id)).flatMap((i) => usable(i.id) ?? []);
+  if (plans.length === 0) return null;
+  const from = segmentMs(s);
+  const said = publicOf(s).filter((m) => m.text !== null && (from === null || new Date(m.at).getTime() >= from));
+  const told = plans.find((name) => said.some((m) => m.author === "agent" && (m.text as string).includes(name)));
+  if (told !== undefined) return told;
+  const customer = said.filter((m) => m.author === "customer");
+  if (!customer.some((m) => namesContraceptive(m.text as string))) return null;
+  try {
+    const read = filterConversation(customer, { ...DEFAULT_PII_FILTER_CONFIG, prescriptionDomains: s.config.prescriptionDomains, insurers: knowledge.insurers, contactNames: [...(s.contactNames ?? [])] });
+    const plan = withContraceptivePlan(read.insurerIds, knowledge.insurers).find(isContraceptivePlan);
+    return plan === undefined ? null : usable(plan);
+  } catch { return null; }
+}
+
+/**
  * La respuesta a una consulta general de envío en ese momento (17/12): las zonas de la planilla (sin
  * la hoja, las de siempre) y que pase la dirección. Los domingos y feriados dice además que no hay
  * envíos, y fuera de horario, cuándo se retoma, si no se le dijo ya. `null`: no corresponde, o no se
  * puede escribir, y deriva. También la usa la revalidación antes de enviar.
  */
 export function shippingInfoFor(s: ConversationSnapshot, knowledge: KnowledgeSource | null, form: OrderForm | null): string | null {
+  const plan = knowledge === null ? null : planInTalk(s, knowledge, form);
+  if (plan !== null && form !== null && planOf(form) !== null && hasOrder(form) && isActive(form)) {
+    if (!isGeneralShippingTurn(s)) return null;
+    // Con el pedido en marcha sigue lo que faltaba: la pregunta que quedó sin contestar.
+    const next = form.status !== "en_armado" ? "" : form.mode.value === "pickup" && form.branch.state !== "confirmado" ? PLAN_PICKUP_END
+      : form.mode.value === "delivery" && !form.billing.address ? ASK_ADDRESS_TEXT : form.mode.value === null ? ASK_MODE_TEXT : "";
+    const text = [planOrderShippingText(plan), next].filter(Boolean).join(" ");
+    return text.length > MAX_REPLY_CHARS || leakCodes(text).length > 0 || mentionsContact(text, [...(s.contactNames ?? [])]) ? null : text;
+  }
   if (knowledge === null || (form !== null && hasOrder(form)) || s.orderMode === "pickup" || s.orderMode === "delivery") return null;
   if (asksForProduct(s.messages, s.segmentStartAt) || orderedInSegment(s.messages, s.segmentStartAt) || !isGeneralShippingTurn(s)) return null;
   const loaded = knowledge.deliveryZones?.().map((zone) => zone.name) ?? [];
@@ -511,7 +544,7 @@ export function shippingInfoFor(s: ConversationSnapshot, knowledge: KnowledgeSou
   const now = new Date(s.now);
   const callCenter = knowledge.callCenter?.(now) ?? null;
   const today = callCenter?.days.find((day) => day.offset === 0) ?? null;
-  const parts = [shippingInfoText(zones)];
+  const parts = [shippingInfoText(zones, plan)];
   // Sin la hoja del Call Center se sabe igual qué día es; el feriado, no.
   if (today !== null ? today.holiday || today.dayName === "domingo" : new Date(now.getTime() - 3 * 3_600_000).getUTCDay() === 0) parts.push(NO_SHIPPING_DAYS_TEXT);
   if (callCenter !== null && today !== null && today.ranges !== null && !isOpenAt(today.ranges, callCenter.time) && !noticeAlreadySaid(s, knowledge, OUT_OF_HOURS_PREFIX, now)) {
@@ -648,7 +681,8 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   const redacted = s.config.replyStyle === "redactado";
   const shippingPasses = redacted && gate.action === "derive" && gate.gate === 14 && redactedShipping(s, form);
   if (shippingPasses) Object.assign(base, { gate: 14, orderSummaryAllowed: s.segmentStartAt !== null });
-  if (!redacted && gate.action === "derive" && gate.gate === 14) {
+  // El envío del plan anticonceptivos lo contesta el código en los dos modos (17/12): dentro de CABA no hay costo que confirmar.
+  if (gate.action === "derive" && gate.gate === 14 && (!redacted || (knowledgeOrNull !== null && planInTalk(s, knowledgeOrNull, form) !== null))) {
     const text = shippingInfoFor(s, knowledgeOrNull, form);
     const allowed = effectiveAction(s.config.mode, "envios", s.config.enabledTopics);
     // Con el tema apagado pasa a una persona, como siempre. En "solo sugerir", la sugerencia queda con la conversación marcada.
@@ -818,7 +852,20 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   if (filtered.unlistedInsurer) return underReview();
   // Las que nombró en toda la conversación y las del mensaje sin contestar, mirado solo: una
   // respuesta a una pregunta del menú se reemplaza entera y no deja ver qué obra social nombra.
-  const namedInsurers = [...new Set([...filtered.insurerIds, ...asked.insurerIds])];
+  // Con un anticonceptivo, la que vale es su plan anticonceptivos, si la planilla lo tiene (17/12). Las palabras del
+  // mensaje alcanzan; si no, lo dice el modelo al clasificar, que reconoce una marca (`contraceptive`).
+  const allNamed = [...new Set([...filtered.insurerIds, ...asked.insurerIds])];
+  const listed = knowledgeOrNull?.insurers ?? [];
+  const planNow = unanswered.some((m) => m.text !== null && namesContraceptive(m.text)) || (form !== null && hasOrder(form) && planOf(form) !== null);
+  let namedInsurers = allNamed, askedInsurers = [...asked.insurerIds];
+  const settleInsurers = (contraceptive: boolean) => {
+    namedInsurers = contraceptive ? withContraceptivePlan(allNamed, listed) : allNamed;
+    askedInsurers = contraceptive ? withContraceptivePlan(asked.insurerIds, listed) : [...asked.insurerIds];
+    // "¿Y para anticonceptivos?": es la que venía nombrando, si es una sola.
+    if (contraceptive && askedInsurers.length === 0 && namedInsurers.length === 1 && isContraceptivePlan(namedInsurers[0])) askedInsurers = [...namedInsurers];
+  };
+  const saidBefore = publicMessages.some((m) => m.author === "customer" && m.text !== null && (segmentStart === null || m.at.getTime() >= segmentStart) && namesContraceptive(m.text));
+  settleInsurers(planNow || saidBefore);
   if (asked.unlistedInsurer) return underReview();
   // Qué se puede decir de cada una, según la modalidad (insurer-reply.ts). Si de alguna no se
   // puede decir nada, deriva acá, antes de cualquier llamada al modelo.
@@ -907,18 +954,21 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     if (asksProgram && asked.messages.some((m) => STATES_AN_AMOUNT.test(readSafeText(m.text)))) return derive("PROGRAM_AMOUNT_ASKED", { gate: 15, topic: "obras_sociales" });
     // Para retirar, lo que se puede decir de una obra social depende de la sucursal: sin sucursal, se pregunta.
     // Solo si la nombra lo que está sin contestar, y si con la sucursal se le puede decir algo: una suspendida deriva con cualquier sucursal.
-    const worthAsking = asked.insurerIds.length > 0 && asked.insurerIds.every((id) => knowledgeOrNull.insurers.find((i) => i.id === id)?.status === "se_trabaja");
-    askPickup = () => (insurerMode === "pickup" && here === null && worthAsking ? askBranch("obras_sociales", { gate: 15, needsHuman: orderInProgress }) : null);
+    // Con el plan anticonceptivos no se pregunta entre todas: se nombran las que lo atienden.
+    const worthAsking = () => askedInsurers.length > 0 && askedInsurers.every((id) => !isContraceptivePlan(id) && knowledgeOrNull.insurers.find((i) => i.id === id)?.status === "se_trabaja");
+    askPickup = () => (insurerMode === "pickup" && here === null && worthAsking() ? askBranch("obras_sociales", { gate: 15, needsHuman: orderInProgress }) : null);
     // Si lo que escribió nombra una sucursal o una zona, no se pregunta todavía: se resuelve después de clasificar.
     // Si insiste ("¿hay alguien?"), tampoco: pasa a una persona, con prioridad.
     const readsPlace = readNamedPlace({ ...placeInput, choice: undefined }).kind === "branches";
     const insists = unanswered.some((m) => m.text !== null && insistsInText(m.text));
-    const ask = readsPlace || insists ? null : askPickup();
+    // Una que tiene plan anticonceptivos espera a que el modelo diga si pregunta por uno.
+    const mayBePlan = askedInsurers.some((id) => withContraceptivePlan([id], listed)[0] !== id);
+    const ask = readsPlace || insists || mayBePlan ? null : askPickup();
     if (ask) return ask;
     // Si no se puede decir nada de alguna con ninguna sucursal, deriva acá, antes de llamar al modelo.
     for (const id of namedInsurers) {
       const own = insurerAt(id, branchId, []);
-      if (!own.ok && [null, ...knowledgeOrNull.publicBranchIds].every((b) => !insurerAt(id, b, []).ok && !(readsPlace && insurerAt(id, b, [], "inquiry").ok))) return derive(own.reason, { gate: 15, topic: "obras_sociales", priority: insists });
+      if (!own.ok && withContraceptivePlan([id], listed).concat(id).every((x) => [null, ...knowledgeOrNull.publicBranchIds].every((b) => !insurerAt(x, b, []).ok && !(readsPlace && insurerAt(x, b, [], "inquiry").ok)))) return derive(own.reason, { gate: 15, topic: "obras_sociales", priority: insists });
     }
   }
   /** Lo que se puede decir de cada obra social nombrada, con la sucursal que vale. Si de alguna no se puede decir nada, deriva. */
@@ -1006,7 +1056,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     return {
       ok: true,
       value: {
-        topic: about("obras_sociales") ? "obras_sociales" : first, intent: r.value.intent, clear: queries.length > 0, matter: r.value.matter, services: [...new Set(queries.flatMap((q) => q.services))],
+        topic: about("obras_sociales") ? "obras_sociales" : first, intent: r.value.intent, contraceptive: r.value.contraceptive, clear: queries.length > 0, matter: r.value.matter, services: [...new Set(queries.flatMap((q) => q.services))],
         // Con dos lugares distintos, cada consulta tiene el suyo: el de la conversación se lee del texto.
         ...(named.length > 1 ? {} : { place: named[0] ?? null }),
       },
@@ -1093,6 +1143,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     base.choice = { services: (chosenServices?.options ?? []).map((o) => o.name), place: chosenPlace ? { kind: chosenPlace.kind, name: chosenPlace.name } : null };
   }
   settlePlace(chosenPlace);
+  settleInsurers(planNow || (typeof c.contraceptive === "boolean" ? c.contraceptive : saidBefore));
   // Si insiste, o trae un asunto para una persona, no se le pregunta la sucursal: deriva, y con prioridad si insiste.
   const insisting = intent === "insistencia" || unanswered.some((m) => m.text !== null && insistsInText(m.text));
   const forPerson = insisting || modelMatter !== null || unanswered.some((m) => m.text !== null && matterInText(m.text) !== null);
@@ -1196,7 +1247,8 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
         : apart ? [] : here !== null ? [here] : zone.length > 0 ? zone : branches?.length === 1 ? [branches[0].id] : []),
       services: services.map((o) => o.option),
       // Sin nombrar ninguna ahora ("¿y en la otra?"), la única que nombró en la conversación.
-      insurers: asked.insurerIds.length > 0 ? asked.insurerIds : namedInsurers.length === 1 ? namedInsurers : [],
+      plan: planInTalk(s, knowledge, form) ?? askedInsurers.filter(isContraceptivePlan).map((id) => knowledge.insurerDisplayName(id))[0] ?? null,
+      insurers: askedInsurers.length > 0 ? askedInsurers : namedInsurers.length === 1 ? namedInsurers : [],
       insurerAt: (id, ids) => insurerAt(id, ids.length === 1 ? ids[0] : null, ids.length > 1 ? ids : []),
       // Con un pedido en marcha la próxima pregunta es la del pedido.
       priceAsked: orderInProgress || publicMessages.some((m) => m.author === "agent" && inThisSegment(m) && m.text !== null && m.text.includes(PRICE_ASK_TEXT)),
@@ -1256,8 +1308,8 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   // cliente que nombra UNA obra social de la lista. Una nombrada antes no respalda la de ahora.
   // La que se confirma es la misma cuyo estado y sucursal comprobó la compuerta 15, antes de clasificar.
   if (topic === "obras_sociales") {
-    if (unanswered.length !== 1 || asked.insurerIds.length !== 1) return derive("TOPIC_NOT_DRAFTED", known);
-    const outcome = outcomes.get(asked.insurerIds[0]);
+    if (unanswered.length !== 1 || askedInsurers.length !== 1) return derive("TOPIC_NOT_DRAFTED", known);
+    const outcome = outcomes.get(askedInsurers[0]);
     if (!outcome) return derive("TOPIC_NOT_DRAFTED", known);
     const reason = outcome.template === "INSURER_OTHER_BRANCHES" ? "INSURER_OTHER_BRANCHES" : outcome.template === "PROGRAM_ACCEPTED" ? "PROGRAM_ACCEPTED" : "INSURER_ACCEPTED";
     // Con qué nombres se armó el texto: si una sucursal cambia de nombre, la revalidación lo ve.

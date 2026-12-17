@@ -17,7 +17,7 @@ import { mapLink } from "./geo";
 import { knownPlaces } from "./geo-locate";
 import { placeAt } from "./geo-place";
 import { withoutHandoff } from "./handoff";
-import { decideWithForm, effectiveBranchId, type DecideDeps, type Decision } from "./decide";
+import { decideWithForm, effectiveBranchId, planInTalk, type DecideDeps, type Decision } from "./decide";
 import type { LeakCode } from "./final-check";
 import type { ModelUsage } from "./model";
 import type { PiiCounts } from "./pii-filter";
@@ -88,6 +88,6 @@ export async function decideWithOrder(whole: ConversationSnapshot, deps: DecideD
     },
   };
   // Sin un pedido, una consulta por el costo del envío lleva su propia nota (17/12).
-  const note = hasOrder(form) ? renderFormNote(shown, noteDeps) : decision.action === "derive" && decision.reason === "SHIPPING_COST" ? renderShippingNote(form, noteDeps) : null;
+  const note = hasOrder(form) ? renderFormNote(shown, noteDeps) : decision.action === "derive" && decision.reason === "SHIPPING_COST" ? renderShippingNote(form, { ...noteDeps, planShipping: deps.knowledge !== null && planInTalk(s, deps.knowledge, form) !== null }) : null;
   return { decision, order: { form, events: intake.events, notice: intake.notice, note, summary: intake.seededSummary, modelUsage: intake.modelUsage, leakCodes: intake.leakCodes, replaced: intake.replaced } };
 }

@@ -15,6 +15,7 @@ import { branchesAsSentences, type ListedBranch } from "./branch-list";
 import { OUT_OF_HOURS_PREFIX } from "./call-center-hours";
 import { asksPlace, PLACE_ASKS, type PlaceAsk } from "./geo-place";
 import type { OrderForm, QuestionKind } from "./order-form";
+import { PLAN_PICKUP_END } from "./plans";
 
 const tkl = (name: string) => `TKL ${name.trim().replace(/^tkl\s+/i, "")}`;
 const and = (items: readonly string[]) => (items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} y ${items[items.length - 1]}`);
@@ -99,7 +100,7 @@ export function askedIn(text: string, form: OrderForm): { kind: QuestionKind; it
   if (first !== null) return first;
   if (text.includes(ASK_ITEMS_TEXT)) return plain("items");
   if (text.includes(ASK_MODE_TEXT) || text.includes(ASK_MODE_PRESCRIPTION_TEXT)) return plain("mode");
-  if (text.includes(ASK_PICKUP_BRANCH_START) || text.includes(SUGGEST_PICKUP_ONE_END) || text.includes(SUGGEST_PICKUP_TWO_END) || (asksPlace(text) && text.includes(ASK_PICKUP_PLACE_END))) return plain("pickup_branch");
+  if (text.includes(ASK_PICKUP_BRANCH_START) || text.includes(SUGGEST_PICKUP_ONE_END) || text.includes(SUGGEST_PICKUP_TWO_END) || text.includes(PLAN_PICKUP_END) || (asksPlace(text) && text.includes(ASK_PICKUP_PLACE_END))) return plain("pickup_branch");
   if (text.includes(ASK_ADDRESS_TEXT) || text.includes(ASK_DELIVERY_LOCALITY_TEXT)) return plain("address");
   if (text.includes(ASK_COVERAGE_TEXT)) return plain("coverage");
   if (text.includes(ASK_TODAY_TEXT)) return plain("today");

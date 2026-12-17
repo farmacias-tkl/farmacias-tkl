@@ -198,6 +198,8 @@ export interface CoverageLine {
   /** La que el menú mostró como registrada, si no indicó otra. */
   registered: { text: string | null } | null;
   hasPrescription: boolean;
+  /** Es el plan anticonceptivos (plans.ts): se muestra su nombre solo. El cliente no nombró el plan, nombró la obra social. */
+  plan?: boolean;
   /** Lo que se muestra si no se sabe la cobertura. */
   pending: string;
 }
@@ -206,6 +208,7 @@ export interface CoverageLine {
 export function coverageLine(c: CoverageLine): string {
   const base = c.value === null ? c.pending : c.value === "obra_social" ? "obra social" : "particular";
   const wrote = c.written === null ? "escribió algo que no está en la lista; ver la conversación" : `escribió: ${c.written}; no está en la lista`;
+  if (c.plan === true && c.names.length > 0) return `${c.names.join(" / ")}${c.unlisted ? ` — también ${wrote}` : ""}`;
   if (c.names.length > 0) return `${base} (nombró: ${c.names.join(" / ")})${c.unlisted ? ` — también ${wrote}` : ""}`;
   const registered = c.registered === null ? null : c.registered.text === null ? "registrada en el menú; ver la conversación" : `registrada en el menú: ${c.registered.text}`;
   if (c.value === null && !c.unlisted && registered !== null) return `obra social (${registered})`;

@@ -22,9 +22,11 @@
  *
  * PURO.
  */
+import { isContraceptivePlan, namesContraceptive, PLAN_SHIPPING_NOTE, withContraceptivePlan, withoutContraceptivePlan } from "./plans";
 import { DELIVERY_RESULTS, isCoherentDelivery, type DeliveryInfo } from "./geo-locate";
 import { coverageLine, isCopyable } from "./insurer-written";
 import type { CoverageState } from "./pii-filter";
+import type { KnowledgeInsurer } from "./model";
 import type { OrderMode } from "./types";
 
 export type FormStatus = "en_armado" | "lista" | "tomada" | "modificada" | "cancelada" | "cerrada";
@@ -58,6 +60,8 @@ export interface FormItem {
   details: ItemDetail[];
   status: "vigente" | "quitado" | "a_confirmar";
   messageId: string | null;
+  /** Es un anticonceptivo: lo dice la palabra, o lo reconoció el modelo (17/12). Solo si lo es. */
+  contraceptive?: true;
 }
 
 export type CommitmentKind = "averiguar" | "confirmar" | "llamar" | "avisar";
@@ -96,6 +100,8 @@ export interface OrderForm {
   writtenInsurer?: string | null;
   /** La que el menú mostró como registrada (17/12). `text` en `null`: no se puede copiar. */
   registeredInsurer?: { text: string | null } | null;
+  /** Nombró el plan anticonceptivos, o pidió un anticonceptivo que no se pudo leer como producto (17/12). Solo si pasó. */
+  contraceptive?: true;
   prescription: { received: boolean; providers: string[]; attachments: number };
   forToday: FormField<boolean>;
   payment: FormField<string>;
@@ -188,7 +194,7 @@ export function setField<K extends FieldName>(f: OrderForm, name: K, value: Valu
       Reflect.deleteProperty(f, "delivery");
       f.branch = field("falta_confirmar");
       f.payment = field("no_se_pregunto");
-      f.askedKinds = f.askedKinds.filter((k) => k !== "payment" && k !== "address" && k !== "pickup_branch");
+      f.askedKinds = f.askedKinds.filter((k) => k !== "payment" && k !== "address" && k !== "pickup_branch" && k !== "plan_branch");
     }
     if (v === "delivery" && f.branch.value === null) f.branch = field("no_aplica");
     if (v === "pickup" && f.branch.state === "no_aplica") f.branch = field("falta_confirmar");
@@ -243,6 +249,26 @@ export function setInsurers(f: OrderForm, ids: readonly string[], name: (id: str
   f.insurerIds = next;
   if (before.length === 0 || next.length === 0) return [];
   return [record(f, meta, "obra social", before.map(name).join(", "), next.map(name).join(", "), true)];
+}
+
+/** El plan anticonceptivos con que se toma el pedido, si es ese. */
+export const planOf = (f: OrderForm): string | null => (f.coverage.value === "obra_social" ? f.insurerIds.find(isContraceptivePlan) ?? null : null);
+
+/**
+ * El plan anticonceptivos (17/12): con un anticonceptivo en el pedido, la obra social es el plan;
+ * si lo saca, vuelve a ser la común. El plan se retira solo en las sucursales que lo atienden: otra
+ * que haya elegido deja de valer y se le pregunta de nuevo, salvo que el pedido ya lo tenga un operador.
+ */
+export function settlePlan(f: OrderForm, insurers: readonly KnowledgeInsurer[], accepting: (insurerId: string) => readonly string[], name: (insurerId: string) => string, branchName: (id: string) => string, meta: Meta): FormEvent[] {
+  if (!isActive(f)) return [];
+  const contraceptive = f.contraceptive === true || f.items.some((i) => i.contraceptive === true && i.status !== "quitado");
+  const events = setInsurers(f, contraceptive ? withContraceptivePlan(f.insurerIds, insurers) : withoutContraceptivePlan(f.insurerIds), name, meta);
+  const plan = planOf(f), branch = f.branch.value;
+  if (plan === null || branch === null || f.mode.value !== "pickup" || f.taken) return events;
+  const at = accepting(plan);
+  if (at.length === 0 || at.includes(branch)) return events;
+  f.branch = field("falta_confirmar");
+  return [...events, record(f, meta, "sucursal", branchName(branch), PENDING, true)];
 }
 
 /**
@@ -317,7 +343,7 @@ export function matchOption(text: string, options: readonly string[]): string | 
   return found.length === 1 ? found[0] : null;
 }
 
-export interface ItemInput { product: string; quantity: string | null; presentation: string | null; concentration: string | null }
+export interface ItemInput { product: string; quantity: string | null; presentation: string | null; concentration: string | null; contraceptive?: boolean }
 /** La aclaración de la hoja para ese producto, como la da el conocimiento. */
 export interface ItemClarification { key: string; product: string; questions: ReadonlyArray<{ ask: string; options: readonly string[] }> }
 
@@ -339,7 +365,7 @@ export function addItem(f: OrderForm, input: ItemInput, clarification: ItemClari
     presentation: stated(input.presentation, details.length > 0 ? "a_confirmar" : "falta_confirmar", meta.messageId),
     concentration: stated(input.concentration, "falta_confirmar", meta.messageId),
     quantity: stated(input.quantity, "falta_confirmar", meta.messageId),
-    details, status, messageId: meta.messageId,
+    details, status, messageId: meta.messageId, ...(input.contraceptive === true || namesContraceptive(input.product) ? { contraceptive: true as const } : {}),
   };
   f.items.push(item);
   record(f, meta, "ítem agregado", null, input.product, true);
@@ -403,6 +429,9 @@ export function missingStep(f: OrderForm, ctx: MissingContext): MissingStep {
   const asked = (kind: string) => f.askedKinds.includes(kind);
   // Una pregunta obligatoria se puede repetir una vez, si en el medio el cliente escribió otra cosa. Dos, no.
   const required = (kind: Exclude<QuestionKind, "clarification">): MissingStep => (f.askedKinds.filter((k) => k === kind).length >= MAX_ASKS ? { kind: "stuck" } : { kind });
+  // Con el plan anticonceptivos, la pregunta por la sucursal es otra: nombra las que lo atienden. Se cuenta aparte.
+  const plan = planOf(f) !== null;
+  const pickupBranch = (): MissingStep => (plan ? (f.askedKinds.filter((k) => k === "plan_branch").length >= MAX_ASKS ? { kind: "stuck" } : { kind: "pickup_branch" }) : required("pickup_branch"));
   // Lo que venía del menú ya está en manos del equipo: solo quedan las aclaraciones de los productos.
   if (f.status === "en_armado") {
     const listed = f.items.some((i) => i.status !== "quitado");
@@ -410,15 +439,17 @@ export function missingStep(f: OrderForm, ctx: MissingContext): MissingStep {
     if (f.mode.value === null) return required("mode");
     // Fuera de horario, si lo necesita hoy se le nombran las sucursales abiertas: se pregunta antes de la sucursal.
     if (ctx.closed && f.forToday.state === "no_se_pregunto" && !asked("today")) return { kind: "today" };
-    if (f.mode.value === "pickup" && f.branch.state !== "confirmado") return ctx.branches > 0 ? required("pickup_branch") : { kind: "stuck" };
+    if (f.mode.value === "pickup" && f.branch.state !== "confirmado") return ctx.branches > 0 ? pickupBranch() : { kind: "stuck" };
     if (f.mode.value === "delivery" && !f.billing.address) return required("address");
     if (f.coverage.value === null) return required("coverage");
   }
   // Pasado el pedido, el cliente cambió la modalidad: lo que dependía de la anterior dejó de valer y se pregunta de nuevo.
   else if (f.mode.source === "cliente") {
-    if (f.mode.value === "pickup" && f.branch.state !== "confirmado" && ctx.branches > 0) return required("pickup_branch");
+    if (f.mode.value === "pickup" && f.branch.state !== "confirmado" && ctx.branches > 0) return pickupBranch();
     if (f.mode.value === "delivery" && !f.billing.address) return required("address");
   }
+  // Pasado el pedido, la sucursal que había no atiende el plan: también se le pregunta.
+  else if (plan && f.mode.value === "pickup" && f.branch.state !== "confirmado" && ctx.branches > 0) return pickupBranch();
   for (const item of f.items) {
     if (item.status === "quitado") continue;
     const detail = item.details.findIndex((d, i) => d.answer.state === "a_confirmar" && !asked(detailKey(item.id, i)));
@@ -506,6 +537,8 @@ export interface NoteDeps {
   branchName(id: string): string | null;
   /** El link al recorrido en el mapa, desde la sucursal de salida hasta la dirección de ese mensaje. `null`: no se puede armar. */
   route?(originBranchId: string, messageId: string | null): string | null;
+  /** La consulta de envío es con el plan anticonceptivos (17/12). */
+  planShipping?: boolean;
 }
 
 /** Lo del envío, para el operador. Al cliente no se le dice: el costo lo confirma una persona. */
@@ -527,7 +560,7 @@ function deliveryLines(d: NonNullable<OrderForm["delivery"]>, deps: NoteDeps): s
 /** La nota de una consulta por el costo de un envío, sin un pedido (17/12). La dirección no se copia: está en la conversación. */
 export function renderShippingNote(f: OrderForm, deps: NoteDeps): string {
   return ["Consulta de costo de envío.", `Dirección: ${f.billing.address ? "recibida, en la conversación" : "falta confirmarla con el cliente"}`,
-    ...(f.billing.address && f.delivery ? deliveryLines(f.delivery, deps) : [])].join("\n");
+    ...(f.billing.address && f.delivery ? deliveryLines(f.delivery, deps) : []), ...(deps.planShipping === true ? [PLAN_SHIPPING_NOTE] : [])].join("\n");
 }
 
 /** La ficha, como una sola nota para el operador. Misma ficha, mismo texto. */
@@ -540,6 +573,7 @@ export function renderFormNote(f: OrderForm, deps: NoteDeps): string {
   if (f.mode.value === "delivery") {
     lines.push(`Dirección: ${f.billing.address ? "recibida" : "falta"}`);
     if (f.billing.address && f.delivery) lines.push(...deliveryLines(f.delivery, deps));
+    if (planOf(f) !== null) lines.push(PLAN_SHIPPING_NOTE);
   }
   else if (f.branch.state !== "no_aplica") {
     const name = f.branch.value === null ? null : deps.branchName(f.branch.value);
@@ -547,7 +581,7 @@ export function renderFormNote(f: OrderForm, deps: NoteDeps): string {
   }
   const names = (ids: readonly string[]) => ids.map((id) => deps.insurerName(id)).filter((n): n is string => n !== null);
   const coverage = [
-    coverageLine({ value: f.coverage.value, names: names(f.insurerIds), unlisted: f.unlistedInsurer, written: f.writtenInsurer ?? null, registered: f.registeredInsurer ?? null, hasPrescription: f.prescription.received, pending: PENDING }),
+    coverageLine({ value: f.coverage.value, names: names(f.insurerIds), unlisted: f.unlistedInsurer, written: f.writtenInsurer ?? null, registered: f.registeredInsurer ?? null, hasPrescription: f.prescription.received, pending: PENDING, plan: f.insurerIds.length > 0 && f.insurerIds.every(isContraceptivePlan) }),
     ...(names(f.programIds).length > 0 ? [`programa de descuento (nombró: ${names(f.programIds).join(" / ")})`] : []),
   ];
   lines.push(`Cobertura: ${coverage.join(" — ")}`);
@@ -607,7 +641,8 @@ const strings = (v: unknown, max: number, each = 300): v is string[] => Array.is
 export function parseOrderForm(v: unknown): OrderForm | null {
   if (!isObject(v)) return null;
   // Lo del envío es optativo: una ficha de antes de la geolocalización no lo trae.
-  const { delivery, writtenInsurer, registeredInsurer, ...rest } = v;
+  const { delivery, writtenInsurer, registeredInsurer, contraceptive, ...rest } = v;
+  if (contraceptive !== undefined && contraceptive !== true) return null;
   if (registeredInsurer !== undefined && registeredInsurer !== null && !(isObject(registeredInsurer) && exact(registeredInsurer, ["text"])
     && (registeredInsurer.text === null || (typeof registeredInsurer.text === "string" && isCopyable(registeredInsurer.text))))) return null;
   if (writtenInsurer !== undefined && writtenInsurer !== null && !(typeof writtenInsurer === "string" && isCopyable(writtenInsurer))) return null;
@@ -630,7 +665,7 @@ export function parseOrderForm(v: unknown): OrderForm | null {
   if (v.readyAt !== null && typeof v.readyAt !== "number") return null;
   if (typeof v.taken !== "boolean" || typeof v.turnConsumed !== "boolean") return null;
   const items = v.items;
-  if (!Array.isArray(items) || items.length > 60 || !items.every((i) => isObject(i) && exact(i, ["id", "product", "label", "presentation", "concentration", "quantity", "details", "status", "messageId"]) && typeof i.id === "number" && short(i.product) && optional(i.label) && optional(i.messageId, 100)
+  if (!Array.isArray(items) || items.length > 60 || !items.every((i) => isObject(i) && exact(i, ["id", "product", "label", "presentation", "concentration", "quantity", "details", "status", "messageId", ...(i.contraceptive === true ? ["contraceptive"] : [])]) && typeof i.id === "number" && short(i.product) && optional(i.label) && optional(i.messageId, 100)
     && ["vigente", "quitado", "a_confirmar"].includes(i.status as string) && isField(i.presentation, isText) && isField(i.concentration, isText) && isField(i.quantity, isText)
     && Array.isArray(i.details) && i.details.length <= 2 && i.details.every((d) => isObject(d) && exact(d, ["ask", "options", "answer"]) && short(d.ask) && strings(d.options, 10) && isField(d.answer, isText)))) return null;
   const commitments = v.commitments;

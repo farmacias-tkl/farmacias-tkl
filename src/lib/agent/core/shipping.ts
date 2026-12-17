@@ -16,6 +16,7 @@ import { SHIPPING_QUERY_PATTERNS } from "./gate-patterns";
 import { isClosingOnly } from "./closing";
 import { placeText } from "./geo-place";
 import { isGreetingOnly } from "./greeting";
+import { planShippingText } from "./plans";
 import { asksClinical, insistsInText, matterInText } from "./operator-matters";
 import { asksForProduct, compiled } from "./text-rules";
 import type { ConversationSnapshot, SnapshotMessage } from "./types";
@@ -26,8 +27,14 @@ export const SHIPPING_ASK_ADDRESS = `${SHIPPING_ASK_ADDRESS_START} y un compañe
 export const NO_SHIPPING_DAYS_TEXT = "Domingos y feriados no hay envíos.";
 /** Las zonas mientras la hoja "Zonas de envío" no esté cargada. */
 export const DEFAULT_SHIPPING_ZONES: readonly string[] = ["CABA", "Munro", "San Miguel"];
-export const shippingInfoText = (zones: readonly string[]): string =>
-  `Sí, hacemos envíos a domicilio en ${zones.length === 1 ? zones[0] : `${zones.slice(0, -1).join(", ")} y ${zones[zones.length - 1]}`}. ${SHIPPING_ASK_ADDRESS}`;
+/** `plan`: con qué plan de envío sin cargo consulta, si es uno. */
+export const shippingInfoText = (zones: readonly string[], plan: string | null = null): string =>
+  `Sí, hacemos envíos a domicilio en ${zones.length === 1 ? zones[0] : `${zones.slice(0, -1).join(", ")} y ${zones[zones.length - 1]}`}. ${plan === null ? SHIPPING_ASK_ADDRESS : `${planAddressText(plan)}${SHIPPING_ASK_ADDRESS.slice(SHIPPING_ASK_ADDRESS_START.length)}`}`;
+
+/** Con el plan anticonceptivos (17/12): dentro de CABA no hay costo que confirmar; afuera, como cualquier envío. */
+export const planAddressText = (plan: string): string => `${planShippingText(plan)} Si es fuera de CABA, ${SHIPPING_ASK_ADDRESS_START.charAt(0).toLowerCase()}${SHIPPING_ASK_ADDRESS_START.slice(1)}`;
+/** En un pedido: la dirección se le pide aparte. */
+export const planOrderShippingText = (plan: string): string => `${planShippingText(plan)} Si es fuera de CABA, un compañero te confirma el costo.`;
 
 export type ShippingReason = "SHIPPING_COST" | "SHIPPING_IN_PROGRESS" | "SHIPPING_QUERY";
 
@@ -138,7 +145,7 @@ function askedAddressAt(s: ConversationSnapshot): number {
   return -1;
 }
 /** El pedido de la dirección como lo escribe el código: el de siempre, y los dos cierres del modo redactado (redacted-closing.ts). */
-const ASKED_ADDRESS = new RegExp(`${SHIPPING_ASK_ADDRESS_START} y (?:un compañero te confirma el costo|te confirma también el costo del envío)(?: en breve| apenas retomemos|\\.)`);
+const ASKED_ADDRESS = new RegExp(`${SHIPPING_ASK_ADDRESS_START} y (?:un compañero te confirma el costo|te confirma también el costo del envío)(?: en breve| apenas retomemos|\\.)`, "i");
 export const asksShippingAddress = (m: SnapshotMessage): boolean => m.author === "agent" && !m.isInternalNote && m.text !== null && ASKED_ADDRESS.test(m.text);
 
 const ASKS = /[?¿]|^\s*(?:(?:hola|buenas|gracias|y|ok|dale)[\s,.!]+)*(?:(?:a|hasta|desde|en|de|con|por)\s+)?(?:qu[eé]|cu[aá]l(?:es)?|cu[aá]ndo|cu[aá]nt[oa]s?|d[oó]nde|c[oó]mo|qui[eé]n|tienen|hacen|aceptan|trabajan|atienden|abren|cierran|hay)(?!\p{L})/iu;

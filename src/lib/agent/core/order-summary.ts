@@ -42,6 +42,7 @@ import type { AgentModel, ExtractOutput, KnowledgeSource, ModelMessage, ModelRes
 import {
   DEFAULT_PII_FILTER_CONFIG, PLACEHOLDER_LABELS, filterConversation, readSafeText, type CoverageState, type PiiCounts, type PiiFilterConfig,
 } from "./pii-filter";
+import { isContraceptivePlan, namesContraceptive, withContraceptivePlan } from "./plans";
 import { asksForProduct, compiled, isMenuClosing } from "./text-rules";
 import type { ConversationSnapshot, OrderMode } from "./types";
 
@@ -64,6 +65,8 @@ export interface SummaryItem {
   concentration: Field<string>;
   quantity: Field<string>;
   note: ItemNote | null;
+  /** Es un anticonceptivo (plans.ts). Solo si lo es. */
+  contraceptive?: true;
 }
 
 export type ExtractionState = "ok" | "MODEL_REFUSAL" | "MODEL_INVALID_OUTPUT" | "MODEL_ERROR" | "FINAL_CHECK" | "KNOWLEDGE_NOT_LOADED";
@@ -190,6 +193,8 @@ export interface Checked {
   fields: Record<(typeof FIELDS)[number], string | null>;
   /** El modelo dio algún campo que no se pudo comprobar. */
   rejected: boolean;
+  /** El modelo reconoce el producto como un anticonceptivo (plans.ts). */
+  contraceptive?: true;
 }
 
 /** La forma de lo que devolvió el modelo. Cualquier cosa fuera de esto invalida la respuesta entera. */
@@ -227,7 +232,7 @@ export function checkItems(value: ExtractOutput, texts: ReadonlyArray<{ id: stri
     // Un ítem nuevo sin producto comprobado no se puede nombrar.
     if (raw.kind === "item" && fields.product === null) return null;
     const rejected = FIELDS.some((f) => raw[f] !== null && fields[f] === null);
-    return { kind: raw.kind, n: raw.message, start: at, end: at + raw.span.length, messageId: message.id, fields, rejected };
+    return { kind: raw.kind, n: raw.message, start: at, end: at + raw.span.length, messageId: message.id, fields, rejected, ...(raw.contraceptive === true ? { contraceptive: true as const } : {}) };
   });
   // Los tramos de dos ítems no se pisan: si se pisan, no se usa ninguno de los dos.
   const overlapping = new Set<number>();
@@ -371,6 +376,7 @@ export async function summarizeOrder(s: ConversationSnapshot, deps: OrderSummary
     presentation: x.fields.presentation === null ? pending() : ok(x.fields.presentation),
     concentration: x.fields.concentration === null ? pending() : ok(x.fields.concentration),
     quantity: x.fields.quantity === null ? pending() : ok(x.fields.quantity),
+    ...(x.contraceptive === true || (x.fields.product !== null && namesContraceptive(x.fields.product)) ? { contraceptive: true as const } : {}),
   });
   // Primero los ítems; después las correcciones y cancelaciones, en el orden de la conversación.
   const placed: Array<{ item: SummaryItem; source: Checked }> = [];
@@ -429,6 +435,9 @@ export async function summarizeOrder(s: ConversationSnapshot, deps: OrderSummary
     }
   }
 
+  // Con un anticonceptivo, la obra social es su plan anticonceptivos, si la planilla lo tiene (17/12).
+  if (summary.items.some((i) => i.contraceptive === true && i.note !== "POSSIBLY_CANCELLED")) summary.insurerIds = withContraceptivePlan(summary.insurerIds, knowledge.insurers).sort();
+
   summary.needsHuman = summary.unverifiedItems > 0 || summary.truncated || summary.uncheckedCorrection;
   // Escrito suelto y sin ningún producto: no hay pedido. Salvo que no se haya leído todo.
   if (!round && summary.items.length === 0 && !summary.truncated) return { ok: false, reason: "NO_ORDER" };
@@ -467,7 +476,7 @@ export function renderOrderNote(summary: OrderSummary, deps: { knowledge: Knowle
   const wrote = summary.unlistedInsurer && (!summary.unlistedProgram || summary.writtenInsurer !== null);
   const coverage = coverageLine({
     value: summary.coverage.status === "ok" ? summary.coverage.value : null, names: insurers, unlisted: wrote, written: summary.writtenInsurer, registered: summary.registeredInsurer,
-    hasPrescription: summary.prescriptionProviders.length > 0 || summary.attachments > summary.receipts, pending: field(summary.coverage, (v) => COVERAGE_TEXT[v]),
+    hasPrescription: summary.prescriptionProviders.length > 0 || summary.attachments > summary.receipts, pending: field(summary.coverage, (v) => COVERAGE_TEXT[v]), plan: summary.insurerIds.length > 0 && summary.insurerIds.every(isContraceptivePlan),
   });
   const declaredInsurer = summary.coverage.status === "ok" && summary.coverage.value === "obra_social";
   const unlisted = summary.unlistedProgram ? "nombró un bono o programa que no está en la lista" : null;
