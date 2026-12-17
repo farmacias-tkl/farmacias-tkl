@@ -467,8 +467,8 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
     if (form.seeded.includes(closing.id)) return;
     // Un pedido por el menú es otra ficha (un cierre nuevo es un pedido nuevo, 07/12): lo anterior, del menú o del chat, no se mezcla.
     if (form.seeded.length > 0 || hasOrder(form)) {
-      // Lo del envío del pedido anterior tampoco se mezcla: es un campo optativo, y la ficha vacía no lo pisa.
-      Reflect.deleteProperty(form, "delivery");
+      // Lo del envío y la obra social del pedido anterior tampoco se mezclan: son campos optativos, y la ficha vacía no los pisa.
+      for (const key of ["delivery", "writtenInsurer", "registeredInsurer"]) Reflect.deleteProperty(form, key);
       Object.assign(form, emptyForm(key, start as number), { seeded: [...form.seeded], taken: false });
     }
     form.seeded.push(closing.id);

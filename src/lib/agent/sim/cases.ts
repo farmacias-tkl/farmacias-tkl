@@ -565,6 +565,8 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "derive", reason: "CLAIM", needsHuman: true, priority: true, noText: true } },
   { name: "reclamo-despues-de-otro-aviso-lleva-su-texto", group: "call_center", knowledge: "con_call_center", state: A, messages: [c(0, "¿Me recomendás algo para la tos?"), agente(1, "Un compañero del equipo te responde en breve."), c(3, "Ah, y quiero hacer un reclamo")],
     expect: { action: "derive", reason: "CLAIM", needsHuman: true, exactText: "Lamentamos el inconveniente. Ya le pasamos tu caso a un compañero del equipo, que te responde en breve." } },
+  { name: "reclamo-en-otro-tramo-del-mismo-dia-no-repite-el-texto", group: "call_center", knowledge: "con_call_center", state: { ...A, segmentMinute: 20 }, messages: [c(0, "Quiero hacer un reclamo"), agente(1, "Lamentamos el inconveniente. Ya le pasamos tu caso a un compañero del equipo, que te responde en breve."), c(21, "Sigo con el reclamo, nadie me responde")],
+    expect: { action: "derive", reason: "CLAIM", needsHuman: true, priority: true, noText: true } },
   { name: "reclamo-con-el-menu-activo-sin-texto", group: "call_center", knowledge: "con_call_center", state: { ...A, status: "pending" }, messages: [c(0, "Quiero hacer un reclamo"), menu(1, "Elegí una opción")],
     expect: { action: "derive", reason: "CLAIM", needsHuman: true, priority: true, noText: true } },
   // La compuerta del reclamo es amplia: una pregunta por la demora o el stock no lleva "lamentamos", lleva el aviso común.

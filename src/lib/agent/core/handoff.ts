@@ -41,7 +41,7 @@ export function isClaimingNow(s: ConversationSnapshot): boolean {
   return claimSignals(s.messages.slice(from).filter((m) => s.segmentStartAt === null || m.at >= s.segmentStartAt)).board.length > 0;
 }
 
-/** ¿Ya se le dijo hoy ese aviso, en este tramo, y todavía no le escribió una persona? El de un reclamo vale también como el común. */
+/** ¿Ya se le dijo hoy ese aviso, y todavía no le escribió una persona? Aunque la conversación se haya reabierto: es una vez por día. El de un reclamo vale también como el común. */
 export const handoffSaid = (s: ConversationSnapshot): boolean => saidToday(s, isHandoff);
 export const claimSaid = (s: ConversationSnapshot): boolean => saidToday(s, isClaimNotice);
 
@@ -49,7 +49,7 @@ function saidToday(s: ConversationSnapshot, isNotice: (m: SnapshotMessage) => bo
   for (let i = s.messages.length - 1; i >= 0; i--) {
     const m = s.messages[i];
     if (m.isInternalNote) continue;
-    if (m.author === "operator" || (s.segmentStartAt !== null && m.at < s.segmentStartAt) || arDate(m.at) !== arDate(s.now)) return false;
+    if (m.author === "operator" || arDate(m.at) !== arDate(s.now)) return false;
     if (isNotice(m)) return true;
   }
   return false;

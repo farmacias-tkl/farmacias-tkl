@@ -93,6 +93,15 @@ test("17/12 · la obra social registrada que mostró el menú", () => {
   assert.deepEqual(shown(menu("Alfa Salud")).registered, { text: "Obra Social Alfa" });
   // Sin el número que traiga pegado. Si es solo un número, se manda a la conversación. Vacía o "particular": ninguna.
   assert.deepEqual([shown(menu("Zafiro 61234567801")).registered, shown(menu("61234567801")).registered, shown(menu("")).registered, shown(menu("Particular")).registered], [{ text: "Zafiro" }, { text: null }, null, null]);
+  // Ni el número de afiliado corto, ni un "ninguna".
+  assert.deepEqual([shown(menu("Zafiro (af. 1234)")).registered, shown(menu("Zafiro Salud N° 1234")).registered, shown(menu("Zafiro 210")).registered], [{ text: "Zafiro" }, { text: "Zafiro Salud" }, { text: "Zafiro 210" }]);
+  assert.deepEqual(["Ninguna", "Sin datos", "No tiene", "-", "No informada"].map((x) => shown(menu(x)).registered), [null, null, null, null, null]);
+  // Al ver sus datos dijo que ahora es particular: vale eso.
+  const now = read([m("bot", MENU_ASKS_COVERAGE), m("customer", "Obra Social"), m("bot", menu("Zafiro Salud")), m("customer", "No, ahora es particular")]);
+  assert.equal(now.isPrivate, true);
+  // Un nombre de la planilla que no entra en la nota no la rompe.
+  const long = `Obra ${"Larga ".repeat(14)}`.trim();
+  assert.deepEqual(readInsurers([m("bot", menu(long))], [{ id: "os-larga", names: [long], kind: "obra_social" } as never], { contactNames: [], phones: [], insurers: [] } as never).registered, { text: null });
   // El menú pide otra vez el nombre: vale lo que contestó, y lo registrado queda como dato.
   assert.deepEqual(shown(menu("Zafiro Salud"), m("bot", MENU_ASKS_NAME), m("customer", "OSIN")).ids, ["os-osin"]);
   // Solo el menú: si lo escribe el cliente, no es un registro.
@@ -106,6 +115,8 @@ test("la línea de la cobertura", () => {
   assert.equal(line({}), "obra social (no la indicó)");
   assert.equal(line({ registered: { text: "Zafiro Salud" }, hasPrescription: true }), "obra social (registrada en el menú: Zafiro Salud)");
   assert.equal(line({ registered: { text: null } }), "obra social (registrada en el menú; ver la conversación)");
+  // La mostró el menú y no hubo otra respuesta: también se dice.
+  assert.equal(line({ value: null, registered: { text: "Zafiro Salud" } }), "obra social (registrada en el menú: Zafiro Salud)");
   // Lo que indicó el cliente vale más que lo registrado.
   assert.equal(line({ registered: { text: "Zafiro Salud" }, names: ["Obra Social Alfa"] }), "obra social (nombró: Obra Social Alfa)");
   assert.equal(line({ registered: { text: "Zafiro Salud" }, unlisted: true, written: "Rubí" }), "obra social (escribió: Rubí; no está en la lista)");

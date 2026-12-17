@@ -45,6 +45,10 @@ const NAMES_ONE = word("tengo|obra social|prepaga|es");
 
 /** Los datos que el menú ya tenía de ese cliente, uno por renglón. */
 const REGISTERED = /^\s*Tus datos son:[\s\S]*?^[*_\s]*Obra social:[*_]*[ \t]*([^\r\n]*)/imu;
+/** El menú no tenía ninguna. */
+const NONE_REGISTERED = word("ningun[ao]|sin datos?|no (?:tiene|posee|informad[ao]|registrad[ao]|corresponde)|null|undefined");
+/** Un número de afiliado pegado al nombre: "(af. 1234)", o cuatro cifras o más. Un plan ("210") queda. */
+const MEMBER_NUMBER = /\(?\s*(?:(?:n[°ºro.]*\s*(?:de\s+)?)?(?:afiliad[oa]|af|soci[oa]|credencial)\b[.:\s]*[\d/ .-]+|(?:(?<!\p{L})n[°ºro.]*\s*)?\d[\d/.-]{3,})\s*\)?/giu;
 
 const REPLY_CHARS = 500;
 const fold = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^\p{L}\p{Nd}]+/gu, " ").trim();
@@ -128,10 +132,14 @@ export function readInsurers(messages: readonly SnapshotMessage[], insurers: rea
   const visible = messages.filter((m) => !m.isInternalNote && m.author !== "unknown");
   const add = (ids: readonly string[]) => { result.ids = [...new Set([...result.ids, ...ids])]; };
   for (const m of visible) {
-    const name = m.author === "bot" ? REGISTERED.exec(m.text ?? "")?.[1].replace(/[*_]/g, "").trim() : undefined;
+    const name = m.author === "bot" ? REGISTERED.exec(m.text ?? "")?.[1].replace(/[*_]/g, "").replace(MEMBER_NUMBER, " ").trim() : undefined;
     if (name === undefined) continue;
+    const raw = REGISTERED.exec(m.text ?? "")?.[1] ?? "";
+    if (!/[\p{L}\p{Nd}]/u.test(raw) || SAYS_PRIVATE.test(raw) || NONE_REGISTERED.test(raw)) { result.registered = null; continue; }
     const [id] = idsIn(name, names);
-    result.registered = name === "" || SAYS_PRIVATE.test(name) ? null : { text: id !== undefined ? insurers.find((o) => o.id === id)?.names[0] ?? null : showable(name, config) };
+    const listed = id === undefined ? null : insurers.find((o) => o.id === id)?.names[0] ?? null;
+    // El de la planilla también se mira: uno que no entra en la nota dejaría la ficha sin poder leerse.
+    result.registered = { text: listed !== null ? (isCopyable(listed) ? listed : null) : showable(name, config) };
   }
   for (let i = 0; i < visible.length;) {
     const asked = i > 0 && visible[i - 1].author !== "customer" ? visible[i - 1].text ?? "" : "";
@@ -144,6 +152,8 @@ export function readInsurers(messages: readonly SnapshotMessage[], insurers: rea
     const text = (naming.length > 0 ? naming : texts).join(" ");
     const gaveName = ASKS_NAME.test(asked);
     if (!gaveName) {
+      // Al ver los datos que tenía el menú, dijo que ahora es particular.
+      if (REGISTERED.test(asked)) result.isPrivate = SAYS_PRIVATE.test(text) && !DENIES_PRIVATE.test(text);
       // Sin que le pidieran el nombre: solo lo que el filtro ve como una obra social que no está en la lista.
       const question: SnapshotMessage[] = DEFAULT_COVERAGE_QUESTIONS.some((q) => compiled(q).test(asked)) ? [{ ...reply[0], id: "q", author: "bot", text: asked, attachment: null }] : [];
       // Contestó con el botón y siguió con la receta o el pedido: eso no es un nombre.
@@ -198,6 +208,7 @@ export function coverageLine(c: CoverageLine): string {
   const wrote = c.written === null ? "escribió algo que no está en la lista; ver la conversación" : `escribió: ${c.written}; no está en la lista`;
   if (c.names.length > 0) return `${base} (nombró: ${c.names.join(" / ")})${c.unlisted ? ` — también ${wrote}` : ""}`;
   const registered = c.registered === null ? null : c.registered.text === null ? "registrada en el menú; ver la conversación" : `registrada en el menú: ${c.registered.text}`;
+  if (c.value === null && !c.unlisted && registered !== null) return `obra social (${registered})`;
   if (c.value === "obra_social") return `${base} (${c.unlisted ? wrote : registered !== null ? registered : c.hasPrescription ? "no la indicó; ver receta" : "no la indicó"})`;
   return c.unlisted ? `${base} — también ${wrote}` : base;
 }
