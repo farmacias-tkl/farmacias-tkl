@@ -104,8 +104,8 @@ export const PLANS: Readonly<Record<EvalKind, EvalPlan>> = {
   },
 };
 
-/** Los tipos de corrida que hoy se ofrecen en la pantalla. La amplia existe y no se ofrece todavía. */
-export const OFFERED_KINDS: readonly EvalKind[] = ["ajuste", "medicion", "medicion_redactado"];
+/** Los tipos de corrida que hoy se ofrecen en la pantalla. La amplia existe y no se ofrece todavía; la del modo redactado, cuando la prueba en Probar lo apruebe (17/12). */
+export const OFFERED_KINDS: readonly EvalKind[] = ["ajuste", "medicion"];
 
 /** Tope de gasto de una corrida, en millonésimas de dólar: US$10 (decisión del 12/12). */
 export const RUN_CAP_MICRO_USD = 10_000_000;

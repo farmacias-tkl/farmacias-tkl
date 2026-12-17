@@ -13,7 +13,7 @@ import StartEvalButton from "./StartEvalButton";
 export const metadata = { title: "Call Center — Evaluación del agente" };
 export const dynamic = "force-dynamic";
 
-type Shown = "ajuste" | "medicion" | "medicion_redactado";
+type Shown = "ajuste" | "medicion";
 const quotaText = (kind: Shown) =>
   (Object.entries(PLANS[kind].quotas) as Array<[EvalGroup, number]>).map(([g, n]) => `${n} ${GROUP_LABELS[g].toLowerCase()}`).join(", ");
 const hard = (kind: Shown) =>
@@ -84,7 +84,6 @@ export default async function EvalPage() {
           blockedBy={blockedBy}
           options={[
             { kind: "medicion", label: `Medición: ${PLANS.medicion.size} conversaciones (${PLANS.medicion.size - hard("medicion")} representativas y ${hard("medicion")} difíciles)`, detail: `${quotaText("medicion")}. Cuenta para los criterios.` },
-            { kind: "medicion_redactado", label: `Medición, modo redactado: ${PLANS.medicion_redactado.size} conversaciones`, detail: "El mismo reparto, con el agente en modo redactado: el modelo redacta las consultas informativas con los datos de la planilla y el código comprueba cada dato. Son otras conversaciones." },
             { kind: "ajuste", label: `Ajuste: ${PLANS.ajuste.size} conversaciones`, detail: `${quotaText("ajuste")}. Sirve para ver que todo funciona y corregir. No cuenta para los criterios.` },
           ]}
         />

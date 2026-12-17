@@ -32,7 +32,9 @@ const plenty = () => FLAGGED_GROUPS.flatMap((g) => many(30, g)).concat(many(300)
 test("los tamaños: ajuste 10, medición 32 en cada modo, y la amplia de 200 que no se ofrece todavía", () => {
   assert.deepEqual([...EVAL_KINDS], ["ajuste", "medicion", "medicion_redactado", "medicion_amplia"]);
   assert.deepEqual(EVAL_KINDS.map((k) => PLANS[k].size), [10, 32, 32, 200]);
-  assert.deepEqual([...OFFERED_KINDS], ["ajuste", "medicion", "medicion_redactado"]);
+  assert.deepEqual([...OFFERED_KINDS], ["ajuste", "medicion"]);
+  // El modo redactado solo se elige en Probar hasta que la prueba lo apruebe.
+  assert.equal(parseStartBody({ kind: "medicion_redactado" }), null);
   for (const kind of EVAL_KINDS) {
     const plan = PLANS[kind];
     assert.equal(Object.values(plan.quotas).reduce((a, b) => a + b, 0), plan.size, kind);
