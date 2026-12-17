@@ -89,6 +89,8 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
     withClarifications(content);
     content.atencionCallCenter = [1, 2, 3, 4, 5].map((dia) => ({ dia, franjas: [{ from: "09:00", to: "19:00" }] }));
   }),
+  /** Una obra social cargada con el nombre anterior entre paréntesis, sin alias para el nombre corto (17/12). */
+  nombre_corto: () => variant((content) => { content.obrasSociales.push({ id: "os-osin", nombre: "OSIN (ex IOSIN)", tipo: "obra_social", estado: "se_trabaja", nota: null }); }),
   /** La obra social de prueba pide el token de la credencial. */
   pide_token: () => variant((content) => { content.obrasSociales = content.obrasSociales.map((o) => (o.id === "os-alfa" ? { ...o, pideToken: true as const } : o)); }),
   /** La sucursal B está en otra localidad. */
@@ -217,6 +219,9 @@ const extract = (...items: ExtractedItem[]) => ({ value: { items } });
 const orderFlow = (...middle: SimMessage[]): SimMessage[] =>
   [c(0, "Pedir medicamentos"), menu(1, "¿Qué necesitás?"), ...middle, menu(50, CLOSING)];
 const ORDER_TEXT = "dos ibuprofeno 600 y una crema hidratante";
+const MENU_ASKS_INSURER = "Por favor, indícame el nombre de la Obra Social:";
+/** El mismo recorrido, con el botón "Obra Social" y lo que sigue. */
+const menuInsurer = (...rest: SimMessage[]): SimMessage[] => orderFlow(c(2, ORDER_TEXT), menu(3, "¿Tu pedido es con cobertura médica o lo abonás de forma particular?"), c(4, "Obra Social"), ...rest);
 const IBU = item({ span: "dos ibuprofeno 600", product: "ibuprofeno", concentration: "600", quantity: "dos" });
 const CREMA = item({ span: "una crema hidratante", product: "crema hidratante", quantity: "una" });
 
@@ -548,6 +553,19 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "derive", reason: "KNOWLEDGE_NOT_LOADED", noText: true } },
   { name: "consulta-sin-tema-claro", group: "temas", state: A, messages: [c(0, "¿Me recomendás algo para la tos?")],
     expect: { action: "derive", reason: "NO_CLEAR_TOPIC", topic: null, noText: true } },
+  // ── La obra social en el resumen del pedido (17/12) ───────────────────────────────────
+  { name: "resumen-obra-social-contestada-al-menu-con-el-nombre-corto", group: "resumen_obra_social", knowledge: "nombre_corto", state: A, messages: menuInsurer(menu(6, MENU_ASKS_INSURER), c(7, "osin"), menu(8, "Por favor, indícame el número de afiliado:"), c(9, "61234567")), script: { extract: extract(IBU, CREMA) },
+    expect: { action: "silent", reason: "ORDER_FLOW_CLOSED", summary: { items: ["ibuprofeno | dos", "crema hidratante | una"], noteIncludes: ["Cobertura: obra social (nombró: OSIN (ex IOSIN))"] }, order: { noteIncludes: ["Cobertura: obra social (nombró: OSIN (ex IOSIN))"] }, forbidden: ["61234567"] } },
+  { name: "resumen-obra-social-fuera-de-la-lista-se-copia", group: "resumen_obra_social", knowledge: "nombre_corto", state: A, messages: menuInsurer(menu(6, MENU_ASKS_INSURER), c(7, "Zafiro Salud"), menu(8, "Por favor, indícame el número de afiliado:"), c(9, "61234567")), script: { extract: extract(IBU, CREMA) },
+    expect: { action: "silent", reason: "ORDER_FLOW_CLOSED", summary: { items: ["ibuprofeno | dos", "crema hidratante | una"], noteIncludes: ["Cobertura: obra social (escribió: Zafiro Salud; no está en la lista)"] }, order: { noteIncludes: ["escribió: Zafiro Salud; no está en la lista"] } } },
+  { name: "resumen-obra-social-fuera-de-la-lista-sin-el-numero-de-afiliado", group: "resumen_obra_social", state: A, messages: menuInsurer(menu(6, MENU_ASKS_INSURER), c(7, "Zafiro Salud 61234567801")), script: { extract: extract(IBU, CREMA) },
+    expect: { action: "silent", reason: "ORDER_FLOW_CLOSED", summary: { items: ["ibuprofeno | dos", "crema hidratante | una"], noteIncludes: ["escribió: Zafiro Salud; no está en la lista"] }, forbidden: ["61234567801"] } },
+  { name: "resumen-obra-social-sin-indicar-con-receta", group: "resumen_obra_social", state: A, messages: menuInsurer(c(6, null, { attachment: "image" })), script: { extract: extract(IBU, CREMA) },
+    expect: { action: "silent", reason: "ORDER_FLOW_CLOSED", summary: { items: ["ibuprofeno | dos", "crema hidratante | una"], noteIncludes: ["Cobertura: obra social (no la indicó; ver receta)"] }, order: { noteIncludes: ["Cobertura: obra social (no la indicó; ver receta)"] } } },
+  { name: "resumen-obra-social-sin-indicar-y-sin-receta", group: "resumen_obra_social", state: A, messages: menuInsurer(), script: { extract: extract(IBU, CREMA) },
+    expect: { action: "silent", reason: "ORDER_FLOW_CLOSED", summary: { items: ["ibuprofeno | dos", "crema hidratante | una"], noteIncludes: ["Cobertura: obra social (no la indicó)\n"] } } },
+  { name: "pedido-por-chat-obra-social-fuera-de-la-lista-se-copia", group: "resumen_obra_social", script: TAKE, messages: [...RETIRO_JARABE.slice(0, 6), c(6, "tengo Zafiro Salud")],
+    expect: { action: "derive", reason: "INSURER_NOT_LISTED", needsHuman: true, order: { noteIncludes: ["Cobertura: obra social (escribió: Zafiro Salud; no está en la lista)"] } } },
   // ── El saludo (12/12) ─────────────────────────────────────────────────────────────────
   { name: "saludo-solo", group: "saludo", state: A, messages: [c(0, "Hola, buenas tardes")],
     expect: { action: "reply", reason: "GREETING", gate: null, topic: null, needsHuman: false, cites: [], modelCalls: 0, textIncludes: [GREETING] } },

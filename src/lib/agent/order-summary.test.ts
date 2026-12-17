@@ -69,6 +69,25 @@ const show = (f: Field<string>) => (f.status === "ok" ? f.value : `?${f.values.j
 const row = (i: OrderSummary["items"][number]) => [show(i.product), show(i.presentation), show(i.concentration), show(i.quantity), i.note];
 const note = (s: OrderSummary) => renderOrderNote(s, { knowledge: KNOWLEDGE, branchNames: NAMES });
 
+test("17/12 · la obra social que escribió en el menú figura en la nota: la de la lista, o tal cual; si no la indicó, lo dice", async () => {
+  const content = sampleContent();
+  content.obrasSociales.push({ id: "os-osin", nombre: "OSIN (ex IOSIN)", tipo: "obra_social", estado: "se_trabaja", nota: null });
+  const knowledge = knowledgeSource(content, 7);
+  const ask = bot(3, "¿Tu pedido es con cobertura médica o lo abonás de forma particular?");
+  const askName = bot(5, "Por favor, indícame el nombre de la Obra Social:");
+  const lineOf = async (...rest: SnapshotMessage[]) => {
+    const result = await summarizeOrder(snap(flow(c(2, ORDER_TEXT), ask, c(4, "Obra Social"), ...rest)), { model: scriptedModel({ extract: { value: { items: [IBU] } } }), knowledge, branchNames: NAMES });
+    assert.ok(result.ok);
+    return renderOrderNote(result.summary, { knowledge, branchNames: NAMES }).split("\n").find((l) => l.startsWith("Cobertura:"));
+  };
+  const affiliate = [bot(7, "Por favor, indícame el número de afiliado:"), c(8, "61234567")];
+  assert.equal(await lineOf(askName, c(6, "OSIN"), ...affiliate), "Cobertura: obra social (nombró: OSIN (ex IOSIN))");
+  assert.equal(await lineOf(askName, c(6, "Zafiro Salud"), ...affiliate), "Cobertura: obra social (escribió: Zafiro Salud; no está en la lista)");
+  assert.equal(await lineOf(askName, c(6, "Particular")), "Cobertura: particular");
+  assert.equal(await lineOf(c(6, "te paso la receta", { attachment: "image" })), "Cobertura: obra social (no la indicó; ver receta)");
+  assert.equal(await lineOf(), "Cobertura: obra social (no la indicó)");
+});
+
 test("un programa de laboratorio figura en la nota como programa de descuento, no como obra social", async () => {
   const content = sampleContent();
   content.obrasSociales.push({ id: "prog-gamma", nombre: "Programa Gamma", estado: "se_trabaja", nota: null });
@@ -99,10 +118,10 @@ test("un programa de laboratorio figura en la nota como programa de descuento, n
   assert.ok((await noteOf(ask, c(4, "Tengo Alfa Salud y el bono Zeta"))).includes("Cobertura: obra social (nombró: Obra Social Alfa) — nombró un bono o programa que no está en la lista\n"));
   // Nombró el programa antes y después contestó que tiene obra social: la obra social no se pierde.
   const later = await noteOf(c(2.5, "Tengo Programa Gamma"), ask, c(4, "Tengo obra social"));
-  assert.ok(later.includes("Cobertura: obra social — Programa de descuento (nombró: Programa Gamma)\n"), later);
+  assert.ok(later.includes("Cobertura: obra social (no la indicó) — Programa de descuento (nombró: Programa Gamma)\n"), later);
   // Nombró un bono fuera de la lista antes y después contestó que tiene obra social: la obra social tampoco se pierde.
   const laterUnlisted = await noteOf(c(2.5, "Tengo el bono Zeta"), ask, c(4, "Tengo obra social"));
-  assert.ok(laterUnlisted.includes("Cobertura: obra social — nombró un bono o programa que no está en la lista\n"), laterUnlisted);
+  assert.ok(laterUnlisted.includes("Cobertura: obra social (no la indicó) — nombró un bono o programa que no está en la lista\n"), laterUnlisted);
   // Contestó la cobertura solo con un bono que no está en la lista: no se le inventa una obra social.
   const onlyUnlisted = await noteOf(ask, c(4, "Tengo el bono Zeta"));
   assert.ok(onlyUnlisted.includes("Cobertura: nombró un bono o programa que no está en la lista\n"), onlyUnlisted);

@@ -24,6 +24,7 @@ import { crossMessageCodes, finalCheck, type LeakCode } from "./final-check";
 import { HOME_DELIVERY_OPTION, MENU_LEAVE_ORDER_OPTIONS, MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION, PICKUP_OPTION, prescriptionLinkRegex } from "./gate-patterns";
 import { closedOrderRound, runGates } from "./gates";
 import { isGreetingOnly } from "./greeting";
+import { readInsurers } from "./insurer-written";
 import type { AgentModel, ExtractOutput, KnowledgeSource, ModelMessage, ModelResult, ModelUsage } from "./model";
 import { saysCancellation } from "./operator-matters";
 import {
@@ -362,22 +363,26 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
 
     // Cobertura: la resuelve el filtro, sobre la pregunta y esta respuesta.
     let turn;
-    try { turn = filterConversation([...(previous !== null && previous.text !== null ? [previous] : []), ...run], filterConfig); } catch { turn = null; }
+    const question = previous !== null && previous.text !== null ? [previous] : [];
+    try { turn = filterConversation([...question, ...run], filterConfig); } catch { turn = null; }
     if (turn !== null) {
-      const insurers = turn.insurerIds.filter((id) => !isProgram(id));
+      // Con el nombre corto de la planilla ("OSIN" por "OSIN (ex IOSIN)"), y la que no está en la lista como la escribió (17/12).
+      const told = readInsurers([...question, ...run], knowledge?.insurers ?? [], filterConfig);
+      const insurers = [...new Set([...turn.insurerIds.filter((id) => !isProgram(id)), ...told.ids])];
       const coverage = turn.coverage ?? (asks || raw === "" ? null : SAYS_PRIVATE.test(raw) ? "particular" : insurers.length > 0 ? "obra_social" : null);
       if (coverage !== null) {
         took(setField(form, "coverage", coverage, "cliente", meta));
         // Otra obra social reemplaza a la que había: es un cambio, con su aviso si el pedido ya pasó.
         const name = (id: string) => knowledge?.insurerDisplayName(id) ?? id;
-        if (coverage !== "obra_social") { form.insurerIds = []; form.unlistedInsurer = false; }
-        else if (insurers.length > 0) { took(setInsurers(form, insurers, name, meta)); form.unlistedInsurer = false; }
+        if (coverage !== "obra_social") { form.insurerIds = []; form.unlistedInsurer = false; form.writtenInsurer = null; }
+        else if (insurers.length > 0) { took(setInsurers(form, insurers, name, meta)); form.unlistedInsurer = false; form.writtenInsurer = null; }
         resolved = true;
         if (q?.kind === "coverage") answered();
       }
       const programs = [...turn.insurerIds, ...turn.coverageReplyIds].filter(isProgram);
       if (programs.length > 0) form.programIds = [...new Set([...form.programIds, ...programs])].sort();
-      if (turn.unlistedInsurer) form.unlistedInsurer = true;
+      if (turn.unlistedProgram || told.written !== null) form.unlistedInsurer = true;
+      if (told.written !== null) form.writtenInsurer = told.written.text;
     }
 
     // La respuesta a la aclaración de un producto.
@@ -484,6 +489,7 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
       form.insurerIds = [...summary.insurerIds];
       form.programIds = [...summary.programIds];
       form.unlistedInsurer = summary.unlistedInsurer;
+      form.writtenInsurer = summary.writtenInsurer;
       // Un adjunto que el cliente llama comprobante no es una receta.
       const receipts = all.slice(round.from, round.closing).filter((m) => m.author === "customer" && isPublic(m) && m.attachment !== null && m.text !== null && SAYS_RECEIPT.test(m.text) && !SAYS_PRESCRIPTION.test(m.text)).length;
       if (receipts > 0) noteReceipt(form, menu);
