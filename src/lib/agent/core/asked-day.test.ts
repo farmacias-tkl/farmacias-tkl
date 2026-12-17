@@ -85,7 +85,8 @@ test("el día de la semana con su fecha es esa fecha, no el próximo con ese nom
   assert.deepEqual(askedDays("¿Qué sucursales abren el viernes 25 de diciembre?"), date(25, 12));
   assert.deepEqual(askedDays("¿abren viernes 25/12?"), date(25, 12));
   assert.deepEqual(askedDays("¿A qué hora cierran el viernes 25?"), date(25, null));
-  for (const text of ["¿abren lunes 9 a 13?", "¿el lunes a las 9 abren?", "¿abren el lunes?"]) assert.deepEqual(askedDays(text), [{ kind: "weekday", name: "lunes" }], text);
+  assert.deepEqual(askedDays("¿Qué sucursales abren el viernes 25 a la tarde?"), date(25, null));
+  for (const text of ["¿abren lunes 9 a 13?", "¿abren el lunes 9hs?", "¿abren lunes 9-13?", "¿abren el lunes 9:30?", "¿cierran el lunes 20 hs?", "¿el lunes a las 9 abren?", "¿abren el lunes?"]) assert.deepEqual(askedDays(text), [{ kind: "weekday", name: "lunes" }], text);
   for (const text of ["¿Abren el lunes?", "¿Y mañana?", "¿Qué horario hacen la semana que viene?", "¿A qué hora cierran hoy?"]) assert.equal(asksWeek(text), false, text);
 });
 

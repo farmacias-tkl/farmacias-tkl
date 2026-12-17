@@ -609,7 +609,10 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
     const plan = planOf(form);
     const label: Meta = { at: now, messageId: null, by: "menu" };
     if (form.mode.value === null && (s.orderMode === "pickup" || s.orderMode === "delivery")) setField(form, "mode", s.orderMode, "etiqueta", label);
-    if (form.mode.value === "pickup" && form.branch.value === null && typeof s.branchId === "string" && (plan === null || knowledge === null || planBranches(plan, knowledge).length === 0 || planBranches(plan, knowledge).includes(s.branchId))) setField(form, "branch", s.branchId, "etiqueta", label);
+    if (form.mode.value === "pickup" && form.branch.value === null && typeof s.branchId === "string" && (plan === null || knowledge === null || planBranches(plan, knowledge).length === 0 || planBranches(plan, knowledge).includes(s.branchId))) {
+      setField(form, "branch", s.branchId, "etiqueta", label);
+      withPlan(label);
+    }
     // La conversación está asignada a una persona: el pedido es suyo, haya escrito o no.
     if (s.assignee.kind === "human") markTaken(form, { at: now, messageId: null, by: "operador" });
   }

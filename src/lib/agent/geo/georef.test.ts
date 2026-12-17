@@ -105,6 +105,9 @@ test("dos lugares a más de 1 km: ambiguo; cerca uno de otro, no; sin coordenada
 test("de otra localidad del mismo partido no es la dirección que dijo", async () => {
   const munro = { street: "FICTICIO", number: 2100, locality: "Munro", partido: "Vicente López", province: "06" as const, lat: -34.55, lng: -58.53 };
   assert.deepEqual(await fake(() => rows(munro)).client.locate(place("Ficticio 2100, Florida")), { ok: false, reason: "not_found" });
+  const mixed = await fake(() => rows(munro, { ...munro, locality: null, lat: -34.551 })).client.locate(place("Ficticio 2100, Florida"));
+  assert.ok(mixed.ok && mixed.point.lat === -34.551, "la de la otra localidad no cuenta");
+  assert.deepEqual(await fake(() => ({ ...rows(munro), total: 900 })).client.locate(place("Ficticio 2100, Florida")), { ok: false, reason: "ambiguous" });
   assert.equal((await fake(() => rows({ ...munro, locality: null })).client.locate(place("Ficticio 2100, Florida"))).ok, true);
 });
 

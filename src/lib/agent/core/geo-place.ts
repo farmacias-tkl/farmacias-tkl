@@ -34,6 +34,8 @@ const STARTS_PERSONAL = /^(?:soy(?! de )|habla|te escribe)(?![a-z])/;
 /** Un tipo de lugar: con una de estas palabras, lo que se nombra es una referencia y no una persona. */
 const PLACE_WORDS = "hospital|clinica|sanatorio|plaza|plazoleta|estacion|barrio|villa|parque|shopping|terminal|universidad|facultad|club|cancha|estadio|puente|rotonda|cementerio|municipalidad|iglesia|parroquia|escuela|colegio|mercado|supermercado|centro|aeropuerto|puerto|obelisco|peaje";
 const HAS_PLACE_WORD = new RegExp(`(?<![a-z])(?:${PLACE_WORDS})(?![a-z])`);
+/** "Barrio X", "Villa X". En el medio puede ser un apellido. */
+const STARTS_PLACE_WORD = new RegExp(`^(?:${PLACE_WORDS})(?![a-z])`);
 /**
  * Lo que viene antes del lugar y no es parte de él. Se saca del principio, las veces que haga
  * falta. Un artículo se saca solo delante de un tipo de lugar ("la plaza…"): en "La Loma" es parte del nombre.
@@ -176,7 +178,7 @@ export function answeredPlace(answer: string, before: string, known: readonly st
   if (answer.length > PLACE_MESSAGE_MAX_CHARS || /[?¿@]/.test(answer) || PERSONAL.test(fold(first)) || STARTS_PERSONAL.test(fold(first)) || !(isPublicPlace(locality) || isName(locality))) return own;
   const prior = placeText(before, known);
   // Un nombre que no se reconoce y no dice que sea un lugar puede ser el de una persona: no sale.
-  const isPlace = isPublicPlace(locality) || known.some((k) => areaKey(k) === areaKey(locality)) || where || HAS_PLACE_WORD.test(fold(locality));
+  const isPlace = isPublicPlace(locality) || known.some((k) => areaKey(k) === areaKey(locality)) || where || STARTS_PLACE_WORD.test(fold(locality));
   if (!isPlace) return prior?.kind === "address" ? { text: streetOf(prior), kind: "address", unsure: true } : own;
   return prior?.kind === "address" ? { text: `${streetOf(prior)}, ${locality}`, kind: "address", locality } : { text: locality, kind: "area" };
 }

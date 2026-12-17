@@ -507,6 +507,8 @@ function contraceptiveTalk(s: ConversationSnapshot, knowledge: KnowledgeSource):
   const said = saidInSegment(s);
   const names = knowledge.insurers.flatMap((i) => { const name = knowledge.insurerDisplayName(i.id); return name === null ? [] : [{ name, plan: isContraceptivePlan(i.id) }]; });
   const at = lastIndex(said, (m) => m.author === "agent" && names.some(({ name }) => (m.text as string).includes(name)));
+  // Después aclaró que es sin obra social: ya no es por el plan.
+  if (said.slice(at + 1).some((m) => m.author === "customer" && /(?<!\p{L})(?:particular|sin (?:obra social|cobertura|prepaga))(?!\p{L})/iu.test(m.text as string) && !namesContraceptive(m.text as string))) return false;
   return (at !== -1 && names.some(({ name, plan }) => plan && (said[at].text as string).includes(name))) || said.slice(at + 1).some((m) => m.author === "customer" && namesContraceptive(m.text as string));
 }
 

@@ -42,7 +42,7 @@ const RANGE = new RegExp(`${B}(?:${DAY} (?:a|al|hasta|hasta el) (?:el )?${DAY}|t
 const TOMORROW = new RegExp(`(?<!${B}(?:la|esta|a|de|por|media) )${B}manana${E}`);
 const TODAY = new RegExp(`${B}(?:hoy|ahora|esta (?:manana|tarde|noche)|en este momento)${E}`);
 
-const DAY_AND_DATE = new RegExp(`${B}(?:el )?(?:${WEEKDAYS.join("|")}),? (?:el )?(?=\\d{1,2}(?:/\\d{1,2}| de (?:${MONTHS.join("|")})|\\s*(?:$|[?!.,;)]| (?:y|o) (?:el )?(?:${WEEKDAYS.join("|")}))))`, "g");
+const DAY_AND_DATE = new RegExp(`${B}(?:el )?(?:${WEEKDAYS.join("|")}),? (?:el )?(?=\\d{1,2}${E}(?!:\\d|\\.\\d|\\s*[-–]\\s*\\d| ?(?:hs?|hrs?|horas?|am|pm)${E}| (?:a|hasta) (?:las? )?\\d| y (?:media|cuarto)${E}| de la ))`, "g");
 
 const FEASTS: ReadonlyArray<[string, number, number]> = [["nochebuena", 24, 12], ["navidad", 25, 12], ["(?:fin de ano|ano viejo)", 31, 12], ["ano nuevo", 1, 1]];
 

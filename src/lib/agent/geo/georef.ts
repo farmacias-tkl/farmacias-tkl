@@ -135,9 +135,9 @@ export function georefClient(options: GeorefOptions = {}): GeoClient {
     const said = place.locality === undefined ? null : searchArea(place.locality).locality;
     const there = said === null ? [] : found.filter((f) => f.locality !== null && samePlaceName(f.locality, said));
     // Es de otra localidad del mismo partido: no es la dirección que dijo. En la ciudad, Georef no da el barrio.
-    const elsewhere = said !== null && !searchArea(place.locality as string).whole && there.length === 0 && found.length > 0 && searchArea(place.locality as string).province !== "02" && found.every((f) => f.locality !== null);
-    if (elsewhere) return { ok: false, reason: "not_found" };
-    return choose(there.length > 0 ? there : found, true, answers.some((a) => a.got?.cut === true));
+    const asked = place.locality === undefined ? null : searchArea(place.locality);
+    const exactTown = asked !== null && asked.locality !== null && !asked.whole && asked.province !== "02";
+    return choose(there.length > 0 ? there : exactTown ? found.filter((f) => f.locality === null) : found, true, answers.some((a) => a.got?.cut === true));
   }
 
   async function locateArea(text: string): Promise<GeoLookup> {

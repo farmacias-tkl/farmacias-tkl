@@ -52,7 +52,7 @@ test("la respuesta a en qué localidad queda completa la dirección de antes", (
   assert.deepEqual(answeredPlace("en Florida", before), { text: "Calle Inventada 1234, Florida", kind: "address", locality: "Florida" });
   assert.deepEqual(answeredPlace("queda en Localidad Rara", before), { text: "Calle Inventada 1234, Localidad Rara", kind: "address", locality: "Localidad Rara" });
   // Un nombre suelto que no se conoce puede ser el de una persona: no sale.
-  assert.deepEqual(answeredPlace("Persona Inventada", before), { text: "Calle Inventada 1234", kind: "address", unsure: true });
+  for (const name of ["Persona Inventada", "Persona Mercado"]) assert.deepEqual(answeredPlace(name, before), { text: "Calle Inventada 1234", kind: "address", unsure: true }, name);
   assert.equal(answeredPlace("Avenida Falsa 800, Munro", before)?.text, "Avenida Falsa 800, Munro");
   assert.deepEqual(answeredPlace("Palermo", "vivo en capital"), { text: "Palermo", kind: "area" });
   for (const text of ["no sé", "¿por qué?", "tel 1155550000", "gracias"]) assert.equal(answeredPlace(text, before), null, text);

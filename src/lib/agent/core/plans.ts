@@ -30,7 +30,7 @@ const CONTRACEPTIVE = /(?<!\p{L})(?:ant[ií]?n?i?con[csz]ep[tc]?[ií]\p{L}*|anov
 /** La de emergencia no es del plan mensual: la ve una persona, con la obra social común. */
 const EMERGENCY = /d[ií]a\s+(?:despu[eé]s|siguiente)|de\s+emergencia/iu;
 /** "No tomo anticonceptivos", "no es un anticonceptivo": lo nombra para decir que no es eso. */
-const DENIED = /(?<!\p{L})(?:no|ni|nunca)\s+(?:(?:me|te|les?)\s+)?(?:tom[oaé]|us[oaé]|quiero|necesito|busco|pido|llevo|compro|es|son|para)\s+(?:\p{L}+\s+){0,2}ant[ií]con[csz]ep\p{L}*/giu;
+const DENIED = /(?<!\p{L})(?:no|ni|nunca)\s+(?:(?:me|te|les?)\s+)?(?:(?:est(?:oy|[aá]|aba)\s+)?(?:tomando|usando)|tom[oaé]|us[oaé]|quiero|necesito|busco|pido|llevo|compro|es|son|para)\s+(?:\p{L}+\s+){0,2}ant[ií]con[csz]ep\p{L}*/giu;
 /** ¿Nombra un anticonceptivo, con esa palabra? */
 export const namesContraceptive = (text: string): boolean => { const said = text.replace(DENIED, " "); return CONTRACEPTIVE.test(said) && !EMERGENCY.test(said); };
 
