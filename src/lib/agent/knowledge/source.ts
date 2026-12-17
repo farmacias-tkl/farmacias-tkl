@@ -42,6 +42,8 @@ export const NATIONAL_CALENDAR: HolidayCalendar = {
 
 /** Cuántos días, contando hoy, se le mandan al modelo en una consulta de horarios. */
 export const HOURS_DAYS_AHEAD = 7;
+/** Hasta qué día se contesta un horario (17/12). Más allá, la consulta pasa a una persona. */
+export const DAYS_ANSWERED = 60;
 
 const DAY_NAMES = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"] as const;
 const VALE_EN: Record<KnowledgeContent["mediosDePago"][number]["valeEn"][number], string> = {
@@ -333,5 +335,11 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
     return r !== null && r.ok && r.entry.hours ? { key: r.entry.key, ranges: r.entry.hours.ranges } : null;
   }
 
-  return { version, services, hoursToday, rangesOn, insurers, insurerAtBranch, insurerDisplayName, branchesAccepting, allBranchIds, publicBranchIds, branchLocality, branchNeighborhoods, branchPoint, deliveryZones, deliveryDoubtKm, branchAddress, callCenter, orderHours, openBranchesNow, insurerAsksToken, productClarification, optionPromotion, paymentMethods, dispatchBranchIds: dispatch, select, approvedText, joinApproved: joinOfferTexts, stillHolds };
+  /** Un feriado figura aunque su fecha no esté confirmada: de ese día `rangesOn` no da nada, y no se contesta con el siguiente. */
+  function daysAhead(at: Date) {
+    const today = arDayISO(at);
+    return Array.from({ length: DAYS_ANSWERED }, (_, offset) => { const date = addDays(today, offset); return { offset, date, dayName: DAY_NAMES[weekday(date) - 1], holiday: calendar.isHoliday(date) }; });
+  }
+
+  return { version, services, hoursToday, rangesOn, daysAhead, insurers, insurerAtBranch, insurerDisplayName, branchesAccepting, allBranchIds, publicBranchIds, branchLocality, branchNeighborhoods, branchPoint, deliveryZones, deliveryDoubtKm, branchAddress, callCenter, orderHours, openBranchesNow, insurerAsksToken, productClarification, optionPromotion, paymentMethods, dispatchBranchIds: dispatch, select, approvedText, joinApproved: joinOfferTexts, stillHolds };
 }

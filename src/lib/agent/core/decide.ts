@@ -47,8 +47,9 @@ import { FAREWELL_START, farewellText, isClosingOnly } from "./closing";
 import { finalCheck, finalCheckMessages, leakCodes, type LeakCode } from "./final-check";
 import { CLAIM_TEXT, HANDOFF_TEXT, claimClosedText, claimSaid, handoffSaid, isClaimingNow, withoutHandoff } from "./handoff";
 import { GREETING_TEXT, isGreetingOnly } from "./greeting";
-import { branchLabel, hoursText, hoursWeekText, joinHoursTexts, namesOnlyBranch, openElsewhereText, type HoursDay } from "./hours-text";
+import { branchLabel, dateSaid, hoursText, hoursWeekText, joinHoursTexts, namesOnlyBranch, openElsewhereText, type HoursDay } from "./hours-text";
 import { othersInZone } from "./branch-list";
+import { asksWhichOpen, openBranchesOn } from "./open-branches";
 import { ORDER_HOURS_PREFIX, OUT_OF_HOURS_PREFIX, chatDayText, chatWeekText, isOpenAt, nextOpening, openNowText, orderHoursText, outOfHoursText, resumesAfterNoShippingDay, resumesText, type CallCenterDay } from "./call-center-hours";
 import { asksAddress, asksSeveralBranches, branchAddressText, mentionsBranch, withoutStreetWord } from "./branch-address";
 import { relevantPromotions } from "./promo-relevance";
@@ -122,7 +123,7 @@ export type DecisionReason =
   | "DECISION_EXPIRED";
 
 /** Respuestas que arma el código con un texto fijo. El texto lo pone quien ejecuta la decisión, con la redacción aprobada. */
-export type DecisionTemplate = InsurerTemplate | "ASSISTANT_IDENTITY" | "GREETING" | "ASK_BRANCH" | "ASK_BRANCH_AMONG" | "ASK_SERVICE_BRANCH" | "SERVICE" | "SERVICE_PRODUCT" | "HOURS" | "BRANCH_ADDRESS" | "CHAT_HOURS" | "HANDOFF" | "CLAIM_NOTICE" | "OUT_OF_HOURS" | "ORDER_HOURS" | "FAREWELL" | "SHIPPING_INFO" | MatterTemplate | OrderTemplate;
+export type DecisionTemplate = InsurerTemplate | "ASSISTANT_IDENTITY" | "GREETING" | "ASK_BRANCH" | "ASK_BRANCH_AMONG" | "ASK_SERVICE_BRANCH" | "SERVICE" | "SERVICE_PRODUCT" | "HOURS" | "OPEN_BRANCHES" | "BRANCH_ADDRESS" | "CHAT_HOURS" | "HANDOFF" | "CLAIM_NOTICE" | "OUT_OF_HOURS" | "ORDER_HOURS" | "FAREWELL" | "SHIPPING_INFO" | MatterTemplate | OrderTemplate;
 
 export interface Decision {
   action: DecisionAction;
@@ -200,6 +201,8 @@ export interface DecideDeps {
 
 /** Cuántas entradas escritas por el código (promociones) puede llevar una respuesta. */
 export const MAX_CODE_ENTRIES = 3;
+/** Los días del horario que se le mandan al modelo. Los que siguen los contesta solo el código. */
+const HOURS_DAYS_SENT = 7;
 
 /** Cuántos mensajes, como mucho, se le mandan al modelo: los últimos del tramo. */
 export const MAX_MODEL_MESSAGES = 30;
@@ -1151,7 +1154,9 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   // está sin contestar nombra un programa de laboratorio, es del tema obras sociales: la respuesta
   // es el texto del programa, que arma el código, y no una oferta que no tiene nada que ver.
   const namesProgram = asked.insurerIds.some((id) => knowledge.insurers.find((i) => i.id === id)?.kind === "programa");
-  const topic: Topic | null = classifiedTopic === "promociones" && namesProgram ? "obras_sociales" : classifiedTopic;
+  // "¿Qué sucursales abren el 25?" (17/12) es de horarios, aunque la haya leído como una consulta por las sucursales.
+  const whichOpen = !answered && unansweredSays(asksWhichOpen);
+  const topic: Topic | null = classifiedTopic === "promociones" && namesProgram ? "obras_sociales" : classifiedTopic === "sucursales" && whichOpen ? "horarios" : classifiedTopic;
   // Solo si lo que está sin contestar es esa pregunta y nada más. Con otra frase al lado ("No
   // tengo el programa. ¿Qué promos hay?") no se sabe cuál de las dos cosas pide: ni el texto del
   // programa ni una oferta. Deriva.
@@ -1185,7 +1190,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
       if (literal.kind !== "none" && !(literal.kind === "one" ? [literal.id] : literal.ids).every((id) => covered.has(id))) return derive("DRAFT_REJECTED", { ...known, verification: { failedRule: "PLACE_CONFLICT", secondReading: "not_run" } });
     }
     const decision = await redactedReply({
-      base, known, needsHuman: orderInProgress, now, knowledge, branches: branches ?? [], branchNames, filterConfig, queries, more: read.more, text: turnQuery,
+      base, known, needsHuman: orderInProgress, now, knowledge, branches: branches ?? [], branchNames, filterConfig, queries, more: read.more, text: turnQuery, whichOpen,
       otherDay: unanswered.some((m) => arDay(m.at) !== arDay(now)),
       placeOf: (q) => (apart && q.place !== null ? places.find((o) => o.option.id === q.place)?.option.branchIds ?? []
         : apart ? [] : here !== null ? [here] : zone.length > 0 ? zone : branches?.length === 1 ? [branches[0].id] : []),
@@ -1301,6 +1306,18 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   // 6. El conocimiento de ese tema, para esa sucursal y esa fecha.
   // "Hoy" es el día en que escribió el cliente: si ya es otro día, no se sabe a cuál se refiere.
   if (topic === "horarios" && unanswered.some((m) => arDay(m.at) !== arDay(now))) return derive("DAY_CHANGED", known);
+  // Las que abren ese día (17/12): no se pregunta cuál. Se listan, o pasa a una persona si de alguna no hay dato.
+  if (topic === "horarios" && whichOpen && branches !== null) {
+    const days = unansweredSays(asksOtherWeek) ? null : resolveDays(askedDays(turnQuery) ?? [], knowledge.daysAhead?.(now) ?? []);
+    const open = (days ?? []).map((day) => openBranchesOn(day, { knowledge, branches, branchNames, now }));
+    const text = open.map((o) => o?.text ?? "").join(" ");
+    if (open.length === 0 || open.length > MAX_CODE_ENTRIES || open.some((o) => o === null) || text.length > MAX_REPLY_CHARS || leakCodes(text).length > 0 || mentionsContact(text, contactNames)) return derive("NO_ENTRY", known);
+    const ids = new Set(open.flatMap((o) => o?.branchIds ?? []));
+    return {
+      ...base, ...known, ...handoff, action, reason: "ANSWERED_BY_CODE", template: "OPEN_BRANCHES", text: withIdentity(text), usedKeys: [...new Set(open.flatMap((o) => o?.keys ?? []))],
+      usedBranchNames: named(branches.filter((b) => ids.has(b.id))), branchSet: Object.keys(branchNames).sort().join("|"),
+    };
+  }
   // "Valen en todas" se puede decir solo si de todas las sucursales hay dato en la planilla: si falta una, se pregunta cuál.
   const overAll = topic === "promociones" && here === null;
   if (overAll && !Object.keys(branchNames).every((id) => knowledge.allBranchIds.includes(id))) return askBranch(topic, { ...known, ...handoff }) ?? derive("NO_BRANCH", known);
@@ -1431,8 +1448,19 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     if (correction === null && unanswered.some((m) => m.text !== null && asksOtherWeek(m.text))) return derive("NO_ENTRY", known);
     const askedFor = correction ?? askedDays(unanswered.map((m) => m.text ?? "").join("\n"));
     if (askedFor !== null) {
-      const days = resolveDays(askedFor, knownDays);
+      // Los siete días que ve el modelo, y detrás los que siguen (17/12): "el 25 de diciembre" a más de una semana.
+      const further = (knowledge.daysAhead?.(now) ?? []).filter((d) => d.offset >= HOURS_DAYS_SENT).map((d) => ({ ...d, alias: `d${d.offset}` }));
+      const days = resolveDays(askedFor, [...knownDays, ...further]);
       if (days === null || days.some((d) => noData.has(d.alias))) return derive("NO_ENTRY", known);
+      for (const d of days) {
+        if (d.offset >= HOURS_DAYS_SENT) {
+          const found = knowledge.rangesOn?.(here as string, d.date) ?? null;
+          if (found === null) return derive("NO_ENTRY", known);
+          hoursOf.set(d.alias, { when: "next", dayName: d.dayName, holiday: d.holiday, ranges: found.ranges, date: dateSaid(d.date) });
+          realKey.set(d.alias, found.key);
+          knownDays.push(d);
+        } else if (d.holiday && askedFor.some((a) => a.kind === "holiday")) hoursOf.set(d.alias, { ...(hoursOf.get(d.alias) as HoursDay), date: dateSaid(d.date) });
+      }
       // Más días de los que entran en una respuesta: no se contesta con algunos. Pasa a una persona.
       if (days.length > MAX_CODE_ENTRIES) return derive("TOPIC_NOT_DRAFTED", known);
       return daysReply(days.map((d) => d.alias));

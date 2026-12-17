@@ -42,6 +42,8 @@ const RANGE = new RegExp(`${B}(?:${DAY} (?:a|al|hasta|hasta el) (?:el )?${DAY}|t
 const TOMORROW = new RegExp(`(?<!${B}(?:la|esta|a|de|por|media) )${B}manana${E}`);
 const TODAY = new RegExp(`${B}(?:hoy|ahora|esta (?:manana|tarde|noche)|en este momento)${E}`);
 
+const FEASTS: ReadonlyArray<[string, number, number]> = [["nochebuena", 24, 12], ["navidad", 25, 12], ["(?:fin de ano|ano viejo)", 31, 12], ["ano nuevo", 1, 1]];
+
 /** "De lunes a viernes", "todos los días": pregunta por la semana. La que viene puede tener otro horario: esa no. */
 export const asksWeek = (text: string): boolean => RANGE.test(fold(text)) && !asksOtherWeek(text);
 /** Una semana que no es la de siempre: la que viene, o una con fechas ("del 21 al 25", "28/12", "en enero"). De esa no se sabe. */
@@ -70,6 +72,8 @@ export function askedDays(text: string): AskedDay[] | null {
   for (const m of t.matchAll(new RegExp(`(?<!${B}(?:tomo|tomar|tomando|tome|colectivo|linea|bondi|micro|interno) )${B}(?:el|dia) (\\d{1,2})(?: de (${MONTHS.join("|")})(?: (?:de|del) (\\d{4}))?)?${E}`, "g"))) {
     date(Number(m[1]), m[2] ? MONTHS.indexOf(m[2]) + 1 : null, m[3] ? Number(m[3]) : null);
   }
+  // "¿Abren en Navidad?": la fiesta por su nombre es una fecha (17/12), salvo que la fecha ya esté escrita.
+  for (const [name, day, month] of FEASTS) if (new RegExp(`${B}${name}${E}`).test(t) && !found.some((d) => d.kind === "date" && d.day === day && (d.month === null || d.month === month))) date(day, month, null);
   // "¿Abren mañana, que es feriado?": el día ya está dicho. "El feriado" solo, o "mañana y el feriado": el próximo que haya.
   if (new RegExp(`${B}feriados?${E}`).test(t) && (found.length === 0 || new RegExp(`${B}(?:y|o|ni) (?:el |los |en |para el )?feriados?${E}`).test(t))) found.push({ kind: "holiday" });
   return found;

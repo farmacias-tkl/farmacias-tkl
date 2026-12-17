@@ -1439,8 +1439,10 @@ test("horario · el día lo resuelve el código con lo que escribió el cliente"
     const { decision: d, tasks } = await ask(text);
     assert.deepEqual([short(d), d.text, [...d.usedKeys].sort(), tasks], ["reply:ANSWERED_BY_CODE", answer, keys.map((dia) => `horarios/${BRANCH_A}/${dia}`), ["classify"]], text);
   }
-  // Un día que no está entre los próximos, o un feriado que no hay: no se contesta con otro día.
-  for (const text of ["¿Abren el 31?", "¿Abren el feriado?"]) assert.equal(short((await ask(text)).decision), "derive:NO_ENTRY", text);
+  // Uno que está a más de una semana se contesta con su fecha (17/12).
+  assert.equal((await ask("¿Abren el 31?")).decision.text, "El jueves 31 de diciembre TKL Inventada A abre de 8 a 20.");
+  // Un día a más de 60 días, o un feriado del que no hay fila: no se contesta con otro día.
+  for (const text of ["¿Abren el 20 de marzo?", "¿Abren el 1 de enero?"]) assert.equal(short((await ask(text)).decision), "derive:NO_ENTRY", text);
   // Más días de los que entran en una respuesta: pasa a una persona, no se contesta con uno solo.
   assert.deepEqual(short((await ask("¿Abren miércoles, jueves, viernes y sábado?")).decision), "derive:TOPIC_NOT_DRAFTED");
   // La semana, con un día sin dato: no la escribe el código, la redacta el modelo con sus citas y sus controles.

@@ -10,6 +10,7 @@
  */
 import type { CallCenterDay, CallCenterWeekRow } from "./call-center-hours";
 import type { HoursDay } from "./hours-text";
+import type { KnownDay } from "./asked-day";
 import type { SafeText } from "./pii-filter";
 import type { ServiceRow } from "./service-flow";
 import type { DeliveryZone, GeoPoint } from "./geo";
@@ -183,7 +184,7 @@ export interface RawEntry {
   /** La entrada dice que de eso NO hay dato (un feriado sin fila). Si el modelo la cita, se deriva. */
   noData?: boolean;
   /** De qué día es la entrada de un horario, haya dato o no: con esto el código resuelve el día por el que pregunta el cliente (asked-day.ts). */
-  day?: { offset: number; date: string; dayName: string; holiday: boolean };
+  day?: KnownDay;
   /** El horario de un día, con sus datos sueltos: con esto el código puede escribir la respuesta nombrando la sucursal (hours-text.ts). */
   hours?: HoursDay;
 }
@@ -269,6 +270,8 @@ export interface KnowledgeSource {
   hoursToday?(branchId: string, at: Date): { key: string; day: HoursDay } | null;
   /** Las franjas de una sucursal en una fecha ("2026-12-20"), con la clave de la fila. Vacías: no abre. `null`: sin dato. */
   rangesOn?(branchId: string, date: string): { key: string; ranges: HoursDay["ranges"] } | null;
+  /** Los próximos 60 días, con sus feriados (17/12): con esto se resuelve una fecha que no entra en los siete que ve el modelo. */
+  daysAhead?(at: Date): KnownDay[];
   /** Las sucursales de las que salen los envíos (dato de la planilla). Vacío si no está cargado. */
   dispatchBranchIds: readonly string[];
   select(topic: Topic, branchId: string | null, at: Date): SelectResult;

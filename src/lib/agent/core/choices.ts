@@ -72,8 +72,11 @@ export interface NamedPlaceInput {
   branches: readonly KnownBranch[];
 }
 
-/** "Rosal 450": es una calle con su altura, no la sucursal que se llama igual. */
-const withoutStreets = (text: string) => text.replace(/(?:\p{L}+\.?\s+){1,3}(?:n[°º]?\s*)?\d{2,5}(?!\d)/gu, " ");
+/**
+ * "Rosal 450": es una calle con su altura, no la sucursal que se llama igual. "¿Rosal abre el 25?"
+ * (17/12) o "¿Rosal hasta las 20?" dicen un día o una hora: ahí el nombre es el de la sucursal.
+ */
+const withoutStreets = (text: string) => text.replace(/(?:\p{L}+\.?\s+){1,3}(?<!(?<!\p{L})(?:el|d[ií]as?|las|a|al|hasta|desde|y)\s+)(?:n[°º]?\s*)?\d{2,5}(?![\d/:])/giu, " ");
 
 const plain = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 /** "No la de Rosal": la nombra para descartarla. Sale del texto, para leer lo que queda. */

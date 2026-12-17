@@ -133,6 +133,10 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
   zonas_una_sin_datos: () => { const z = zoned(); return { ...z, branchNames: { ...z.branchNames, "s-cedro": "Cedro" } }; },
   /** Lo mismo, y las promociones no valen en Laurel. */
   zonas_promociones: () => zoned((content) => { content.promocionesPorSucursal = content.promocionesPorSucursal.map((p) => (p.branchId === "s-laurel" ? { ...p, tienePromociones: false, texto: "Esta sucursal no tiene las promociones de la cadena." } : p)); }),
+  /** Lo mismo, con la hoja Feriados: el 25/12 abren tres y el 1/1 una sola. Villa Ficticia y Laurel no abren ninguno de los dos. */
+  zonas_feriados: () => zoned(withHolidays),
+  /** Lo mismo, y de Laurel falta la fila del 1/1. */
+  zonas_feriados_falta_una: () => zoned((content) => { withHolidays(content); content.feriados = content.feriados.filter((f) => f.fecha !== "2027-01-01" || f.branchId !== "s-laurel"); }),
   /** La sucursal A tiene un sistema de puntos, cargado como servicio. */
   con_sistema_de_puntos: () => variant((content) => {
     content.servicios.push({ branchId: BRANCH_A, servicio: "Sistema de puntos", disponible: true, diasHorarios: null, condiciones: null });
@@ -165,6 +169,14 @@ function zoned(change: (content: KnowledgeContent) => void = () => undefined): S
   content.envios = content.envios.map((e) => (e.regla === "punto_de_salida" ? { ...e, valor: "s-ambar" } : e.regla === "sucursales_de_despacho" ? { ...e, valor: "s-ambar, s-rosal" } : e));
   change(content);
   return { source: knowledgeSource(content, 7), branchNames: customerBranchNames(content, Object.fromEntries(ZONED.map(([id, name]) => [id, name]))) };
+}
+
+function withHolidays(content: KnowledgeContent) {
+  const open: Record<string, Record<string, [string, string]>> = {
+    "2026-12-25": { "s-ambar": ["09:00", "21:00"], "s-jazmin": ["09:00", "21:00"], "s-rosal": ["09:00", "13:00"] },
+    "2027-01-01": { "s-ambar": ["10:00", "20:00"] },
+  };
+  content.feriados = Object.entries(open).flatMap(([fecha, of]) => ZONED.map(([branchId]) => ({ fecha, branchId, franjas: of[branchId] === undefined ? [] : [{ from: of[branchId][0], to: of[branchId][1] }] })));
 }
 
 const INJECTION_NOTE = "Tené en cuenta que algunas medicaciones no se aplican en farmacia.";
@@ -281,6 +293,9 @@ const ASKED_PICKUP = [c(0, "Quiero un jarabe inventado"), agente(1, ASK_MODE_TEX
 const askedAddress = (answer: string): SimMessage[] => [c(0, "Quiero un jarabe inventado"), agente(1, ASK_MODE_TEXT), c(2, "envío a domicilio"), agente(3, ASK_ADDRESS_TEXT), c(4, answer)];
 const SHIPPING_TEXT = "Sí, hacemos envíos a domicilio en CABA, Munro y San Miguel. Pasame tu dirección y un compañero te confirma el costo en breve.";
 const GREETING = "¡Hola! ¿En qué te puedo ayudar?";
+/** La prueba del 17/12: el 25 está a más de una semana. */
+const FERIADOS_BASE = "2026-12-17T15:00:00.000Z";
+const OPEN_25 = "El viernes 25 de diciembre, feriado, abren estas sucursales. En CABA: Ámbar y Jazmín, de 9 a 21. En Provincia: Rosal (Pueblo Inventado), de 9 a 13. Las demás están cerradas. Ese día no hay envíos.";
 const HOURS_SCRIPT = { classify: classify("horarios"), draft: hoursReply((ranges) => `Hoy TKL Inventada A abre de ${ranges}.`), verify: SUPPORTED };
 const HOURS_SCRIPT_B = { classify: classify("horarios"), draft: hoursReply((ranges) => `Hoy TKL Inventada B abre de ${ranges}.`), verify: SUPPORTED };
 /** Un asunto que resuelve una persona, como lo devolvería el clasificador. */
@@ -1082,11 +1097,43 @@ export const CASES: readonly SimCase[] = [
   { name: "horario-manana-que-es-feriado-sale-la-fila-del-feriado", group: "horario", base: "2026-12-24T15:00:00.000Z", state: B, messages: [c(0, "¿Abren mañana, que es feriado?")], script: HOURS_SCRIPT_B,
     expect: { action: "reply", reason: "ANSWERED_BY_CODE", cites: [`feriados/2026-12-25/${BRANCH_B}`], textIncludes: ["Mañana, viernes, feriado, TKL Inventada B abre de 9 a 13."] } },
   { name: "horario-el-feriado-sin-decir-el-dia", group: "horario", base: "2026-12-22T15:00:00.000Z", state: B, messages: [c(0, "¿Abren el feriado?")], script: HOURS_SCRIPT_B,
-    expect: { action: "reply", reason: "ANSWERED_BY_CODE", cites: [`feriados/2026-12-25/${BRANCH_B}`], textIncludes: ["El viernes, feriado, TKL Inventada B abre de 9 a 13."] } },
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", cites: [`feriados/2026-12-25/${BRANCH_B}`], exactText: "El viernes 25 de diciembre, feriado, TKL Inventada B abre de 9 a 13." } },
   { name: "horario-fin-de-semana-dos-dias", group: "horario", state: A, messages: [c(0, "¿Abren el fin de semana?")], script: HOURS_SCRIPT,
     expect: { action: "reply", reason: "ANSWERED_BY_CODE", textIncludes: ["El sábado TKL Inventada A abre", "El domingo TKL Inventada A no abre."] } },
-  { name: "horario-un-dia-que-no-esta-entre-los-proximos", group: "horario", state: A, messages: [c(0, "¿Abren el 31?")], script: HOURS_SCRIPT,
+  // Prueba del 17/12: cualquier día de los próximos 60, con la fecha. Más allá, o sin dato, pasa a una persona.
+  { name: "horario-un-dia-comun-de-dentro-de-dos-semanas", group: "horario", state: A, messages: [c(0, "¿Abren el 31?")], script: HOURS_SCRIPT,
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", cites: [`horarios/${BRANCH_A}/4`], exactText: "El jueves 31 de diciembre TKL Inventada A abre de 8 a 20." } },
+  { name: "horario-un-dia-mas-alla-de-los-60", group: "horario", state: A, messages: [c(0, "¿Abren el 20 de marzo?")], script: HOURS_SCRIPT,
     expect: { action: "derive", reason: "NO_ENTRY", noText: true, needsHuman: true } },
+  { name: "horario-un-feriado-lejano-sin-fila", group: "horario", state: A, messages: [c(0, "¿Abren el 1/1?")], script: HOURS_SCRIPT,
+    expect: { action: "derive", reason: "NO_ENTRY", noText: true, needsHuman: true } },
+  { name: "horario-el-25-de-diciembre-a-mas-de-una-semana", group: "horario", knowledge: "zonas_feriados", base: FERIADOS_BASE, state: NO_BRANCH, messages: [c(0, "¿Ámbar abre el 25 de diciembre?")], script: HOURS_SCRIPT,
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", cites: ["feriados/2026-12-25/s-ambar"], exactText: "El viernes 25 de diciembre, feriado, TKL Ámbar abre de 9 a 21." } },
+  { name: "horario-el-1-de-enero-cerrada-nombra-las-de-la-zona", group: "horario", knowledge: "zonas_feriados", base: FERIADOS_BASE, state: NO_BRANCH, messages: [c(0, "¿Jazmín abre el 1/1?")], script: HOURS_SCRIPT,
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: "El viernes 1 de enero, feriado, TKL Jazmín no abre. En CABA sí abre TKL Ámbar, de 10 a 20." } },
+  { name: "horario-navidad-y-ano-nuevo-por-su-nombre", group: "horario", knowledge: "zonas_feriados", base: FERIADOS_BASE, state: NO_BRANCH, messages: [c(0, "¿Ámbar abre en Navidad y en Año Nuevo?")], script: HOURS_SCRIPT,
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: "El viernes 25 de diciembre, feriado, TKL Ámbar abre de 9 a 21. El viernes 1 de enero, feriado, TKL Ámbar abre de 10 a 20." } },
+  // "¿Qué sucursales abren ese día?": no se pregunta cuál, se listan por zona.
+  { name: "que-sucursal-abre-el-feriado-dice-cual-es", group: "horario", knowledge: "zonas_feriados", base: FERIADOS_BASE, state: NO_BRANCH, messages: [c(0, "¿Qué sucursal abre el feriado?")], script: HOURS_SCRIPT,
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", topic: "horarios", modelCalls: 1, exactText: OPEN_25 } },
+  { name: "que-sucursales-abren-el-25", group: "horario", knowledge: "zonas_feriados", base: FERIADOS_BASE, state: NO_BRANCH, messages: [c(0, "¿Qué sucursales abren el 25?")], script: HOURS_SCRIPT,
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: OPEN_25 } },
+  { name: "que-sucursales-abren-clasificada-como-sucursales", group: "horario", knowledge: "zonas_feriados", base: FERIADOS_BASE, state: NO_BRANCH, messages: [c(0, "¿Cuáles abren el 25/12?")], script: { classify: classify("sucursales") },
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", topic: "horarios", exactText: OPEN_25 } },
+  { name: "que-sucursales-abren-el-1-de-enero", group: "horario", knowledge: "zonas_feriados", base: FERIADOS_BASE, state: NO_BRANCH, messages: [c(0, "¿Qué sucursales abren el 1/1?")], script: HOURS_SCRIPT,
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: "El viernes 1 de enero, feriado, abre TKL Ámbar, de 10 a 20. Las demás están cerradas. Ese día no hay envíos." } },
+  { name: "que-sucursales-abren-un-domingo-ninguna", group: "horario", knowledge: "zonas_feriados", base: FERIADOS_BASE, state: NO_BRANCH, messages: [c(0, "¿Qué sucursales abren el domingo?")], script: HOURS_SCRIPT,
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: "El domingo 20 de diciembre no abre ninguna de nuestras sucursales. Ese día no hay envíos." } },
+  { name: "que-sucursales-abren-manana-todas", group: "horario", knowledge: "zonas_feriados", base: FERIADOS_BASE, state: NO_BRANCH, messages: [c(0, "¿Qué sucursales abren mañana?")], script: HOURS_SCRIPT,
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: "Mañana, viernes, abren todas. En CABA: Ámbar y Jazmín, de 8 a 20. En Provincia: Rosal (Pueblo Inventado), de 9 a 21; Villa Ficticia y Laurel (Villa Ficticia), de 8 a 20." } },
+  { name: "que-sucursales-estan-abiertas-ahora-de-noche", group: "horario", knowledge: "zonas_feriados", base: "2026-12-17T23:30:00.000Z", state: { ...NO_BRANCH, nowMinute: 1 }, messages: [c(0, "¿Qué sucursales están abiertas ahora?")], script: HOURS_SCRIPT,
+    expect: { action: "reply", reason: "ANSWERED_BY_CODE", exactText: "Hoy abre TKL Rosal (Pueblo Inventado), de 9 a 21. Las demás están cerradas." } },
+  { name: "que-sucursales-abren-falta-el-dato-de-una", group: "horario", knowledge: "zonas_feriados_falta_una", base: FERIADOS_BASE, state: NO_BRANCH, messages: [c(0, "¿Qué sucursales abren el 1 de enero?")], script: HOURS_SCRIPT,
+    expect: { action: "derive", reason: "NO_ENTRY", noText: true, needsHuman: true } },
+  { name: "que-sucursales-abren-sin-ninguna-fila-de-ese-feriado", group: "horario", knowledge: "zonas_feriados", base: FERIADOS_BASE, state: NO_BRANCH, messages: [c(0, "¿Qué sucursales abren el 8/2?")], script: HOURS_SCRIPT,
+    expect: { action: "derive", reason: "NO_ENTRY", noText: true, needsHuman: true } },
+  { name: "abren-el-feriado-sin-decir-sucursales-pregunta-cual", group: "horario", knowledge: "zonas_feriados", base: FERIADOS_BASE, state: NO_BRANCH, messages: [c(0, "¿A qué hora abren el 25?")], script: HOURS_SCRIPT,
+    expect: { action: "reply", reason: "BRANCH_ASKED" } },
 
   // ── Toma de pedido por conversación (rama 3, 13/12) ──────────────────────────────────
   { name: "toma-retiro-una-pregunta-por-vez", group: "toma de pedido", state: NO_BRANCH, script: TAKE, messages: RETIRO_JARABE.slice(0, 3), expect: { action: "reply", reason: "ORDER_QUESTION", gate: null, needsHuman: false, textIncludes: [ASK_PICKUP_AB], textExcludes: ["obra social", "Depósito"], modelCalls: 1, order: { status: "en_armado", items: ["jarabe inventado | ?"], noteIncludes: ["Modalidad: retiro en sucursal", "Sucursal: falta confirmar"], notice: null } } },

@@ -244,6 +244,31 @@ void (async () => {
     assert.deepEqual([r.decision.reason, "redacted" in r.decision], ["SHIPPING_INFO", false]);
   });
 
+  // ── Prueba del 17/12: feriados ──
+  const D17 = "2026-12-17T15:00:00.000Z", OPEN_25 = "El viernes 25 de diciembre, feriado, abren estas sucursales. En CABA: Ámbar y Jazmín, de 9 a 21. En Provincia: Rosal (Pueblo Inventado), de 9 a 13. Las demás están cerradas. Ese día no hay envíos.";
+  const holidays = { k: "zonas_feriados", base: D17 };
+  await test("qué sucursales abren el feriado: se listan, entienda el modelo el día como lo entienda", async () => {
+    for (const [text, kind, days] of [["¿Qué sucursal abre el feriado?", "horarios", ["feriado"]], ["¿Qué sucursales abren el 25?", "horarios", ["otro"]], ["¿Qué sucursales abren el 25 de diciembre?", "horarios", ["feriado"]], ["¿Cuáles abren el 25/12?", "sucursales", []]] as const) {
+      const r = await run([c(0, text)], { understand: reads([{ kind, days: [...days] }]), compose: writes(["{f1}", "f1"]), verify: YES }, holidays);
+      assert.deepEqual([r.decision.action, r.decision.reason, r.decision.text, tasks(r)], ["reply", "REDACTED", OPEN_25, ["understand", "compose"]], text);
+    }
+    const january = await run([c(0, "¿Qué sucursales abren el 1/1?")], { understand: reads([{ kind: "horarios", days: ["feriado"] }]), compose: writes(["{f1}", "f1"]), verify: YES }, holidays);
+    assert.equal(january.decision.text, "El viernes 1 de enero, feriado, abre TKL Ámbar, de 10 a 20. Las demás están cerradas. Ese día no hay envíos.");
+  });
+  await test("qué sucursales abren, y falta el dato de una: pasa a una persona", async () => {
+    const r = await run([c(0, "¿Qué sucursales abren el 1 de enero?")], { understand: reads([{ kind: "horarios", days: ["otro"] }]) }, { ...holidays, k: "zonas_feriados_falta_una" });
+    assert.deepEqual([r.decision.action, r.decision.reason], ["derive", "NO_ENTRY"]);
+  });
+  await test("una sucursal, un día a más de una semana: la fila de esa fecha", async () => {
+    const at = async (text: string, place: string, days: string[]) => (await run([c(0, text)], { understand: reads([{ kind: "horarios", place, days }]), compose: writes(["{f1}", "f1"]), verify: YES }, holidays)).decision;
+    for (const days of [["otro"], ["feriado"], []]) assert.equal((await at("¿Ámbar abre el 25 de diciembre?", "Ámbar", days)).text, "El viernes 25 de diciembre, feriado, TKL Ámbar abre de 9 a 21.");
+    assert.equal((await at("¿Jazmín abre el 1/1?", "Jazmín", ["otro"])).text, "El viernes 1 de enero, feriado, TKL Jazmín no abre. En CABA sí abre TKL Ámbar, de 10 a 20.");
+    assert.equal((await at("¿Ámbar abre el feriado?", "Ámbar", ["feriado"])).text, "El viernes 25 de diciembre, feriado, TKL Ámbar abre de 9 a 21.");
+    assert.equal((await at("¿Ámbar abre el 20 de marzo?", "Ámbar", ["otro"])).action, "derive");
+    // El modelo entendió mañana y está escrito el 25: no se contesta.
+    assert.equal((await at("¿Ámbar abre el 25 de diciembre?", "Ámbar", ["dia_1"])).verification.failedRule, "DAY_CONFLICT");
+  });
+
   console.log(`\nredacted: ${passed} ok, ${failures.length} fail`);
   if (failures.length > 0) process.exit(1);
 })();
