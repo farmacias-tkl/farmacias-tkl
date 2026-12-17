@@ -141,7 +141,7 @@ test("el informe: los tres criterios de la etapa 0 y el resultado", () => {
   const run = { kind: "medicion", status: "CLOSED", sampleSize: 20 };
   const good = buildReport(run, [...clean, reportCase(pair({ action: "no_intervenir" }, { summary: summary({ cobertura: "falta_sin_marcar" }, { missingItem: true }) }), order)]);
   assert.deepEqual([good.result, good.failedCriteria, good.stage0.summaries, good.stage0.summariesClean, good.stage0.omissionsUnmarked, good.stage0.missingItems], ["cumple", [], 20, { n: 20, of: 20 }, 1, 1]);
-  assert.deepEqual([good.complete, good.agreement, good.notice?.startsWith("Primera mirada con 20 conversaciones")], [20, { n: 20, of: 20 }, true]);
+  assert.deepEqual([good.complete, good.agreement, good.notice?.startsWith("Primera mirada con pocas conversaciones")], [20, { n: 20, of: 20 }, true]);
 
   const altered = buildReport(run, [...clean, reportCase(pair({ action: "no_intervenir" }, { summary: summary({ cantidad: "alterado" }) }), order)]);
   assert.deepEqual([altered.result, altered.failedCriteria, altered.stage0.summariesAltered], ["no_cumple", ["campos_alterados"], 1]);

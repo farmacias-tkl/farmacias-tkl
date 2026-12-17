@@ -72,7 +72,7 @@ async function main() {
 
     const order = (mode: string, extra: Msg[] = []) => [c(MENU_ORDER_OPTION), bot("¿Qué necesitás?"), c("una crema hidratante y dos ibuprofeno 600"), bot("¿Cómo lo recibís?"), c(mode), ...extra, bot(`${MENU_CLOSING_PREFIX} En breve te atiende una persona`), op("Hola, ya te lo preparo")];
     const groups: Record<string, string[]> = {
-      pedido_envio: await times(40, () => conversation(order(HOME_DELIVERY_OPTION))),
+      pedido_envio: await times(60, () => conversation(order(HOME_DELIVERY_OPTION))),
       pedido_retiro: await times(6, () => conversation(order(PICKUP_OPTION, [bot("¿En qué sucursal lo retirás?"), c("Inventada B")]))),
       obra_social: await times(6, () => conversation([c("hola, tengo Obra Social Alfa, ¿me sirve?"), op("Sí, trabajamos con esa obra social")])),
       promociones: await times(5, () => conversation([c("hola"), bot("Tu sucursal más cerca es: Inventada A"), c("Hola, ¿tienen alguna promo este mes?"), op("Sí, te cuento")])),
@@ -83,6 +83,8 @@ async function main() {
       adjunto_o_receta: await times(2, () => conversation([c(null, { mediaType: "image" }), op("Recibido")])),
       // La única fuera de horario es la que trae datos (más abajo): así entra seguro en la primera corrida.
       fuera_de_horario: [],
+      // Preguntan por algo de la planilla. Alcanzan para la medición de cada modo.
+      informativa: await times(26, () => conversation([bot("Tu sucursal más cerca es: Inventada A"), c("Hola, ¿a qué hora cierran?"), op("A las 20")])),
     };
     const plain = await times(10, () => conversation([c("hola, ¿venden protector solar?"), op("Sí, tenemos")]));
     // Con datos: el nombre del contacto, un documento y una dirección.
@@ -90,6 +92,7 @@ async function main() {
       bot(`${MENU_CLOSING_PREFIX} En breve te atiende una persona`), op("ojo con Lunoria", { isPrivate: true }), op("Hola Lunoria, ya lo preparo", { second: 30_000 })], { displayName: "Lunoria Brumazul", at: new Date("2026-12-11T06:00:00.000Z") }); // 03:00 de Argentina
     const promoAfterOperator = await conversation([c("hola, tengo Obra Social Alfa, ¿me sirve?"), op("Sí, trabajamos con esa obra social"), c("¿Y hay alguna promo?")]);
     const afterCut = await conversation([c("hola, una consulta"), op("¿Es por un reclamo o por una promo de tu obra social?"), c("un reclamo, no me llegó el pedido")]);
+    const menuOnly = await conversation([c("Suc. y Horarios"), bot("Elegí una sucursal"), op("Hola")]);
     // Las que no pueden entrar.
     const operatorFirst = await conversation([op("Hola, te escribo por tu pedido"), c("gracias")]);
     const stillOpen = await conversation([c("hola, ¿a qué hora abren?")], { status: "ASIGNADA" });
@@ -105,7 +108,7 @@ async function main() {
     let before = "";
     let baseline = "";
 
-    const start = (kind: "ajuste" | "medicion" = "medicion", actor = ana.id) =>
+    const start = (kind: "ajuste" | "medicion" | "medicion_redactado" = "medicion", actor = ana.id) =>
       assemble.startEvalRun(prisma, { actorUserId: actor, now: NOW, kind, callCenterHours: HOURS, branchNames: BRANCH_NAMES, seed: "semilla-de-prueba" });
     const casesOf = (runId: string) => prisma.agentEvalCase.findMany({ where: { runId }, orderBy: { position: "asc" } });
 
@@ -123,6 +126,9 @@ async function main() {
       // Tres mensajes seguidos del cliente en menos de un minuto. Los toques del menú, con el bot en el medio, no cuentan.
       assert.equal(flags(groups.fragmentado[0]), "fragmented");
       assert.equal(flags(groups.adjunto_o_receta[0]), "attachment");
+      assert.equal(flags(groups.informativa[0]), "info");
+      // Tocar una opción del menú no es preguntar.
+      assert.equal(flags(menuOnly), "");
       assert.equal(flags(plain[0]), "");
       // Lo que escribió el operador después del corte no marca nada: "reclamo" dicho por el operador, por ejemplo.
       assert.equal(flags(afterCut), "");
@@ -154,14 +160,14 @@ async function main() {
     before = await originals();
 
     let runId = "";
-    await check("dos pedidos a la vez: se arma una sola corrida, de 20, con los cupos de la medición", async () => {
+    await check("dos pedidos a la vez: se arma una sola corrida, de 32, con los cupos de la medición", async () => {
       const results = await Promise.all([start(), start("medicion", admin.id)]);
       const ok = results.filter((r) => r.ok);
       assert.equal(ok.length, 1, JSON.stringify(results));
       assert.ok(results.some((r) => !r.ok && (r.code === "run_open" || r.code === "busy")));
       if (ok[0].ok) runId = ok[0].runId;
       const cases = await casesOf(runId);
-      assert.equal(cases.length, 20);
+      assert.equal(cases.length, 32);
       const got = Object.fromEntries(Object.keys(PLANS.medicion.quotas).map((g) => [g, cases.filter((k) => k.group === g).length]));
       assert.deepEqual(got, PLANS.medicion.quotas);
       for (const k of cases) assert.ok(groups[k.group as EvalGroup]?.includes(k.conversationId) || k.conversationId === withData, `${k.group} ${k.position}`);
@@ -173,7 +179,7 @@ async function main() {
 
     await check("la corrida guarda con qué se armó: huellas, conocimiento, ventana, semana reservada, semilla y tope", async () => {
       const run = await prisma.agentEvalRun.findUniqueOrThrow({ where: { id: runId } });
-      assert.deepEqual([run.kind, run.status, run.openSlot, run.sampleRequested, run.sampleSize], ["medicion", "READY", "OPEN", 20, 20]);
+      assert.deepEqual([run.kind, run.status, run.openSlot, run.sampleRequested, run.sampleSize], ["medicion", "READY", "OPEN", 32, 32]);
       assert.deepEqual([run.filterFingerprint, run.knowledgeVersion, run.modelFingerprint, run.seed], [FILTER_FINGERPRINT, 1, modelFingerprint(), "semilla-de-prueba"]);
       assert.deepEqual([run.windowFrom, run.windowTo, run.reservedFrom, run.reservedTo].map((d) => d.toISOString()),
         ["2026-11-30T03:00:00.000Z", "2026-12-28T03:00:00.000Z", "2026-12-28T03:00:00.000Z", "2027-01-04T03:00:00.000Z"]);
@@ -243,6 +249,8 @@ async function main() {
       // Los medios de pago los redacta el modelo: el horario lo escribe el código (16/12). Elige la primera opción de cada lista.
       if (q.task === "classify") return { output: { topic: "medios_de_pago", intent: "consulta", clear: true, matter: null, ...(data.servicios ? { services: data.servicios.slice(0, 1).map((o: { opcion: string }) => o.opcion) } : {}), ...(data.lugares ? { place: data.lugares[0]?.opcion ?? "ninguno" } : {}) } };
       if (q.task === "verify") return { output: { supported: true } };
+      if (q.task === "understand") return { output: { intent: "consulta", matter: null, more: false, queries: [{ kind: "horarios", place: "ninguno", days: ["dia_0"], services: [], product: false }] } };
+      if (q.task === "compose") return { output: { sentences: [{ text: "Hoy TKL Inventada A abre {h1}.", facts: ["h1"] }], unanswered: [] } };
       if (q.task === "draft") {
         const entry = data.entradas[0];
         // Cada modelo redacta distinto: así hay dos redacciones para comparar.
@@ -265,9 +273,13 @@ async function main() {
       const worst = run.worstCaseMicroUsd();
       assert.ok(Number.isFinite(worst) && worst > 0 && worst * run.BATCH_CASES < RUN_CAP_MICRO_USD, String(worst));
       assert.equal(run.caseCalls().length, 7);
+      // En el modo redactado: entender, redactar, verificar, leer el pedido, y esta última con el otro modelo.
+      assert.deepEqual(run.caseCalls("redactado").map((c) => c.task), ["understand", "compose", "verify", "extract", "extract"]);
+      const redacted = run.worstCaseMicroUsd("redactado");
+      assert.ok(Number.isFinite(redacted) && redacted > 0 && redacted * run.BATCH_CASES < RUN_CAP_MICRO_USD, String(redacted));
       assert.equal(run.casesThatFit(RUN_CAP_MICRO_USD, RUN_CAP_MICRO_USD - worst + 1), 0);
       assert.equal(run.casesThatFit(RUN_CAP_MICRO_USD, RUN_CAP_MICRO_USD - worst), 1);
-      assert.equal(run.casesThatFit(RUN_CAP_MICRO_USD, 0, {}), 0);
+      assert.equal(run.casesThatFit(RUN_CAP_MICRO_USD, 0, undefined, {}), 0);
     });
 
     await check("qué detiene una corrida: cada cambio desde el armado, con su motivo", () => {
@@ -563,6 +575,25 @@ async function main() {
       assert.deepEqual([stopped.status, stopped.openSlot, stopped.stopReason, stopped.batchUntil], ["STOPPED", null, "CAP_REACHED", null]);
       assert.equal(await prisma.agentModelCall.count(), calls);
       assert.ok((await prisma.auditLog.findMany({ where: { action: assemble.EVAL_AUDIT.stopped } })).some((a) => a.entityId === next.runId));
+    });
+
+    await check("la medición del modo redactado: corre con ese modo, con su huella, y guarda lo que contestó", async () => {
+      const calls = new Set((await prisma.agentModelCall.findMany({ select: { id: true } })).map((c) => c.id));
+      const next = await start("medicion_redactado");
+      assert.ok(next.ok, JSON.stringify(next));
+      const made = await prisma.agentEvalRun.findUniqueOrThrow({ where: { id: next.runId } });
+      assert.deepEqual([made.kind, made.modelFingerprint], ["medicion_redactado", modelFingerprint("redactado")]);
+      let last = await batch();
+      for (let i = 0; i < 12 && last.ok && last.status === "READY"; i++) last = await batch();
+      assert.ok(last.ok && last.status === "REVIEW", JSON.stringify(last));
+      const used = new Set((await prisma.agentModelCall.findMany({ where: { evalRunId: next.runId } })).filter((c) => !calls.has(c.id)).map((c) => c.task));
+      assert.ok(used.has("understand") && used.has("compose") && !used.has("classify") && !used.has("draft"), [...used].join());
+      const asked = await prisma.agentEvalCase.findMany({ where: { runId: next.runId, group: "informativa" } });
+      const replied = asked.filter((k) => (k.decision as { reason: string }).reason === "REDACTED");
+      assert.deepEqual([asked.length, replied.length], [12, 12], JSON.stringify(asked.map((k) => k.decision)));
+      assert.ok(replied.every((k) => (k.output as { reply: string }).reply.includes("TKL Inventada A abre")));
+      assert.equal((replied[0].decision as { writtenBy: string }).writtenBy, "modelo");
+      await discard();
     });
 
     await check("si se carga otra versión del conocimiento después de armar, la corrida se detiene sin llamar al modelo", async () => {

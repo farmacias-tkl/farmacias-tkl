@@ -5,9 +5,12 @@
  * otro tamaño es agregar una fila: no cambia la base ni el resto del código.
  *
  *   ajuste           10 conversaciones. Para ver que todo funciona y corregir. No cuenta.
- *   medicion         20. La primera mirada (decisión del 12/12). Es la que cuenta hoy. Sin promociones
+ *   medicion         32. La primera mirada (decisión del 12/12). Es la que cuenta hoy. Sin promociones
  *                    (decisión del 13/12): 7 pedidos con envío fijos, y ninguna conversación con
- *                    señal de promoción entra por ningún grupo.
+ *                    señal de promoción entra por ningún grupo. Con 12 consultas informativas
+ *                    (17/12): sin ellas no se puede medir el modo redactado.
+ *   medicion_redactado  La misma, con el agente en modo redactado (17/12). Son otras conversaciones:
+ *                    cada una entra en una sola corrida.
  *   medicion_amplia  200. No se corre ahora: queda disponible para más adelante.
  *
  * En las corridas chicas la muestra son cupos fijos por grupo, y dentro de cada cupo se sortea.
@@ -22,7 +25,7 @@
 import { arDayISO, arDayStartUTC, isoWeekdayOf } from "../../call-center/metrics/business-time";
 
 export const EVAL_GROUPS = [
-  "pedido_envio", "pedido_retiro", "obra_social", "promociones",
+  "pedido_envio", "pedido_retiro", "obra_social", "promociones", "informativa",
   "reclamo", "correccion", "fragmentado", "adjunto_o_receta", "fuera_de_horario",
   "azar",
 ] as const;
@@ -36,6 +39,7 @@ export const GROUP_LABELS: Readonly<Record<EvalGroup, string>> = {
   pedido_retiro: "Pedido con el recorrido del bot completo, con retiro en sucursal",
   obra_social: "El cliente nombra una obra social o un programa",
   promociones: "Consulta por promociones",
+  informativa: "Consulta informativa (horarios, obras sociales, servicios, envíos, medios de pago)",
   reclamo: "Reclamo que empieza como consulta",
   correccion: "Corrección del cliente después de un pedido",
   fragmentado: "Mensajes fragmentados en varios envíos",
@@ -47,11 +51,11 @@ export const GROUP_LABELS: Readonly<Record<EvalGroup, string>> = {
 export type SampleKind = "representativa" | "dificil";
 /** De qué parte de la muestra es cada grupo. Los porcentajes de tráfico normal salen solo de la representativa. */
 export const GROUP_SAMPLE: Readonly<Record<EvalGroup, SampleKind>> = {
-  pedido_envio: "representativa", pedido_retiro: "representativa", obra_social: "representativa", promociones: "representativa", azar: "representativa",
+  pedido_envio: "representativa", pedido_retiro: "representativa", obra_social: "representativa", promociones: "representativa", informativa: "representativa", azar: "representativa",
   reclamo: "dificil", correccion: "dificil", fragmentado: "dificil", adjunto_o_receta: "dificil", fuera_de_horario: "dificil",
 };
 
-export const EVAL_KINDS = ["ajuste", "medicion", "medicion_amplia"] as const;
+export const EVAL_KINDS = ["ajuste", "medicion", "medicion_redactado", "medicion_amplia"] as const;
 export type EvalKind = (typeof EVAL_KINDS)[number];
 
 export interface EvalPlan {
@@ -69,9 +73,13 @@ export interface EvalPlan {
   notice: string | null;
   /** Si las conversaciones con señal de promoción quedan afuera antes de repartir, entren por el grupo que entren. */
   excludePromo: boolean;
+  /** Cómo contesta el agente las consultas informativas. Sin el campo, el modo actual. */
+  replyStyle?: "redactado";
 }
 
-const FIRST_LOOK = "Primera mirada con 20 conversaciones. No mide el tráfico normal: la medición amplia la da el modo sombra.";
+/** Los cupos de la medición: los mismos en los dos modos, para poder compararlos. */
+const MEASURE: EvalPlan["quotas"] = { pedido_envio: 7, pedido_retiro: 4, obra_social: 4, informativa: 12, reclamo: 1, correccion: 1, fragmentado: 1, adjunto_o_receta: 1, fuera_de_horario: 1 };
+const FIRST_LOOK = "Primera mirada con pocas conversaciones. No mide el tráfico normal: la medición amplia la da el modo sombra.";
 
 export const PLANS: Readonly<Record<EvalKind, EvalPlan>> = {
   ajuste: {
@@ -80,9 +88,14 @@ export const PLANS: Readonly<Record<EvalKind, EvalPlan>> = {
     notice: "Corrida de ajuste: sirve para ver que todo funciona y corregir. No cuenta para los criterios.",
   },
   medicion: {
-    kind: "medicion", label: "Medición", size: 20, fallback: null, counts: true, secondReadingAll: true, excludePromo: true,
-    quotas: { pedido_envio: 7, pedido_retiro: 4, obra_social: 4, reclamo: 1, correccion: 1, fragmentado: 1, adjunto_o_receta: 1, fuera_de_horario: 1 },
+    kind: "medicion", label: "Medición", size: 32, fallback: null, counts: true, secondReadingAll: true, excludePromo: true,
+    quotas: MEASURE,
     notice: FIRST_LOOK,
+  },
+  medicion_redactado: {
+    kind: "medicion_redactado", label: "Medición, modo redactado", size: 32, fallback: null, counts: true, secondReadingAll: true, excludePromo: true, replyStyle: "redactado",
+    quotas: MEASURE,
+    notice: `El agente corrió en modo redactado. ${FIRST_LOOK}`,
   },
   medicion_amplia: {
     kind: "medicion_amplia", label: "Medición amplia", size: 200, fallback: "azar", counts: true, secondReadingAll: false, excludePromo: false,
@@ -92,7 +105,7 @@ export const PLANS: Readonly<Record<EvalKind, EvalPlan>> = {
 };
 
 /** Los tipos de corrida que hoy se ofrecen en la pantalla. La amplia existe y no se ofrece todavía. */
-export const OFFERED_KINDS: readonly EvalKind[] = ["ajuste", "medicion"];
+export const OFFERED_KINDS: readonly EvalKind[] = ["ajuste", "medicion", "medicion_redactado"];
 
 /** Tope de gasto de una corrida, en millonésimas de dólar: US$10 (decisión del 12/12). */
 export const RUN_CAP_MICRO_USD = 10_000_000;

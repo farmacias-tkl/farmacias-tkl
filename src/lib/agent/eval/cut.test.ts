@@ -108,6 +108,9 @@ test("la foto: abierta, sin asignar, todos los temas, y las compuertas la dejan 
   assert.equal(s.segmentStartAt?.getTime(), BASE);
   assert.ok(s.messages.every((m) => m.at <= s.now));
   assert.equal(runGates(s).action, "pass");
+  // En la medición del modo redactado la foto lo lleva; en las demás no.
+  const redacted = evalSnapshot({ conversationId: "conv-inventada", cut, frame: { branchId: "b1", orderMode: null }, displayName: null, replyStyle: "redactado" });
+  assert.deepEqual([s.config.replyStyle, redacted.config.replyStyle], [undefined, "redactado"]);
 });
 
 console.log(`\nagent/eval/cut: ${passed} ok, ${failures.length} fail`);

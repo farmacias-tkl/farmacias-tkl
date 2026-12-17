@@ -24,9 +24,9 @@
  */
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { leakCodes } from "../core/final-check";
-import type { AgentModel, BaseTask, ModelResult } from "../core/model";
+import type { AgentModel, BaseTask, ModelResult, ModelTask, RedactedTask } from "../core/model";
 import { ASSISTANT_IDENTITY_PREFIX } from "../core/tone-rules";
-import { DEFAULT_TASKS, MAX_REQUEST_BYTES, anthropicModel, type ParseClient } from "../model/anthropic";
+import { DEFAULT_TASKS, MAX_REQUEST_BYTES, REDACTED_TASKS, anthropicModel, taskSettings, type ParseClient } from "../model/anthropic";
 import { runSnapshot, type SimKnowledge } from "../sim/runner";
 import { placeLabel } from "../try/display";
 import { MODEL_PRICES, type ModelPrice } from "../usage/pricing";
@@ -35,6 +35,7 @@ import type { PiiFilterInsurer } from "../core/pii-filter";
 import { EVAL_AUDIT, EVAL_AUDIT_ENTITY, OPEN, filteredText, loadCurrentConditions, loadEvalMessages, type EvalConditions, type StoredFrame, type StoredText } from "./assemble";
 import { cutConversation, evalSnapshot } from "./cut";
 import { ALTERNATIVE_MODELS } from "./model-config";
+import { PLANS, type EvalKind } from "./plan";
 import type { CaseStatus, RunStatus, StopReason } from "./state";
 
 /** Cuántos casos corren a la vez. */
@@ -64,19 +65,26 @@ export function worstCallMicroUsd(model: string, maxTokens: number, prices: Read
   return Math.ceil(MAX_REQUEST_BYTES * input + maxTokens * output);
 }
 
+type Style = "redactado" | undefined;
+/** Con qué modo corre una corrida de ese tipo. */
+const styleOf = (kind: string): Style => (Object.hasOwn(PLANS, kind) ? PLANS[kind as EvalKind].replyStyle : undefined);
+/** Las tareas del modo redactado: las dos suyas, la segunda lectura y leer el pedido. No clasifica ni redacta como el actual. */
+const REDACTED_CASE: readonly ModelTask[] = [...(Object.keys(REDACTED_TASKS) as RedactedTask[]), "verify", "extract"];
+
 /** Las llamadas que puede llevar un caso: una de cada tarea con el modelo de base, y una más por cada tarea que se compara. */
-export function caseCalls(): Array<{ task: BaseTask; model: string; maxTokens: number }> {
+export function caseCalls(style?: Style): Array<{ task: ModelTask; model: string; maxTokens: number }> {
+  const tasks: readonly ModelTask[] = style === "redactado" ? REDACTED_CASE : TASKS;
   return [
-    ...TASKS.map((task) => ({ task, model: DEFAULT_TASKS[task].model, maxTokens: DEFAULT_TASKS[task].maxTokens })),
-    ...COMPARED.map((task) => ({ task, model: ALTERNATIVE_MODELS[task]!, maxTokens: DEFAULT_TASKS[task].maxTokens })),
+    ...tasks.map((task) => ({ task, model: taskSettings(task).model, maxTokens: taskSettings(task).maxTokens })),
+    ...COMPARED.filter((task) => tasks.includes(task)).map((task) => ({ task, model: ALTERNATIVE_MODELS[task]!, maxTokens: DEFAULT_TASKS[task].maxTokens })),
   ];
 }
-export const worstCaseMicroUsd = (prices?: Readonly<Record<string, ModelPrice>>) => caseCalls().reduce((sum, c) => sum + worstCallMicroUsd(c.model, c.maxTokens, prices), 0);
-export const worstSingleCallMicroUsd = (prices?: Readonly<Record<string, ModelPrice>>) => Math.max(...caseCalls().map((c) => worstCallMicroUsd(c.model, c.maxTokens, prices)));
+export const worstCaseMicroUsd = (style?: Style, prices?: Readonly<Record<string, ModelPrice>>) => caseCalls(style).reduce((sum, c) => sum + worstCallMicroUsd(c.model, c.maxTokens, prices), 0);
+export const worstSingleCallMicroUsd = (prices?: Readonly<Record<string, ModelPrice>>) => Math.max(...[...caseCalls(), ...caseCalls("redactado")].map((c) => worstCallMicroUsd(c.model, c.maxTokens, prices)));
 
 /** Cuántos casos más se pueden tomar sin pasar el tope. PURO. */
-export function casesThatFit(capMicroUsd: number, spentMicroUsd: number, prices?: Readonly<Record<string, ModelPrice>>): number {
-  const room = Math.floor((capMicroUsd - spentMicroUsd) / worstCaseMicroUsd(prices));
+export function casesThatFit(capMicroUsd: number, spentMicroUsd: number, style?: Style, prices?: Readonly<Record<string, ModelPrice>>): number {
+  const room = Math.floor((capMicroUsd - spentMicroUsd) / worstCaseMicroUsd(style, prices));
   return Number.isFinite(room) && room > 0 ? room : 0;
 }
 
@@ -169,7 +177,7 @@ type Outcome =
   | { kind: "failed"; code: "conversation_changed" | "no_conversation" }
   | { kind: "retry"; recordFailed: boolean };
 
-interface CaseDeps { prisma: PrismaClient; client: ParseClient; knowledge: SimKnowledge; insurers: readonly PiiFilterInsurer[]; runId: string; timeUp: () => boolean }
+interface CaseDeps { prisma: PrismaClient; client: ParseClient; knowledge: SimKnowledge; insurers: readonly PiiFilterInsurer[]; runId: string; style: Style; timeUp: () => boolean }
 
 const classifyOf = (r: ModelResult<{ topic: string | null; intent: string; clear: boolean }> | undefined): StoredClassify | null =>
   r === undefined ? null : r.ok ? { ok: true, topic: r.value.topic, intent: r.value.intent, clear: r.value.clear } : { ok: false, topic: null, intent: null, clear: null };
@@ -195,7 +203,7 @@ async function runCase(row: { id: string; conversationId: string; cutAt: Date; f
   // También lo de después del corte: es lo que va a ver quien revisa como referencia.
   if (!again || !kept || !Array.isArray(kept.before) || !Array.isArray(kept.after) || same(again.text.before) !== same(kept.before) || same(again.text.after) !== same(kept.after)) return { kind: "failed", code: "conversation_changed" };
   const frame = row.frame as unknown as StoredFrame;
-  const snapshot = evalSnapshot({ conversationId: row.conversationId, cut, frame: { branchId: frame.branchId, orderMode: frame.orderMode }, displayName: conversation.customer.displayName });
+  const snapshot = evalSnapshot({ conversationId: row.conversationId, cut, frame: { branchId: frame.branchId, orderMode: frame.orderMode }, displayName: conversation.customer.displayName, replyStyle: deps.style });
 
   const calls: Array<ModelCallRecord & { alternative: boolean }> = [];
   let recordFailed = false;
@@ -221,6 +229,9 @@ async function runCase(row: { id: string; conversationId: string; cutAt: Date; f
     draft: async (input) => { guard(); const out = await base.draft(input); if (inputs.draft === undefined) { inputs.draft = input; outputs.draft = out; } return out; },
     verify: async (input) => { guard(); return base.verify(input); },
     extract: async (input) => { guard(); const out = await base.extract(input); if (inputs.extract === undefined) { inputs.extract = input; outputs.extract = out; } return out; },
+    // Las del modo redactado (17/12). No se comparan con otro modelo.
+    ...(base.understand ? { understand: async (input: Parameters<NonNullable<AgentModel["understand"]>>[0]) => { guard(); return base.understand!(input); } } : {}),
+    ...(base.compose ? { compose: async (input: Parameters<NonNullable<AgentModel["compose"]>>[0]) => { guard(); return base.compose!(input); } } : {}),
   };
   const other = (task: BaseTask) => build(true, { [task]: { ...DEFAULT_TASKS[task], model: ALTERNATIVE_MODELS[task]! } });
 
@@ -324,6 +335,7 @@ export async function runEvalBatch(deps: BatchDeps): Promise<BatchResult> {
     return { ok: false, code: other ? "busy" : "no_run" };
   }
   const run = await prisma.agentEvalRun.findUniqueOrThrow({ where: { id: deps.runId } });
+  const style = styleOf(run.kind);
   const elapsed = () => deps.clock().getTime() - started.getTime();
   const stop = async (reason: StopReason): Promise<BatchResult> => {
     await stopEvalRun(prisma, { runId: run.id, reason, actorUserId: deps.actorUserId, now: deps.clock() });
@@ -340,7 +352,7 @@ export async function runEvalBatch(deps: BatchDeps): Promise<BatchResult> {
   /** Lo apartado para siempre: casos que pudieron gastar sin que quede anotado. Se aparta en la misma transacción que cambia el estado del caso. */
   let uncertain = run.reservedMicroUsd;
   const setAsideTx = async (tx: Prisma.TransactionClient, cases: number) => {
-    const amount = cases * worstCaseMicroUsd();
+    const amount = cases * worstCaseMicroUsd(style);
     if (cases === 0 || !Number.isFinite(amount)) return;
     await tx.agentEvalRun.updateMany({ where: { id: run.id }, data: { reservedMicroUsd: { increment: amount } } });
     uncertain += amount;
@@ -352,7 +364,7 @@ export async function runEvalBatch(deps: BatchDeps): Promise<BatchResult> {
     return true;
   });
   try {
-    const current = await loadCurrentConditions(prisma);
+    const current = await loadCurrentConditions(prisma, style);
     const changed = changedSince(run, current);
     if (changed || !current.ok) return await stop(changed ?? "KNOWLEDGE_CHANGED");
     const loaded = await deps.loadKnowledge();
@@ -369,7 +381,7 @@ export async function runEvalBatch(deps: BatchDeps): Promise<BatchResult> {
     const limits = deps.limits ?? { roundStartMs: ROUND_START_LIMIT_MS, callsMs: BATCH_CALLS_LIMIT_MS };
     // Al menos una ronda por tanda.
     do {
-      const fit = casesThatFit(run.capMicroUsd, (await loadRunSpend(prisma, run.id)) + uncertain);
+      const fit = casesThatFit(run.capMicroUsd, (await loadRunSpend(prisma, run.id)) + uncertain, style);
       const cases = await prisma.agentEvalCase.findMany({ where: { runId: run.id, status: "PENDING" }, orderBy: { position: "asc" }, take: BATCH_CASES, select: { id: true, conversationId: true, cutAt: true, frame: true, text: true, attempts: true } });
       if (cases.length === 0) break;
       if (fit === 0) return await stop("CAP_REACHED");
@@ -387,7 +399,7 @@ export async function runEvalBatch(deps: BatchDeps): Promise<BatchResult> {
       const outcomes = await Promise.all(round.map(async (row): Promise<{ outcome: Outcome; saved: boolean }> => {
         let outcome: Outcome;
         // De un error inesperado no se guarda el mensaje: puede traer texto de la conversación.
-        try { outcome = await runCase(row, { prisma, client: deps.client, knowledge: loaded.knowledge, insurers: current.insurers, runId: run.id, timeUp: () => elapsed() >= limits.callsMs }); }
+        try { outcome = await runCase(row, { prisma, client: deps.client, knowledge: loaded.knowledge, insurers: current.insurers, runId: run.id, style, timeUp: () => elapsed() >= limits.callsMs }); }
         catch { outcome = { kind: "retry", recordFailed: false }; }
         try {
           // Lo que se gastó en un caso cuyo registro falló no quedó anotado: se aparta junto con el cambio de estado.

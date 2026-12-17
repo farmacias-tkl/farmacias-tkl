@@ -9,8 +9,8 @@
  * huella cambia y la corrida se detiene: no mezcla dos versiones.
  */
 import { createHash } from "node:crypto";
-import type { BaseTask } from "../core/model";
-import { DEFAULT_TASKS, SYSTEM_PROMPTS } from "../model/anthropic";
+import type { BaseTask, RedactedTask } from "../core/model";
+import { DEFAULT_TASKS, REDACTED_PROMPTS, REDACTED_TASKS, SYSTEM_PROMPTS } from "../model/anthropic";
 
 /** El otro modelo que se prueba en cada tarea. Verificar no se compara. */
 export const ALTERNATIVE_MODELS: Readonly<Partial<Record<BaseTask, string>>> = {
@@ -19,8 +19,10 @@ export const ALTERNATIVE_MODELS: Readonly<Partial<Record<BaseTask, string>>> = {
   extract: "claude-haiku-5-5",
 };
 
-export function modelFingerprint(): string {
+/** En modo redactado entran además sus dos tareas (17/12). La del modo actual no las lleva: cambiarlas no la mueve. */
+export function modelFingerprint(style?: "redactado"): string {
   const tasks = (Object.keys(DEFAULT_TASKS) as BaseTask[]).sort();
   const data = tasks.map((task) => ({ task, prompt: SYSTEM_PROMPTS[task], ...DEFAULT_TASKS[task], alternative: ALTERNATIVE_MODELS[task] ?? null }));
-  return createHash("sha256").update(JSON.stringify(data)).digest("hex").slice(0, 12);
+  const redacted = (Object.keys(REDACTED_TASKS) as RedactedTask[]).sort().map((task) => ({ task, prompt: REDACTED_PROMPTS[task], ...REDACTED_TASKS[task] }));
+  return createHash("sha256").update(JSON.stringify(style === "redactado" ? [...data, ...redacted] : data)).digest("hex").slice(0, 12);
 }
