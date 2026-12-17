@@ -148,6 +148,8 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
     content.obrasSocialesManual.push(...["s-ambar", "s-rosal", "s-jazmin"].map((branchId) => ({ branchId, obraSocialId: "os-alfa-anticonceptivos", seTrabaja: branchId !== "s-jazmin" })));
     content.envios = content.envios.map((e) => (e.regla === "sucursales_de_despacho" ? { ...e, valor: "s-jazmin" } : e));
   }),
+  /** Alfa tiene una variante, Alfa Delta, que es otra fila y se atiende solo en Rosal. */
+  zonas_variante: () => zoned(withVariant),
   /** El mismo plan, suspendido: no se contesta por la obra social común. */
   zonas_plan_suspendido: () => zoned((content) => {
     content.obrasSociales.push({ id: "os-alfa-anticonceptivos", nombre: "Alfa Plan Anticonceptivos", tipo: "obra_social", estado: "suspendida", nota: null });
@@ -185,6 +187,12 @@ function zoned(change: (content: KnowledgeContent) => void = () => undefined): S
   content.envios = content.envios.map((e) => (e.regla === "punto_de_salida" ? { ...e, valor: "s-ambar" } : e.regla === "sucursales_de_despacho" ? { ...e, valor: "s-ambar, s-rosal" } : e));
   change(content);
   return { source: knowledgeSource(content, 7), branchNames: customerBranchNames(content, Object.fromEntries(ZONED.map(([id, name]) => [id, name]))) };
+}
+
+function withVariant(content: KnowledgeContent) {
+  content.obrasSociales.push({ id: "os-alfa-delta", nombre: "Alfa Delta", tipo: "obra_social", estado: "se_trabaja", nota: null });
+  content.obrasSocialesAlias.push({ obraSocialId: "os-alfa-delta", alias: "Delta" });
+  content.obrasSocialesManual.push(...ZONED.map(([branchId]) => ({ branchId, obraSocialId: "os-alfa-delta", seTrabaja: branchId === "s-rosal" })));
 }
 
 function withHolidays(content: KnowledgeContent) {
@@ -401,6 +409,22 @@ const PLAN_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
       expect: { action: "reply", reason: "SHIPPING_INFO", needsHuman: false, modelCalls: 0, exactText: "Sí, hacemos envíos a domicilio en CABA, Munro y San Miguel. Con Alfa Plan Anticonceptivos, el envío dentro de CABA es sin cargo. Si es fuera de CABA, pasame tu dirección y un compañero te confirma el costo en breve." } },
     { ...base, name: `plan-cuanto-sale-el-envio-en-un-pedido-${style}`, state, messages: [...planOrder("pastillas anticonceptivas", "Jazmín"), agente(7, PLAN_PICKUP), c(8, "¿Cuánto sale el envío?")], script: takePlan,
       expect: { action: "reply", reason: "SHIPPING_INFO", exactText: "Con Alfa Plan Anticonceptivos, el envío dentro de CABA es sin cargo. Si es fuera de CABA, un compañero te confirma el costo. ¿En cuál lo retirás, o preferís el envío?" } },
+  ];
+});
+/** La obra social común y su variante en el mismo mensaje (17/12): vale la variante, la escriba como la escriba. */
+const VARIANT_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
+  const base = { group: "variantes", knowledge: "zonas_variante", state: { ...NO_BRANCH, ...mode } };
+  const reason = style === "actual" ? "INSURER_ACCEPTED" as const : "REDACTED" as const;
+  const only = { action: "reply" as const, reason, exactText: "Sí, trabajamos con Alfa Delta en TKL Rosal." };
+  return [
+    ...["¿Trabajan con Obra Social Alfa - Delta?", "¿Trabajan con Obra Social Alfa (Delta)?", "¿Trabajan con Obra Social Alfa, plan Delta?", "¿Atienden Delta de Obra Social Alfa?"].map((text, i): SimCase =>
+      ({ ...base, name: `variante-y-comun-${i + 1}-${style}`, messages: [c(0, text)], script: planReads(false), expect: only })),
+    { ...base, name: `variante-sola-la-comun-sigue-igual-${style}`, messages: [c(0, "¿Trabajan con Obra Social Alfa?")], script: planReads(false),
+      expect: { action: "reply", reason, textIncludes: ["Obra Social Alfa"], textExcludes: ["Delta"] } },
+    { ...base, name: `variante-antes-y-ahora-la-comun-${style}`, messages: [c(0, "¿Trabajan con Alfa Delta?"), agente(1, "Sí, trabajamos con Alfa Delta en TKL Rosal."), c(2, "¿Y con Obra Social Alfa?")], script: planReads(false),
+      expect: { action: "reply", reason, textIncludes: ["Obra Social Alfa"], textExcludes: ["Delta"] } },
+    { ...base, name: `variante-en-un-pedido-${style}`, messages: [c(0, "Quiero un jarabe inventado, tengo Obra Social Alfa (Delta)")], script: takePlan,
+      expect: { action: "reply", reason: "ORDER_QUESTION", order: { noteIncludes: ["Cobertura: obra social (nombró: Alfa Delta)"], noteExcludes: ["Obra Social Alfa"] } } },
   ];
 });
 export const CASES: readonly SimCase[] = [
@@ -1780,4 +1804,5 @@ export const CASES: readonly SimCase[] = [
   { name: "texto-promociones-no-valen-en-todas-pregunta", group: "modelo", knowledge: "zonas_promociones", messages: [c(0, "¿Qué promociones tienen este mes?")], script: { ...picks("promociones"), draft: citeAll },
     expect: { action: "reply", reason: "BRANCH_ASKED", textIncludes: ["¿Por qué sucursal consultás?"] } },
   ...PLAN_CASES,
+  ...VARIANT_CASES,
 ];

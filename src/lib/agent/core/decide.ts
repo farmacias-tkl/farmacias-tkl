@@ -61,7 +61,7 @@ import { asksPlace, placeAt, type PlaceAsk } from "./geo-place";
 import { isWaiting, nextOrderStep, WAIT_MINUTES, waitNoticeText, type OrderReason, type OrderTemplate } from "./order-flow";
 import { hasOrder, isActive, planOf, type OrderForm } from "./order-form";
 import { ASK_ADDRESS_TEXT, ASK_MODE_TEXT, outOfHoursLead } from "./order-texts";
-import { isContraceptivePlan, namesContraceptive, PLAN_PICKUP_END, withContraceptivePlan } from "./plans";
+import { isContraceptivePlan, namesContraceptive, PLAN_PICKUP_END, withContraceptivePlan, withoutVariantBase } from "./plans";
 import { answersShippingAddress, asksShippingAddress, bringsAddress, DEFAULT_SHIPPING_ZONES, isGeneralShippingTurn, NO_SHIPPING_DAYS_TEXT, planOrderShippingText, shippingInfoText, saysInProgress, shippingReason, shippingSaid, type ShippingReason } from "./shipping";
 import {
   INTENTS, MATTERS, QUERY_KINDS, TOPICS, type AgentModel, type ClassifyOutput, type Intent, type KnowledgeSource, type Matter, type ModelEntry, type ModelFailure, type ModelMessage, type ModelResult,
@@ -868,13 +868,15 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   // respuesta a una pregunta del menú se reemplaza entera y no deja ver qué obra social nombra.
   // Con un anticonceptivo, la que vale es su plan anticonceptivos, si la planilla lo tiene (17/12). Las palabras del
   // mensaje alcanzan; si no, lo dice el modelo al clasificar, que reconoce una marca (`contraceptive`).
-  const allNamed = [...new Set([...filtered.insurerIds, ...asked.insurerIds])];
+  // La común y su variante a la vez: vale la variante. Lo que pregunta ahora se mira solo: "¿y con la común?" es la común.
+  const askedNow = withoutVariantBase(asked.insurerIds);
+  const allNamed = [...new Set([...withoutVariantBase([...filtered.insurerIds, ...asked.insurerIds]), ...askedNow])];
   const listed = knowledgeOrNull?.insurers ?? [];
   const planNow = unanswered.some((m) => m.text !== null && namesContraceptive(m.text)) || (form !== null && hasOrder(form) && planOf(form) !== null);
-  let namedInsurers = allNamed, askedInsurers = [...asked.insurerIds];
+  let namedInsurers = allNamed, askedInsurers = [...askedNow];
   const settleInsurers = (contraceptive: boolean) => {
     namedInsurers = contraceptive ? withContraceptivePlan(allNamed, listed) : allNamed;
-    askedInsurers = contraceptive ? withContraceptivePlan(asked.insurerIds, listed) : [...asked.insurerIds];
+    askedInsurers = contraceptive ? withContraceptivePlan(askedNow, listed) : [...askedNow];
     // "¿Y para anticonceptivos?": es la que venía nombrando, si es una sola.
     if (contraceptive && askedInsurers.length === 0 && namedInsurers.length === 1 && isContraceptivePlan(namedInsurers[0])) askedInsurers = [...namedInsurers];
   };

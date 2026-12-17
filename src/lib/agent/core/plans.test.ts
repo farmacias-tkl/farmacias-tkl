@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { insurerOutcome } from "./insurer-reply";
-import { isContraceptivePlan, namesContraceptive, withContraceptivePlan, withoutContraceptivePlan } from "./plans";
+import { isContraceptivePlan, namesContraceptive, withContraceptivePlan, withoutContraceptivePlan, withoutVariantBase } from "./plans";
 import { addItem, emptyForm, parseOrderForm, removeItem, setField, setInsurers, settlePlan, type OrderForm } from "./order-form";
 import { KNOWLEDGE } from "../sim/cases";
 
@@ -24,6 +24,13 @@ test("la común pasa a ser el plan, si la planilla lo tiene", () => {
   assert.deepEqual(withContraceptivePlan(["p-x"], INSURERS), ["p-x"]);
   assert.deepEqual(withoutContraceptivePlan([PLAN, "os-beta"]), ["os-alfa", "os-beta"]);
   assert.deepEqual([isContraceptivePlan(PLAN), isContraceptivePlan("os-alfa"), isContraceptivePlan("-anticonceptivos")], [true, false, false]);
+});
+test("la común y su variante: vale la variante", () => {
+  assert.deepEqual(withoutVariantBase(["os-alfa", "os-alfa-delta"]), ["os-alfa-delta"]);
+  assert.deepEqual(withoutVariantBase(["os-alfa-delta", "os-alfa", "os-beta"]), ["os-alfa-delta", "os-beta"]);
+  assert.deepEqual(withoutVariantBase(["os-alfa"]), ["os-alfa"]);
+  assert.deepEqual(withoutVariantBase(["os-alfa", "os-alfar"]), ["os-alfa", "os-alfar"], "otra que empieza igual no es una variante");
+  assert.deepEqual(withoutVariantBase(["os-alfa", PLAN]), ["os-alfa", PLAN], "el plan anticonceptivos tiene su propia regla");
 });
 test("las palabras", () => {
   for (const t of ["pastillas anticonceptivas", "un ANTICONCEPTIVO", "anticonceptibas", "anticonseptivos", "tomo anticoncepción oral", "anovulatorios", "no consigo mis anticonceptivos", "¿no tienen anticonceptivos?"]) assert.equal(namesContraceptive(t), true, t);
