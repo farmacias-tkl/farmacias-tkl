@@ -15,6 +15,7 @@
  */
 import { AR_HOLIDAYS_2026 } from "../../holidays/ar-2026";
 import type { SpecialShippingDay } from "../core/special-shipping";
+import type { Benefit } from "../core/benefits";
 import { AR_HOLIDAYS_2027 } from "../../holidays/ar-2027";
 import type { InsurerAtBranch, KnowledgeInsurer, KnowledgeSource, RawEntry, SelectResult, Topic } from "../core/model";
 import { joinOfferTexts, promotionOfferText, promotionParts } from "./offer-text";
@@ -252,6 +253,20 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
     fare: z.limiteKm !== null && z.importeHasta !== null && z.importeMas !== null ? { limitKm: toNumber(z.limiteKm), upTo: toNumber(z.importeHasta), beyond: toNumber(z.importeMas) } : null,
   }));
   const specialShippingDays = (): SpecialShippingDay[] => content.enviosDiasEspeciales.map((e) => ({ date: e.fecha, until: e.hasta })).sort((a, b) => (a.date < b.date ? -1 : 1));
+  /** Los beneficios vigentes ese día, cada uno con sus filas. */
+  const benefits = (at: Date): Benefit[] => {
+    const today = arDayISO(at);
+    const out = new Map<string, Benefit & { aliases: string[]; rows: Benefit["rows"][number][] }>();
+    for (const r of content.beneficios) {
+      if ((r.desde !== null && today < r.desde) || (r.hasta !== null && today > r.hasta)) continue;
+      const key = normalizeName(r.beneficio);
+      const b = out.get(key) ?? { name: r.beneficio, aliases: [], insurerId: r.obraSocialId, days: [...r.dias], places: [...r.valeEn], adds: [...r.seSumaA], notAdds: [...r.noSeSumaA], until: r.hasta, rows: [] };
+      for (const alias of r.alias) if (!b.aliases.includes(alias)) b.aliases.push(alias);
+      b.rows.push({ category: r.rubro, percent: r.porcentaje, amount: r.importe, excludes: [...r.noIncluye], minimum: r.minimo, onePerPurchase: r.unoPorCompra, branchIds: [...r.sucursales] });
+      out.set(key, b);
+    }
+    return [...out.values()];
+  };
   /** El margen de duda de la hoja Envíos; sin la regla, el de siempre. */
   const deliveryDoubtKm = (): number => {
     const written = content.envios.find((e) => e.regla === "margen_de_duda_km")?.valor ?? null;
@@ -352,5 +367,5 @@ export function knowledgeSource(content: KnowledgeContent, version: number, cale
     return Array.from({ length: DAYS_ANSWERED + 1 }, (_, offset) => { const date = addDays(today, offset); return { offset, date, dayName: DAY_NAMES[weekday(date) - 1], holiday: calendar.isHoliday(date) }; });
   }
 
-  return { version, services, hoursToday, rangesOn, daysAhead, insurers, insurerAtBranch, insurerDisplayName, branchesAccepting, allBranchIds, publicBranchIds, branchLocality, branchNeighborhoods, branchPoint, deliveryZones, specialShippingDays, deliveryDoubtKm, branchAddress, callCenter, orderHours, openBranchesNow, insurerAsksToken, productClarification, optionPromotion, paymentMethods, dispatchBranchIds: dispatch, select, approvedText, joinApproved: joinOfferTexts, stillHolds };
+  return { version, services, hoursToday, rangesOn, daysAhead, insurers, insurerAtBranch, insurerDisplayName, branchesAccepting, allBranchIds, publicBranchIds, branchLocality, branchNeighborhoods, branchPoint, deliveryZones, specialShippingDays, benefits, deliveryDoubtKm, branchAddress, callCenter, orderHours, openBranchesNow, insurerAsksToken, productClarification, optionPromotion, paymentMethods, dispatchBranchIds: dispatch, select, approvedText, joinApproved: joinOfferTexts, stillHolds };
 }

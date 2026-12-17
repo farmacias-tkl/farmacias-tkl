@@ -15,6 +15,7 @@ import type { SafeText } from "./pii-filter";
 import type { ServiceRow } from "./service-flow";
 import type { DeliveryZone, GeoPoint } from "./geo";
 import type { SpecialShippingDay } from "./special-shipping";
+import type { Benefit } from "./benefits";
 
 // ── Listas cerradas ──────────────────────────────────────────────────────────────────
 
@@ -247,6 +248,8 @@ export interface KnowledgeSource {
   deliveryZones?(): DeliveryZone[];
   /** Los días en que los envíos no son los de siempre (hoja "Envíos en días especiales"), en orden. Vacía: no hay. */
   specialShippingDays?(): SpecialShippingDay[];
+  /** Los descuentos y beneficios vigentes ese día (hoja "Descuentos y beneficios"). Vacía: no hay. */
+  benefits?(at: Date): Benefit[];
   /** Cuánto alrededor del límite de una tarifa no se decide. */
   deliveryDoubtKm?(): number;
   /** La dirección cargada de una sucursal que atiende público; `null` si no atiende público o no tiene dirección. */

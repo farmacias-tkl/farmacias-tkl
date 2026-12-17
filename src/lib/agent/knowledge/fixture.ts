@@ -78,6 +78,7 @@ export function sampleContent(): KnowledgeContent {
     horarioPedidos: [],
     zonasEnvio: [],
     enviosDiasEspeciales: [],
+    beneficios: [],
     aclaracionesProductos: [],
   };
 }
