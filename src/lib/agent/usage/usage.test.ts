@@ -63,7 +63,7 @@ test("costo estimado: tokens por precio, en millonésimas de dólar; un modelo s
 test("cada llamada al modelo deja un registro: modelo, tokens, conversación, función, resultado y duración; ningún texto", async () => {
   const records: ModelCallRecord[] = [];
   const model = anthropicModel({
-    client: client(() => response({ topic: "horarios", intent: "consulta", clear: true, matter: null }, { input_tokens: 1200, output_tokens: 300, cache_read_input_tokens: 1000, cache_creation_input_tokens: 400 })),
+    client: client(() => response({ topic: "horarios", intent: "consulta", clear: true, matter: null, contraceptive: false }, { input_tokens: 1200, output_tokens: 300, cache_read_input_tokens: 1000, cache_creation_input_tokens: 400 })),
     conversationId: "conv-1", record: async (r) => { records.push(r); }, now: clock(),
   });
   const r = await model.classify({ messages: safeMessages(QUESTION), topics: TOPICS });
@@ -117,7 +117,7 @@ test("si no se puede escribir el registro, la respuesta no se pierde, la llamada
   let calls = 0;
   const reported: unknown[] = [];
   const model = anthropicModel({
-    client: client(() => { calls++; return response({ topic: "horarios", intent: "consulta", clear: true, matter: null }); }),
+    client: client(() => { calls++; return response({ topic: "horarios", intent: "consulta", clear: true, matter: null, contraceptive: false }); }),
     conversationId: "conv-1", record: async () => { throw new Error("la base no responde"); },
     onRecordError: (task) => { reported.push(task); },
   });
@@ -125,7 +125,7 @@ test("si no se puede escribir el registro, la respuesta no se pierde, la llamada
   assert.deepEqual([r.ok, r.ok && r.value.topic, calls, reported], [true, "horarios", 1, ["classify"]]);
   // Aunque el aviso también falle, la respuesta sale.
   const worse = anthropicModel({
-    client: client(() => response({ topic: "horarios", intent: "consulta", clear: true, matter: null })), conversationId: "conv-1",
+    client: client(() => response({ topic: "horarios", intent: "consulta", clear: true, matter: null, contraceptive: false })), conversationId: "conv-1",
     record: async () => { throw new Error("x"); }, onRecordError: () => { throw new Error("y"); },
   });
   assert.equal((await worse.classify({ messages: safeMessages(QUESTION), topics: TOPICS })).ok, true);
