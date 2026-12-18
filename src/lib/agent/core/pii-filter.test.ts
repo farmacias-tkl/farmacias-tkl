@@ -765,7 +765,9 @@ test("tercera vuelta: credencial con letras, 'este es mi token', el conector ant
 test("18/12 · una dirección sin palabra de calle no llega al modelo cuando el mensaje dice dónde (cerca de, envíos a, vivo en, estoy en)", () => {
   for (const text of ["¿Qué farmacia me queda cerca de Los Inventados 742?", "que sucursal tengo cerca de los inventados 742", "hacen envíos a Los Inventados 742?", "hola, cuanto sale el envio a los inventados 742, Villa Ficticia",
     "Estoy en Los Inventados 742, ¿llegan?", "vivo en Las Supuestas 1200", "¿Llegan hasta Doctor Inventado 55?", "me lo mandan a General Ficticio 3100?", "vivo por Los Inventados 742", "queda a la altura de Inventados 700",
-    "lo llevan a Inventados 742 piso 3?", "mi casa queda en Los Inventados 742"]) {
+    "lo llevan a Inventados 742 piso 3?", "mi casa queda en Los Inventados 742",
+    // Revisión de Codex: una calle que empieza con un número, y una esquina sin altura.
+    "¿Toman tarjeta? Estoy en 9 de Inventados 742", "vivo en 25 de Supuestas 1200", "¿Toman tarjeta? Estoy en Inventados y Supuestas", "vivo en Inventados y Supuestas.", "hacen envios a Inventados esquina Supuestas?"]) {
     const out = one(text);
     assert.ok(out.includes("[DIRECCIÓN]") || out.includes("[DATO PERSONAL]"), `${text} → ${out}`);
     assert.ok(!/\d{2,}/.test(out.replace(/\[[^\]]+\]/g, "")), `${text} → ${out}`);
@@ -775,7 +777,7 @@ test("18/12 · una dirección sin palabra de calle no llega al modelo cuando el 
 test("18/12 · un producto con su concentración, una hora o una cantidad no son una dirección", () => {
   for (const text of ["quiero ibuprofeno 600", "tienen actron 600?", "necesito amoxidal 500 en jarabe", "me mandan actron 600 a domicilio?", "hacen envios? quiero ibuprofeno 600", "paso a las 18", "llego en 15 minutos", "son 2 cajas de actron 600",
     "¿Hacen envíos a Villa Ficticia?", "el envío llega en 2 horas?", "cuánto sale el envío de ibuprofeno 600 mg", "queda cerca de la plaza", "envian a domicilio hasta las 20?", "mandame 3 cajas", "cambié a losartán 50",
-    "lo retiro en Ámbar a las 9", "me lo mandan a casa? es actron 600 x 10"]) {
+    "lo retiro en Ámbar a las 9", "¿Queda en stock ibuprofeno 600?", "queda en stock actron 600", "les queda ibuprofeno 600?", "estoy en tratamiento con losartán 50", "estoy en el local y no hay nadie", "me lo mandan a casa? es actron 600 x 10"]) {
     assert.equal(one(text), text, text);
   }
 });

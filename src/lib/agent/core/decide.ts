@@ -71,7 +71,7 @@ import { isWaiting, nextOrderStep, WAIT_MINUTES, waitNoticeText, type OrderReaso
 import { hasOrder, isActive, planOf, setField, type OrderForm } from "./order-form";
 import { ASK_ADDRESS_TEXT, ASK_MODE_TEXT, outOfHoursLead } from "./order-texts";
 import { isContraceptivePlan, namesContraceptive, PLAN_PICKUP_END, withContraceptivePlan, withoutVariantBase } from "./plans";
-import { answersShippingAddress, asksShipping, asksShippingAddress, asksShippingCost, bringsAddress, DEFAULT_SHIPPING_ZONES, isGeneralShippingTurn, NO_SHIPPING_DAYS_TEXT, planOrderShippingText, shippingInfoText, saysInProgress, shippingReason, shippingSaid, type ShippingReason } from "./shipping";
+import { answersShippingAddress, asksShipping, asksOnlyShippingCost, asksShippingAddress, bringsAddress, DEFAULT_SHIPPING_ZONES, isGeneralShippingTurn, NO_SHIPPING_DAYS_TEXT, planOrderShippingText, shippingInfoText, saysInProgress, shippingReason, shippingSaid, type ShippingReason } from "./shipping";
 import {
   INTENTS, MATTERS, QUERY_KINDS, TOPICS, type AgentModel, type ClassifyOutput, type Intent, type KnowledgeSource, type Matter, type ModelEntry, type ModelFailure, type ModelMessage, type ModelResult,
   type ModelUsage, type SelectFailure, type Topic,
@@ -166,7 +166,7 @@ export interface Decision {
   claim: ClaimSignals | null;
   usedKeys: string[];
   /** El importe del envío que se le dijo (18/12), con su zona: antes de mandarlo se mira que la planilla siga diciendo lo mismo. Ni la dirección ni las coordenadas. */
-  shippingFare?: { zone: string; fare: number };
+  shippingFare?: { zone: string; fare: number; table: { limitKm: number; upTo: number; beyond: number } };
   knowledgeVersion: number | null;
   verification: {
     failedRule: RedactedRule | null; secondReading: "supported" | "unsupported" | "failed" | "not_run";
@@ -576,7 +576,10 @@ function bringsNewQuery(s: ConversationSnapshot): boolean {
   const texts = fresh.flatMap((m) => (m.text === null ? [] : [m.text]));
   if (texts.length === 0 || fresh.some((m) => m.attachment !== null)) return false;
   if (texts.some((t) => insistsInText(t)) || texts.every((t) => before.has(sameWords(t)) || isGreetingOnly(t))) return false;
-  return texts.some((t) => !before.has(sameWords(t)) && (/[?¿]/.test(t) || STARTS_QUERY.test(t) || /^\s*(?:otra\s+(?:cosa|consulta|pregunta))(?!\p{L})/iu.test(t)));
+  // La misma consulta con otras palabras ("…, por favor?", "hola? …") o un "¿y?" no son una consulta nueva: casi todo lo que dice ya lo había dicho, o no dice nada.
+  const saidBefore = new Set([...before].flatMap((t) => t.split(" ")));
+  const fresher = (t: string) => { const words = sameWords(t).split(" ").filter((w) => w.length >= 3); return words.length >= 3 && words.filter((w) => !saidBefore.has(w)).length / words.length > 0.4; };
+  return texts.some((t) => !before.has(sameWords(t)) && fresher(t) && (/[?¿]/.test(t) || STARTS_QUERY.test(t) || /^\s*(?:otra\s+(?:cosa|consulta|pregunta))(?!\p{L})/iu.test(t)));
 }
 
 /** Lo público de este tramo, con texto. */
@@ -675,8 +678,8 @@ function lastTurn(s: ConversationSnapshot): { turn: SnapshotMessage[]; previous:
  * respuesta a "pasame tu calle y altura"? `null`: no, y sigue el camino de siempre. `place`: el lugar para ubicar, o `null` si no dijo
  * ninguno. Con un pedido armado, un envío en curso o un asunto para una persona, no. También la usa la revalidación.
  */
-export function fareTurn(s: ConversationSnapshot, knowledge: KnowledgeSource, form: OrderForm | null): { place: PlaceText | null; messageId: string; at: Date; askedLocality: boolean } | null {
-  if ((form !== null && hasOrder(form)) || s.orderMode === "pickup" || s.orderMode === "delivery") return null;
+export function fareTurn(s: ConversationSnapshot, knowledge: KnowledgeSource, form: OrderForm | null): { place: PlaceText | null; messageId: string; at: Date; askedLocality: boolean; alsoAsks: boolean } | null {
+  if ((form !== null && hasOrder(form)) || s.orderMode === "pickup") return null;
   if (asksForProduct(s.messages, s.segmentStartAt) || orderedInSegment(s.messages, s.segmentStartAt) || saysInProgress(shippingSaid(s))) return null;
   const { turn, previous, before } = lastTurn(s);
   const tail = publicOf(s);
@@ -693,8 +696,11 @@ export function fareTurn(s: ConversationSnapshot, knowledge: KnowledgeSource, fo
   const askedLocality = previous !== null && (previous.text as string).includes(SHIPPING_ASK_LOCALITY);
   const prior = askedLocality ? shippingPlace(before, places) : null;
   const place = prior !== null && prior.kind === "address" ? answeredPlace(text, prior.text, places) : shippingPlace(text, places);
+  // Sin que se le haya pedido la dirección, lo que parecía una dirección y no lo es ("envío para ibuprofeno 600") no es esta consulta.
+  if (!waiting && place?.kind !== "address") return null;
   const last = turn[turn.length - 1];
-  return { place, messageId: last.id, at: new Date(last.at), askedLocality };
+  // Con otra pregunta al lado, lo otro no queda contestado: la conversación se marca para una persona.
+  return { place, messageId: last.id, at: new Date(last.at), askedLocality, alsoAsks: (text.match(/\?+/g) ?? []).length > 1 };
 }
 /**
  * En un pedido con envío (18/12): ¿lo último que escribió es la pregunta por el costo del envío, y nada más, con la dirección ya ubicada?
@@ -707,7 +713,10 @@ export function orderFareTurn(s: ConversationSnapshot, form: OrderForm | null): 
   const text = lastTurn(s).turn.map((m) => m.text as string).join("\n");
   if (text.trim() === "" || matterInText(text) !== null || insistsInText(text) || bringsAddress(text)) return false;
   const said = text.split(/[?¿!¡.\n]+/).filter((part) => /\p{L}/u.test(part) && !isGreetingOnly(part));
-  return said.length === 1 && asksShippingCost(said[0]);
+  if (said.length !== 1 || !asksOnlyShippingCost(said[0])) return false;
+  // Si después de la dirección que se ubicó escribió otra, lo calculado puede ser de la anterior: no se dice.
+  const at = s.messages.findIndex((m) => m.id === form.delivery?.messageId);
+  return at !== -1 && !s.messages.slice(at + 1).some((m) => m.author === "customer" && !m.isInternalNote && m.text !== null && bringsAddress(m.text));
 }
 /** ¿El costo del envío lo calcula el código? Hace falta el servicio de mapas prendido y la hoja "Zonas de envío". */
 export const faresByCode = (s: ConversationSnapshot, knowledge: KnowledgeSource | null): boolean => s.config.geolocation !== undefined && knowledge !== null && (knowledge.deliveryZones?.() ?? []).length > 0;
@@ -880,7 +889,9 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
       // Un barrio suelto o un lugar de referencia: se le pide la calle y la altura, una vez más. Después lo confirma una persona.
       decided = fareAsked.askedLocality || agentSaid(SHIPPING_ASK_STREET_AGAIN) ? toPerson("no_ubicada", null) : asks(SHIPPING_ASK_STREET_AGAIN);
     } else {
-      const info = await deliveryFor(fareGeo, fareAsked.place, { zones, doubtKm: knowledge.deliveryDoubtKm?.(), branchPoint: (id) => knowledge.branchPoint?.(id) ?? null, known: knownPlaces(knowledge) });
+      // Lo que ya se calculó para este mismo mensaje no se busca de nuevo (una vuelta por una nota interna, o una sugerencia sin mandar).
+      const kept = form !== null && form.delivery !== undefined && form.delivery.messageId === fareAsked.messageId ? (({ messageId: _id, ...rest }) => rest)(form.delivery) : null;
+      const info = kept ?? await deliveryFor(fareGeo, fareAsked.place, { zones, doubtKm: knowledge.deliveryDoubtKm?.(), branchPoint: (id) => knowledge.branchPoint?.(id) ?? null, known: knownPlaces(knowledge) });
       // Lo que se calculó queda en la ficha, para la nota del operador: ni la dirección ni las coordenadas.
       if (form !== null && info !== null) {
         if (!form.billing.address) setField(form, "address", true, "cliente", { at: fareAsked.at.getTime(), messageId: fareAsked.messageId, by: "cliente" });
@@ -891,8 +902,8 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
       decided = outcome.kind === "ask" ? asks(SHIPPING_ASK_LOCALITY)
         : outcome.kind === "person" ? toPerson(outcome.why, outcome.zone)
         : can === null ? null
-        : { ...base, ...about, action: can, needsHuman: can !== "reply", reason: "SHIPPING_FARE", template: outcome.kind === "free" ? "SHIPPING_FREE" : "SHIPPING_FARE", text: outcome.kind === "free" ? SHIPPING_FREE_TEXT : fareText(outcome.fare),
-          ...(outcome.kind === "fare" && info !== null && info.zone !== null ? { shippingFare: { zone: info.zone, fare: outcome.fare } } : {}) };
+        : { ...base, ...about, action: can, needsHuman: can !== "reply" || fareAsked.alsoAsks, reason: "SHIPPING_FARE", template: outcome.kind === "free" ? "SHIPPING_FREE" : "SHIPPING_FARE", text: outcome.kind === "free" ? SHIPPING_FREE_TEXT : fareText(outcome.fare),
+          ...(outcome.kind === "fare" && info !== null && info.zone !== null && zone !== undefined && zone.fare !== null ? { shippingFare: { zone: info.zone, fare: outcome.fare, table: { ...zone.fare } } } : {}) };
     }
     if (decided !== null) return decided;
   }
@@ -910,7 +921,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
       return outcome.kind === "person"
         ? { ...base, ...about, action: can, needsHuman: true, reason: outcome.why === "duda" ? "SHIPPING_COST_DOUBT" : "SHIPPING_COST", template: "SHIPPING_TO_PERSON", text }
         : { ...base, ...about, action: can, needsHuman: can !== "reply" || form.prescription.received || form.status !== "en_armado", reason: "SHIPPING_FARE", template: outcome.kind === "free" ? "SHIPPING_FREE" : "SHIPPING_FARE", text,
-          ...(outcome.kind === "fare" && info.zone !== null ? { shippingFare: { zone: info.zone, fare: outcome.fare } } : {}) };
+          ...(outcome.kind === "fare" && info.zone !== null && zone !== undefined && zone.fare !== null ? { shippingFare: { zone: info.zone, fare: outcome.fare, table: { ...zone.fare } } } : {}) };
     }
   }
   // El envío del plan anticonceptivos lo contesta el código en los dos modos (17/12): dentro de CABA no hay costo que confirmar.

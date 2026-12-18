@@ -15,7 +15,7 @@
  * La dirección no sale de acá: ni la respuesta, ni la decisión, ni la nota la repiten. PURO.
  */
 import { answersLaterText, outOfHoursText } from "./call-center-hours";
-import { areaKey } from "./geo-areas";
+import { areaKey, isPublicPlace, searchArea } from "./geo-areas";
 import { PLACE_ASKS, placeText, type PlaceAsk, type PlaceText } from "./geo-place";
 import type { DeliveryZone } from "./geo";
 import type { DeliveryInfo } from "./geo-locate";
@@ -68,7 +68,9 @@ export function straightQuote(straightKm: number, zone: DeliveryZone): { km: num
 }
 
 /** ¿La zona es toda de CABA? Con el plan anticonceptivos, ahí el envío es sin cargo. */
-export const isCityZone = (zone: DeliveryZone | undefined): boolean => zone !== undefined && zone.localities.length > 0 && zone.localities.every((l) => areaKey(l) === "caba");
+export const isCityZone = (zone: DeliveryZone | undefined): boolean => zone !== undefined && zone.localities.length > 0
+  // "CABA", o un barrio porteño de la lista pública: una zona puede estar cargada por barrios.
+  && zone.localities.every((l) => areaKey(l) === "caba" || (isPublicPlace(l) && searchArea(l).province === "02"));
 
 /**
  * Qué se hace con lo que dio el cálculo. `plan`: consulta con el plan de envío sin cargo. `cityZone`: la zona
@@ -86,20 +88,28 @@ export function fareOutcome(info: DeliveryInfo | null, ctx: { plan: boolean; cit
 
 const SENTENCES = /[?¿!¡\n]+|\.(?=\s|$)/;
 /** Lo que sigue a "envío a", "llegan hasta", "es para": ahí está el lugar. */
-const TO = /(?<!\p{L})(?:env[ií]os?|delivery|domicilio|llegan|llegar|env[ií]an|enviar|mandan|mandar|llevan|llevar|entregan|entregar|reparten|es|ser[ií]a|estoy|estamos|vivo|vivimos|queda)\s+(?:a|al|hasta|en|para|por)\s+(.+)$/iu;
+const TO = /(?<!\p{L})(?:env[ií]os?|delivery|domicilio|llegan|llegar|env[ií]an|enviar|mandan|mandar|llevan|llevar|entregan|entregar|reparten|estoy|estamos|vivo|vivimos)\s+(?:a|al|hasta|en)\s+(.+)$/iu;
+/** "Es para…", "envío para…": puede seguir un producto ("para ibuprofeno 600"). Vale solo si lo que sigue empieza como una calle. */
+const FOR = /(?<!\p{L})(?:para|por)\s+((?:la\s+)?(?:calle|avenida|avda?\.?|av\.?|pasaje|pje\.?|boulevard|bulevar|bv\.?|diagonal|diag\.?)\s+.+)$/iu;
+/** Una oración que habla de un envío "para" o "de" algo, o que nombra una presentación: lo que trae es un producto, no una dirección. */
+const OF_PRODUCT = /(?<!\p{L})(?:(?:env[ií]os?|delivery)\s+(?:para|de|del|por)|es\s+para|ser[ií]a\s+para|son\s+para)\s+(?!(?:la\s+)?(?:calle|avenida|avda?\.?|av\.?|pasaje|pje\.?|boulevard|bulevar|bv\.?|diagonal|diag\.?)(?!\p{L}))/iu;
 /**
  * El lugar de una consulta de envío. La pregunta y la dirección pueden venir en el mismo mensaje
  * ("¿cuánto sale el envío a Calle Inventada 1234?"): se busca oración por oración. Una dirección gana a un barrio.
  */
 export function shippingPlace(text: string, known: readonly string[] = []): PlaceText | null {
-  const direct = placeText(text, known);
-  if (direct !== null) return direct;
   let area: PlaceText | null = null;
-  for (const sentence of text.split(SENTENCES).map((part) => part.trim()).filter((part) => part !== "")) {
-    for (const candidate of [TO.exec(sentence)?.[1] ?? null, sentence]) {
-      const place = candidate === null ? null : placeText(candidate, known);
-      if (place?.kind === "address") return place;
-      if (place !== null && area === null) area = place;
+  // De lo último a lo primero: si corrige la dirección ("perdón, es…"), vale la última.
+  for (const line of text.split(/\n+/).map((part) => part.trim()).filter((part) => part !== "").reverse()) {
+    const whole = OF_PRODUCT.test(line) ? null : placeText(line, known);
+    if (whole?.kind === "address") return whole;
+    if (whole !== null && area === null) area = whole;
+    for (const sentence of line.split(SENTENCES).map((part) => part.trim()).filter((part) => part !== "").reverse()) {
+      for (const candidate of [TO.exec(sentence)?.[1] ?? null, FOR.exec(sentence)?.[1] ?? null, OF_PRODUCT.test(sentence) ? null : sentence]) {
+        const place = candidate === null ? null : placeText(candidate, known);
+        if (place?.kind === "address") return place;
+        if (place !== null && area === null) area = place;
+      }
     }
   }
   return area;

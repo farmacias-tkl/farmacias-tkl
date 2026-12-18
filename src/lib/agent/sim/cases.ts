@@ -746,6 +746,22 @@ const FARE_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
     // Con el tema apagado no se le dice el importe: pasa a una persona, y lo calculado queda en la nota.
     { ...base, name: `costo-envio-con-el-tema-apagado-pasa-a-una-persona-${style}`, state: { ...base.state, enabledTopics: ["horarios"] }, messages: [c(0, "¿Cuánto sale el envío a Calle Inventada 1234?")],
       expect: { action: "derive", reason: "SHIPPING_COST", needsHuman: true, exactText: "Un compañero del equipo te responde en breve.", order: { noteIncludes: ["Consulta de costo de envío.", "zona CABA", "Distancia en línea recta: 1,4 km.", "Tarifa de la planilla: $6.000"] } } },
+    // Revisión de Codex. Un producto no es una calle: no sale al servicio de mapas, y la consulta pasa a una persona como siempre.
+    ...["¿Cuánto sale el envío para ibuprofeno 600?", "cuanto sale el envio de actron 600", "hacen envios? es para ibuprofeno 600"].map((text, i): SimCase => ({ ...base, name: `costo-envio-un-producto-no-sale-al-mapa-${i + 1}-${style}`, messages: [c(0, text)],
+      expect: { action: "derive", reason: "SHIPPING_COST", needsHuman: true, exactText: "Un compañero del equipo te responde en breve.", geoSent: [] } })),
+    // Corrige la dirección antes de la respuesta: vale la última.
+    { ...base, name: `costo-envio-corrige-la-direccion-vale-la-ultima-${style}`, messages: [c(0, "¿Cuánto sale el envío a Calle Inventada 1234?"), c(0.5, "Perdón, es Calle Lejana 9000")], expect: tells(FARE_FAR, { geoSent: ["Calle Lejana 9000"] }) },
+    // Con otra pregunta al lado se le dice el importe, y la conversación queda marcada para una persona: lo otro no quedó contestado.
+    { ...base, name: `costo-envio-con-otra-pregunta-dice-el-importe-y-queda-para-una-persona-${style}`, messages: [c(0, "¿Cuánto sale el envío a Calle Inventada 1234? ¿Aceptan tarjeta?")], expect: tells(FARE_NEAR, { needsHuman: true }) },
+    // Con la etiqueta de envío y sin productos, como cualquier consulta por el costo.
+    { ...base, name: `costo-envio-con-la-etiqueta-de-envio-${style}`, state: { ...base.state, orderMode: "delivery" }, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Calle Inventada 1234")], expect: tells(FARE_NEAR) },
+    // En un pedido: "¿cobran el envío?" también es la pregunta por el costo; con otra pregunta pegada, o con la dirección cambiada después, no se dice un importe.
+    { ...base, name: `costo-envio-en-un-pedido-cobran-el-envio-${style}`, knowledge: "geo", script: TAKE, priorUpTo: 5, messages: [...askedAddress("Calle Inventada 1234"), agente(5, ASK_COVERAGE_TEXT), c(6, "¿Cobran el envío?")],
+      expect: { action: "reply", reason: "SHIPPING_FARE", exactText: FARE_NEAR } },
+    { ...base, name: `costo-envio-en-un-pedido-con-otra-pregunta-pegada-no-dice-el-importe-${style}`, knowledge: "geo", script: TAKE, priorUpTo: 5, messages: [...askedAddress("Calle Inventada 1234"), agente(5, ASK_COVERAGE_TEXT), c(6, "¿Cuánto sale el envío y puedo pagar con tarjeta?")],
+      expect: { action: "derive", reason: "SHIPPING_COST", textExcludes: ["$"] } },
+    { ...base, name: `costo-envio-en-un-pedido-con-la-direccion-cambiada-no-dice-el-importe-viejo-${style}`, knowledge: "geo", script: TAKE, priorUpTo: 5,
+      messages: [...askedAddress("Calle Inventada 1234"), agente(5, ASK_COVERAGE_TEXT), c(6, "La dirección correcta es Calle Lejana 9000, ¿se entendió?"), c(8, "¿Cuánto sale el envío?")], expect: { action: "derive", reason: "SHIPPING_COST", textExcludes: ["6.000"] } },
     // En un pedido con envío el costo queda en la ficha del operador; al cliente se le dice solo si lo pregunta.
     { ...base, name: `costo-envio-en-un-pedido-no-se-dice-por-iniciativa-propia-${style}`, knowledge: "geo", script: TAKE, messages: askedAddress("Calle Inventada 1234"),
       expect: { action: "reply", reason: "ORDER_QUESTION", textExcludes: ["$", "6.000", "sale"], order: { noteIncludes: ["Distancia en línea recta: 1,4 km. Tarifa de la planilla: $6.000, a confirmar por el operador."] } } },
@@ -1111,6 +1127,9 @@ export const CASES: readonly SimCase[] = [
     messages: [c(0, "¿Me recomendás algo para la tos?"), agente(1, "Un compañero del equipo te responde en breve."), c(3, "¿Y tienen jarabe inventado en stock?"), agente(4, "Ya se lo pasé al equipo, te responden en breve."), c(6, "¿Y la crema ficticia es para chicos?")],
     expect: { action: "derive", reason: "NO_CLEAR_TOPIC", needsHuman: true, exactText: "Ya se lo pasé al equipo, te responden en breve." } },
   ...["¿Me recomendás algo para la tos?", "me recomendas algo para la tos", "ME RECOMENDÁS ALGO PARA LA TOS??"].map((text, i): SimCase => ({ name: `en-horario-la-misma-consulta-repetida-no-lleva-texto-${i + 1}`, group: "call_center", knowledge: "con_call_center", state: A,
+    messages: [c(0, "¿Me recomendás algo para la tos?"), agente(1, "Un compañero del equipo te responde en breve."), c(3, text)], expect: { action: "derive", reason: "NO_CLEAR_TOPIC", needsHuman: true, noText: true } })),
+  // Revisión de Codex: "¿Y?" o la misma consulta con dos palabras más no son una consulta nueva.
+  ...["¿Y?", "¿Me recomendás algo para la tos, por favor?", "hola? me recomendas algo para la tos", "y? alguien?"].map((text, i): SimCase => ({ name: `en-horario-la-misma-consulta-con-otras-palabras-no-lleva-texto-${i + 1}`, group: "call_center", knowledge: "con_call_center", state: A,
     messages: [c(0, "¿Me recomendás algo para la tos?"), agente(1, "Un compañero del equipo te responde en breve."), c(3, text)], expect: { action: "derive", reason: "NO_CLEAR_TOPIC", needsHuman: true, noText: true } })),
   { name: "en-horario-consulta-nueva-sin-mensaje-nuevo-no-escribe", group: "call_center", knowledge: "con_call_center", state: A,
     messages: [c(0, "¿Me recomendás algo para la tos?"), agente(1, "Un compañero del equipo te responde en breve."), c(3, "¿Y tienen jarabe inventado en stock?"), agente(4, "Ya se lo pasé al equipo, te responden en breve.")], expect: { action: "derive", reason: "NO_CLEAR_TOPIC", needsHuman: true, noText: true } },

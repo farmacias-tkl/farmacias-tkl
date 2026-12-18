@@ -124,6 +124,8 @@ test("18/12 · el importe del envío vale para la planilla, el día y el servici
     const withZones = (changed: typeof zones) => Object.assign(Object.create(source), { deliveryZones: () => changed }) as typeof source;
     assert.equal(check(snapshot, withZones(zones.map((z) => (z.fare === null ? z : { ...z, fare: { ...z.fare, upTo: 7000 } })))), "recalculate", name);
     assert.equal(check(snapshot, withZones(zones.map((z) => ({ ...z, fare: null })))), "recalculate", name);
+    // Revisión de Codex: cambió el límite, y el importe sigue figurando en la fila.
+    assert.equal(check(snapshot, withZones(zones.map((z) => (z.fare === null ? z : { ...z, fare: { ...z.fare, limitKm: 0.5 } })))), "recalculate", name);
     assert.equal(check(snapshot, withZones([])), "recalculate", name);
     // Se apagó el servicio de mapas.
     assert.notEqual(check({ ...snapshot, config: { ...snapshot.config, geolocation: undefined } }), "keep", name);

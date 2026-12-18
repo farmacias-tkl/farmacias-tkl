@@ -479,19 +479,23 @@ const ADDRESS_PATTERNS: RegExp[] = [
  * Una dirección sin palabra de calle ("cerca de Los Inventados 742", "¿hacen envíos a Los Inventados 742?") (18/12). Solo en
  * los mensajes del cliente, y solo cuando el mensaje dice dónde: sin eso no se distingue de "ibuprofeno 600".
  */
-const LOOSE_STOP = "las|los|unas|unos|hasta|desde|horas?|casa|domicilio|siempre|ahora|hoy|ma[nñ]ana|partir|solo|casi|m[aá]s|menos|total|eso|esa|ese|esto|esta|este|todo|toda|cada|para|por|con|sin|que|mis?|tus?|sus?";
+const LOOSE_STOP = "las|los|unas|unos|hasta|desde|horas?|casa|domicilio|siempre|ahora|hoy|ma[nñ]ana|partir|solo|casi|m[aá]s|menos|total|eso|esa|ese|esto|esta|este|todo|toda|cada|para|por|con|sin|que|mis?|tus?|sus?|stock|tratamiento|falta|existencia";
 const LOOSE_WORD = `(?!(?:${LOOSE_STOP})(?![${L}]))[${L}]{3,}`;
-const LOOSE_NAME = `(?:(?:los|las|el|la|del|de|san|santa|dr|dra|doctor|doctora|general|gral|pte|presidente|ing|ingeniero)\\.?\\s+)*${LOOSE_WORD}(?:\\s+(?:de\\s+la\\s+|de\\s+los\\s+|del\\s+|de\\s+)?${LOOSE_WORD}){0,2}`;
+const LOOSE_NAME = `(?:\\p{Nd}{1,2}\\s+de\\s+)?(?:(?:los|las|el|la|del|de|san|santa|dr|dra|doctor|doctora|general|gral|pte|presidente|ing|ingeniero)\\.?\\s+)*${LOOSE_WORD}(?:\\s+(?:de\\s+la\\s+|de\\s+los\\s+|del\\s+|de\\s+)?${LOOSE_WORD}){0,2}`;
 /** El número es una altura: no una concentración, una cantidad, una hora ni un importe. */
 const LOOSE_NUMBER = `\\p{Nd}{1,5}(?![${LN}])(?![.,:]\\p{Nd})(?!\\s*(?:mg|mcg|ml|cc|g|gr|grs|kg|ui|u|%|cm|mm|comp|comprimidos?|c[aá]psulas?|caps|tabletas?|unidades|cajas?|hs|h|horas?|min|minutos?|d[ií]as?|semanas?|mes(?:es)?|a[nñ]os?|pesos|cuotas?|veces|x)(?![${L}]))(?!\\s*[x×]\\s*\\p{Nd})`;
-const LOOSE_ALWAYS = new RegExp(`((?<![${L}])(?:cerca\\s+de|a\\s+la\\s+altura\\s+de|altura\\s+de|vivo\\s+(?:en|por)|estoy\\s+(?:en|por)|queda\\s+(?:en|por)|esquina\\s+de)\\s+(?:la\\s+)?)${LOOSE_NAME}\\s+${LOOSE_NUMBER}`, "giu");
+const LOOSE_ALWAYS = new RegExp(`((?<![${L}])(?:cerca\\s+de|a\\s+la\\s+altura\\s+de|altura\\s+de|vivo\\s+(?:en|por)|estoy\\s+(?:en|por)|mi\\s+(?:casa|depto|departamento|domicilio)\\s+queda\\s+(?:en|por)|esquina\\s+de)\\s+(?:la\\s+)?)${LOOSE_NAME}\\s+${LOOSE_NUMBER}`, "giu");
+/** Una esquina sin altura ("estoy en Inventados y Supuestas"): solo si dice dónde está y la oración termina ahí. */
+const LOOSE_CORNER = new RegExp(`((?<![${L}])(?:vivo\\s+(?:en|por)|estoy\\s+(?:en|por)|mi\\s+(?:casa|depto|departamento|domicilio)\\s+queda\\s+(?:en|por))\\s+(?:la\\s+)?)${LOOSE_NAME}\\s+(?:y|e|esquina|esq\\.?)\\s+${LOOSE_NAME}(?=\\s*(?:[.,;?!\\n]|$))`, "giu");
+/** "¿Hacen envíos a Inventados esquina Supuestas?": lo que sigue a "esquina" ya se tapó; acá se va la primera calle, que quedó pegada a la marca. */
+const LOOSE_CORNER_AFTER_PREPOSITION = new RegExp(`((?<![${L}])(?:a|en|hasta|por)\\s+)${LOOSE_NAME}\\s+(?=[${MARK_RANGE}])`, "giu");
 const LOOSE_AFTER_PREPOSITION = new RegExp(`((?<![${L}])(?:a|en|hasta|por)\\s+)${LOOSE_NAME}\\s+${LOOSE_NUMBER}`, "giu");
 /** El mensaje habla de un envío o de dónde está: ahí "a Los Inventados 742" es una dirección. */
-const LOOSE_CUE = new RegExp(`(?<![${L}])(?:env[ií][oa]s?|env[ií]an?|enviar|mandan?|mandar|mand[aá]s|llevan?|llevar|llegan?|llegar|entregan?|entrega|delivery|cadete|reparto|zona|direcci[oó]n|vivo|estoy|queda|cerca|altura|ubicad[oa])(?![${L}])`, "iu");
+const LOOSE_CUE = new RegExp(`(?<![${L}])(?:env[ií][oa]s?|env[ií]an?|enviar|mandan?|mandar|mand[aá]s|llevan?|llevar|llegan?|llegar|entregan?|entrega|delivery|cadete|reparto|zona|direcci[oó]n|vivo|estoy|cerca|altura|ubicad[oa])(?![${L}])`, "iu");
 
 function replaceLooseAddresses(text: string, w: Work): string {
-  const out = text.replace(LOOSE_ALWAYS, (_, lead: string) => lead + w.mark("DIRECCION"));
-  return LOOSE_CUE.test(text) ? out.replace(LOOSE_AFTER_PREPOSITION, (_, lead: string) => lead + w.mark("DIRECCION")) : out;
+  const out = text.replace(LOOSE_ALWAYS, (_, lead: string) => lead + w.mark("DIRECCION")).replace(LOOSE_CORNER, (_, lead: string) => lead + w.mark("DIRECCION"));
+  return LOOSE_CUE.test(text) ? out.replace(LOOSE_CORNER_AFTER_PREPOSITION, (_, lead: string) => lead + w.mark("DIRECCION")).replace(LOOSE_AFTER_PREPOSITION, (_, lead: string) => lead + w.mark("DIRECCION")) : out;
 }
 
 function replaceAddresses(text: string, w: Work, loose = false): string {

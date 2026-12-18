@@ -134,7 +134,7 @@ export function revalidate(decision: Decision, whole: ConversationSnapshot, deps
       // Y la respuesta a una consulta general de envío (17/12): sale con la 14 por detrás.
       || (gate.gate === 14 && decision.reason === "SHIPPING_INFO")
       // Y el costo del envío calculado por el código (18/12): el importe, la pregunta por el lugar o el texto de que lo confirma una persona.
-      || (gate.gate === 14 && gate.reason === "SHIPPING_COST" && byFare))
+      || (gate.gate === 14 && byFare))
       // En el modo redactado la consulta de envío sigue, y lo que se decida sale con la 14 por detrás (o la 15, si frenó la obra social).
       || (gate.gate === 14 && (decision.gate === 14 || decision.gate === 15) && (redactedShipping(s, form ?? null) || (decision.topic === "obras_sociales" && insurerShippingTurn(s, deps.knowledge, form ?? null))));
   if (!sameGate) return { action: "recalculate", reason: "GATE_CHANGED" };
@@ -206,7 +206,9 @@ export function revalidate(decision: Decision, whole: ConversationSnapshot, deps
     if (knowledge === null || !faresByCode(s, knowledge) || (fareTurn(s, knowledge, form ?? null) === null && !orderFareTurn(s, form ?? null)) || arDay(decision.decidedAt) !== arDay(s.now)) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
     if (decision.template === "SHIPPING_FARE") {
       const fare = knowledge.deliveryZones?.().find((zone) => zone.name === decision.shippingFare?.zone)?.fare ?? null;
-      if (fare === null || decision.shippingFare === undefined || (fare.upTo !== decision.shippingFare.fare && fare.beyond !== decision.shippingFare.fare) || decision.text !== fareText(decision.shippingFare.fare)) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
+      // La fila de la zona tiene que ser la misma con que se calculó: el límite y los dos importes.
+      const table = decision.shippingFare?.table;
+      if (fare === null || decision.shippingFare === undefined || table === undefined || fare.limitKm !== table.limitKm || fare.upTo !== table.upTo || fare.beyond !== table.beyond || decision.text !== fareText(decision.shippingFare.fare)) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
     }
     if (decision.template === "SHIPPING_TO_PERSON" && decision.text !== null) {
       // Si el chat cerró o abrió, el texto es otro.

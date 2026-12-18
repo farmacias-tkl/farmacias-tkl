@@ -56,6 +56,9 @@ const SHIPPING_COST = word(
   + `|cobran (?:el |los |por el |por los )?${SHIPPING}`);
 /** ¿Pregunta cuánto sale el envío, con esas palabras? */
 export const asksShippingCost = (text: string): boolean => SHIPPING_COST.test(text);
+/** ¿Es esa pregunta y nada más? "¿Cuánto sale el envío y puedo pagar con tarjeta?" trae otra pegada. */
+export const asksOnlyShippingCost = (text: string): boolean => SHIPPING_COST.test(text)
+  && text.replace(SHIPPING_COST, " ").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().split(/[^a-z0-9]+/).every((w) => w === "" || FILLER.has(w));
 /** "¿Y cuánto sale?", sin decir qué: es el del envío solo si se venía hablando del envío. */
 const ONLY_PRICE = new RegExp(`^\\s*(?:y\\s+)?(?:a\\s+)?cu[aá]nto\\s+(?:me\\s+|nos\\s+)?${PRICE_VERB}\\s*$`, "iu");
 /** Si hacen envíos y a dónde. */

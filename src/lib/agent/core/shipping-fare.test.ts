@@ -4,7 +4,7 @@
  *   npx tsx src/lib/agent/core/shipping-fare.test.ts
  */
 import assert from "node:assert/strict";
-import { fareOutcome, fareText, shippingPlace, straightQuote, toPersonText, SHIPPING_ASK_STREET, STRAIGHT_FACTOR } from "./shipping-fare";
+import { fareOutcome, fareText, isCityZone, shippingPlace, straightQuote, toPersonText, SHIPPING_ASK_STREET, STRAIGHT_FACTOR } from "./shipping-fare";
 import type { DeliveryZone } from "./geo";
 
 let passed = 0;
@@ -38,6 +38,18 @@ test("en línea recta: hasta el límite dividido por el factor es el importe has
   assert.deepEqual(straightQuote(5, zone), { km: 5, fare: 8000, doubt: false });
   assert.deepEqual(straightQuote(8.5, zone), { km: 8.5, fare: 8000, doubt: false });
   assert.deepEqual(straightQuote(2, { ...zone, fare: null }), { km: 2, fare: null, doubt: false });
+});
+test("revisión de Codex · un producto con su concentración no es una calle, y con dos direcciones vale la última", () => {
+  for (const text of ["¿Cuánto sale el envío para ibuprofeno 600?", "hacen envios? es para ibuprofeno 600", "cuanto sale el envio por actron 600"]) assert.equal(shippingPlace(text, KNOWN), null, text);
+  assert.deepEqual(shippingPlace("Es para Calle Inventada 1234", KNOWN), { text: "Calle Inventada 1234", kind: "address" });
+  assert.deepEqual(shippingPlace("¿Cuánto sale el envío a Calle Inventada 1234?\nPerdón, es Calle Lejana 9000", KNOWN), { text: "Calle Lejana 9000", kind: "address" });
+});
+test("revisión de Codex · una zona de barrios porteños es de CABA; una de Provincia o mezclada, no", () => {
+  assert.equal(isCityZone({ ...zone, localities: ["Palermo", "Recoleta"] }), true);
+  assert.equal(isCityZone({ ...zone, localities: ["CABA"] }), true);
+  assert.equal(isCityZone({ ...zone, localities: ["Palermo", "Munro"] }), false);
+  assert.equal(isCityZone({ ...zone, localities: ["Villa Ficticia"] }), false);
+  assert.equal(isCityZone({ ...zone, localities: [] }), false);
 });
 test("qué se hace con cada resultado", () => {
   const placed = { zone: "CABA", originBranchId: "a" };
