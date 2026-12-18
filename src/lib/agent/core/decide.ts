@@ -57,9 +57,9 @@ import { asksCap, asksCapClearly, asksClinical, COMPOUNDED_TEXT, insistsInText, 
 import { menuInCharge, runGates, windowClosed, type DeriveReason, type SilentReason } from "./gates";
 import { haversineKm, type GeoClient } from "./geo";
 import { areaKey } from "./geo-areas";
-import { deliveryFor, geoFor, knownPlaces, locateMessage, nearestToMessage } from "./geo-locate";
-import { fareOutcome, fareText, isCityZone, shippingPlace, toPersonText, SHIPPING_ASK_LOCALITY, SHIPPING_ASK_STREET_AGAIN, SHIPPING_FREE_TEXT, type PersonWhy } from "./shipping-fare";
-import { PLACE_ASKS, answeredPlace, asksPlace, placeAt, placeText, streetOf, type PlaceAsk, type PlaceText } from "./geo-place";
+import { deliveryFor, geoFor, knownPlaces, locateMessage, nearestToMessage, type DeliveryInfo } from "./geo-locate";
+import { fareOutcome, fareText, isCityZone, shippingPlace, toPersonText, SHIPPING_ASK_CROSS, SHIPPING_ASK_LOCALITY, SHIPPING_ASK_STREET_AGAIN, SHIPPING_FREE_TEXT, type PersonWhy } from "./shipping-fare";
+import { PLACE_ASKS, answeredPlace, asksPlace, crossPlaces, placeAt, placeText, streetOf, type PlaceAsk, type PlaceText } from "./geo-place";
 import { ALSO_NEAR_KM, NEAR_ASK_AREA_TEXT, NEAR_ASK_TEXT, NEAR_OFFER_TEXT, asksNearness, knownPlaceIn, looksLikeStreet, nearPlaceText, nearestText, placePartOf } from "./nearness";
 import { ASK_DELIVERY_ZONE_START, SAYS_DELIVERY, zoneNamedIn } from "./delivery-zone";
 import { specialDaysAsked, specialShippingText } from "./special-shipping";
@@ -678,7 +678,20 @@ function lastTurn(s: ConversationSnapshot): { turn: SnapshotMessage[]; previous:
  * respuesta a "pasame tu calle y altura"? `null`: no, y sigue el camino de siempre. `place`: el lugar para ubicar, o `null` si no dijo
  * ninguno. Con un pedido armado, un envío en curso o un asunto para una persona, no. También la usa la revalidación.
  */
-export function fareTurn(s: ConversationSnapshot, knowledge: KnowledgeSource, form: OrderForm | null): { place: PlaceText | null; messageId: string; at: Date; askedLocality: boolean; alsoAsks: boolean } | null {
+/** Las tandas del cliente de la más nueva a la más vieja, cada una con lo último que le había dicho el agente justo antes. */
+function turnsBack(s: ConversationSnapshot): Array<{ text: string; asked: string | null }> {
+  const visible = saidInSegment(s), out: Array<{ text: string; asked: string | null }> = [];
+  let end = visible.length;
+  while (end > 0 && out.length < 4) {
+    let from = end;
+    while (from > 0 && visible[from - 1].author === "customer") from--;
+    if (from === end) { end--; continue; }
+    out.push({ text: visible.slice(from, end).map((m) => m.text as string).join("\n"), asked: from > 0 ? (visible[from - 1].text as string) : null });
+    end = from;
+  }
+  return out;
+}
+export function fareTurn(s: ConversationSnapshot, knowledge: KnowledgeSource, form: OrderForm | null): { place: PlaceText | null; alternatives: PlaceText[]; messageId: string; at: Date; askedLocality: boolean; askedCross: boolean; alsoAsks: boolean } | null {
   if ((form !== null && hasOrder(form)) || s.orderMode === "pickup") return null;
   if (asksForProduct(s.messages, s.segmentStartAt) || orderedInSegment(s.messages, s.segmentStartAt) || saysInProgress(shippingSaid(s))) return null;
   const { turn, previous, before } = lastTurn(s);
@@ -694,13 +707,24 @@ export function fareTurn(s: ConversationSnapshot, knowledge: KnowledgeSource, fo
   if (waiting && !address && (/[?¿]/.test(text) || STARTS_QUERY.test(text) || isGreetingOnly(text) || isClosingOnly(text) || !answersShippingAddress(s))) return null;
   const places = knownPlaces(knowledge);
   const askedLocality = previous !== null && (previous.text as string).includes(SHIPPING_ASK_LOCALITY);
-  const prior = askedLocality ? shippingPlace(before, places) : null;
-  const place = prior !== null && prior.kind === "address" ? answeredPlace(text, prior.text, places) : shippingPlace(text, places);
+  const askedCross = previous !== null && (previous.text as string).includes(SHIPPING_ASK_CROSS);
+  // El lugar de cada tanda, leído con la pregunta que contesta: el barrio se suma a la dirección que había dicho antes.
+  const back = turnsBack(s);
+  const placeOf = (i: number): PlaceText | null => {
+    const said = back[i];
+    if (said === undefined) return null;
+    const prior = said.asked !== null && said.asked.includes(SHIPPING_ASK_LOCALITY) ? placeOf(i + 1) : null;
+    return prior !== null && prior.kind === "address" ? answeredPlace(said.text, prior.text, places) : shippingPlace(said.text, places);
+  };
+  // "¿Entre qué calles queda?": la esquina de la calle que había dicho con cada una de las que nombra.
+  const street = askedCross ? placeOf(1) : null;
+  const corners = street !== null && street.kind === "address" ? crossPlaces(text, street) : [];
+  const place = askedCross ? corners[0] ?? null : placeOf(0);
   // Sin que se le haya pedido la dirección, lo que parecía una dirección y no lo es ("envío para ibuprofeno 600") no es esta consulta.
   if (!waiting && place?.kind !== "address") return null;
   const last = turn[turn.length - 1];
   // Con otra pregunta al lado, lo otro no queda contestado: la conversación se marca para una persona.
-  return { place, messageId: last.id, at: new Date(last.at), askedLocality, alsoAsks: (text.match(/\?+/g) ?? []).length > 1 };
+  return { place, alternatives: corners.slice(1), messageId: last.id, at: new Date(last.at), askedLocality, askedCross, alsoAsks: (text.match(/\?+/g) ?? []).length > 1 };
 }
 /**
  * En un pedido con envío (18/12): ¿lo último que escribió es la pregunta por el costo del envío, y nada más, con la dirección ya ubicada?
@@ -887,19 +911,29 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     let decided: Decision | null;
     if (fareAsked.place === null || fareAsked.place.kind !== "address") {
       // Un barrio suelto o un lugar de referencia: se le pide la calle y la altura, una vez más. Después lo confirma una persona.
-      decided = fareAsked.askedLocality || agentSaid(SHIPPING_ASK_STREET_AGAIN) ? toPerson("no_ubicada", null) : asks(SHIPPING_ASK_STREET_AGAIN);
+      decided = fareAsked.askedCross ? toPerson("ambigua", null) : fareAsked.askedLocality || agentSaid(SHIPPING_ASK_STREET_AGAIN) ? toPerson("no_ubicada", null) : asks(SHIPPING_ASK_STREET_AGAIN);
     } else {
       // Lo que ya se calculó para este mismo mensaje no se busca de nuevo (una vuelta por una nota interna, o una sugerencia sin mandar).
       const kept = form !== null && form.delivery !== undefined && form.delivery.messageId === fareAsked.messageId ? (({ messageId: _id, ...rest }) => rest)(form.delivery) : null;
-      const info = kept ?? await deliveryFor(fareGeo, fareAsked.place, { zones, doubtKm: knowledge.deliveryDoubtKm?.(), branchPoint: (id) => knowledge.branchPoint?.(id) ?? null, known: knownPlaces(knowledge) });
+      const lookup = (place: PlaceText) => deliveryFor(fareGeo, place, { zones, doubtKm: knowledge.deliveryDoubtKm?.(), branchPoint: (id) => knowledge.branchPoint?.(id) ?? null, known: knownPlaces(knowledge) });
+      let info = kept ?? await lookup(fareAsked.place);
+      // Dijo dos calles ("entre X y Z"): si la esquina con la primera no se ubica, se prueba con la otra.
+      // Y si las dos se ubican y no dan lo mismo (otra zona, otro importe), no se elige: lo confirma una persona.
+      for (const other of kept === null ? fareAsked.alternatives : []) {
+        const second = await lookup(other);
+        const located = (d: DeliveryInfo | null) => d !== null && d.result !== "no_ubicada" && d.result !== "ambigua" && d.result !== "sin_servicio";
+        if (!located(info)) info = second;
+        else if (located(second) && info !== null && second !== null && (second.result !== info.result || second.zone !== info.zone || second.fare !== info.fare)) info = { result: "ambigua", zone: null, originBranchId: null, km: null, fare: null };
+      }
       // Lo que se calculó queda en la ficha, para la nota del operador: ni la dirección ni las coordenadas.
       if (form !== null && info !== null) {
         if (!form.billing.address) setField(form, "address", true, "cliente", { at: fareAsked.at.getTime(), messageId: fareAsked.messageId, by: "cliente" });
         form.delivery = { ...info, messageId: fareAsked.messageId };
       }
       const zone = info === null || info.zone === null ? undefined : zones.find((z) => z.name === info.zone);
-      const outcome = fareOutcome(info, { plan: planInTalk(s, knowledge, form) !== null, cityZone: isCityZone(zone), askedLocality: fareAsked.askedLocality || agentSaid(SHIPPING_ASK_LOCALITY) });
-      decided = outcome.kind === "ask" ? asks(SHIPPING_ASK_LOCALITY)
+      const outcome = fareOutcome(info, { plan: planInTalk(s, knowledge, form) !== null, cityZone: isCityZone(zone), askedLocality: fareAsked.askedLocality || agentSaid(SHIPPING_ASK_LOCALITY),
+        hasLocality: fareAsked.place.locality !== undefined, askedCross: fareAsked.askedCross || agentSaid(SHIPPING_ASK_CROSS) || fareAsked.place.unsure === true });
+      decided = outcome.kind === "ask" ? asks(outcome.ask === "cross" ? SHIPPING_ASK_CROSS : SHIPPING_ASK_LOCALITY)
         : outcome.kind === "person" ? toPerson(outcome.why, outcome.zone)
         : can === null ? null
         : { ...base, ...about, action: can, needsHuman: can !== "reply" || fareAsked.alsoAsks, reason: "SHIPPING_FARE", template: outcome.kind === "free" ? "SHIPPING_FREE" : "SHIPPING_FARE", text: outcome.kind === "free" ? SHIPPING_FREE_TEXT : fareText(outcome.fare),

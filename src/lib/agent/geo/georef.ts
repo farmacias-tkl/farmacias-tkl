@@ -24,6 +24,10 @@ const SAME_PLACE_KM = 1;
 const MAX_RESULTS = 500;
 /** En cuántas zonas se busca una dirección sin localidad. Con más, se pregunta: el límite es de 40 consultas por minuto. */
 const MAX_AREAS = 5;
+/** Con más lugares distintos que estos no se ofrece elegir. */
+const MAX_OPTIONS = 6;
+/** Dos filas con el mismo punto (la misma altura en el límite entre dos comunas). */
+const SAME_POINT_KM = 0.05;
 
 export interface GeorefOptions { fetch?: typeof fetch; timeoutMs?: number }
 
@@ -77,7 +81,9 @@ export function georefClient(options: GeorefOptions = {}): GeoClient {
       const body: unknown = await response.json();
       const list = isObject(body) ? body[kind] : null;
       if (!isObject(body) || !Array.isArray(list)) return null;
-      return { rows: list.filter(isObject), cut: typeof body.total === "number" && body.total > list.length };
+      // "total" cuenta las calles candidatas, no las filas: una avenida de la ciudad figura una vez por comuna, y vuelven solo las que
+      // admiten esa altura (18/12). La respuesta vino cortada cuando trae todas las filas que se pidieron.
+      return { rows: list.filter(isObject), cut: list.length >= MAX_RESULTS };
     } catch { return null; } finally { clearTimeout(timer); }
   }
 
@@ -99,8 +105,16 @@ export function georefClient(options: GeorefOptions = {}): GeoClient {
     if (found.length === 0) return { ok: false, reason: "not_found" };
     const here = found.filter((f) => inside(f.point));
     if (here.length === 0) return { ok: false, reason: "outside" };
-    if (here.some((f) => haversineKm(f.point, here[0].point) > SAME_PLACE_KM)) return { ok: false, reason: "ambiguous" };
-    return { ok: true, point: here[0].point, precise, areas: here[0].areas };
+    // Los lugares distintos: lo que está a menos de 1 km de otro ya visto es el mismo, y suma sus barrios (el límite entre dos comunas).
+    const places: Array<{ point: GeoPoint; areas: string[] }> = [];
+    for (const f of here) {
+      const same = places.find((p) => haversineKm(p.point, f.point) <= SAME_PLACE_KM);
+      if (same === undefined) places.push({ point: f.point, areas: [...f.areas] });
+      // Solo si es el mismo punto: a unas cuadras puede ser otro barrio, y la zona se decide con el del punto que se usa.
+      else if (haversineKm(same.point, f.point) <= SAME_POINT_KM) for (const area of f.areas) if (!same.areas.includes(area)) same.areas.push(area);
+    }
+    if (places.length > 1) return { ok: false, reason: "ambiguous", ...(precise && places.length <= MAX_OPTIONS ? { options: places } : {}) };
+    return { ok: true, point: places[0].point, precise, areas: places[0].areas };
   };
 
   async function locateAddress(place: PlaceText, around: readonly string[]): Promise<GeoLookup> {

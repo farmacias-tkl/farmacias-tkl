@@ -15,7 +15,7 @@
  * La dirección no sale de acá: ni la respuesta, ni la decisión, ni la nota la repiten. PURO.
  */
 import { answersLaterText, outOfHoursText } from "./call-center-hours";
-import { areaKey, isPublicPlace, searchArea } from "./geo-areas";
+import { areaKey, isCityLocality, isPublicPlace, searchArea } from "./geo-areas";
 import { PLACE_ASKS, placeText, type PlaceAsk, type PlaceText } from "./geo-place";
 import type { DeliveryZone } from "./geo";
 import type { DeliveryInfo } from "./geo-locate";
@@ -29,6 +29,8 @@ export const SHIPPING_ASK_STREET = "Pasame tu calle y altura, o una esquina, y t
 export const SHIPPING_ASK_STREET_AGAIN = "Para decirte el costo necesito la calle y la altura, o una esquina.";
 /** La dirección no se ubica, o hay más de una igual: se le pregunta una vez. */
 export const SHIPPING_ASK_LOCALITY = `${PLACE_ASKS.locality} Así te digo el costo.`;
+/** Con el barrio o la localidad sigue habiendo más de una: una pregunta más concreta, una vez. Nombra "calle y altura": lo que conteste se reemplaza entero antes de llegar al modelo (pii-filter.ts). */
+export const SHIPPING_ASK_CROSS = "Hay más de un lugar con esa calle y altura. ¿Entre qué calles queda?";
 export const SHIPPING_FREE_TEXT = "El envío a esa dirección es sin cargo.";
 export const fareText = (fare: number): string => `El envío a esa dirección sale $${fare.toLocaleString("es-AR")}.`;
 /** Con estos empieza lo que el código le dice cuando el costo lo confirma una persona. */
@@ -37,7 +39,7 @@ const OUTSIDE_TO_PERSON = "A esa dirección el envío te lo confirma un compañe
 const zoneToPerson = (zone: string): string => `En ${zone} el costo te lo confirma un compañero.`;
 /** ¿Ese texto del agente le pide la dirección para decirle el costo? */
 export const asksFarePlace = (text: string | null): boolean => text !== null && (text.includes(SHIPPING_ASK_STREET) || text.includes(SHIPPING_ASK_STREET.charAt(0).toLowerCase() + SHIPPING_ASK_STREET.slice(1))
-  || text.includes(SHIPPING_ASK_STREET_AGAIN) || text.includes(SHIPPING_ASK_LOCALITY));
+  || text.includes(SHIPPING_ASK_STREET_AGAIN) || text.includes(SHIPPING_ASK_LOCALITY) || text.includes(SHIPPING_ASK_CROSS));
 /** ¿Ese texto del agente es una respuesta de este cálculo? Para la revalidación y para no leerlo como otra cosa. */
 export const isFareToPerson = (text: string): boolean => text.startsWith(TO_PERSON) || text.startsWith(OUTSIDE_TO_PERSON) || /^En .{1,80} el costo te lo confirma un compañero\./.test(text);
 
@@ -45,7 +47,7 @@ export type PersonWhy = "duda" | "sin_tarifa" | "sin_distancia" | "fuera_de_zona
 export type FareOutcome =
   | { kind: "fare"; fare: number }
   | { kind: "free" }
-  | { kind: "ask"; ask: PlaceAsk }
+  | { kind: "ask"; ask: PlaceAsk | "cross" }
   | { kind: "person"; why: PersonWhy; zone: string | null };
 
 /**
@@ -70,15 +72,18 @@ export function straightQuote(straightKm: number, zone: DeliveryZone): { km: num
 /** ¿La zona es toda de CABA? Con el plan anticonceptivos, ahí el envío es sin cargo. */
 export const isCityZone = (zone: DeliveryZone | undefined): boolean => zone !== undefined && zone.localities.length > 0
   // "CABA", o un barrio porteño de la lista pública: una zona puede estar cargada por barrios.
-  && zone.localities.every((l) => areaKey(l) === "caba" || (isPublicPlace(l) && searchArea(l).province === "02"));
+  && zone.localities.every((l) => areaKey(l) === "caba" || ((isPublicPlace(l) || isCityLocality(l)) && searchArea(l).province === "02"));
 
 /**
  * Qué se hace con lo que dio el cálculo. `plan`: consulta con el plan de envío sin cargo. `cityZone`: la zona
- * es toda de CABA. `askedLocality`: ya se le preguntó el barrio o la localidad en esta consulta.
+ * es toda de CABA. `askedLocality`: ya se le preguntó el barrio o la localidad en esta consulta. `hasLocality`: la dijo
+ * con la dirección. `askedCross`: ya se le preguntó entre qué calles queda.
  */
-export function fareOutcome(info: DeliveryInfo | null, ctx: { plan: boolean; cityZone: boolean; askedLocality: boolean }): FareOutcome {
+export function fareOutcome(info: DeliveryInfo | null, ctx: { plan: boolean; cityZone: boolean; askedLocality: boolean; hasLocality?: boolean; askedCross?: boolean }): FareOutcome {
   if (info === null) return { kind: "person", why: "no_ubicada", zone: null };
-  if (info.result === "ambigua" || info.result === "no_ubicada") return ctx.askedLocality ? { kind: "person", why: info.result, zone: null } : { kind: "ask", ask: "locality" };
+  // Más de un lugar con esa dirección: primero el barrio; si con el barrio sigue, entre qué calles; después, una persona.
+  if (info.result === "ambigua") return !ctx.askedLocality && ctx.hasLocality !== true ? { kind: "ask", ask: "locality" } : ctx.askedCross !== true ? { kind: "ask", ask: "cross" } : { kind: "person", why: "ambigua", zone: null };
+  if (info.result === "no_ubicada") return ctx.askedLocality || ctx.askedCross === true ? { kind: "person", why: info.result, zone: null } : { kind: "ask", ask: "locality" };
   if (info.result === "fuera_de_zona" || info.result === "sin_servicio") return { kind: "person", why: info.result, zone: null };
   // Con el plan, dentro de CABA no hay importe que decir ni que confirmar.
   if (ctx.plan && ctx.cityZone) return { kind: "free" };
@@ -86,7 +91,8 @@ export function fareOutcome(info: DeliveryInfo | null, ctx: { plan: boolean; cit
   return { kind: "person", why: info.result === "ok" ? "sin_tarifa" : info.result, zone: info.zone };
 }
 
-const SENTENCES = /[?¿!¡\n]+|\.(?=\s|$)/;
+/** El punto de una abreviatura ("V. Urquiza", "Cap. Fed.") no termina la oración. */
+const SENTENCES = /[?¿!¡\n]+|(?<!(?<![\p{L}\d])(?:v|va|pque|pq|pto|gral|grl|cap|fed|av|avda|sta|sto|dr))\.(?=\s|$)/iu;
 /** Lo que sigue a "envío a", "llegan hasta", "es para": ahí está el lugar. */
 const TO = /(?<!\p{L})(?:env[ií]os?|delivery|domicilio|llegan|llegar|env[ií]an|enviar|mandan|mandar|llevan|llevar|entregan|entregar|reparten|estoy|estamos|vivo|vivimos)\s+(?:a|al|hasta|en)\s+(.+)$/iu;
 /** "Es para…", "envío para…": puede seguir un producto ("para ibuprofeno 600"). Vale solo si lo que sigue empieza como una calle. */

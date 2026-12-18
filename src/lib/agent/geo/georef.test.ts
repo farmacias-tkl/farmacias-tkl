@@ -46,6 +46,8 @@ function fake(answer: (path: string, params: Params) => unknown, status = 200) {
   return { sent, client: georefClient({ fetch: fetchFake }) };
 }
 const rows = (...list: Row[]) => ({ cantidad: list.length, total: list.length, direcciones: list.map(address) });
+/** Vinieron todas las filas que se pidieron: puede haber más. */
+const full = (r: Row) => rows(...Array.from({ length: 500 }, () => r));
 const place = (message: string, known: string[] = []) => { const p = placeText(message, known); assert.ok(p, message); return p; };
 
 test("con la localidad: filtra por provincia, manda solo la calle y la altura, y vuelve el punto con su zona", async () => {
@@ -62,7 +64,8 @@ test("una localidad del conurbano filtra por su partido, y entre calles iguales 
   assert.ok(r.ok && r.point.lat === -34.53);
   assert.deepEqual(sent.map((s) => s.params), [{ direccion: "Ficticio 2100", provincia: "06", departamento: "Vicente López", max: "500" }]);
   // Con el nombre del partido solo no alcanza para elegir: es ambiguo.
-  assert.deepEqual(await client.locate(place("Ficticio 2100, Vicente López")), { ok: false, reason: "ambiguous" });
+  const whole = await client.locate(place("Ficticio 2100, Vicente López"));
+  assert.ok(!whole.ok && whole.reason === "ambiguous" && whole.options?.length === 2);
 });
 
 test("sin localidad busca donde se atiende, según la planilla; si no hay dónde, o dijo un lugar que no se conoce, es ambiguo y no sale nada", async () => {
@@ -91,14 +94,16 @@ test("el nombre de la calle tiene que coincidir: ni por una parte, ni por pareci
 
 test("dos lugares a más de 1 km: ambiguo; cerca uno de otro, no; sin coordenadas, no se usa; fuera del área, tampoco", async () => {
   const run = (...list: Row[]) => fake(() => rows(...list)).client.locate(place("Inventada 1234, CABA"));
-  assert.deepEqual(await run({ street: "INVENTADA" }, { street: "INVENTADA", lat: -34.65 }), { ok: false, reason: "ambiguous" });
+  // Dos lugares distintos: no se elige, y van los dos para quien sepa las zonas de envío.
+  assert.deepEqual(await run({ street: "INVENTADA" }, { street: "INVENTADA", lat: -34.65 }), { ok: false, reason: "ambiguous", options: [
+    { point: { lat: -34.6, lng: -58.42 }, areas: ["Comuna 5", "Ciudad Autónoma de Buenos Aires"] }, { point: { lat: -34.65, lng: -58.42 }, areas: ["Comuna 5", "Ciudad Autónoma de Buenos Aires"] }] });
   assert.equal((await run({ street: "INVENTADA" }, { street: "INVENTADA", lat: -34.601 })).ok, true);
   assert.deepEqual(await run({ street: "INVENTADA", lat: null, lng: null }), { ok: false, reason: "not_found" });
   assert.deepEqual(await run({ street: "INVENTADA", lat: -31.4, lng: -64.2 }), { ok: false, reason: "outside" });
   // Si la respuesta vino cortada, puede faltar otra calle igual.
-  const cut = fake(() => ({ ...rows({ street: "INVENTADA" }), total: 900 }));
+  const cut = fake(() => full({ street: "INVENTADA" }));
   assert.deepEqual(await cut.client.locate(place("Inventada 1234, CABA")), { ok: false, reason: "ambiguous" });
-  const cutOutside = fake(() => ({ ...rows({ street: "INVENTADA", lat: -31.4, lng: -64.2 }), total: 900 }));
+  const cutOutside = fake(() => full({ street: "INVENTADA", lat: -31.4, lng: -64.2 }));
   assert.deepEqual(await cutOutside.client.locate(place("Inventada 1234, CABA")), { ok: false, reason: "ambiguous" });
 });
 
@@ -107,8 +112,57 @@ test("de otra localidad del mismo partido no es la dirección que dijo", async (
   assert.deepEqual(await fake(() => rows(munro)).client.locate(place("Ficticio 2100, Florida")), { ok: false, reason: "not_found" });
   const mixed = await fake(() => rows(munro, { ...munro, locality: null, lat: -34.551 })).client.locate(place("Ficticio 2100, Florida"));
   assert.ok(mixed.ok && mixed.point.lat === -34.551, "la de la otra localidad no cuenta");
-  assert.deepEqual(await fake(() => ({ ...rows(munro), total: 900 })).client.locate(place("Ficticio 2100, Florida")), { ok: false, reason: "ambiguous" });
+  assert.deepEqual(await fake(() => full(munro)).client.locate(place("Ficticio 2100, Florida")), { ok: false, reason: "ambiguous" });
   assert.equal((await fake(() => rows({ ...munro, locality: null })).client.locate(place("Ficticio 2100, Florida"))).ok, true);
+});
+
+// 18/12, lo que se vio en Probar. Las calles son inventadas; la forma de la respuesta es la del servicio: en la ciudad una avenida
+// figura una vez por comuna, "total" cuenta esas calles candidatas (no las filas), y solo la comuna donde cae la altura trae coordenadas.
+const CITY_AVENUE = { cantidad: 4, total: 80, direcciones: [
+  { street: "AV SANTA INVENTADA", number: 2960, locality: "Palermo", partido: "Comuna 14", lat: null, lng: null },
+  { street: "AV SANTA INVENTADA", number: 2960, locality: "Retiro", partido: "Comuna 1", lat: null, lng: null },
+  { street: "AV SANTA INVENTADA", number: 2960, locality: "Recoleta", partido: "Comuna 2", lat: -34.591, lng: -58.407 },
+  { street: "AV FEDERICO INVENTADO", number: 2960, locality: "Chacarita", partido: "Comuna 15", lat: null, lng: null }].map(address) };
+test("18/12 · 'total' mayor que las filas no es una respuesta cortada: una avenida de la ciudad se ubica, se diga el barrio que se diga", async () => {
+  const there = { ok: true, point: { lat: -34.591, lng: -58.407 }, precise: true, areas: ["Recoleta", "Comuna 2", "Ciudad Autónoma de Buenos Aires"] };
+  for (const said of ["Palermo", "Recoleta", "CABA", "Capital", "capital federal", "Cap. Fed.", "Barrio Norte", "palermo"]) {
+    const { sent, client } = fake(() => CITY_AVENUE);
+    assert.deepEqual(await client.locate(place(`Av Santa inventada 2960, ${said}`)), there, said);
+    assert.deepEqual(sent.map((s) => s.params), [{ direccion: "Av Santa inventada 2960", provincia: "02", max: "500" }], said);
+  }
+});
+test("18/12 · en el límite entre dos comunas la misma altura viene dos veces, con el mismo punto: es un solo lugar, con los barrios de las dos", async () => {
+  const edge = { cantidad: 4, total: 34, direcciones: [
+    { street: "AV GRAL LAS INVENTADAS", number: 2890, locality: "Recoleta", partido: "Comuna 2", lat: null, lng: null },
+    { street: "AV GRAL LAS INVENTADAS", number: 2890, locality: null, partido: "Comuna 2", lat: -34.583, lng: -58.402 },
+    { street: "AV GRAL LAS INVENTADAS", number: 2890, locality: null, partido: "Comuna 14", lat: null, lng: null },
+    { street: "AV GRAL LAS INVENTADAS", number: 2890, locality: "Palermo", partido: "Comuna 14", lat: -34.583, lng: -58.402 }].map(address) };
+  assert.deepEqual(await fake(() => edge).client.locate(place("av las inventadas 2890, Recoleta")),
+    { ok: true, point: { lat: -34.583, lng: -58.402 }, precise: true, areas: ["Comuna 2", "Ciudad Autónoma de Buenos Aires", "Palermo", "Comuna 14"] });
+});
+test("18/12 · un barrio porteño sin tilde, abreviado o con su nombre de todos los días filtra por la ciudad", async () => {
+  for (const said of ["nunez", "Nuñez", "V. Urquiza", "villa urquiza", "Pque Chacabuco", "Pto Madero", "Villa Gral Mitre", "Once", "Congreso", "Microcentro", "Barrio Norte", "Las Cañitas", "Capital", "cap fed", "C.A.B.A."]) {
+    const { sent, client } = fake(() => rows({ street: "INVENTADA", number: 1234 }));
+    assert.equal((await client.locate(place(`Inventada 1234, ${said}`))).ok, true, said);
+    assert.deepEqual(sent.map((s) => [s.params.provincia, s.params.departamento, s.params.localidad]), [["02", undefined, undefined]], said);
+  }
+});
+test("18/12 · sin localidad, la calle que existe en la ciudad y en un partido: es ambiguo y van los dos lugares, cada uno con su zona", async () => {
+  const { client } = fake((_, p) => (p.provincia === "02" ? rows({ street: "INVENTADA", number: 1234, locality: "Palermo", partido: "Comuna 14" })
+    : p.departamento === "Vicente López" ? rows({ street: "INVENTADA", number: 1234, locality: "Munro", partido: "Vicente López", province: "06", lat: -34.53, lng: -58.52 }) : { cantidad: 1, total: 57, direcciones: [address({ street: "3075 INVENTADA", number: 1234, locality: "Bella Vista", partido: "San Miguel", province: "06", lat: null, lng: null })] }));
+  assert.deepEqual(await client.locate(place("Inventada 1234"), ["CABA", "Munro", "San Miguel"]), { ok: false, reason: "ambiguous", options: [
+    { point: { lat: -34.6, lng: -58.42 }, areas: ["Palermo", "Comuna 14", "Ciudad Autónoma de Buenos Aires"] }, { point: { lat: -34.53, lng: -58.52 }, areas: ["Munro", "Vicente López", "Buenos Aires"] }] });
+  // Con la localidad, una sola.
+  const munro = await client.locate(place("Inventada 1234, Munro"), ["CABA", "Munro", "San Miguel"]);
+  assert.ok(munro.ok && munro.point.lat === -34.53);
+});
+
+test("revisión de Codex · dos filas a unas cuadras son un solo lugar, pero no se mezclan sus barrios; y Abasto no se da por porteño", async () => {
+  const near = await fake(() => rows({ street: "INVENTADA", number: 1234, locality: "Recoleta", partido: "Comuna 2" }, { street: "INVENTADA", number: 1234, locality: "Palermo", partido: "Comuna 14", lat: -34.605 })).client.locate(place("Inventada 1234, CABA"));
+  assert.deepEqual(near, { ok: true, point: { lat: -34.6, lng: -58.42 }, precise: true, areas: ["Recoleta", "Comuna 2", "Ciudad Autónoma de Buenos Aires"] });
+  const { sent, client } = fake(() => rows());
+  await client.locate(place("Inventada 1234, Abasto", ["Abasto"]));
+  assert.deepEqual(sent.map((s) => [s.params.provincia, s.params.localidad]), [["06", "Abasto"]]);
 });
 
 test("una esquina: las dos calles tienen que ser las que dijo", async () => {

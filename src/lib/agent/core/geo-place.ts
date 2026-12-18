@@ -8,7 +8,7 @@
  * No usa el detector de direcciones del filtro de datos personales: es otro módulo, y el
  * filtro (y la huella de la prueba de fuga) no cambian con este.
  */
-import { areaKey, isPublicPlace } from "./geo-areas";
+import { areaKey, isCityLocality, isPublicPlace } from "./geo-areas";
 
 export interface PlaceText {
   text: string;
@@ -85,6 +85,9 @@ const STILL_STREET = /^(?:entre|casi|esquina|esq|y|e)(?![a-z])/;
 const THEN_CITY = /^(.+?)[\s-]+(?:c\.?a\.?b\.?a\.?|capital federal|capital)$/iu;
 /** La localidad que dice ese tramo, si es una conocida. "Palermo CABA" es Palermo. */
 function localityIn(segment: string, isKnown: (name: string) => boolean): { name: string } | "unsure" | null {
+  // "Barrio Norte": con lo que lo introduce es el nombre entero.
+  const whole = segment.trim().replace(/[\s.]+$/, "").replace(/\s+/g, " ");
+  if (whole !== "" && isKnown(whole)) return { name: whole };
   const { rest } = withoutLead(segment);
   const name = rest.replace(POSTAL_CODE, "").replace(/[\s.]+$/, "").replace(/\s+/g, " ").trim();
   if (name === "" || STILL_STREET.test(fold(name))) return null;
@@ -114,7 +117,7 @@ export function placeText(message: string, known: readonly string[] = []): Place
     let unsure = false;
     for (const part of [tail, ...segments.slice(next, next + 2)]) {
       if (part.trim() === "" || personal(part)) continue;
-      const said = localityIn(part, isKnown);
+      const said = localityIn(part, (name) => isKnown(name) || isCityLocality(name));
       if (said === "unsure") unsure = true;
       else if (said !== null) return { text: `${street}, ${said.name}`, kind: "address", locality: said.name };
     }
@@ -178,9 +181,38 @@ export function answeredPlace(answer: string, before: string, known: readonly st
   if (answer.length > PLACE_MESSAGE_MAX_CHARS || /[?¿@]/.test(answer) || PERSONAL.test(fold(first)) || STARTS_PERSONAL.test(fold(first)) || !(isPublicPlace(locality) || isName(locality))) return own;
   const prior = placeText(before, known);
   // Un nombre que no se reconoce y no dice que sea un lugar puede ser el de una persona: no sale.
-  const isPlace = isPublicPlace(locality) || known.some((k) => areaKey(k) === areaKey(locality)) || where || STARTS_PLACE_WORD.test(fold(locality));
+  // "Retiro", "Once": el barrio solo si es todo lo que dijo o dice dónde ("en Retiro"). "Yo retiro" es otra cosa.
+  const isPlace = isPublicPlace(locality) || (isCityLocality(locality) && (where || fold(first.trim().replace(/[\s.]+$/, "")) === fold(locality))) || known.some((k) => areaKey(k) === areaKey(locality)) || where || STARTS_PLACE_WORD.test(fold(locality));
   if (!isPlace) return prior?.kind === "address" ? { text: streetOf(prior), kind: "address", unsure: true } : own;
   return prior?.kind === "address" ? { text: `${streetOf(prior)}, ${locality}`, kind: "address", locality } : { text: locality, kind: "area" };
+}
+
+/**
+ * Lo que contesta a "¿entre qué calles queda?" (18/12): la esquina de la calle que ya había dicho con cada calle que nombra,
+ * en la misma localidad. Como mucho dos. Si contestó con una dirección entera, es esa. Vacío: no nombró una calle.
+ */
+export function crossPlaces(answer: string, prior: PlaceText): PlaceText[] {
+  // Lo último que escribió ("perdón, es…"), y de eso lo que está antes de una coma: después viene otra cosa.
+  const line = answer.trim().split(/\n+/).map((part) => part.trim()).filter((part) => part !== "").pop() ?? "";
+  const SORRY = /^(?:perdon|perdona|perdoname|disculpa|disculpame|disculpas|digo|mejor dicho|corrijo|no|ah)$/;
+  const first = line.split(/[,;]/).map((part) => withoutLead(part).rest.replace(/[\s.]+$/, "")).find((part) => part !== "" && !SORRY.test(fold(part))) ?? "";
+  // Lo de antes era una esquina, o traía una localidad que no se reconoce: otra calle no lo arregla.
+  if (prior.unsure || /\s(?:y|e|esquina|esq\.?)\s/i.test(streetOf(prior))) return [];
+  if (first === "" || answer.length > PLACE_MESSAGE_MAX_CHARS || /[?¿@]/.test(answer)) return [];
+  if (PERSONAL.test(fold(first)) || STARTS_PERSONAL.test(fold(first)) || /\d{6,}/.test(digitsOf(first))) return [];
+  const bare = (name: string) => wordsOf(name).filter((w) => !/^(?:calle|av|avda|avenida|pje|pasaje)$/.test(w)).join(" ");
+  const street = streetOf(prior).replace(/\s+(?:n(?:ro|°|º)?\.?\s*)?\d{1,5}$/i, "").trim();
+  // Una dirección entera: es esa. Si es la misma calle con otra altura, sigue en la localidad que había dicho.
+  const own = placeText(line);
+  if (own?.kind === "address" && /\s\d{1,5}$/.test(streetOf(own)) && !/\s(?:y|e|esquina|esq\.?)\s/i.test(streetOf(own))) {
+    const sameStreet = bare(streetOf(own).replace(/\s+\d{1,5}$/, "")) === bare(street);
+    return [own.locality === undefined && !own.unsure && sameStreet && prior.locality !== undefined ? { text: `${own.text}, ${prior.locality}`, kind: "address", locality: prior.locality } : own];
+  }
+  const rest = first.replace(/^(?:(?:es|queda|esta|está|seria|sería)\s+)?(?:(?:en\s+)?(?:la\s+)?esquina(?:\s+(?:de|con))?|esq\.?|entre|casi|y|e|con)\s+/i, "");
+  const crosses = rest.split(/\s+(?:y|e|esquina|esq\.?|casi|con)\s+/i).map((part) => part.trim())
+    .filter((part) => { const side = cornerSide(part); return side.ok && side.named && wordsOf(part).every((w) => !NOT_A_PLACE.has(w)) && bare(part) !== "" && bare(part) !== bare(street); });
+  return crosses.slice(0, 2).map((cross): PlaceText => ({ text: `${street} y ${cross}${prior.locality === undefined ? "" : `, ${prior.locality}`}`, kind: "address", ...(prior.locality === undefined ? {} : { locality: prior.locality }) }))
+    .filter((place) => place.text.length <= PLACE_MAX_CHARS);
 }
 
 interface Said { author: string; isInternalNote: boolean; text: string | null }

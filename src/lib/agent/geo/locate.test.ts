@@ -103,6 +103,21 @@ test("el envío no decide: sin zonas no llama; un barrio, una dirección sin ubi
   }
 });
 
+test("18/12 · más de un lugar con esa dirección: si uno solo cae en una zona de envío, es ese; con dos adentro se pregunta; con ninguno, está fuera de zona", async () => {
+  const inZone = { point: HOME.point, areas: ["Palermo", "Comuna 14", "Ciudad Autónoma de Buenos Aires"] };
+  const elsewhere = { point: { lat: -34.7, lng: -58.3 }, areas: ["Otra Localidad", "Otro Partido", "Buenos Aires"] };
+  const run = async (...options: Array<typeof inZone>) => deliveryFor(scriptedGeoClient({ places: { "Calle Inventada 1234": { ok: false, reason: "ambiguous", options } } }).client, "Calle Inventada 1234", KNOWLEDGE);
+  const one = await run(elsewhere, inZone);
+  assert.deepEqual([one?.result, one?.zone, one?.fare, one?.line], ["ok", "Capital", 6000, true]);
+  assert.equal((await run(inZone, { ...inZone, point: { lat: -34.65, lng: -58.47 } }))?.result, "ambigua");
+  assert.deepEqual(await run(elsewhere, { ...elsewhere, point: { lat: -34.8, lng: -58.3 } }), { result: "fuera_de_zona", zone: null, originBranchId: null, km: null, fare: null });
+  // Revisión de Codex: un lugar que cae en dos zonas también tiene envío; con otro adentro, se pregunta.
+  const twoZones = { ...KNOWLEDGE, zones: [...ZONES, { name: "Barrio", originBranchId: "suc-a", localities: ["Palermo"], fare: null }, { name: "Otra", originBranchId: "suc-a", localities: ["Otra Localidad"], fare: null }] };
+  assert.equal((await deliveryFor(scriptedGeoClient({ places: { "Calle Inventada 1234": { ok: false, reason: "ambiguous", options: [inZone, elsewhere] } } }).client, "Calle Inventada 1234", twoZones))?.result, "ambigua");
+  // Sin los lugares (no se pudieron separar) sigue siendo ambiguo.
+  assert.equal((await deliveryFor(scriptedGeoClient({ places: { "Calle Inventada 1234": { ok: false, reason: "ambiguous" } } }).client, "Calle Inventada 1234", KNOWLEDGE))?.result, "ambigua");
+});
+
 test("el margen de duda se mide con la distancia como vino, no con la redondeada", async () => {
   const zones = [{ name: "Capital", originBranchId: "suc-a", localities: ["CABA"], fare: { limitKm: 5.03, upTo: 6000, beyond: 8000 } }];
   const { client } = scriptedGeoClient({ places: { "Calle Inventada 1234": HOME }, km: { "-34.61,-58.41": 4.54 } });
