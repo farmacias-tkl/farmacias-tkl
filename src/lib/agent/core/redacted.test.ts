@@ -68,9 +68,9 @@ void (async () => {
     assert.deepEqual([first.decision.action, first.decision.reason, first.decision.text, first.decision.needsHuman], ["reply", "PRICE_ASKED", PRICE_ASK_TEXT, false]);
     assert.equal(first.order.form === null || first.order.form.started === false, true);
     const then = await run([c(0, "quiero saber un precio"), a(1, PRICE_ASK_TEXT), c(2, "crema ficticia 50 g")], { understand: reads([{ kind: "precio", product: true }]) });
-    assert.deepEqual([then.decision.action, then.decision.reason, then.decision.text], ["derive", "PRICE_TO_PERSON", HANDOFF_TEXT]);
+    assert.deepEqual([then.decision.action, then.decision.reason, then.decision.text, then.decision.needsHuman], ["reply", "PRICE_TO_PERSON", "Un compañero te confirma el precio de Crema ficticia 50 g en breve.", true]);
     const asOrder = await run([c(0, "quiero saber un precio"), a(1, PRICE_ASK_TEXT), c(2, "es para saber un precio")], { understand: reads([], { intent: "pedido" }) });
-    assert.deepEqual([asOrder.decision.action, asOrder.decision.reason], ["derive", "PRICE_TO_PERSON"]);
+    assert.deepEqual([asOrder.decision.action, asOrder.decision.reason, asOrder.decision.text], ["reply", "PRICE_TO_PERSON", "Un compañero te confirma el precio en breve."]);
   });
   await test("caso 4: fuera de horario dice cuándo, sin en breve", async () => {
     const r = await run([c(0, "¿Hacen envíos? ¿Cuánto salen?")], { understand: reads([{ kind: "envios" }, { kind: "costo_envio" }]), compose: writes(["Sí, hacemos envíos a domicilio en {z1}.", "z1"]), verify: YES }, { base: NIGHT });

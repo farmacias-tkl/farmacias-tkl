@@ -162,7 +162,10 @@ test("un barrio o localidad sin sucursal: todas las que tienen el servicio", asy
 });
 
 test("algo que no identifica nada: pasa a una persona, y no se pregunta de nuevo", async () => {
-  for (const answer of ["no sé, ¿ustedes qué me recomiendan para la tos?", "la otra no, mejor decime los precios de todo", "mmm la verdad que ni idea"]) {
+  // Si en vez de la sucursal pregunta un precio, pasa a una persona con el texto del precio (Probar 17/12).
+  const price = await askThenAnswer("¿Aplican vacunas?", "la otra no, mejor decime los precios de todo");
+  assert.deepEqual([price.d.action, price.d.reason, price.d.needsHuman, price.d.text], ["reply", "PRICE_TO_PERSON", true, "Un compañero te confirma el precio."]);
+  for (const answer of ["no sé, ¿ustedes qué me recomiendan para la tos?", "mmm la verdad que ni idea"]) {
     const { d } = await askThenAnswer("¿Aplican vacunas?", answer);
     assert.deepEqual([d.action, d.text], ["derive", null], answer);
   }

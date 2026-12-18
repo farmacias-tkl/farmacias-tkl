@@ -50,7 +50,7 @@ import { GREETING_TEXT, isGreetingOnly } from "./greeting";
 import { branchLabel, dateSaid, hoursText, hoursWeekText, joinHoursTexts, namesOnlyBranch, openElsewhereText, type HoursDay } from "./hours-text";
 import { othersInZone } from "./branch-list";
 import { asksWhichOpen, openBranchesOn } from "./open-branches";
-import { ORDER_HOURS_PREFIX, OUT_OF_HOURS_PREFIX, chatDayText, chatWeekText, isOpenAt, nextOpening, openNowText, orderHoursText, outOfHoursText, resumesAfterNoShippingDay, resumesText, type CallCenterDay } from "./call-center-hours";
+import { ORDER_HOURS_PREFIX, OUT_OF_HOURS_PREFIX, answersLaterText, chatDayText, chatWeekText, isOpenAt, nextOpening, openNowText, orderHoursText, outOfHoursText, resumesAfterNoShippingDay, resumesText, type CallCenterDay } from "./call-center-hours";
 import { asksAddress, asksSeveralBranches, branchAddressText, mentionsBranch, withoutStreetWord } from "./branch-address";
 import { relevantPromotions } from "./promo-relevance";
 import { asksCap, asksCapClearly, asksClinical, COMPOUNDED_TEXT, insistsInText, MATTER_RULES, matterAction, matterInText, PAYMENT_RECEIPT_TEXT, saysCancellation, type MatterReason, type MatterTemplate } from "./operator-matters";
@@ -60,13 +60,15 @@ import { geoFor, knownPlaces, nearestToMessage } from "./geo-locate";
 import { asksPlace, placeAt, type PlaceAsk } from "./geo-place";
 import { ASK_DELIVERY_ZONE_START, SAYS_DELIVERY, zoneNamedIn } from "./delivery-zone";
 import { specialDaysAsked, specialShippingText } from "./special-shipping";
+import { priceToPersonText, productSaid, readPriceTurn } from "./price-inquiry";
+import { answerWhen } from "./redacted-closing";
 import { benefitPlaceNotice, benefitText, benefitsNamed, readBenefitTurn, type Benefit } from "./benefits";
 import { withoutDates } from "./asked-day";
 import { isWaiting, nextOrderStep, WAIT_MINUTES, waitNoticeText, type OrderReason, type OrderTemplate } from "./order-flow";
 import { hasOrder, isActive, planOf, type OrderForm } from "./order-form";
 import { ASK_ADDRESS_TEXT, ASK_MODE_TEXT, outOfHoursLead } from "./order-texts";
 import { isContraceptivePlan, namesContraceptive, PLAN_PICKUP_END, withContraceptivePlan, withoutVariantBase } from "./plans";
-import { answersShippingAddress, asksShippingAddress, bringsAddress, DEFAULT_SHIPPING_ZONES, isGeneralShippingTurn, NO_SHIPPING_DAYS_TEXT, planOrderShippingText, shippingInfoText, saysInProgress, shippingReason, shippingSaid, type ShippingReason } from "./shipping";
+import { answersShippingAddress, asksShipping, asksShippingAddress, bringsAddress, DEFAULT_SHIPPING_ZONES, isGeneralShippingTurn, NO_SHIPPING_DAYS_TEXT, planOrderShippingText, shippingInfoText, saysInProgress, shippingReason, shippingSaid, type ShippingReason } from "./shipping";
 import {
   INTENTS, MATTERS, QUERY_KINDS, TOPICS, type AgentModel, type ClassifyOutput, type Intent, type KnowledgeSource, type Matter, type ModelEntry, type ModelFailure, type ModelMessage, type ModelResult,
   type ModelUsage, type SelectFailure, type Topic,
@@ -128,7 +130,7 @@ export type DecisionReason =
   | "DECISION_EXPIRED";
 
 /** Respuestas que arma el código con un texto fijo. El texto lo pone quien ejecuta la decisión, con la redacción aprobada. */
-export type DecisionTemplate = InsurerTemplate | "ASSISTANT_IDENTITY" | "GREETING" | "ASK_BRANCH" | "ASK_BRANCH_AMONG" | "ASK_SERVICE_BRANCH" | "SERVICE" | "SERVICE_PRODUCT" | "HOURS" | "OPEN_BRANCHES" | "BRANCH_ADDRESS" | "CHAT_HOURS" | "HANDOFF" | "CLAIM_NOTICE" | "OUT_OF_HOURS" | "ORDER_HOURS" | "FAREWELL" | "SHIPPING_INFO" | MatterTemplate | OrderTemplate;
+export type DecisionTemplate = InsurerTemplate | "ASSISTANT_IDENTITY" | "GREETING" | "ASK_BRANCH" | "ASK_BRANCH_AMONG" | "ASK_SERVICE_BRANCH" | "SERVICE" | "SERVICE_PRODUCT" | "HOURS" | "OPEN_BRANCHES" | "BRANCH_ADDRESS" | "CHAT_HOURS" | "HANDOFF" | "OUT_OF_HOURS_AGAIN" | "PRICE_ASK" | "PRICE_TO_PERSON" | "CLAIM_NOTICE" | "OUT_OF_HOURS" | "ORDER_HOURS" | "FAREWELL" | "SHIPPING_INFO" | MatterTemplate | OrderTemplate;
 
 export interface Decision {
   action: DecisionAction;
@@ -511,7 +513,9 @@ export function hoursNoticeFor(d: Decision, s: ConversationSnapshot, deps: Pick<
   if (claiming && (claimSaid(s) || s.clock === true || lastPublicMessage(s)?.fromCustomer !== true)) return null;
   if (!isOpenAt(today.ranges, callCenter.time)) {
     const resumes = resumesText(callCenter.days, callCenter.time);
-    if (resumes === null || (!claiming && said(OUT_OF_HOURS_PREFIX))) return null;
+    if (resumes === null) return null;
+    // El aviso completo va una vez. Después, a cada mensaje nuevo se le dice cuándo se le responde: no queda sin texto.
+    if (!claiming && said(OUT_OF_HOURS_PREFIX)) return s.clock === true || lastPublicMessage(s)?.fromCustomer !== true ? null : withNotice("OUT_OF_HOURS_AGAIN", answersLaterText(resumes));
     const template = claiming ? "CLAIM_NOTICE" : "OUT_OF_HOURS";
     const yesterday = knowledge.callCenter?.(new Date(now.getTime() - 24 * 3_600_000))?.days.find((day) => day.offset === 0);
     const notice = [claiming ? claimClosedText(resumes) : outOfHoursText(resumes), ...(resumesAfterNoShippingDay(callCenter.days, callCenter.time, yesterday?.holiday === true) ? [NO_SHIPPING_DAYS_TEXT] : [])].join(" ");
@@ -1113,6 +1117,28 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   };
   if (!knowledgeOrNull) return derive("KNOWLEDGE_NOT_LOADED");
   const knowledge = knowledgeOrNull;
+  // Una consulta de precio, y nada más (Probar 17/12, caso 4): no es un pedido ni el costo de un envío. Sin el producto se le pregunta cuál,
+  // una vez; con el producto pasa a una persona, con un texto que lo dice. Sin modelo, igual en los dos modos. Si venía preguntando por un
+  // envío, "¿y cuánto sale?" es del envío y sigue ese camino.
+  const priceTexts = unanswered.every((m) => m.text !== null && m.attachment === null && inThisSegment(m)) && unanswered.length > 0 && asked.insurerIds.length === 0
+    && !unanswered.some((m) => matterInText(m.text as string) !== null || insistsInText(m.text as string)) && !shippingSaid(s).some(asksShipping);
+  const priceAnswering = lastAgentText !== null && lastAgentText.includes(PRICE_ASK_TEXT);
+  const priceTurn = priceTexts ? readPriceTurn(turnQuery, asked.messages.map((m) => readSafeText(m.text)).join("\n"), priceAnswering) : null;
+  if (priceTurn !== null) {
+    const allowed = identityAction(mode, enabledTopics);
+    const inOrder = form !== null && hasOrder(form);
+    const askedBefore = publicMessages.some((m) => m.author === "agent" && inThisSegment(m) && m.text !== null && m.text.includes(PRICE_ASK_TEXT));
+    if (allowed === null) return derive("PRICE_TO_PERSON");
+    if (priceTurn.bare && !inOrder && !askedBefore) return { ...base, action: allowed, reason: "PRICE_ASKED", template: "PRICE_ASK", text: withIdentity(PRICE_ASK_TEXT) };
+    // En un pedido de un solo producto, el precio es el de ese.
+    const items = inOrder ? form.items.filter((i) => i.status !== "quitado") : [];
+    // Contesta otra pregunta del agente ("¿en qué sucursal?" → "Centro, ¿cuánto cuesta?"): lo que escribió al lado no es el producto.
+    const answersOther = lastAgentText !== null && sinceLastReply.length > 0 && /[?？]/.test(lastAgentText) && !priceAnswering;
+    const product = (answersOther ? null : priceTurn.product) ?? (priceTurn.bare && items.length === 1 ? productSaid(items[0].label ?? items[0].product) : null);
+    const text = priceToPersonText(product, answerWhen(knowledge, new Date(s.now)));
+    const safe = text.length <= MAX_REPLY_CHARS && leakCodes(text).length === 0 && !mentionsContact(text, contactNames);
+    return { ...base, action: allowed, reason: "PRICE_TO_PERSON", needsHuman: true, template: "PRICE_TO_PERSON", text: withIdentity(safe ? text : priceToPersonText(null, answerWhen(knowledge, new Date(s.now)))) };
+  }
   // Nombra un beneficio de la hoja "Descuentos y beneficios" y no pregunta nada más (17/12): la respuesta la arma el código, sin modelo,
   // con el permiso del tema Promociones. Con un pedido, un producto, un precio u otra consulta en el mismo turno, sigue el camino de siempre.
   const benefitsOpen = benefitList.length > 0 && !(form !== null && hasOrder(form)) && !orderInProgress && unanswered.length > 0
