@@ -65,6 +65,11 @@ export const localityKey = (area: string): string => { const key = areaKey(area)
 /** Más que esto, en auto y dentro del área que se atiende, no es una distancia: es un error. */
 export const MAX_ROUTE_KM = 500;
 
+/** ¿Ese lugar cae en alguna zona de envío? También si cae en más de una. */
+export const inSomeZone = (areas: readonly string[], zones: readonly DeliveryZone[]): boolean => {
+  const keys = new Set(areas.map(localityKey).filter((key) => key !== ""));
+  return zones.some((zone) => zone.localities.some((locality) => keys.has(localityKey(locality))));
+};
 /** La zona de envío de un lugar, por la localidad o el partido. `null`: fuera de todas, o en más de una. */
 export function zoneOf(areas: readonly string[], zones: readonly DeliveryZone[]): DeliveryZone | null {
   const keys = new Set(areas.map(localityKey).filter((key) => key !== ""));

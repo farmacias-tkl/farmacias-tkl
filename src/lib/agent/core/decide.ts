@@ -57,7 +57,7 @@ import { asksCap, asksCapClearly, asksClinical, COMPOUNDED_TEXT, insistsInText, 
 import { menuInCharge, runGates, windowClosed, type DeriveReason, type SilentReason } from "./gates";
 import { haversineKm, type GeoClient } from "./geo";
 import { areaKey } from "./geo-areas";
-import { deliveryFor, geoFor, knownPlaces, locateMessage, nearestToMessage } from "./geo-locate";
+import { deliveryFor, geoFor, knownPlaces, locateMessage, nearestToMessage, type DeliveryInfo } from "./geo-locate";
 import { fareOutcome, fareText, isCityZone, shippingPlace, toPersonText, SHIPPING_ASK_CROSS, SHIPPING_ASK_LOCALITY, SHIPPING_ASK_STREET_AGAIN, SHIPPING_FREE_TEXT, type PersonWhy } from "./shipping-fare";
 import { PLACE_ASKS, answeredPlace, asksPlace, crossPlaces, placeAt, placeText, streetOf, type PlaceAsk, type PlaceText } from "./geo-place";
 import { ALSO_NEAR_KM, NEAR_ASK_AREA_TEXT, NEAR_ASK_TEXT, NEAR_OFFER_TEXT, asksNearness, knownPlaceIn, looksLikeStreet, nearPlaceText, nearestText, placePartOf } from "./nearness";
@@ -918,7 +918,13 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
       const lookup = (place: PlaceText) => deliveryFor(fareGeo, place, { zones, doubtKm: knowledge.deliveryDoubtKm?.(), branchPoint: (id) => knowledge.branchPoint?.(id) ?? null, known: knownPlaces(knowledge) });
       let info = kept ?? await lookup(fareAsked.place);
       // Dijo dos calles ("entre X y Z"): si la esquina con la primera no se ubica, se prueba con la otra.
-      for (const other of kept === null ? fareAsked.alternatives : []) if (info === null || info.result === "no_ubicada" || info.result === "ambigua") info = await lookup(other);
+      // Y si las dos se ubican y no dan lo mismo (otra zona, otro importe), no se elige: lo confirma una persona.
+      for (const other of kept === null ? fareAsked.alternatives : []) {
+        const second = await lookup(other);
+        const located = (d: DeliveryInfo | null) => d !== null && d.result !== "no_ubicada" && d.result !== "ambigua" && d.result !== "sin_servicio";
+        if (!located(info)) info = second;
+        else if (located(second) && info !== null && second !== null && (second.result !== info.result || second.zone !== info.zone || second.fare !== info.fare)) info = { result: "ambigua", zone: null, originBranchId: null, km: null, fare: null };
+      }
       // Lo que se calculó queda en la ficha, para la nota del operador: ni la dirección ni las coordenadas.
       if (form !== null && info !== null) {
         if (!form.billing.address) setField(form, "address", true, "cliente", { at: fareAsked.at.getTime(), messageId: fareAsked.messageId, by: "cliente" });
@@ -926,7 +932,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
       }
       const zone = info === null || info.zone === null ? undefined : zones.find((z) => z.name === info.zone);
       const outcome = fareOutcome(info, { plan: planInTalk(s, knowledge, form) !== null, cityZone: isCityZone(zone), askedLocality: fareAsked.askedLocality || agentSaid(SHIPPING_ASK_LOCALITY),
-        hasLocality: fareAsked.place.locality !== undefined, askedCross: fareAsked.askedCross || agentSaid(SHIPPING_ASK_CROSS) });
+        hasLocality: fareAsked.place.locality !== undefined, askedCross: fareAsked.askedCross || agentSaid(SHIPPING_ASK_CROSS) || fareAsked.place.unsure === true });
       decided = outcome.kind === "ask" ? asks(outcome.ask === "cross" ? SHIPPING_ASK_CROSS : SHIPPING_ASK_LOCALITY)
         : outcome.kind === "person" ? toPerson(outcome.why, outcome.zone)
         : can === null ? null

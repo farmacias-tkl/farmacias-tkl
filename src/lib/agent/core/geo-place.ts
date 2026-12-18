@@ -181,7 +181,8 @@ export function answeredPlace(answer: string, before: string, known: readonly st
   if (answer.length > PLACE_MESSAGE_MAX_CHARS || /[?¿@]/.test(answer) || PERSONAL.test(fold(first)) || STARTS_PERSONAL.test(fold(first)) || !(isPublicPlace(locality) || isName(locality))) return own;
   const prior = placeText(before, known);
   // Un nombre que no se reconoce y no dice que sea un lugar puede ser el de una persona: no sale.
-  const isPlace = isPublicPlace(locality) || isCityLocality(locality) || known.some((k) => areaKey(k) === areaKey(locality)) || where || STARTS_PLACE_WORD.test(fold(locality));
+  // "Retiro", "Once": el barrio solo si es todo lo que dijo o dice dónde ("en Retiro"). "Yo retiro" es otra cosa.
+  const isPlace = isPublicPlace(locality) || (isCityLocality(locality) && (where || fold(first.trim().replace(/[\s.]+$/, "")) === fold(locality))) || known.some((k) => areaKey(k) === areaKey(locality)) || where || STARTS_PLACE_WORD.test(fold(locality));
   if (!isPlace) return prior?.kind === "address" ? { text: streetOf(prior), kind: "address", unsure: true } : own;
   return prior?.kind === "address" ? { text: `${streetOf(prior)}, ${locality}`, kind: "address", locality } : { text: locality, kind: "area" };
 }
@@ -191,15 +192,24 @@ export function answeredPlace(answer: string, before: string, known: readonly st
  * en la misma localidad. Como mucho dos. Si contestó con una dirección entera, es esa. Vacío: no nombró una calle.
  */
 export function crossPlaces(answer: string, prior: PlaceText): PlaceText[] {
-  const first = (answer.trim().split(/\n+/)[0] ?? "").replace(/[\s.]+$/, "");
+  // Lo último que escribió ("perdón, es…"), y de eso lo que está antes de una coma: después viene otra cosa.
+  const line = answer.trim().split(/\n+/).map((part) => part.trim()).filter((part) => part !== "").pop() ?? "";
+  const SORRY = /^(?:perdon|perdona|perdoname|disculpa|disculpame|disculpas|digo|mejor dicho|corrijo|no|ah)$/;
+  const first = line.split(/[,;]/).map((part) => withoutLead(part).rest.replace(/[\s.]+$/, "")).find((part) => part !== "" && !SORRY.test(fold(part))) ?? "";
+  // Lo de antes era una esquina, o traía una localidad que no se reconoce: otra calle no lo arregla.
+  if (prior.unsure || /\s(?:y|e|esquina|esq\.?)\s/i.test(streetOf(prior))) return [];
   if (first === "" || answer.length > PLACE_MESSAGE_MAX_CHARS || /[?¿@]/.test(answer)) return [];
   if (PERSONAL.test(fold(first)) || STARTS_PERSONAL.test(fold(first)) || /\d{6,}/.test(digitsOf(first))) return [];
-  const own = placeText(first);
-  if (own?.kind === "address" && /\s\d{3,5}$/.test(streetOf(own))) return [own];
   const bare = (name: string) => wordsOf(name).filter((w) => !/^(?:calle|av|avda|avenida|pje|pasaje)$/.test(w)).join(" ");
   const street = streetOf(prior).replace(/\s+(?:n(?:ro|°|º)?\.?\s*)?\d{1,5}$/i, "").trim();
+  // Una dirección entera: es esa. Si es la misma calle con otra altura, sigue en la localidad que había dicho.
+  const own = placeText(line);
+  if (own?.kind === "address" && /\s\d{1,5}$/.test(streetOf(own)) && !/\s(?:y|e|esquina|esq\.?)\s/i.test(streetOf(own))) {
+    const sameStreet = bare(streetOf(own).replace(/\s+\d{1,5}$/, "")) === bare(street);
+    return [own.locality === undefined && !own.unsure && sameStreet && prior.locality !== undefined ? { text: `${own.text}, ${prior.locality}`, kind: "address", locality: prior.locality } : own];
+  }
   const rest = first.replace(/^(?:(?:es|queda|esta|está|seria|sería)\s+)?(?:(?:en\s+)?(?:la\s+)?esquina(?:\s+(?:de|con))?|esq\.?|entre|casi|y|e|con)\s+/i, "");
-  const crosses = rest.split(/\s+(?:y|e|esquina|esq\.?|casi|con)\s+|\s*,\s*/i).map((part) => part.trim())
+  const crosses = rest.split(/\s+(?:y|e|esquina|esq\.?|casi|con)\s+/i).map((part) => part.trim())
     .filter((part) => { const side = cornerSide(part); return side.ok && side.named && wordsOf(part).every((w) => !NOT_A_PLACE.has(w)) && bare(part) !== "" && bare(part) !== bare(street); });
   return crosses.slice(0, 2).map((cross): PlaceText => ({ text: `${street} y ${cross}${prior.locality === undefined ? "" : `, ${prior.locality}`}`, kind: "address", ...(prior.locality === undefined ? {} : { locality: prior.locality }) }))
     .filter((place) => place.text.length <= PLACE_MAX_CHARS);

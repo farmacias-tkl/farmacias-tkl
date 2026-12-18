@@ -44,7 +44,7 @@ const AREAS = new Map<string, SearchArea>([
  * Barrios y zonas de la ciudad que valen solo como localidad de una dirección ("…, Once") o como respuesta a "¿en qué barrio queda?".
  * Sueltos no: "retiro" es más veces la forma de entrega, "once" un número. Los que no son barrios oficiales son nombres de todos los días.
  */
-const CITY_ONLY_WITH_ADDRESS = new Set("Retiro|Once|Barrio Norte|Abasto|Congreso|Microcentro|Tribunales|Las Cañitas".split("|").map(fold));
+const CITY_ONLY_WITH_ADDRESS = new Set("Retiro|Once|Barrio Norte|Congreso|Microcentro|Tribunales|Las Cañitas".split("|").map(fold));
 export const isCityLocality = (name: string): boolean => CITY_ONLY_WITH_ADDRESS.has(areaKey(name));
 const IN_CITY: SearchArea = { province: "02", partido: null, locality: null, whole: false };
 

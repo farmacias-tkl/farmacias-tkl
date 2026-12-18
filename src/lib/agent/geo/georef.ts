@@ -26,6 +26,8 @@ const MAX_RESULTS = 500;
 const MAX_AREAS = 5;
 /** Con más lugares distintos que estos no se ofrece elegir. */
 const MAX_OPTIONS = 6;
+/** Dos filas con el mismo punto (la misma altura en el límite entre dos comunas). */
+const SAME_POINT_KM = 0.05;
 
 export interface GeorefOptions { fetch?: typeof fetch; timeoutMs?: number }
 
@@ -108,7 +110,8 @@ export function georefClient(options: GeorefOptions = {}): GeoClient {
     for (const f of here) {
       const same = places.find((p) => haversineKm(p.point, f.point) <= SAME_PLACE_KM);
       if (same === undefined) places.push({ point: f.point, areas: [...f.areas] });
-      else for (const area of f.areas) if (!same.areas.includes(area)) same.areas.push(area);
+      // Solo si es el mismo punto: a unas cuadras puede ser otro barrio, y la zona se decide con el del punto que se usa.
+      else if (haversineKm(same.point, f.point) <= SAME_POINT_KM) for (const area of f.areas) if (!same.areas.includes(area)) same.areas.push(area);
     }
     if (places.length > 1) return { ok: false, reason: "ambiguous", ...(precise && places.length <= MAX_OPTIONS ? { options: places } : {}) };
     return { ok: true, point: places[0].point, precise, areas: places[0].areas };

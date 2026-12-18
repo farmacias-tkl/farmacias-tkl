@@ -111,6 +111,9 @@ test("18/12 · más de un lugar con esa dirección: si uno solo cae en una zona 
   assert.deepEqual([one?.result, one?.zone, one?.fare, one?.line], ["ok", "Capital", 6000, true]);
   assert.equal((await run(inZone, { ...inZone, point: { lat: -34.65, lng: -58.47 } }))?.result, "ambigua");
   assert.deepEqual(await run(elsewhere, { ...elsewhere, point: { lat: -34.8, lng: -58.3 } }), { result: "fuera_de_zona", zone: null, originBranchId: null, km: null, fare: null });
+  // Revisión de Codex: un lugar que cae en dos zonas también tiene envío; con otro adentro, se pregunta.
+  const twoZones = { ...KNOWLEDGE, zones: [...ZONES, { name: "Barrio", originBranchId: "suc-a", localities: ["Palermo"], fare: null }, { name: "Otra", originBranchId: "suc-a", localities: ["Otra Localidad"], fare: null }] };
+  assert.equal((await deliveryFor(scriptedGeoClient({ places: { "Calle Inventada 1234": { ok: false, reason: "ambiguous", options: [inZone, elsewhere] } } }).client, "Calle Inventada 1234", twoZones))?.result, "ambigua");
   // Sin los lugares (no se pudieron separar) sigue siendo ambiguo.
   assert.equal((await deliveryFor(scriptedGeoClient({ places: { "Calle Inventada 1234": { ok: false, reason: "ambiguous" } } }).client, "Calle Inventada 1234", KNOWLEDGE))?.result, "ambigua");
 });

@@ -75,7 +75,21 @@ test("18/12 · lo que contesta a '¿entre qué calles queda?' arma la esquina co
   assert.deepEqual(crossPlaces("entre Supuestas e Inventadas", { text: "Calle Trilliza 700", kind: "address" }), [{ text: "Calle Trilliza y Supuestas", kind: "address" }, { text: "Calle Trilliza y Inventadas", kind: "address" }]);
   // Con una dirección entera, es esa. Lo que no es una calle no sale.
   assert.deepEqual(crossPlaces("Calle Inventada 1234", prior), [{ text: "Calle Inventada 1234", kind: "address" }]);
+  // Revisión de Codex. Corrige la altura de la misma calle: sigue en el barrio que había dicho, también con una altura corta.
+  assert.deepEqual(crossPlaces("Calle Trilliza 701", prior), [{ text: "Calle Trilliza 701, Palermo", kind: "address", locality: "Palermo" }]);
+  assert.deepEqual(crossPlaces("Calle Trilliza 42", prior), [{ text: "Calle Trilliza 42, Palermo", kind: "address", locality: "Palermo" }]);
+  // Lo que viene después de una coma no es una calle: no sale. Y si se corrige en otro mensaje, vale lo último.
+  assert.deepEqual(crossPlaces("esquina Supuestas, recibe Persona", prior), [corner("Supuestas")]);
+  assert.deepEqual(crossPlaces("Supuestas\nPerdón, es Ficticias", prior), [corner("Ficticias")]);
+  // Lo de antes era una esquina, o traía una localidad que no se reconoce: otra calle no lo arregla.
+  assert.deepEqual(crossPlaces("Supuestas", { text: "Calle Trilliza y Otras, Palermo", kind: "address", locality: "Palermo" }), []);
+  assert.deepEqual(crossPlaces("Supuestas", { text: "Calle Trilliza 700", kind: "address", unsure: true }), []);
   for (const said of ["no sé", "¿para qué?", "soy Persona Inventada", "mi tel es 1155550000", "gracias", ""]) assert.deepEqual(crossPlaces(said, prior), [], said);
+});
+test("revisión de Codex · una abreviatura con punto no corta la consulta, y una zona cargada como Retiro es de la ciudad", () => {
+  assert.deepEqual(shippingPlace("¿Cuánto sale el envío a Calle Inventada 1234, V. Urquiza?", KNOWN), { text: "Calle Inventada 1234, V. Urquiza", kind: "address", locality: "V. Urquiza" });
+  assert.deepEqual(shippingPlace("¿Cuánto sale el envío a Calle Inventada 1234, Cap. Fed.?", KNOWN), { text: "Calle Inventada 1234, Cap. Fed", kind: "address", locality: "Cap. Fed" });
+  assert.equal(isCityZone({ ...zone, localities: ["Retiro", "Palermo"] }), true);
 });
 test("qué se hace con cada resultado", () => {
   const placed = { zone: "CABA", originBranchId: "a" };

@@ -6,7 +6,7 @@
  *
  * Apagada, o sin servicio de mapas, no se llama a nadie y el agente sigue como siempre.
  */
-import { DEFAULT_DOUBT_KM, MAX_ROUTE_KM, deliveryQuote, haversineKm, localityKey, nearestBranches, zoneOf, type DeliveryZone, type GeoClient, type GeoLookup, type GeoPoint } from "./geo";
+import { DEFAULT_DOUBT_KM, MAX_ROUTE_KM, deliveryQuote, haversineKm, inSomeZone, localityKey, nearestBranches, zoneOf, type DeliveryZone, type GeoClient, type GeoLookup, type GeoPoint } from "./geo";
 import { placeText, type PlaceAsk, type PlaceText } from "./geo-place";
 import type { KnowledgeSource } from "./model";
 import { straightQuote } from "./shipping-fare";
@@ -93,7 +93,7 @@ export async function deliveryFor(geo: GeoClient, message: string | PlaceText | 
   // Más de un lugar con esa dirección (18/12): si uno solo cae dentro de alguna zona de envío, es ese, sin preguntar.
   // Con más de uno adentro se pregunta; con ninguno, esté donde esté, queda fuera de zona.
   if (!found.ok && found.reason === "ambiguous" && found.options !== undefined && found.options.length > 0) {
-    const served = found.options.filter((option) => zoneOf(option.areas, knowledge.zones) !== null);
+    const served = found.options.filter((option) => inSomeZone(option.areas, knowledge.zones));
     if (served.length === 0) return none("fuera_de_zona");
     if (served.length === 1) found = { ok: true, point: served[0].point, precise: true, areas: served[0].areas };
   }

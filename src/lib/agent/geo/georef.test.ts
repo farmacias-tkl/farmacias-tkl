@@ -141,7 +141,7 @@ test("18/12 · en el límite entre dos comunas la misma altura viene dos veces, 
     { ok: true, point: { lat: -34.583, lng: -58.402 }, precise: true, areas: ["Comuna 2", "Ciudad Autónoma de Buenos Aires", "Palermo", "Comuna 14"] });
 });
 test("18/12 · un barrio porteño sin tilde, abreviado o con su nombre de todos los días filtra por la ciudad", async () => {
-  for (const said of ["nunez", "Nuñez", "V. Urquiza", "villa urquiza", "Pque Chacabuco", "Pto Madero", "Villa Gral Mitre", "Once", "Abasto", "Congreso", "Microcentro", "Barrio Norte", "Las Cañitas", "Capital", "cap fed", "C.A.B.A."]) {
+  for (const said of ["nunez", "Nuñez", "V. Urquiza", "villa urquiza", "Pque Chacabuco", "Pto Madero", "Villa Gral Mitre", "Once", "Congreso", "Microcentro", "Barrio Norte", "Las Cañitas", "Capital", "cap fed", "C.A.B.A."]) {
     const { sent, client } = fake(() => rows({ street: "INVENTADA", number: 1234 }));
     assert.equal((await client.locate(place(`Inventada 1234, ${said}`))).ok, true, said);
     assert.deepEqual(sent.map((s) => [s.params.provincia, s.params.departamento, s.params.localidad]), [["02", undefined, undefined]], said);
@@ -155,6 +155,14 @@ test("18/12 · sin localidad, la calle que existe en la ciudad y en un partido: 
   // Con la localidad, una sola.
   const munro = await client.locate(place("Inventada 1234, Munro"), ["CABA", "Munro", "San Miguel"]);
   assert.ok(munro.ok && munro.point.lat === -34.53);
+});
+
+test("revisión de Codex · dos filas a unas cuadras son un solo lugar, pero no se mezclan sus barrios; y Abasto no se da por porteño", async () => {
+  const near = await fake(() => rows({ street: "INVENTADA", number: 1234, locality: "Recoleta", partido: "Comuna 2" }, { street: "INVENTADA", number: 1234, locality: "Palermo", partido: "Comuna 14", lat: -34.605 })).client.locate(place("Inventada 1234, CABA"));
+  assert.deepEqual(near, { ok: true, point: { lat: -34.6, lng: -58.42 }, precise: true, areas: ["Recoleta", "Comuna 2", "Ciudad Autónoma de Buenos Aires"] });
+  const { sent, client } = fake(() => rows());
+  await client.locate(place("Inventada 1234, Abasto", ["Abasto"]));
+  assert.deepEqual(sent.map((s) => [s.params.provincia, s.params.localidad]), [["06", "Abasto"]]);
 });
 
 test("una esquina: las dos calles tienen que ser las que dijo", async () => {

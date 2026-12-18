@@ -15,7 +15,7 @@
  * La dirección no sale de acá: ni la respuesta, ni la decisión, ni la nota la repiten. PURO.
  */
 import { answersLaterText, outOfHoursText } from "./call-center-hours";
-import { areaKey, isPublicPlace, searchArea } from "./geo-areas";
+import { areaKey, isCityLocality, isPublicPlace, searchArea } from "./geo-areas";
 import { PLACE_ASKS, placeText, type PlaceAsk, type PlaceText } from "./geo-place";
 import type { DeliveryZone } from "./geo";
 import type { DeliveryInfo } from "./geo-locate";
@@ -72,7 +72,7 @@ export function straightQuote(straightKm: number, zone: DeliveryZone): { km: num
 /** ¿La zona es toda de CABA? Con el plan anticonceptivos, ahí el envío es sin cargo. */
 export const isCityZone = (zone: DeliveryZone | undefined): boolean => zone !== undefined && zone.localities.length > 0
   // "CABA", o un barrio porteño de la lista pública: una zona puede estar cargada por barrios.
-  && zone.localities.every((l) => areaKey(l) === "caba" || (isPublicPlace(l) && searchArea(l).province === "02"));
+  && zone.localities.every((l) => areaKey(l) === "caba" || ((isPublicPlace(l) || isCityLocality(l)) && searchArea(l).province === "02"));
 
 /**
  * Qué se hace con lo que dio el cálculo. `plan`: consulta con el plan de envío sin cargo. `cityZone`: la zona
@@ -91,7 +91,8 @@ export function fareOutcome(info: DeliveryInfo | null, ctx: { plan: boolean; cit
   return { kind: "person", why: info.result === "ok" ? "sin_tarifa" : info.result, zone: info.zone };
 }
 
-const SENTENCES = /[?¿!¡\n]+|\.(?=\s|$)/;
+/** El punto de una abreviatura ("V. Urquiza", "Cap. Fed.") no termina la oración. */
+const SENTENCES = /[?¿!¡\n]+|(?<!(?<![\p{L}\d])(?:v|va|pque|pq|pto|gral|grl|cap|fed|av|avda|sta|sto|dr))\.(?=\s|$)/iu;
 /** Lo que sigue a "envío a", "llegan hasta", "es para": ahí está el lugar. */
 const TO = /(?<!\p{L})(?:env[ií]os?|delivery|domicilio|llegan|llegar|env[ií]an|enviar|mandan|mandar|llevan|llevar|entregan|entregar|reparten|estoy|estamos|vivo|vivimos)\s+(?:a|al|hasta|en)\s+(.+)$/iu;
 /** "Es para…", "envío para…": puede seguir un producto ("para ibuprofeno 600"). Vale solo si lo que sigue empieza como una calle. */
