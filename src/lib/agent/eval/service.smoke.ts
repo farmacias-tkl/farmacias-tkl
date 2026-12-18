@@ -273,8 +273,8 @@ async function main() {
       const worst = run.worstCaseMicroUsd();
       assert.ok(Number.isFinite(worst) && worst > 0 && worst * run.BATCH_CASES < RUN_CAP_MICRO_USD, String(worst));
       assert.equal(run.caseCalls().length, 7);
-      // En el modo redactado: entender, redactar, verificar, leer el pedido, y esta última con el otro modelo.
-      assert.deepEqual(run.caseCalls("redactado").map((c) => c.task), ["understand", "compose", "verify", "extract", "extract"]);
+      // En el modo redactado: entender, redactar (dos veces, si hay reintento), verificar, leer el pedido, y esta última con el otro modelo.
+      assert.deepEqual(run.caseCalls("redactado").map((c) => c.task), ["understand", "compose", "compose", "verify", "extract", "extract"]);
       const redacted = run.worstCaseMicroUsd("redactado");
       assert.ok(Number.isFinite(redacted) && redacted > 0 && redacted * run.BATCH_CASES < RUN_CAP_MICRO_USD, String(redacted));
       assert.equal(run.casesThatFit(RUN_CAP_MICRO_USD, RUN_CAP_MICRO_USD - worst + 1), 0);

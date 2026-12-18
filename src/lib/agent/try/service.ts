@@ -29,6 +29,7 @@ import { buildSnapshot, replacedCounts, runSnapshot, type SimKnowledge, type Sim
 import { modelCallRow, type ModelCallRecord, type ModelCallRecorder } from "../usage/record";
 import { tryBudget, type TryBudget, type TrySpend } from "./budget";
 import { ACTION_LABELS, REASON_LABELS, SECOND_READING_LABELS, SUMMARY_REASON_LABELS, placeLabel } from "./display";
+import { ruleHint } from "../core/redacted-rules";
 import { buildTryConversation, parseTryRequest, type ParseFailure, type TryOptions } from "./scenario";
 
 export interface TryModelCall {
@@ -72,6 +73,10 @@ export interface TryTurn {
   usedKeys: string[];
   knowledgeVersion: number | null;
   failedRule: string | null;
+  /** Modo redactado: los textos del modelo que no pasaron una regla, en orden, con la oración y la regla en palabras. Con uno solo, se redactó de nuevo y el segundo pasó. */
+  rejections: Array<{ rule: string; ruleText: string; sentence: string | null }>;
+  /** Se le pidió al modelo que redacte de nuevo. */
+  retried: boolean;
   secondReading: string;
   /** Qué reemplazó el filtro, por tipo. `null`: el filtro no llegó a correr. */
   replaced: Array<{ label: string; count: number }> | null;
@@ -184,13 +189,15 @@ export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResul
     const { started, repeated, outOfTime } = current();
     // El tope del día reserva una llamada de cada tarea por decisión (budget.ts): la segunda no sale. Pasa
     // si la pantalla no mandó la ficha y hay que leer la conversación entera de nuevo.
-    if (started.has(task)) { if (!repeated.includes(task)) repeated.push(task); return { ok: false, failure: "error", usage: null } as O; }
+    // El reintento de redacción del modo redactado (17/12) es la excepción: está reservado, y sale una vez.
+    const key = task === "compose" && (input as { rejected?: unknown }).rejected !== undefined ? "compose:reintento" : task;
+    if (started.has(key)) { if (!repeated.includes(task)) repeated.push(task); return { ok: false, failure: "error", usage: null } as O; }
     // Sin tiempo para terminar dentro del plazo, la llamada no arranca: para el agente es una falla del modelo, y deriva.
     if (deps.clock && deps.clock().getTime() + TRY_CALL_MAX_MS > deadline) {
       outOfTime.push(task);
       return { ok: false, failure: "error", usage: null } as O;
     }
-    started.add(task);
+    started.add(key);
     return call(input);
   };
   const model: AgentModel = {
@@ -263,7 +270,10 @@ export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResul
     suggestion: decision.action === "suggest" ? text : null,
     writtenBy: text === null ? null : byCode ? "codigo" : text.startsWith(ASSISTANT_IDENTITY_PREFIX) ? "modelo_con_comienzo_del_codigo" : "modelo",
     usedKeys: [...decision.usedKeys], knowledgeVersion: decision.knowledgeVersion,
-    failedRule: decision.verification.failedRule, secondReading: SECOND_READING_LABELS[decision.verification.secondReading] ?? decision.verification.secondReading,
+    failedRule: decision.verification.failedRule,
+    rejections: (decision.verification.rejections ?? []).map((r) => ({ rule: r.rule, ruleText: ruleHint(r.rule), sentence: r.sentence })),
+    retried: decision.verification.retried === true,
+    secondReading: SECOND_READING_LABELS[decision.verification.secondReading] ?? decision.verification.secondReading,
     replaced: replaced === null ? null : PLACEHOLDER_KINDS.filter((k) => replaced[k] > 0).map((k) => ({ label: PLACEHOLDER_LABELS[k], count: replaced[k] })),
     stopped,
     note,

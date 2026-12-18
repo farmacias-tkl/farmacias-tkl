@@ -75,7 +75,7 @@ export type ComposedCheck =
     /** Las consultas que quedan para una persona. */
     pending: number[];
   }
-  | { ok: false; rule: RedactedRule };
+  | { ok: false; rule: RedactedRule; /** La oración que no pasó, como la escribió el modelo. `null`: la regla es del mensaje entero. */ sentence: string | null };
 
 const fold = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 const wordsOf = (text: string): string[] => fold(text).match(/[a-z0-9]+/g) ?? [];
@@ -186,7 +186,7 @@ export function checkComposed(
   output: unknown, facts: readonly Fact[], queries: number,
   context: { names: readonly string[]; joinWhole?: (cited: readonly Fact[], text: string) => string },
 ): ComposedCheck {
-  const fail = (rule: RedactedRule): ComposedCheck => ({ ok: false, rule });
+  const fail = (rule: RedactedRule, sentence: string | null = null): ComposedCheck => ({ ok: false, rule, sentence });
   const value = output as { sentences?: unknown; unanswered?: unknown } | null;
   if (value === null || typeof value !== "object" || !Array.isArray(value.sentences) || !Array.isArray(value.unanswered)) return fail("EMPTY");
   const sentences: Array<{ text: string; facts: string[] }> = [];
@@ -202,22 +202,22 @@ export function checkComposed(
   const citedBranches = new Set(sentences.flatMap((s) => s.facts).flatMap((id): string[] => { const at = facts.find((f) => f.id === id)?.branchId; return at === undefined ? [] : [at]; }));
   for (const { text, facts: ids } of sentences) {
     const cited = ids.map((id) => facts.find((f) => f.id === id));
-    if (cited.some((f) => f === undefined)) return fail("UNKNOWN_CITATION");
+    if (cited.some((f) => f === undefined)) return fail("UNKNOWN_CITATION", text);
     const own = cited as Fact[];
     if (own.length === 0) {
-      if (/[{}]/.test(text)) return fail("MARK_UNKNOWN");
-      if (!COURTESY.test(fold(text).replace(/[^a-z,\s]/g, "").trim())) return fail("NO_BACKING");
+      if (/[{}]/.test(text)) return fail("MARK_UNKNOWN", text);
+      if (!COURTESY.test(fold(text).replace(/[^a-z,\s]/g, "").trim())) return fail("NO_BACKING", text);
       said.push(text); written.push(text); templates.push(text);
       continue;
     }
     const broken = sentenceRule(text, own, context.names);
-    if (broken !== null) return fail(broken);
+    if (broken !== null) return fail(broken, text);
     const whole = own.every((f) => f.whole);
     const full = whole && context.joinWhole ? context.joinWhole(own, fill(text, own, false)) : fill(text, own, false);
     said.push(full);
     if (!whole) { written.push(full); templates.push(text); review.push(fill(text, own, true)); }
     // De qué sucursal es el dato: tiene que estar dicho, en esa oración si en la respuesta hay más de una.
-    for (const f of own) if (!f.whole && f.label !== undefined && !hasName((citedBranches.size > 1 ? [full] : said).join(" "), short(f.label))) return fail("BRANCH_NOT_NAMED");
+    for (const f of own) if (!f.whole && f.label !== undefined && !hasName((citedBranches.size > 1 ? [full] : said).join(" "), short(f.label))) return fail("BRANCH_NOT_NAMED", text);
     for (const f of own) if (f.tail !== undefined && !used.includes(f)) said.push(f.tail);
     used.push(...own.filter((f) => !used.includes(f)));
   }

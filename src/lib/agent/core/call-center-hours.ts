@@ -104,6 +104,9 @@ export function nextOpening(days: readonly CallCenterDay[], hhmm: string): { dat
 export const OUT_OF_HOURS_PREFIX = "En este momento no estamos atendiendo por este chat.";
 export const outOfHoursText = (resumes: string): string => `${OUT_OF_HOURS_PREFIX} Retomamos ${resumes}. Dejanos tu consulta o tu pedido y te respondemos apenas volvamos.`;
 
+/** Con el aviso ya dicho (Probar 17/12): fuera de horario una derivación no queda sin texto. "Te respondemos mañana desde las 9." */
+export const answersLaterText = (resumes: string): string => `Te respondemos ${resumes.replace(" a las ", " desde las ")}.`;
+
 /**
  * El día en que se retoma viene después de un domingo o de un feriado (17/12): el aviso suma que esos
  * días no hay envíos. `yesterdayHoliday`: si ayer fue feriado, para cuando se retoma hoy mismo.

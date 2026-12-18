@@ -149,6 +149,17 @@ export function benefitText(b: Benefit, c: BenefitContext): { kind: "text"; text
   return { kind: "text", text: sentences.join(" ") };
 }
 
+const PLACE_NOTICE: Record<BenefitPlace, string> = { mostrador: "comprando en el mostrador", envio: "en pedidos con envío", tienda_online: "en la tienda online" };
+/**
+ * Un pedido con una modalidad en la que ese beneficio no vale (17/12): "El descuento de X vale solo comprando en el mostrador."
+ * El pedido sigue igual. `null`: vale en esa modalidad, o el nombre no se puede escribir tal cual.
+ */
+export function benefitPlaceNotice(b: Benefit, place: BenefitPlace): string | null {
+  const where = PLACES.filter(([p]) => b.places.includes(p)).map(([p]) => PLACE_NOTICE[p]);
+  if (b.places.includes(place) || where.length === 0 || !isPlainName(b.name)) return null;
+  return `El descuento ${/^(?:pago|descuento)\b/i.test(b.name) ? "por" : "de"} ${b.name} vale solo ${joinNames(where, "o")}.`;
+}
+
 const fold = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toUpperCase().replace(/[^A-Z0-9%]+/g, " ").trim();
 /** Como deja el filtro una obra social nombrada. Cualquier otra marca suya es un dato que no tiene que ver con esto. */
 const INSURER_MARK = /\[OBRA SOCIAL\]/g;

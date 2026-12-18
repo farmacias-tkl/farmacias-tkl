@@ -177,6 +177,25 @@ test("el pedido va al servicio de Anthropic con la clave solo en su encabezado, 
   }
 });
 
+test("17/12, caso 5: al redactar de nuevo va el intento anterior con la regla en palabras; sin rechazo, el pedido no lo lleva", async () => {
+  const transport = fakeTransport(() => ({ output: { sentences: [], unanswered: [1] } }));
+  const built = buildAgentClient(PROD, transport.fetch);
+  assert.ok(built.ok);
+  const model = anthropicModel({ client: built.client, conversationId: null, record: async () => {} });
+  const safe = (text: string) => { const r = filterKnowledgeText(text, DEFAULT_PII_FILTER_CONFIG); assert.ok(r.ok); return r.text; };
+  const input = { messages: messages("¿Hacen envíos?"), queries: [{ n: 1, kind: "envios" as const }], facts: [], maxChars: 300 };
+  const sent = (i: number) => JSON.parse((transport.requests[i].body.messages as Array<{ content: string }>)[0].content) as Record<string, unknown>;
+  assert.ok((await model.compose!(input)).ok);
+  assert.equal("rechazado" in sent(0), false);
+  assert.ok((await model.compose!({ ...input, rejected: { sentences: [safe("Sí, hacemos envíos en {z1}."), safe("El costo depende de la zona.")], failed: safe("El costo depende de la zona."), rule: "NO_BACKING" } })).ok);
+  const again = sent(1).rechazado as { oraciones: string[]; oracion: string | null; regla: string };
+  assert.deepEqual(again.oraciones, ["Sí, hacemos envíos en {z1}.", "El costo depende de la zona."]);
+  assert.equal(again.oracion, "El costo depende de la zona.");
+  assert.match(again.regla, /no está en los datos/);
+  assert.ok(!again.regla.includes("NO_BACKING"));
+  assert.equal(transport.requests.length, 2);
+});
+
 test("ningún pedido lleva marca de caché: el agente no usa caché, y la tabla de precios no tiene la escritura de 1 hora", async () => {
   const transport = fakeTransport((q) => ({
     output: q.task === "classify" ? { topic: "horarios", intent: "consulta", clear: true, matter: null, contraceptive: false } : q.task === "draft" ? { text: "Hoy cerramos a la noche.", citations: ["e1"] }

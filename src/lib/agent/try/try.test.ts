@@ -959,8 +959,35 @@ test("el modo redactado con el cliente real: entiende, redacta con los datos y v
   assert.deepEqual([wrong.action, wrong.reason], ["derive", "MODEL_ERROR"]);
 });
 
+test("17/12, caso 5: en Probar el segundo intento de redacción sale, una vez, y el detalle muestra la oración rechazada y la regla", async () => {
+  let composed = 0;
+  const reply = (second: string) => (q: FakeRequest): FakeReply => {
+    if (q.task === "understand") return { output: { intent: "consulta", matter: null, more: false, contraceptive: false, queries: [{ kind: "horarios", place: "ninguno", days: ["dia_0"], services: [], product: false }] } };
+    if (q.task === "compose") return { output: { sentences: [{ text: ++composed === 1 ? "Hoy TKL Inventada A abre {h1}, y el envío es gratis." : second, facts: ["h1"] }], unanswered: [] } };
+    return { output: { supported: true } };
+  };
+  const chat = [msg("¿a qué hora cierran hoy?")];
+  const { transport, deps } = setup(reply("Hoy TKL Inventada A abre {h1}."));
+  const turn = turnOf(await runTryTurn(request({ ...NEW, replyStyle: "redactado" }, chat), deps));
+  assert.equal(turn.reply, "Hoy TKL Inventada A abre de 8 a 20.");
+  assert.deepEqual(transport.requests.map((q) => q.task), ["understand", "compose", "compose", "verify"]);
+  assert.deepEqual(turn.rejections.map((r) => [r.rule, r.sentence]), [["NO_BACKING", "Hoy TKL Inventada A abre {h1}, y el envío es gratis."]]);
+  assert.match(turn.rejections[0].ruleText, /no está en los datos/);
+  assert.equal(turn.failedRule, null);
+  // Si el segundo tampoco pasa, deriva, y quedan los dos. No hay un tercero.
+  composed = 0;
+  const { transport: twice, deps: again } = setup(reply("¿Querés que te lo enviemos? Hoy TKL Inventada A abre {h1}."));
+  const failed = turnOf(await runTryTurn(request({ ...NEW, replyStyle: "redactado" }, chat), again));
+  assert.deepEqual([failed.action, failed.reason, failed.failedRule], ["derive", "DRAFT_REJECTED", "QUESTION"]);
+  assert.deepEqual(failed.rejections.map((r) => r.rule), ["NO_BACKING", "QUESTION"]);
+  assert.deepEqual(twice.requests.map((q) => q.task), ["understand", "compose", "compose"]);
+});
+
 test("el tope reserva el máximo del modo que se prueba", () => {
-  assert.ok(worstTurnMicroUsd(undefined, "redactado") > 0 && worstTurnMicroUsd(undefined, "redactado") < TRY_DAILY_CAP_MICRO_USD / 4);
+  // El modo redactado puede redactar dos veces (17/12, caso 5): la reserva cuenta las dos.
+  assert.equal(worstTurnMicroUsd(undefined, "redactado"), ["understand", "compose", "compose", "verify", "extract"].reduce((sum, t) => sum + worstCallMicroUsd(t as never), 0));
+  // Con el reintento reservado, un mensaje del modo redactado reserva hasta un tercio del tope del día.
+  assert.ok(worstTurnMicroUsd(undefined, "redactado") > 0 && worstTurnMicroUsd(undefined, "redactado") < TRY_DAILY_CAP_MICRO_USD / 3);
   assert.equal(tryBudget({ pricedMicroUsd: TRY_DAILY_CAP_MICRO_USD - worstTurnMicroUsd(undefined, "redactado") + 1, unpricedCalls: 0 }, undefined, "redactado").canRun, false);
 });
 

@@ -23,6 +23,7 @@ import { withoutHandoff } from "./handoff";
 import { NONE_OPEN_TODAY_TEXT, OPEN_TODAY_START } from "./order-texts";
 import { farewellText } from "./closing";
 import { answerWhen, closingText } from "./redacted-closing";
+import { NEAR_ASK_TEXT, NEAR_OFFER_TEXT } from "./nearness";
 import { matterAction, MATTER_TEXT_REASONS } from "./operator-matters";
 import type { ConversationSnapshot } from "./types";
 
@@ -63,7 +64,7 @@ export function revalidate(decision: Decision, whole: ConversationSnapshot, deps
   }
   // El aviso de fuera de horario (o del horario de pedidos) dice algo de este momento: si el modo
   // ya no deja mandarlo, si ya abrió, o si "mañana" ya es hoy, se decide de nuevo.
-  if (decision.action === "derive" && decision.text !== null && (decision.template === "OUT_OF_HOURS" || decision.template === "ORDER_HOURS" || decision.template === "HANDOFF" || decision.template === "CLAIM_NOTICE")) {
+  if (decision.action === "derive" && decision.text !== null && (decision.template === "OUT_OF_HOURS" || decision.template === "OUT_OF_HOURS_AGAIN" || decision.template === "ORDER_HOURS" || decision.template === "HANDOFF" || decision.template === "CLAIM_NOTICE")) {
     if (identityAction(s.config.mode, s.config.enabledTopics) !== "reply") return { action: "recalculate", reason: "MODE_NO_LONGER_ALLOWS" };
     const still = hoursNoticeFor({ ...decision, text: null, template: null }, whole, deps);
     if (still === null || still.text !== decision.text) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
@@ -85,7 +86,7 @@ export function revalidate(decision: Decision, whole: ConversationSnapshot, deps
     // La respuesta a "¿sos un bot?" no es de ningún tema: tiene su propio permiso.
     // Tampoco la pregunta entre las sucursales de una localidad, que se hace sin saber todavía el tema.
     // Ni el pedido del comprobante o el aviso del magistral, que son de un asunto y no de un tema.
-    const noTopic = decision.reason === "IDENTITY_QUESTION" || decision.reason === "GREETING" || decision.reason === "FAREWELL" || fixedText || (decision.reason === "BRANCH_ASKED" && decision.topic === null);
+    const noTopic = decision.template === "PRICE_ASK" || decision.template === "PRICE_TO_PERSON" || decision.reason === "IDENTITY_QUESTION" || decision.reason === "GREETING" || decision.reason === "FAREWELL" || fixedText || (decision.reason === "BRANCH_ASKED" && decision.topic === null);
     const allowed = noTopic ? identityAction(s.config.mode, s.config.enabledTopics)
       // Una respuesta redactada (17/12) necesita el permiso de todos los temas que contesta; la de un precio no es de ninguno.
       : decision.redacted !== undefined ? (decision.redacted.topics.length === 0 ? identityAction(s.config.mode, s.config.enabledTopics)
@@ -165,6 +166,17 @@ export function revalidate(decision: Decision, whole: ConversationSnapshot, deps
 
   // El texto de un beneficio puede decir si hoy aplica, y hasta cuándo vale: al otro día se arma de nuevo.
   if (decision.template === "BENEFIT_INFO" && arDay(decision.decidedAt) !== arDay(s.now)) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
+  // "Un compañero te confirma el precio… en breve": si el chat cerró o abrió, se arma de nuevo.
+  // Se mira qué dice, no cómo termina: detrás puede ir el aviso de un beneficio (revisión de Codex).
+  if (decision.template === "PRICE_TO_PERSON" && decision.text !== null && deps.knowledge !== null && deps.knowledge !== undefined) {
+    const when = answerWhen(deps.knowledge, new Date(s.now)).kind;
+    const saysOpen = decision.text.includes(" en breve."), saysClosed = decision.text.includes(OUT_OF_HOURS_PREFIX) || decision.text.includes("Te respondemos ");
+    if ((when === "open") !== saysOpen || (when === "closed") !== saysClosed) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
+  }
+  // Pedirle la calle y la altura sirve solo con el servicio de mapas: si se apagó, se decide de nuevo (revisión de Codex).
+  if ((decision.template === "ASK_NEAR_PLACE" || decision.template === "BRANCHES_NEAR") && decision.text !== null && s.config.geolocation === undefined && (decision.text.includes(NEAR_ASK_TEXT) || decision.text.includes(NEAR_OFFER_TEXT))) {
+    return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
+  }
   // Hoy es un día especial de envíos y la respuesta es de otro día: se arma de nuevo, con el aviso de hoy si corresponde.
   if (arDay(decision.decidedAt) !== arDay(s.now) && (deps.knowledge?.specialShippingDays?.() ?? []).some((day) => day.date === arDay(new Date(s.now)))) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
   // "Hoy, 24 de diciembre, los envíos se entregan hasta…": al otro día ya no es hoy.

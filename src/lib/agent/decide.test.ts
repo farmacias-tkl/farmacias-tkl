@@ -928,9 +928,12 @@ test("sin sucursal, una consulta de horarios pregunta cuál; sin los nombres de 
 test("una pregunta por la sucursal de un tramo anterior no captura la consulta que llega después de una reapertura", async () => {
   const ASK = "¿Por qué sucursal consultás? Tenemos TKL Inventada A y TKL Inventada B.";
   const messages = [c(0, "¿A qué hora cierran hoy?"), msg("agent", 1, ASK), c(5, "¿A qué hora cierran hoy?")];
-  // En el mismo tramo, lo que escribe después es la respuesta: no identifica una sucursal.
+  // En el mismo tramo, repite la consulta en vez de contestar (Probar 17/12): es una consulta, no una respuesta. Ya se preguntó una vez: deriva sin repetirla.
   const same = await run(messages, { classify: CLASSIFY_HOURS }, { branchId: null });
-  assert.equal(short(same.decision), "derive:BRANCH_NOT_IDENTIFIED");
+  assert.equal(short(same.decision), "derive:NO_BRANCH");
+  // Una respuesta corta que no elige ninguna sigue siendo una respuesta que no identifica una sucursal.
+  const short2 = await run([...messages.slice(0, 2), c(5, "la de siempre")], { classify: CLASSIFY_HOURS }, { branchId: null });
+  assert.equal(short(short2.decision), "derive:BRANCH_NOT_IDENTIFIED");
   // Reabierta después de la pregunta: es otra consulta. Ya se preguntó una vez: deriva sin repetirla.
   const reopened = await run(messages, { classify: CLASSIFY_HOURS }, { branchId: null, segmentStartAt: messages[2].at });
   assert.equal(short(reopened.decision), "derive:NO_BRANCH");
@@ -1710,9 +1713,9 @@ test("rama 2 · fuera del horario del Call Center, al pasar a una persona le avi
   // En horario va el otro aviso.
   const day = await run([c(0, "¿Me recomendás algo para la tos?")], { classify: { value: { topic: null, intent: "consulta", clear: false } } }, {}, withCallCenter());
   assert.deepEqual([day.decision.action, day.decision.text, day.decision.template], ["derive", HANDOFF_TEXT, "HANDOFF"]);
-  // Ya se lo dijo hace un rato: no lo repite.
+  // Ya se lo dijo hace un rato: no repite el aviso entero; le dice cuándo se le responde (Probar 17/12).
   const again = await claim({}, withCallCenter(), [c(minuteOf(night) - 30, "Hola"), msg("agent", minuteOf(night) - 29, "En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9. Dejanos tu consulta o tu pedido y te respondemos apenas volvamos.")]);
-  assert.deepEqual([again.decision.action, again.decision.text], ["derive", null]);
+  assert.deepEqual([again.decision.action, again.decision.text, again.decision.template], ["derive", "Te respondemos mañana desde las 9.", "OUT_OF_HOURS_AGAIN"]);
   // Sin la hoja cargada, en "solo sugerir" o apagado, no dice nada.
   assert.equal((await claim({}, KNOWLEDGE)).decision.text, null);
   assert.equal((await claim({ config: { ...CONFIG, mode: "suggest" } })).decision.text, null);
@@ -1788,7 +1791,7 @@ test("rama 2 · el aviso de horario no sale con la ventana vencida, con el menú
   const sunday = new Date("2026-12-20T08:00:00.000-03:00");
   const saturday = new Date("2026-12-19T15:00:00.000-03:00");
   const sameClosure = await run([c(minuteOf(saturday), "Hola"), msg("agent", minuteOf(saturday) + 1, "En este momento no estamos atendiendo por este chat. Retomamos el lunes a las 9. Dejanos tu consulta o tu pedido y te respondemos apenas volvamos."), c(minuteOf(sunday) - 2, "¿Me recomendás algo para la tos?")], { classify: { value: { topic: null, intent: "consulta", clear: false } } }, { now: sunday }, withCallCenter());
-  assert.deepEqual([sameClosure.decision.action, sameClosure.decision.text], ["derive", null]);
+  assert.deepEqual([sameClosure.decision.action, sameClosure.decision.text], ["derive", "Te respondemos mañana desde las 9."]);
   // Avisó el lunes a la noche; el martes abrió y volvió a cerrar: el martes a la noche avisa de nuevo.
   const monday = new Date("2026-12-14T21:00:00.000-03:00");
   const reopened = await run([c(minuteOf(monday), "Hola"), msg("agent", minuteOf(monday) + 1, "En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9. Dejanos tu consulta o tu pedido y te respondemos apenas volvamos."), c(minuteOf(night) - 2, "¿Me recomendás algo para la tos?")], { classify: { value: { topic: null, intent: "consulta", clear: false } } }, { now: night }, withCallCenter());

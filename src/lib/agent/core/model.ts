@@ -114,7 +114,11 @@ export interface UnderstandOutput { intent: string; matter: string | null; queri
 
 /** Un dato para redactar: de qué consulta es, qué dice, y qué afirma. Los valores exactos van como marcas ("{h1}"). */
 export interface ComposeFact { id: string; query: number; says: "si" | "no" | null; required: boolean; whole: boolean; fields: Readonly<Record<string, SafeText>> }
-export interface ComposeInput { messages: readonly ModelMessage[]; queries: ReadonlyArray<{ n: number; kind: QueryKind }>; facts: readonly ComposeFact[]; maxChars: number }
+export interface ComposeInput {
+  messages: readonly ModelMessage[]; queries: ReadonlyArray<{ n: number; kind: QueryKind }>; facts: readonly ComposeFact[]; maxChars: number;
+  /** El intento anterior, que no pasó una regla (17/12): lo que escribió, la oración que falló si se sabe, y cuál regla. Va una sola vez. */
+  rejected?: { sentences: readonly SafeText[]; failed: SafeText | null; rule: string };
+}
 /** Cada oración, con los datos que usa. `unanswered`: las consultas que los datos no contestan. */
 export interface ComposeOutput { sentences: Array<{ text: string; facts: string[] }>; unanswered: number[] }
 

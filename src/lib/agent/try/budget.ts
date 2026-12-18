@@ -45,9 +45,9 @@ export function worstCallMicroUsd(task: ModelTask, prices: Readonly<Record<strin
 }
 
 const TASKS = Object.keys(DEFAULT_TASKS) as ModelTask[];
-/** Las del modo redactado (17/12): entender, redactar con los datos, la segunda lectura y leer el pedido. */
-const REDACTED_TURN: readonly ModelTask[] = [...(Object.keys(REDACTED_TASKS) as ModelTask[]), "verify", "extract"];
-/** Una decisión puede llevar, como mucho, una llamada de cada tarea. Si hay que decidir de nuevo, el tope se vuelve a mirar antes (try/service.ts). */
+/** Las del modo redactado (17/12): entender, redactar con los datos, la segunda lectura y leer el pedido. Redactar puede salir dos veces: si el primer texto no pasa una regla, hay un reintento. */
+const REDACTED_TURN: readonly ModelTask[] = [...(Object.keys(REDACTED_TASKS) as ModelTask[]), "compose", "verify", "extract"];
+/** Una decisión puede llevar, como mucho, una llamada de cada tarea (y el reintento de redacción del modo redactado). Si hay que decidir de nuevo, el tope se vuelve a mirar antes (try/service.ts). */
 export const worstTurnMicroUsd = (prices?: Readonly<Record<string, ModelPrice>>, style?: "redactado") => (style === "redactado" ? REDACTED_TURN : TASKS).reduce((sum, t) => sum + worstCallMicroUsd(t, prices), 0);
 export const worstSingleCallMicroUsd = (prices?: Readonly<Record<string, ModelPrice>>) => Math.max(...[...TASKS, ...REDACTED_TURN].map((t) => worstCallMicroUsd(t, prices)));
 

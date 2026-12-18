@@ -66,6 +66,17 @@ function Detail({ turn }: { turn: TryTurn }) {
         {row("Quién lo escribió", turn.writtenBy === null ? "—" : WRITTEN_BY[turn.writtenBy])}
         {row("Conocimiento usado", turn.usedKeys.length > 0 ? turn.usedKeys.join(", ") : "Ninguna entrada")}
         {row("Reglas y verificación", <>{turn.failedRule ? `El texto no pasó la regla ${turn.failedRule}; ` : ""}{turn.secondReading}</>)}
+        {turn.rejections.length > 0 && row("Texto rechazado", (
+          <ul className="space-y-1">
+            {turn.rejections.map((r, i) => (
+              <li key={i}>
+                {i === 0 ? "Primer intento" : "Segundo intento"}: {r.sentence === null ? "el texto (no se muestra)" : <>«{r.sentence}»</>} no pasó la regla {r.rule}. {r.ruleText}
+                {i === 0 && turn.retried ? " Se le pidió al modelo que redacte de nuevo." : ""}
+                {i === 0 && !turn.retried ? " No se le pidió de nuevo: lo que escribió no puede volver al modelo." : ""}
+              </li>
+            ))}
+          </ul>
+        ))}
         {row("Filtro de datos", turn.replaced === null ? "No llegó a correr" : turn.replaced.length === 0 ? "No reemplazó nada" : turn.replaced.map((r) => `${r.label}: ${r.count}`).join(" · "))}
         {row("Control final", turn.stopped.length === 0 ? "No frenó nada" : `Frenó por ${turn.stopped.map((c) => STOP_TEXT[c] ?? c).join(", ")}`)}
         {row("Ficha del pedido", turn.note === null ? turn.noteState : (

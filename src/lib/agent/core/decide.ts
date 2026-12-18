@@ -50,23 +50,27 @@ import { GREETING_TEXT, isGreetingOnly } from "./greeting";
 import { branchLabel, dateSaid, hoursText, hoursWeekText, joinHoursTexts, namesOnlyBranch, openElsewhereText, type HoursDay } from "./hours-text";
 import { othersInZone } from "./branch-list";
 import { asksWhichOpen, openBranchesOn } from "./open-branches";
-import { ORDER_HOURS_PREFIX, OUT_OF_HOURS_PREFIX, chatDayText, chatWeekText, isOpenAt, nextOpening, openNowText, orderHoursText, outOfHoursText, resumesAfterNoShippingDay, resumesText, type CallCenterDay } from "./call-center-hours";
+import { ORDER_HOURS_PREFIX, OUT_OF_HOURS_PREFIX, answersLaterText, chatDayText, chatWeekText, isOpenAt, nextOpening, openNowText, orderHoursText, outOfHoursText, resumesAfterNoShippingDay, resumesText, type CallCenterDay } from "./call-center-hours";
 import { asksAddress, asksSeveralBranches, branchAddressText, mentionsBranch, withoutStreetWord } from "./branch-address";
 import { relevantPromotions } from "./promo-relevance";
 import { asksCap, asksCapClearly, asksClinical, COMPOUNDED_TEXT, insistsInText, MATTER_RULES, matterAction, matterInText, PAYMENT_RECEIPT_TEXT, saysCancellation, type MatterReason, type MatterTemplate } from "./operator-matters";
 import { menuInCharge, runGates, windowClosed, type DeriveReason, type SilentReason } from "./gates";
-import type { GeoClient } from "./geo";
-import { geoFor, knownPlaces, nearestToMessage } from "./geo-locate";
-import { asksPlace, placeAt, type PlaceAsk } from "./geo-place";
+import { haversineKm, type GeoClient } from "./geo";
+import { areaKey } from "./geo-areas";
+import { geoFor, knownPlaces, locateMessage, nearestToMessage } from "./geo-locate";
+import { PLACE_ASKS, asksPlace, placeAt, placeText, streetOf, type PlaceAsk } from "./geo-place";
+import { ALSO_NEAR_KM, NEAR_ASK_AREA_TEXT, NEAR_ASK_TEXT, NEAR_OFFER_TEXT, asksNearness, knownPlaceIn, looksLikeStreet, nearPlaceText, nearestText, placePartOf } from "./nearness";
 import { ASK_DELIVERY_ZONE_START, SAYS_DELIVERY, zoneNamedIn } from "./delivery-zone";
 import { specialDaysAsked, specialShippingText } from "./special-shipping";
-import { benefitText, benefitsNamed, readBenefitTurn, type Benefit } from "./benefits";
+import { priceToPersonText, productSaid, readPriceTurn } from "./price-inquiry";
+import { answerWhen } from "./redacted-closing";
+import { benefitPlaceNotice, benefitText, benefitsNamed, readBenefitTurn, type Benefit } from "./benefits";
 import { withoutDates } from "./asked-day";
 import { isWaiting, nextOrderStep, WAIT_MINUTES, waitNoticeText, type OrderReason, type OrderTemplate } from "./order-flow";
 import { hasOrder, isActive, planOf, type OrderForm } from "./order-form";
 import { ASK_ADDRESS_TEXT, ASK_MODE_TEXT, outOfHoursLead } from "./order-texts";
 import { isContraceptivePlan, namesContraceptive, PLAN_PICKUP_END, withContraceptivePlan, withoutVariantBase } from "./plans";
-import { answersShippingAddress, asksShippingAddress, bringsAddress, DEFAULT_SHIPPING_ZONES, isGeneralShippingTurn, NO_SHIPPING_DAYS_TEXT, planOrderShippingText, shippingInfoText, saysInProgress, shippingReason, shippingSaid, type ShippingReason } from "./shipping";
+import { answersShippingAddress, asksShipping, asksShippingAddress, bringsAddress, DEFAULT_SHIPPING_ZONES, isGeneralShippingTurn, NO_SHIPPING_DAYS_TEXT, planOrderShippingText, shippingInfoText, saysInProgress, shippingReason, shippingSaid, type ShippingReason } from "./shipping";
 import {
   INTENTS, MATTERS, QUERY_KINDS, TOPICS, type AgentModel, type ClassifyOutput, type Intent, type KnowledgeSource, type Matter, type ModelEntry, type ModelFailure, type ModelMessage, type ModelResult,
   type ModelUsage, type SelectFailure, type Topic,
@@ -128,7 +132,7 @@ export type DecisionReason =
   | "DECISION_EXPIRED";
 
 /** Respuestas que arma el código con un texto fijo. El texto lo pone quien ejecuta la decisión, con la redacción aprobada. */
-export type DecisionTemplate = InsurerTemplate | "ASSISTANT_IDENTITY" | "GREETING" | "ASK_BRANCH" | "ASK_BRANCH_AMONG" | "ASK_SERVICE_BRANCH" | "SERVICE" | "SERVICE_PRODUCT" | "HOURS" | "OPEN_BRANCHES" | "BRANCH_ADDRESS" | "CHAT_HOURS" | "HANDOFF" | "CLAIM_NOTICE" | "OUT_OF_HOURS" | "ORDER_HOURS" | "FAREWELL" | "SHIPPING_INFO" | MatterTemplate | OrderTemplate;
+export type DecisionTemplate = InsurerTemplate | "ASSISTANT_IDENTITY" | "GREETING" | "ASK_BRANCH" | "ASK_BRANCH_AMONG" | "ASK_SERVICE_BRANCH" | "SERVICE" | "SERVICE_PRODUCT" | "HOURS" | "OPEN_BRANCHES" | "BRANCH_ADDRESS" | "CHAT_HOURS" | "HANDOFF" | "BRANCHES_NEAR" | "ASK_NEAR_PLACE" | "OUT_OF_HOURS_AGAIN" | "PRICE_ASK" | "PRICE_TO_PERSON" | "CLAIM_NOTICE" | "OUT_OF_HOURS" | "ORDER_HOURS" | "FAREWELL" | "SHIPPING_INFO" | MatterTemplate | OrderTemplate;
 
 export interface Decision {
   action: DecisionAction;
@@ -159,7 +163,13 @@ export interface Decision {
   claim: ClaimSignals | null;
   usedKeys: string[];
   knowledgeVersion: number | null;
-  verification: { failedRule: RedactedRule | null; secondReading: "supported" | "unsupported" | "failed" | "not_run" };
+  verification: {
+    failedRule: RedactedRule | null; secondReading: "supported" | "unsupported" | "failed" | "not_run";
+    /** Modo redactado (17/12): los textos del modelo que no pasaron una regla, en orden. Con uno solo, se redactó de nuevo y el segundo pasó. No se guarda: es para Probar. */
+    rejections?: Array<{ rule: RedactedRule; sentence: string | null }>;
+    /** Se le pidió al modelo que redacte de nuevo. Falso con un rechazo: lo que escribió tenía forma de dato y no volvió al modelo. */
+    retried?: boolean;
+  };
   modelUsage: ModelUsage[];
   /** Cuántos datos reemplazó el filtro, por tipo. `null` si no llegó a correr. */
   replaced: PiiCounts | null;
@@ -365,6 +375,7 @@ export async function decideWithForm(whole: ConversationSnapshot, deps: DecideDe
     }
   }
   d = withSpecialShipping(d, s, deps, order?.form ?? null);
+  d = withBenefitNotice(d, s, deps, order?.form ?? null);
   const notice = hoursNoticeFor(d, whole, deps);
   return notice === null ? d : { ...d, ...notice };
 }
@@ -373,6 +384,24 @@ export async function decideWithForm(whole: ConversationSnapshot, deps: DecideDe
  * En un pedido con envío (17/12): lo que dice la hoja "Envíos en días especiales" de hoy, y del día
  * para el que lo pide. Va al final de lo que se le contesta, una sola vez por tramo.
  */
+/**
+ * Un pedido con un beneficio que no vale en su modalidad (17/12): el pedido sigue, y se le avisa una vez, pegado a la respuesta.
+ * El beneficio es el que nombró el cliente, o el que está cargado como la obra social del pedido.
+ */
+function withBenefitNotice(d: Decision, s: ConversationSnapshot, deps: DecideDeps, form: OrderForm | null): Decision {
+  const benefits = deps.knowledge?.benefits?.(new Date(s.now)) ?? [];
+  if (benefits.length === 0 || form === null || d.action !== "reply" || d.text === null || d.reason === "WAIT_NOTICE") return d;
+  if (!hasOrder(form) || !isActive(form) || form.mode.value === null || form.mode.value === undefined) return d;
+  const place = form.mode.value === "delivery" ? "envio" as const : "mostrador" as const;
+  const said = saidInSegment(s);
+  const named = benefitsNamed(said.filter((m) => m.author === "customer").map((m) => m.text as string).join(" . "), benefits, form.insurerIds ?? []);
+  const texts = named.map((b) => benefitPlaceNotice(b, place)).filter((text): text is string => text !== null && !(d.text as string).includes(text) && !said.some((m) => m.author === "agent" && (m.text as string).includes(text)));
+  const text = [d.text, ...texts].join(" ");
+  return texts.length === 0 || text.length > MAX_REPLY_CHARS || leakCodes(text).length > 0 ? d : { ...d, text };
+}
+
+/** Empieza como una consulta: "atienden…", "trabajan con…", "cuánto…". Con eso, lo que escribió no es la respuesta a "¿qué sucursal?". */
+const STARTS_QUERY = /^\s*(?:hola[\s,.!]*|buenas[\s,.!]*|buen(?:os)? d[ií]as?[\s,.!]*|y\s+)*(?:atienden|trabajan|aceptan|toman|tienen|ten[eé]s|hacen|venden|hay|cu[aá]nto|cu[aá]ndo|c[oó]mo|d[oó]nde|qu[eé]|necesito|quiero|quisiera|quer[ií]a|me (?:pod[eé]s|pueden|podr[ií]an?))(?!\p{L})/iu;
 /** "Con envío a Villa Tal": dice a dónde iría. "A domicilio", "a mi casa" o "para mañana" no dicen el lugar. */
 const NAMES_DESTINATION = /env[ií]os?\s+(?:a|hasta|para|en)\s+(?!domicilio|casa|mi\s|la\s+casa|el\s+d[ií]a|hoy|ma[ñn]ana|el\s+(?:lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo))\p{L}/iu;
 function withSpecialShipping(d: Decision, s: ConversationSnapshot, deps: DecideDeps, form: OrderForm | null): Decision {
@@ -494,7 +523,9 @@ export function hoursNoticeFor(d: Decision, s: ConversationSnapshot, deps: Pick<
   if (claiming && (claimSaid(s) || s.clock === true || lastPublicMessage(s)?.fromCustomer !== true)) return null;
   if (!isOpenAt(today.ranges, callCenter.time)) {
     const resumes = resumesText(callCenter.days, callCenter.time);
-    if (resumes === null || (!claiming && said(OUT_OF_HOURS_PREFIX))) return null;
+    if (resumes === null) return null;
+    // El aviso completo va una vez. Después, a cada mensaje nuevo se le dice cuándo se le responde: no queda sin texto.
+    if (!claiming && said(OUT_OF_HOURS_PREFIX)) return s.clock === true || lastPublicMessage(s)?.fromCustomer !== true ? null : withNotice("OUT_OF_HOURS_AGAIN", answersLaterText(resumes));
     const template = claiming ? "CLAIM_NOTICE" : "OUT_OF_HOURS";
     const yesterday = knowledge.callCenter?.(new Date(now.getTime() - 24 * 3_600_000))?.days.find((day) => day.offset === 0);
     const notice = [claiming ? claimClosedText(resumes) : outOfHoursText(resumes), ...(resumesAfterNoShippingDay(callCenter.days, callCenter.time, yesterday?.holiday === true) ? [NO_SHIPPING_DAYS_TEXT] : [])].join(" ");
@@ -902,7 +933,13 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   const question = (text: string) => (text.length <= MAX_REPLY_CHARS && leakCodes(text).length === 0 && !mentionsContact(text, contactNames) ? text : null);
   // Contestó la pregunta y no se sabe qué sucursal es. Si nombró una localidad con varias, se le
   // pregunta entre esas, una vez. Si no, o si tampoco así, pasa a una persona.
-  if (pending && sinceLastReply.length > 0 && branchId === null) {
+  // En vez de contestar trae una consulta nueva (Probar 17/12, caso 2): la espera se descarta y se contesta la nueva. Es una respuesta solo
+  // si nombra una sucursal, un barrio o una dirección, o si es corta y sin pregunta propia ("la de la avenida", "cualquiera").
+  const waitedAnswer = sinceLastReply.map((m) => m.text ?? "").join("\n");
+  const newQuery = pending && sinceLastReply.length > 0 && branchId === null && dialog.among === null && sinceLastReply.every((m) => m.text !== null && m.attachment === null)
+    && (/[?¿]/.test(waitedAnswer) || STARTS_QUERY.test(waitedAnswer)) && matchBranch(waitedAnswer, branches ?? []).kind === "none" && (!bringsAddress(waitedAnswer) || /[?¿]/.test(waitedAnswer))
+    && !sinceLastReply.some((m) => insistsInText(m.text as string));
+  if (pending && sinceLastReply.length > 0 && branchId === null && !newQuery) {
     const among = dialog.among === null || branches === null ? null : branches.filter((b) => (dialog.among as string[]).includes(b.id));
     const text = among === null ? null : question(askBranchAmongText(among.map((b) => b.name)));
     const allowed = identityAction(mode, enabledTopics);
@@ -1096,6 +1133,86 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   };
   if (!knowledgeOrNull) return derive("KNOWLEDGE_NOT_LOADED");
   const knowledge = knowledgeOrNull;
+  // Cercanía (Probar 17/12, caso 1): qué sucursal le queda cerca, y nada más. Lo arma el código, sin modelo, igual en los dos modos, con el
+  // permiso del tema Sucursales. Con un barrio o una localidad de la planilla, las sucursales de ahí con su dirección, sin tope; con una calle
+  // y altura, la más cercana primero; sin coincidencia se le pide la calle y la altura, una vez. Al servicio de mapas va solo el lugar.
+  const nearOnly = branches !== null && !orderInProgress && !(form !== null && hasOrder(form)) && unanswered.length > 0 && asked.insurerIds.length === 0
+    && unanswered.every((m) => m.text !== null && m.attachment === null && inThisSegment(m) && matterInText(m.text) === null && !insistsInText(m.text));
+  const agentSaid = (text: string) => publicMessages.some((m) => m.author === "agent" && inThisSegment(m) && m.text !== null && m.text.includes(text));
+  const nearTurn = nearOnly && asksNearness(turnQuery);
+  // Lo que contesta después de que se le pidió la calle, o el barrio de esa calle: es una respuesta si no trae una consulta propia.
+  const nearWaiting = lastAgentText !== null && sinceLastReply.length > 0 && (lastAgentText.includes(NEAR_OFFER_TEXT) || lastAgentText.includes(NEAR_ASK_TEXT) || lastAgentText.includes(NEAR_ASK_AREA_TEXT) || (asksPlace(lastAgentText, "locality") && (agentSaid(NEAR_OFFER_TEXT) || agentSaid(NEAR_ASK_TEXT) || publicMessages.some((m) => m.author === "customer" && inThisSegment(m) && m.text !== null && asksNearness(m.text)))));
+  const nearFollow = nearOnly && !nearTurn && nearWaiting && !/[?¿]/.test(turnQuery) && !STARTS_QUERY.test(turnQuery);
+  if (nearTurn || nearFollow) {
+    const about = { topic: "sucursales" as const, intent: "consulta" as const, topicEnabled: enabledTopics.includes("sucursales") };
+    const allowed = effectiveAction(mode, "sucursales", enabledTopics);
+    if (allowed === null) return derive("TOPIC_NOT_DRAFTED", about);
+    const geo = geoFor(s.config, deps.geo);
+    const places = knownPlaces(knowledge);
+    const said = (ids: readonly string[], text: (items: Array<{ name: string; address: string }>) => string): Decision | null => {
+      const items = ids.map((id) => ({ name: Object.hasOwn(branchNames, id) ? String(branchNames[id]) : "", address: knowledge.branchAddress?.(id)?.address ?? "" }));
+      if (items.length === 0 || items.some((i) => !isPlainName(i.name) || i.address.trim() === "")) return null;
+      const out = text(items);
+      // Una dirección lleva un número: lo único que se le perdona al control es la altura después de "calle" o "piso".
+      if (out.length > MAX_REPLY_CHARS || leakCodes(withoutStreetWord(out)).length > 0 || mentionsContact(out, contactNames)) return null;
+      return { ...base, ...about, ...handoff, action: allowed, reason: "ANSWERED_BY_CODE", template: "BRANCHES_NEAR", text: withIdentity(out), usedKeys: ids.map((id) => `sucursales/${id}`), usedBranchNames: Object.fromEntries(ids.map((id) => [id, branchNames[id]])) };
+    };
+    const ask = (text: string): Decision => ({ ...base, ...about, ...handoff, action: allowed, reason: "BRANCH_ASKED", template: "ASK_NEAR_PLACE", text });
+    // Una calle y altura, o una esquina: la más cercana primero, y las que también quedan cerca.
+    let place = nearFollow ? placeAt(publicMessages, publicMessages.length - 1, places) : placeText(placePartOf(turnQuery), places);
+    // La localidad que se le preguntó completa la dirección que venía en la consulta ("cerca de Calle Tal 100" → "Villa Cual").
+    if (nearFollow && place !== null && place.kind === "area" && asksPlace(lastAgentText, "locality")) {
+      const before = [...publicMessages].reverse().filter((m) => m.author === "customer" && m.text !== null && !sinceLastReply.some((x) => x.id === m.id))[0];
+      const prior = before === undefined ? null : placeText(placePartOf(before.text as string), places);
+      if (prior !== null && prior.kind === "address") place = { text: `${streetOf(prior)}, ${place.text}`, kind: "address", locality: place.text };
+    }
+    // Lo que no parece una calle (habla de él, o de su salud) no sale al servicio de mapas.
+    if (place !== null && place.kind === "address" && !looksLikeStreet(streetOf(place))) place = null;
+    if (geo !== null && place !== null && place.kind === "address") {
+      const found = await locateMessage(geo, place, undefined, places);
+      if (found?.ok) {
+        const measured = branches.flatMap((b) => { const point = knowledge.branchPoint?.(b.id) ?? null; return point === null ? [] : [{ id: b.id, km: haversineKm(found.point, point) }]; }).sort((x, y) => x.km - y.km || x.id.localeCompare(y.id));
+        const near = measured.filter((m, i) => i === 0 || (i < 3 && m.km <= ALSO_NEAR_KM)).map((m) => m.id);
+        const reply = said(near, nearestText);
+        if (reply !== null) return reply;
+      } else if (!agentSaid(PLACE_ASKS.locality)) return ask(PLACE_ASKS.locality);
+    }
+    // Un barrio o una localidad de la planilla: las sucursales de ahí, todas.
+    const label = knownPlaceIn(turnQuery, places);
+    if (label !== null) {
+      const ids = branches.filter((b) => [b.locality ?? "", ...(b.neighborhoods ?? [])].some((zone) => zone !== "" && areaKey(zone) === areaKey(label))).map((b) => b.id);
+      const reply = isPlainName(label) ? said(ids, (items) => nearPlaceText(label, items, geo !== null)) : null;
+      if (reply !== null) return reply;
+    }
+    // Sin coincidencia: se le pide la calle y la altura (o el barrio, sin servicio de mapas), una vez.
+    if (geo !== null && !agentSaid(NEAR_ASK_TEXT)) return ask(NEAR_ASK_TEXT);
+    if (geo === null && !agentSaid(NEAR_ASK_AREA_TEXT)) return ask(NEAR_ASK_AREA_TEXT);
+    return derive("BRANCH_NOT_IDENTIFIED", about);
+  }
+  // Una consulta de precio, y nada más (Probar 17/12, caso 4): no es un pedido ni el costo de un envío. Sin el producto se le pregunta cuál,
+  // una vez; con el producto pasa a una persona, con un texto que lo dice. Sin modelo, igual en los dos modos. Si venía preguntando por un
+  // envío, "¿y cuánto sale?" es del envío y sigue ese camino.
+  const priceTexts = unanswered.every((m) => m.text !== null && m.attachment === null && inThisSegment(m)) && unanswered.length > 0 && asked.insurerIds.length === 0
+    && !unanswered.some((m) => matterInText(m.text as string) !== null || insistsInText(m.text as string)) && !shippingSaid(s).some(asksShipping);
+  const priceAnswering = lastAgentText !== null && lastAgentText.includes(PRICE_ASK_TEXT);
+  const priceTurn = priceTexts ? readPriceTurn(turnQuery, asked.messages.map((m) => readSafeText(m.text)).join("\n"), priceAnswering) : null;
+  if (priceTurn !== null) {
+    const allowed = identityAction(mode, enabledTopics);
+    const inOrder = form !== null && hasOrder(form);
+    const askedBefore = publicMessages.some((m) => m.author === "agent" && inThisSegment(m) && m.text !== null && m.text.includes(PRICE_ASK_TEXT));
+    if (allowed === null) return derive("PRICE_TO_PERSON");
+    if (priceTurn.bare && !inOrder && !askedBefore) return { ...base, action: allowed, reason: "PRICE_ASKED", template: "PRICE_ASK", text: withIdentity(PRICE_ASK_TEXT) };
+    // En un pedido de un solo producto, el precio es el de ese.
+    const items = inOrder ? form.items.filter((i) => i.status !== "quitado") : [];
+    // Contesta otra pregunta del agente ("¿en qué sucursal?" → "Centro, ¿cuánto cuesta?"): lo que escribió al lado no es el producto.
+    const answersOther = lastAgentText !== null && sinceLastReply.length > 0 && /[?？]/.test(lastAgentText) && !priceAnswering;
+    const product = (answersOther ? null : priceTurn.product) ?? (priceTurn.bare && items.length === 1 ? productSaid(items[0].label ?? items[0].product) : null);
+    // Fuera de horario va el aviso completo, una vez; después, cuándo se le responde.
+    const when = answerWhen(knowledge, new Date(s.now)), noticeSaid = noticeAlreadySaid(s, knowledge, OUT_OF_HOURS_PREFIX, new Date(s.now));
+    const text = priceToPersonText(product, when, noticeSaid);
+    const safe = text.length <= MAX_REPLY_CHARS && leakCodes(text).length === 0 && !mentionsContact(text, contactNames);
+    return { ...base, action: allowed, reason: "PRICE_TO_PERSON", needsHuman: true, template: "PRICE_TO_PERSON", text: withIdentity(safe ? text : priceToPersonText(null, when, noticeSaid)) };
+  }
   // Nombra un beneficio de la hoja "Descuentos y beneficios" y no pregunta nada más (17/12): la respuesta la arma el código, sin modelo,
   // con el permiso del tema Promociones. Con un pedido, un producto, un precio u otra consulta en el mismo turno, sigue el camino de siempre.
   const benefitsOpen = benefitList.length > 0 && !(form !== null && hasOrder(form)) && !orderInProgress && unanswered.length > 0
