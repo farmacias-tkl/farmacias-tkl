@@ -89,6 +89,6 @@ export async function decideWithOrder(whole: ConversationSnapshot, deps: DecideD
     },
   };
   // Sin un pedido, una consulta por el costo del envío lleva su propia nota (17/12).
-  const note = hasOrder(form) ? renderFormNote(shown, noteDeps) : decision.action === "derive" && decision.reason === "SHIPPING_COST" ? renderShippingNote(form, noteDeps) : null;
+  const note = hasOrder(form) ? renderFormNote(shown, noteDeps) : decision.needsHuman && (decision.reason === "SHIPPING_COST" || decision.reason === "SHIPPING_COST_DOUBT") && (decision.action === "derive" || decision.template === "SHIPPING_TO_PERSON") ? renderShippingNote(form, noteDeps) : null;
   return { decision, order: { form, events: intake.events, notice: intake.notice, note, summary: intake.seededSummary, modelUsage: intake.modelUsage, leakCodes: intake.leakCodes, replaced: intake.replaced } };
 }

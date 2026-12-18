@@ -13,7 +13,8 @@
  *
  * PURO.
  */
-import { ANSWERS, attachmentWithQuestion, conversationKey, insurerShippingTurn, redactedShipping, effectiveAction, effectiveBranchId, hoursNoticeFor, identityAction, shippingInfoFor, lastCustomerMessageId, lastPublicMessage, looseOrderSummaryAllowed, segmentMs, type Decision } from "./decide";
+import { fareText } from "./shipping-fare";
+import { ANSWERS, attachmentWithQuestion, conversationKey, fareTurn, faresByCode, insurerShippingTurn, redactedShipping, effectiveAction, effectiveBranchId, hoursNoticeFor, identityAction, shippingInfoFor, lastCustomerMessageId, lastPublicMessage, looseOrderSummaryAllowed, segmentMs, type Decision } from "./decide";
 import { runGates, windowClosed, type SilentReason } from "./gates";
 import type { KnowledgeSource } from "./model";
 import { CHAT_WEEK_PREFIX, OUT_OF_HOURS_PREFIX, isOpenAt } from "./call-center-hours";
@@ -123,6 +124,7 @@ export function revalidate(decision: Decision, whole: ConversationSnapshot, deps
   // 3. Con los mismos mensajes, una compuerta que ahora da otra cosa (pasó el tiempo: "insistiendo").
   // Una pregunta de la toma de pedido puede salir con la compuerta 11 (el menú cerró), la 13 (receta) o la 14 (envío) por detrás.
   const orderText = ORDER_TEXT_REASONS.includes(decision.reason);
+  const byFare = decision.template === "SHIPPING_FARE" || decision.template === "SHIPPING_FREE" || decision.template === "SHIPPING_ASK_PLACE" || decision.template === "SHIPPING_TO_PERSON";
   const sameGate = gate.action === "pass" ? decision.gate === null || decision.gate === 15
     : gate.action === "order_summary" ? (decision.reason === "ORDER_FLOW_CLOSED" || orderText) && decision.orderSummary?.closingMessageId === gate.closingMessageId
     // "Nada nuevo" con la receta o el envío del pedido por detrás (se decidió por el reloj) sigue valiendo con la misma compuerta.
@@ -130,7 +132,9 @@ export function revalidate(decision: Decision, whole: ConversationSnapshot, deps
     : decision.gate === gate.gate && (decision.reason === gate.reason || orderText || (decision.reason === "NO_CUSTOMER_MESSAGE" && decision.action === "silent")
       || (gate.reason === "ATTACHMENT" && decision.action === "reply" && ANSWERS.includes(decision.reason) && attachmentWithQuestion(s) && (form == null || !hasOrder(form)))
       // Y la respuesta a una consulta general de envío (17/12): sale con la 14 por detrás.
-      || (gate.gate === 14 && decision.reason === "SHIPPING_INFO"))
+      || (gate.gate === 14 && decision.reason === "SHIPPING_INFO")
+      // Y el costo del envío calculado por el código (18/12): el importe, la pregunta por el lugar o el texto de que lo confirma una persona.
+      || (gate.gate === 14 && gate.reason === "SHIPPING_COST" && byFare))
       // En el modo redactado la consulta de envío sigue, y lo que se decida sale con la 14 por detrás (o la 15, si frenó la obra social).
       || (gate.gate === 14 && (decision.gate === 14 || decision.gate === 15) && (redactedShipping(s, form ?? null) || (decision.topic === "obras_sociales" && insurerShippingTurn(s, deps.knowledge, form ?? null))));
   if (!sameGate) return { action: "recalculate", reason: "GATE_CHANGED" };
@@ -196,6 +200,22 @@ export function revalidate(decision: Decision, whole: ConversationSnapshot, deps
   // Un texto fijo que no cita nada del conocimiento no se vence con él.
   if (decision.reason === "IDENTITY_QUESTION" || decision.reason === "GREETING" || fixedText) return { action: "keep", reason: "UNCHANGED" };
   // La respuesta del envío dice algo de este momento (si es domingo, cuándo se retoma) y no vale con un pedido en curso.
+  // El costo del envío calculado (18/12) vale para la planilla y el día con que se calculó, con el servicio de mapas prendido y la misma consulta.
+  if (byFare) {
+    const knowledge = deps.knowledge;
+    if (knowledge === null || !faresByCode(s, knowledge) || fareTurn(s, knowledge, form ?? null) === null || arDay(decision.decidedAt) !== arDay(s.now)) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
+    if (decision.template === "SHIPPING_FARE") {
+      const fare = knowledge.deliveryZones?.().find((zone) => zone.name === decision.shippingFare?.zone)?.fare ?? null;
+      if (fare === null || decision.shippingFare === undefined || (fare.upTo !== decision.shippingFare.fare && fare.beyond !== decision.shippingFare.fare) || decision.text !== fareText(decision.shippingFare.fare)) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
+    }
+    if (decision.template === "SHIPPING_TO_PERSON" && decision.text !== null) {
+      // Si el chat cerró o abrió, el texto es otro.
+      const closed = answerWhen(knowledge, new Date(s.now)).kind === "closed", saysClosed = decision.text.includes(OUT_OF_HOURS_PREFIX) || decision.text.includes("Te respondemos ");
+      if (closed !== saysClosed) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
+    }
+    return { action: "keep", reason: "UNCHANGED" };
+  }
+  if (decision.reason === "SHIPPING_INFO" && faresByCode(s, deps.knowledge) && decision.text === shippingInfoFor(s, deps.knowledge, form ?? null, true)) return { action: "keep", reason: "UNCHANGED" };
   if (decision.reason === "SHIPPING_INFO") return decision.text === shippingInfoFor(s, deps.knowledge, form ?? null) ? { action: "keep", reason: "UNCHANGED" } : { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
   // La despedida lleva el saludo de la parte del día: si cambió ("buen día" y ya es la tarde), se arma de nuevo.
   if (decision.reason === "FAREWELL") return decision.text === farewellText(new Date(s.now)) ? { action: "keep", reason: "UNCHANGED" } : { action: "recalculate", reason: "CITED_DATA_EXPIRED" };

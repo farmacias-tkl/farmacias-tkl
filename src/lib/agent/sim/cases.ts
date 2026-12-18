@@ -196,6 +196,21 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
     content.sucursales = content.sucursales.map((s) => (at[s.branchId] ? { ...s, latitud: at[s.branchId][0], longitud: at[s.branchId][1] } : s));
     content.atencionCallCenter = [...[1, 2, 3, 4, 5].map((dia) => ({ dia, franjas: [{ from: "09:00", to: "19:00" }] })), { dia: 6, franjas: [{ from: "08:00", to: "13:00" }] }, { dia: 7, franjas: [] }, { dia: 8, franjas: [] }];
   }),
+  /**
+   * Para el costo del envío calculado (18/12): las coordenadas, el horario del Call Center, el plan anticonceptivos de Alfa y dos zonas de
+   * envío. CABA sale de Ámbar, con límite de 5 km ($6.000 hasta, $8.000 más); Villa Ficticia sale de Laurel y no tiene tarifa cargada.
+   */
+  envio_costo: () => zoned((content) => {
+    const at: Record<string, [number, number]> = { "s-ambar": [-34.6, -58.4], "s-jazmin": [-34.62, -58.43], "s-rosal": [-34.9, -58.9], "s-villa": [-34.55, -58.5], "s-laurel": [-34.56, -58.52] };
+    content.sucursales = content.sucursales.map((s) => (at[s.branchId] ? { ...s, latitud: at[s.branchId][0], longitud: at[s.branchId][1] } : s));
+    content.atencionCallCenter = [...[1, 2, 3, 4, 5].map((dia) => ({ dia, franjas: [{ from: "09:00", to: "19:00" }] })), { dia: 6, franjas: [{ from: "08:00", to: "13:00" }] }, { dia: 7, franjas: [] }, { dia: 8, franjas: [] }];
+    content.zonasEnvio = [
+      { zona: "CABA", branchId: "s-ambar", localidades: ["CABA"], limiteKm: "5", importeHasta: "6000", importeMas: "8000" },
+      { zona: "Villa Ficticia", branchId: "s-laurel", localidades: ["Villa Ficticia"], limiteKm: null, importeHasta: null, importeMas: null },
+    ];
+    content.obrasSociales.push({ id: "os-alfa-anticonceptivos", nombre: "Alfa Plan Anticonceptivos", tipo: "obra_social", estado: "se_trabaja", nota: null });
+    content.obrasSocialesManual.push(...["s-ambar", "s-rosal", "s-jazmin"].map((branchId) => ({ branchId, obraSocialId: "os-alfa-anticonceptivos", seTrabaja: branchId !== "s-jazmin" })));
+  }),
   /** El mismo plan, suspendido: no se contesta por la obra social común. */
   zonas_plan_suspendido: () => zoned((content) => {
     content.obrasSociales.push({ id: "os-alfa-anticonceptivos", nombre: "Alfa Plan Anticonceptivos", tipo: "obra_social", estado: "suspendida", nota: null });
@@ -642,6 +657,99 @@ const NEW_QUERY_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
 const NEAR_OFFER = "Si me pasás una calle y altura, o una esquina, te digo cuál te queda más cerca.";
 const NEAR_ASK = "Pasame una calle y altura, o una esquina, y te digo qué sucursal te queda más cerca.";
 const NEAR_TWO = "Cerca de Barrio Imaginario tenés TKL Ámbar (Calle Inventada 100) y TKL Jazmín (Avenida Ficticia 200).";
+/**
+ * El costo del envío calculado por el código (Dirección, 18/12). Con el servicio de mapas prendido y la hoja "Zonas de envío": sin dirección
+ * dice las zonas y pide la calle y la altura; con la dirección dice el importe de la planilla. Igual en los dos modos, en horario y fuera de
+ * horario, sin llamar al modelo. La distancia es la línea recta desde la sucursal de salida, y el importe se dice solo cuando es seguro.
+ * Pasa a una persona, siempre con un texto: en la franja de duda, en una zona sin tarifa, fuera de todas las zonas, y cuando la dirección
+ * no se ubica. La misma consulta escrita distinto da la misma respuesta.
+ */
+const FARE_PLACES: GeoScript = {
+  places: {
+    ...GEO.places,
+    "calle inventada 1234": GEO.places!["Calle Inventada 1234"],
+    "Los Inventados 742": GEO.places!["Calle Inventada 1234"],
+    "Inventados y Supuestas": GEO.places!["Calle Inventada 1234"],
+    "Calle Lejana 9000": { ok: true, point: { lat: -34.65, lng: -58.47 }, precise: true, areas: CITY_AREAS },
+    "Calle Gemela 300": { ok: false, reason: "ambiguous" },
+    ...Object.fromEntries(["CABA", "caba", "Capital"].map((said) => [`Calle Gemela 300, ${said}`, { ok: true as const, point: { lat: -34.605, lng: -58.405 }, precise: true, areas: CITY_AREAS }])),
+    "Calle Caída 10": { ok: false, reason: "error" },
+  },
+  km: {},
+};
+const FARE_INFO = "Sí, hacemos envíos a domicilio en CABA y Villa Ficticia. Pasame tu calle y altura, o una esquina, y te digo el costo.";
+const FARE_NEAR = "El envío a esa dirección sale $6.000.";
+const FARE_FAR = "El envío a esa dirección sale $8.000.";
+const FARE_PERSON = "El costo del envío a esa dirección te lo confirma un compañero.";
+const FARE_ASK_LOCALITY = "¿En qué barrio o localidad queda? Así te digo el costo.";
+const FARE_ASK_AGAIN = "Para decirte el costo necesito la calle y la altura, o una esquina.";
+const FARE_LATER = " Te respondemos mañana desde las 9.";
+const FARE_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
+  const base = { group: "costo de envío", knowledge: "envio_costo", state: { ...NO_BRANCH, ...mode, ...GEOREF_ON }, geo: FARE_PLACES, script: planReads(false) };
+  const night = { ...base, base: NIGHT_BASE };
+  const tells = (exactText: string, extra: Partial<SimCase["expect"]> = {}) => ({ action: "reply" as const, reason: "SHIPPING_FARE" as const, topic: "envios", gate: 14, exactText, needsHuman: false, modelCalls: 0, modelNeverSees: ["1234", "742", "9000"], ...extra });
+  const person = (exactText: string, extra: Partial<SimCase["expect"]> = {}) => ({ action: "reply" as const, reason: "SHIPPING_COST" as const, topic: "envios", gate: 14, exactText, needsHuman: true, modelCalls: 0, ...extra });
+  const asks = (exactText: string) => ({ action: "reply" as const, reason: "SHIPPING_INFO" as const, topic: "envios", exactText, needsHuman: false, modelCalls: 0 });
+  const general = ["¿Hacen envíos?", "hacen envios?", "Hola, ¿cuánto sale el envío?", "cuanto sale el envio", "Buenas, queria saber cuanto cobran el envio a domicilio", "¿Hacen envíos? ¿Cuánto valen?"];
+  const withAddress = ["¿Cuánto sale el envío a Calle Inventada 1234?", "cuanto sale el envio a Calle Inventada 1234", "Hola, cuánto me sale el envío? Estoy en Calle Inventada 1234", "hacen envios hasta Calle Inventada 1234??",
+    "Quería saber el costo del envío. Es para Calle Inventada 1234, 3 B", "cuanto cobran el envio? vivo en Calle Inventada 1234", "cuanto sale el envio a calle inventada 1234", "¿Cuánto sale el envío a Los Inventados 742?"];
+  const answers = ["Calle Inventada 1234", "calle inventada 1234", "Calle Inventada 1234, 3 B", "Los Inventados 742", "Inventados y Supuestas", "es Calle Inventada 1234", "Calle Inventada 1234\nSoy Persona Inventada, tel 1155550000"];
+  return [
+    // Sin dirección: las zonas, y que pase la calle y la altura.
+    ...general.map((text, i): SimCase => ({ ...base, name: `costo-envio-sin-direccion-pide-la-calle-${i + 1}-${style}`, messages: [c(0, text)], expect: { ...asks(FARE_INFO), geoSent: [] } })),
+    { ...night, name: `costo-envio-sin-direccion-fuera-de-horario-${style}`, messages: [c(0, "¿Cuánto sale el envío?")], expect: asks(`${FARE_INFO} En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9.`) },
+    { ...base, name: `costo-envio-a-un-barrio-pide-la-calle-${style}`, messages: [c(0, "¿Cuánto sale el envío a Villa Ficticia?")], expect: asks(FARE_INFO) },
+    // Con la dirección en el mismo mensaje, escrita de distintas formas: el mismo importe.
+    ...withAddress.map((text, i): SimCase => ({ ...base, name: `costo-envio-con-la-direccion-en-la-consulta-${i + 1}-${style}`, messages: [c(0, text)], expect: tells(FARE_NEAR, { geoRoutes: 1 }) })),
+    // Con la dirección en el mensaje siguiente.
+    ...answers.map((text, i): SimCase => ({ ...base, name: `costo-envio-pasa-la-direccion-${i + 1}-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, text)], expect: tells(FARE_NEAR, { modelNeverSees: ["1234", "742", "1155550000", "Persona Inventada"] }) })),
+    { ...base, name: `costo-envio-solo-sale-el-lugar-al-servicio-de-mapas-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Calle Inventada 1234, piso 3 B\nSoy Persona Inventada, tel 1155550000, DNI 30111222")],
+      expect: tells(FARE_NEAR, { geoSent: ["Calle Inventada 1234"] }) },
+    // Fuera de horario se contesta lo mismo: el importe no necesita a nadie.
+    { ...night, name: `costo-envio-fuera-de-horario-dice-el-importe-${style}`, messages: [c(0, "¿Cuánto sale el envío a Calle Inventada 1234?")], expect: tells(FARE_NEAR) },
+    { ...night, name: `costo-envio-pasa-la-direccion-fuera-de-horario-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, `${FARE_INFO} En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9.`), c(2, "Calle Inventada 1234")], expect: tells(FARE_NEAR) },
+    // Desde el límite en línea recta, el importe más.
+    { ...base, name: `costo-envio-lejos-es-el-importe-mas-${style}`, messages: [c(0, "¿Cuánto sale el envío a Calle Lejana 9000?")], expect: tells(FARE_FAR) },
+    { ...base, name: `costo-envio-con-otra-pregunta-al-lado-dice-el-importe-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Calle Lejana 9000, llega hoy?")], expect: { action: "derive", reason: "SHIPPING_IN_PROGRESS", modelNeverSees: ["9000"] } },
+    // En el medio no se sabe de qué lado cae: pasa a una persona, con un texto y con un motivo propio para contarlas.
+    { ...base, name: `costo-envio-en-la-franja-de-duda-pasa-a-una-persona-${style}`, messages: [c(0, "¿Cuánto sale el envío a Calle Dudosa 4800?")],
+      expect: person(FARE_PERSON, { reason: "SHIPPING_COST_DOUBT", order: { noteIncludes: ["Consulta de costo de envío.", "zona CABA", "Distancia en línea recta: 4,3 km.", "franja de duda"], noteExcludes: ["4800", "Dudosa"] } }) },
+    { ...night, name: `costo-envio-en-la-franja-de-duda-fuera-de-horario-${style}`, messages: [c(0, "¿Cuánto sale el envío a Calle Dudosa 4800?")], expect: person(`${FARE_PERSON}${NIGHT_NOTICE}`, { reason: "SHIPPING_COST_DOUBT" }) },
+    { ...night, name: `costo-envio-en-la-franja-de-duda-con-el-aviso-ya-dicho-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, `${FARE_INFO} En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9.`), c(2, "Calle Dudosa 4800")],
+      expect: person(`${FARE_PERSON}${FARE_LATER}`, { reason: "SHIPPING_COST_DOUBT" }) },
+    // La zona no tiene tarifa cargada.
+    { ...base, name: `costo-envio-zona-sin-tarifa-pasa-a-una-persona-${style}`, messages: [c(0, "¿Cuánto sale el envío a Avenida Falsa 800?")],
+      expect: person("En Villa Ficticia el costo te lo confirma un compañero.", { order: { noteIncludes: ["Consulta de costo de envío.", "zona Villa Ficticia", "La zona no tiene tarifa cargada."] } }) },
+    // Fuera de todas las zonas.
+    { ...base, name: `costo-envio-fuera-de-zona-pasa-a-una-persona-${style}`, messages: [c(0, "¿Cuánto sale el envío a Pasaje Imaginario 50?")],
+      expect: person("A esa dirección el envío te lo confirma un compañero.", { order: { noteIncludes: ["Consulta de costo de envío.", "fuera de zona"] } }) },
+    // No se ubica, o hay más de una igual: se le pregunta el barrio o la localidad, una vez.
+    { ...base, name: `costo-envio-direccion-ambigua-pregunta-la-localidad-${style}`, messages: [c(0, "¿Cuánto sale el envío a Calle Gemela 300?")], expect: asks(FARE_ASK_LOCALITY) },
+    ...["CABA", "en caba", "es en CABA", "Capital"].map((text, i): SimCase => ({ ...base, name: `costo-envio-con-la-localidad-dice-el-importe-${i + 1}-${style}`, messages: [c(0, "¿Cuánto sale el envío a Calle Gemela 300?"), agente(1, FARE_ASK_LOCALITY), c(2, text)], expect: tells(FARE_NEAR, { modelNeverSees: ["300", "Gemela"] }) })),
+    { ...base, name: `costo-envio-direccion-que-no-se-ubica-pregunta-la-localidad-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Calle Desconocida 999")], expect: asks(FARE_ASK_LOCALITY) },
+    { ...base, name: `costo-envio-sigue-sin-ubicarse-pasa-a-una-persona-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Calle Desconocida 999"), agente(3, FARE_ASK_LOCALITY), c(4, "CABA")],
+      expect: person(FARE_PERSON, { order: { noteIncludes: ["Consulta de costo de envío.", "no se pudo ubicar"] } }) },
+    // Un barrio suelto o un lugar de referencia: se le pide la calle y la altura, una vez más.
+    ...["Villa Ficticia", "en villa ficticia", "cerca del Hospital Inventado"].map((text, i): SimCase => ({ ...base, name: `costo-envio-contesta-un-barrio-pide-la-calle-${i + 1}-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, text)], expect: asks(FARE_ASK_AGAIN) })),
+    { ...base, name: `costo-envio-otra-vez-un-barrio-pasa-a-una-persona-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Villa Ficticia"), agente(3, FARE_ASK_AGAIN), c(4, "por Villa Ficticia")], expect: person(FARE_PERSON) },
+    { ...base, name: `costo-envio-despues-del-barrio-pasa-la-calle-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Villa Ficticia"), agente(3, FARE_ASK_AGAIN), c(4, "Calle Inventada 1234")], expect: tells(FARE_NEAR) },
+    // El servicio de mapas no responde: no se le pregunta nada más.
+    { ...base, name: `costo-envio-sin-servicio-de-mapas-pasa-a-una-persona-${style}`, messages: [c(0, "¿Cuánto sale el envío a Calle Caída 10?")], expect: person(FARE_PERSON) },
+    // Con el plan anticonceptivos, dentro de CABA es sin cargo; afuera, como cualquier envío.
+    { ...base, name: `costo-envio-con-el-plan-en-caba-es-sin-cargo-${style}`, messages: [c(0, "Tengo Obra Social Alfa y uso pastillas anticonceptivas, ¿hacen envíos?"), agente(1, "Con Alfa Plan Anticonceptivos, el envío dentro de CABA es sin cargo. Si es fuera de CABA, pasame tu calle y altura, o una esquina, y te digo el costo."), c(2, "Calle Dudosa 4800")],
+      expect: tells("El envío a esa dirección es sin cargo.", { modelNeverSees: ["4800"] }) },
+    { ...base, name: `costo-envio-con-el-plan-fuera-de-caba-como-cualquiera-${style}`, messages: [c(0, "Tengo Obra Social Alfa y uso pastillas anticonceptivas, ¿hacen envíos?"), agente(1, "Con Alfa Plan Anticonceptivos, el envío dentro de CABA es sin cargo. Si es fuera de CABA, pasame tu calle y altura, o una esquina, y te digo el costo."), c(2, "Avenida Falsa 800")],
+      expect: person("En Villa Ficticia el costo te lo confirma un compañero.") },
+    // Cambia de tema: lo del envío no se arrastra.
+    { ...base, name: `costo-envio-cambia-de-tema-no-calcula-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Dejá, ¿a qué hora cierran hoy?")], expect: { action: "derive", reason: style === "actual" ? "TOPIC_NOT_DRAFTED" : "NO_ENTRY", geoSent: [] } },
+    { ...base, name: `costo-envio-ya-dicho-y-agradece-no-vuelve-a-calcular-${style}`, messages: [c(0, "¿Cuánto sale el envío a Calle Inventada 1234?"), agente(1, FARE_NEAR), c(2, "gracias!")], expect: { action: "derive", reason: "SHIPPING_COST", geoSent: [] } },
+    // Con el tema apagado no se le dice el importe: pasa a una persona, y lo calculado queda en la nota.
+    { ...base, name: `costo-envio-con-el-tema-apagado-pasa-a-una-persona-${style}`, state: { ...base.state, enabledTopics: ["horarios"] }, messages: [c(0, "¿Cuánto sale el envío a Calle Inventada 1234?")],
+      expect: { action: "derive", reason: "SHIPPING_COST", needsHuman: true, exactText: "Un compañero del equipo te responde en breve.", order: { noteIncludes: ["Consulta de costo de envío.", "zona CABA", "Distancia en línea recta: 1,4 km.", "Tarifa de la planilla: $6.000"] } } },
+    // Sin el servicio de mapas, como siempre: una persona confirma el costo.
+    { ...base, name: `costo-envio-sin-mapas-queda-como-siempre-${style}`, state: { ...NO_BRANCH, ...mode }, geo: undefined, messages: [c(0, "¿Cuánto sale el envío a Calle Inventada 1234?")], expect: { action: "derive", reason: "SHIPPING_COST" } },
+  ];
+});
 const NEAR_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
   const base = { group: "cercanía", knowledge: "cercania", state: { ...NO_BRANCH, ...mode, ...GEO_ON }, geo: GEO, script: planReads(false) };
   const says = (exactText: string, extra: Partial<SimCase["expect"]> = {}) => ({ action: "reply" as const, reason: "ANSWERED_BY_CODE" as const, topic: "sucursales", exactText, needsHuman: false, modelCalls: 0, ...extra });
@@ -798,8 +906,8 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "derive", reason: "SHIPPING_COST", noText: true, order: { noteIncludes: ["Consulta de costo de envío.", "Dirección: recibida"] } } },
   { name: "envio-con-mapas-la-nota-lleva-distancia-y-tarifa", group: "envios", knowledge: "geo", state: GEO_ON, geo: GEO,
     messages: [c(0, "¿Cuánto sale el envío?"), agente(1, "Sí, hacemos envíos a domicilio en Capital y Villa Ficticia. Pasame tu dirección y un compañero te confirma el costo en breve."), c(2, "Calle Inventada 1234")],
-    expect: { action: "derive", reason: "SHIPPING_COST", noText: true, geoSent: ["Calle Inventada 1234"], geoRoutes: 1,
-      order: { noteIncludes: ["Consulta de costo de envío.", "zona Capital", "Distancia en auto: 3,2 km.", "Tarifa de la planilla: $6.000"] } } },
+    // Con el servicio de mapas el costo lo dice el agente (18/12). Con el recorrido en auto, la tarifa es la de esa distancia.
+    expect: { action: "reply", reason: "SHIPPING_FARE", exactText: "El envío a esa dirección sale $6.000.", needsHuman: false, geoSent: ["Calle Inventada 1234"], geoRoutes: 1, modelNeverSees: ["1234"] } },
   { name: "envio-vuelve-a-preguntar-deriva", group: "envios", state: A, messages: [c(0, "¿Hacen envíos?"), agente(1, SHIPPING_TEXT), c(2, "¿Pero cuánto sale el envío a Palermo?")],
     expect: { action: "derive", reason: "SHIPPING_COST", noText: true } },
   { name: "envio-agradece-y-se-despide", group: "envios", state: A, messages: [c(0, "¿Hacen envíos?"), agente(1, SHIPPING_TEXT), c(2, "gracias")],
@@ -1791,7 +1899,8 @@ export const CASES: readonly SimCase[] = [
       order: { noteIncludes: ["Dirección: recibida", "Envío: no se pudo ubicar la dirección en el mapa."], noteExcludes: ["Distancia", "Recorrido"] } } },
   { name: "geo-envio-sin-distancia", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, geo: { ...GEO, km: {} }, script: TAKE, messages: askedAddress("Calle Inventada 1234"),
     expect: { action: "reply", reason: "ORDER_QUESTION", geoSent: ["Calle Inventada 1234"], geoRoutes: 1,
-      order: { noteIncludes: ["Envío: zona Capital, sale de TKL Inventada A. No se pudo calcular la distancia."], noteExcludes: ["$"] } } },
+      // Sin el recorrido en auto (18/12) va la línea recta, y la tarifa solo si es segura.
+      order: { noteIncludes: ["Envío: zona Capital, sale de TKL Inventada A. Distancia en línea recta: 1,4 km. Tarifa de la planilla: $6.000, a confirmar por el operador."], noteExcludes: ["en auto"] } } },
   { name: "geo-apagada-no-sale-nada", group: "geolocalizacion", knowledge: "geo", state: NO_BRANCH, geo: GEO, script: TAKE, messages: askedAddress("Calle Inventada 1234"),
     expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: [ASK_COVERAGE_TEXT], geoSent: [], geoRoutes: 0, order: { noteIncludes: ["Dirección: recibida"], noteExcludes: ["Envío:", "Recorrido"] } } },
   { name: "geo-prendida-sin-servicio-de-mapas-sigue-como-siempre", group: "geolocalizacion", knowledge: "geo", state: GEO_ON, script: TAKE, messages: askedAddress("Calle Inventada 1234"),
@@ -1849,7 +1958,7 @@ export const CASES: readonly SimCase[] = [
   // La zona sale de la localidad. Con Georef no hay distancia en auto.
   { name: "geo-envio-con-la-localidad-dice-la-zona", group: "geolocalizacion", knowledge: "geo", state: GEOREF_ON, geo: GEO, script: TAKE, messages: [...askedAddress("Calle Repetida 100"), agente(5, ASK_DELIVERY_LOCALITY_TEXT), c(6, "CABA")],
     expect: { action: "reply", reason: "ORDER_QUESTION", geoSent: ["Calle Repetida 100, CABA"], textIncludes: [ASK_COVERAGE_TEXT],
-      order: { noteIncludes: ["Envío: zona Capital, sale de TKL Inventada A. No se pudo calcular la distancia.", "destination=Calle%20Repetida%20100%2C%20CABA"] } } },
+      order: { noteIncludes: ["Envío: zona Capital, sale de TKL Inventada A. Distancia en línea recta: 4,3 km. Está en la franja de duda de la tarifa", "destination=Calle%20Repetida%20100%2C%20CABA"], noteExcludes: ["$"] } } },
   { name: "geo-envio-sin-saber-la-localidad-sigue", group: "geolocalizacion", knowledge: "geo", state: GEOREF_ON, geo: GEO, script: TAKE, messages: [...askedAddress("Calle Repetida 100"), agente(5, ASK_DELIVERY_LOCALITY_TEXT), c(6, "no sé")],
     expect: { action: "reply", reason: "ORDER_QUESTION", geoSent: [], textIncludes: [ASK_COVERAGE_TEXT], order: { noteIncludes: ["Dirección: recibida"] } } },
   // Sin poder ubicarlo tampoco así, no se sugiere nada: sigue el camino de siempre, que con esta respuesta es una persona.
@@ -2105,5 +2214,6 @@ export const CASES: readonly SimCase[] = [
   ...PRICE_CASES,
   ...NEW_QUERY_CASES,
   ...NEAR_CASES,
+  ...FARE_CASES,
   ...RETRY_CASES,
 ];

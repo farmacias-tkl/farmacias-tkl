@@ -18,6 +18,7 @@ import { isClosingOnly } from "./closing";
 import { placeText } from "./geo-place";
 import { isGreetingOnly } from "./greeting";
 import { planShippingText } from "./plans";
+import { asksFarePlace, SHIPPING_ASK_STREET } from "./shipping-fare";
 import { asksClinical, insistsInText, matterInText } from "./operator-matters";
 import { asksForProduct, compiled } from "./text-rules";
 import type { ConversationSnapshot, SnapshotMessage } from "./types";
@@ -29,7 +30,10 @@ export const NO_SHIPPING_DAYS_TEXT = "Domingos y feriados no hay envíos.";
 /** Las zonas mientras la hoja "Zonas de envío" no esté cargada. */
 export const DEFAULT_SHIPPING_ZONES: readonly string[] = ["CABA", "Munro", "San Miguel"];
 /** `plan`: con qué plan de envío sin cargo consulta, si es uno. */
-export const shippingInfoText = (zones: readonly string[], plan: string | null = null): string =>
+export const shippingInfoText = (zones: readonly string[], plan: string | null = null, byCode = false): string => byCode
+  // Con el costo calculado por el código (18/12): se le pide la calle y la altura, y el costo se lo dice el agente.
+  ? `${plan === null ? `Sí, hacemos envíos a domicilio en ${zones.length === 1 ? zones[0] : `${zones.slice(0, -1).join(", ")} y ${zones[zones.length - 1]}`}. ${SHIPPING_ASK_STREET}` : `${planShippingText(plan)} Si es fuera de CABA, ${SHIPPING_ASK_STREET.charAt(0).toLowerCase()}${SHIPPING_ASK_STREET.slice(1)}`}`
+  :
   `Sí, hacemos envíos a domicilio en ${zones.length === 1 ? zones[0] : `${zones.slice(0, -1).join(", ")} y ${zones[zones.length - 1]}`}. ${plan === null ? SHIPPING_ASK_ADDRESS : `${planAddressText(plan)}${SHIPPING_ASK_ADDRESS.slice(SHIPPING_ASK_ADDRESS_START.length)}`}`;
 
 /** Con el plan anticonceptivos (17/12): dentro de CABA no hay costo que confirmar; afuera, como cualquier envío. */
@@ -149,7 +153,7 @@ function askedAddressAt(s: ConversationSnapshot): number {
 }
 /** El pedido de la dirección como lo escribe el código: el de siempre, y los dos cierres del modo redactado (redacted-closing.ts). */
 const ASKED_ADDRESS = new RegExp(`${SHIPPING_ASK_ADDRESS_START} y (?:un compañero te confirma el costo|te confirma también el costo del envío)(?: en breve| apenas retomemos|\\.)`, "i");
-export const asksShippingAddress = (m: SnapshotMessage): boolean => m.author === "agent" && !m.isInternalNote && m.text !== null && ASKED_ADDRESS.test(m.text);
+export const asksShippingAddress = (m: SnapshotMessage): boolean => m.author === "agent" && !m.isInternalNote && m.text !== null && (ASKED_ADDRESS.test(m.text) || asksFarePlace(m.text));
 
 const ASKS = /[?¿]|^\s*(?:(?:hola|buenas|gracias|y|ok|dale)[\s,.!]+)*(?:(?:a|hasta|desde|en|de|con|por)\s+)?(?:qu[eé]|cu[aá]l(?:es)?|cu[aá]ndo|cu[aá]nt[oa]s?|d[oó]nde|c[oó]mo|qui[eé]n|tienen|hacen|aceptan|trabajan|atienden|abren|cierran|hay)(?!\p{L})/iu;
 const NOT_YET = word("todav[ií]a no|no (?:la |lo |te )?(?:s[eé]|tengo|paso|digo|quiero|hace falta)|despu[eé]s te (?:la |lo )?(?:paso|digo|mando)|ahora te (?:la |lo )?(?:paso|digo|mando)|lo (?:pienso|veo)|nada");

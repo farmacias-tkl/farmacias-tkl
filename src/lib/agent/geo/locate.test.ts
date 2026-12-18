@@ -79,22 +79,24 @@ test("el envío no decide: sin zonas no llama; un barrio, una dirección sin ubi
   const cases: Array<[Parameters<typeof scriptedGeoClient>[0], string]> = [
     [{}, "no_ubicada"],
     [{ places: { "Calle Inventada 1234": { ok: false, reason: "ambiguous" } } }, "ambigua"],
-    [{ places: { "Calle Inventada 1234": { ok: false, reason: "error" } } }, "no_ubicada"],
+    [{ places: { "Calle Inventada 1234": { ok: false, reason: "error" } } }, "sin_servicio"],
     [{ places: { "Calle Inventada 1234": { ...HOME, precise: false } } }, "no_ubicada"],
     [{ places: { "Calle Inventada 1234": { ok: false, reason: "outside" } } }, "fuera_de_zona"],
     [{ places: { "Calle Inventada 1234": { ...HOME, areas: ["Otra Localidad", "Otro Partido"] } } }, "fuera_de_zona"],
-    [{ places: { "Calle Inventada 1234": HOME } }, "sin_distancia"],
+    // Sin el recorrido en auto (18/12) se decide con la línea recta: a 1,4 km del local es el importe hasta.
+    [{ places: { "Calle Inventada 1234": HOME } }, "ok"],
     [{ places: { "Calle Inventada 1234": HOME }, km: { "-34.61,-58.41": 4.8 } }, "duda"],
     [{ places: { "Calle Inventada 1234": HOME }, km: { "-34.61,-58.41": 7 } }, "ok"],
     // Google no dijo en qué localidad está: no se sabe la zona, que no es lo mismo que estar afuera.
     [{ places: { "Calle Inventada 1234": { ...HOME, areas: [] } } }, "no_ubicada"],
-    [{ places: { "Calle Inventada 1234": HOME }, km: { "-34.61,-58.41": 5000 } }, "sin_distancia"],
+    // Un recorrido imposible no se usa: vale la línea recta.
+    [{ places: { "Calle Inventada 1234": HOME }, km: { "-34.61,-58.41": 5000 } }, "ok"],
   ];
   for (const [script, result] of cases) {
     const { client, calls } = scriptedGeoClient(script);
     const info = await deliveryFor(client, "Calle Inventada 1234", KNOWLEDGE);
     assert.equal(info?.result, result, JSON.stringify(script));
-    if (result === "no_ubicada" || result === "ambigua" || result === "fuera_de_zona") {
+    if (result === "no_ubicada" || result === "ambigua" || result === "fuera_de_zona" || result === "sin_servicio") {
       assert.deepEqual([info?.zone, info?.km, info?.fare], [null, null, null]);
       assert.equal(calls.some((c) => c.kind === "route"), false, "no se pide la distancia de una dirección sin zona");
     }
@@ -121,9 +123,25 @@ test("un servicio de mapas que falla no rompe: no hay resultado", async () => {
   const broken: GeoClient = { locate: async () => { throw new Error("Calle Inventada 1234"); }, drivingKm: async () => { throw new Error("sin red"); } };
   assert.deepEqual(await locateMessage(broken, "Calle Inventada 1234"), { ok: false, reason: "error" });
   assert.deepEqual(await nearestToMessage(broken, "Calle Inventada 1234", [{ id: "suc-a", point: { lat: -34.6, lng: -58.4 } }]), { ids: [], ask: null });
-  assert.equal((await deliveryFor(broken, "Calle Inventada 1234", KNOWLEDGE))?.result, "no_ubicada");
+  assert.equal((await deliveryFor(broken, "Calle Inventada 1234", KNOWLEDGE))?.result, "sin_servicio");
   const halfBroken: GeoClient = { locate: async () => HOME, drivingKm: broken.drivingKm };
-  assert.equal((await deliveryFor(halfBroken, "Calle Inventada 1234", KNOWLEDGE))?.result, "sin_distancia");
+  assert.deepEqual(await deliveryFor(halfBroken, "Calle Inventada 1234", KNOWLEDGE), { result: "ok", zone: "Capital", originBranchId: "suc-a", km: 1.4, fare: 6000, line: true });
+});
+
+test("18/12 · sin el recorrido en auto la tarifa se decide con la línea recta, y solo cuando es segura", async () => {
+  const at = async (lat: number, lng: number, knowledge: Parameters<typeof deliveryFor>[2] = KNOWLEDGE) => deliveryFor(scriptedGeoClient({ places: { "Calle Inventada 1234": { ...HOME, point: { lat, lng } } } }).client, "Calle Inventada 1234", knowledge);
+  // A 1,4 km: seguro que el recorrido no llega a 5.
+  assert.deepEqual(await at(-34.61, -58.41), { result: "ok", zone: "Capital", originBranchId: "suc-a", km: 1.4, fare: 6000, line: true });
+  // A 4,3 km en línea recta el recorrido puede dar más o menos de 5: no se dice un importe.
+  assert.deepEqual(await at(-34.62, -58.44), { result: "duda", zone: "Capital", originBranchId: "suc-a", km: 4.3, fare: null, line: true });
+  // A 8,5 km en línea recta el recorrido también pasa de 5.
+  assert.deepEqual(await at(-34.65, -58.47), { result: "ok", zone: "Capital", originBranchId: "suc-a", km: 8.5, fare: 8000, line: true });
+  // La zona sin tarifa, y la sucursal de salida sin coordenadas.
+  assert.deepEqual(await at(-34.61, -58.41, { ...KNOWLEDGE, zones: [{ ...ZONES[0], fare: null }] }), { result: "sin_tarifa", zone: "Capital", originBranchId: "suc-a", km: 1.4, fare: null, line: true });
+  assert.deepEqual(await at(-34.61, -58.41, { ...KNOWLEDGE, branchPoint: () => null }), { result: "sin_distancia", zone: "Capital", originBranchId: "suc-a", km: null, fare: null });
+  // Con el recorrido en auto no cambia nada: manda esa distancia.
+  const driven = scriptedGeoClient({ places: { "Calle Inventada 1234": HOME }, km: { "-34.61,-58.41": 7 } });
+  assert.deepEqual(await deliveryFor(driven.client, "Calle Inventada 1234", KNOWLEDGE), { result: "ok", zone: "Capital", originBranchId: "suc-a", km: 7, fare: 8000 });
 });
 
 test("la más cercana: sin coordenadas cargadas en ninguna sucursal no se llama", async () => {
