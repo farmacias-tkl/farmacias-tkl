@@ -392,6 +392,8 @@ function withBenefitNotice(d: Decision, s: ConversationSnapshot, deps: DecideDep
   return texts.length === 0 || text.length > MAX_REPLY_CHARS || leakCodes(text).length > 0 ? d : { ...d, text };
 }
 
+/** Empieza como una consulta: "atienden…", "trabajan con…", "cuánto…". Con eso, lo que escribió no es la respuesta a "¿qué sucursal?". */
+const STARTS_QUERY = /^\s*(?:hola[\s,.!]*|buenas[\s,.!]*|buen(?:os)? d[ií]as?[\s,.!]*|y\s+)*(?:atienden|trabajan|aceptan|toman|tienen|ten[eé]s|hacen|venden|hay|cu[aá]nto|cu[aá]ndo|c[oó]mo|d[oó]nde|qu[eé]|necesito|quiero|quisiera|quer[ií]a|me (?:pod[eé]s|pueden|podr[ií]an?))(?!\p{L})/iu;
 /** "Con envío a Villa Tal": dice a dónde iría. "A domicilio", "a mi casa" o "para mañana" no dicen el lugar. */
 const NAMES_DESTINATION = /env[ií]os?\s+(?:a|hasta|para|en)\s+(?!domicilio|casa|mi\s|la\s+casa|el\s+d[ií]a|hoy|ma[ñn]ana|el\s+(?:lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo))\p{L}/iu;
 function withSpecialShipping(d: Decision, s: ConversationSnapshot, deps: DecideDeps, form: OrderForm | null): Decision {
@@ -923,7 +925,13 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   const question = (text: string) => (text.length <= MAX_REPLY_CHARS && leakCodes(text).length === 0 && !mentionsContact(text, contactNames) ? text : null);
   // Contestó la pregunta y no se sabe qué sucursal es. Si nombró una localidad con varias, se le
   // pregunta entre esas, una vez. Si no, o si tampoco así, pasa a una persona.
-  if (pending && sinceLastReply.length > 0 && branchId === null) {
+  // En vez de contestar trae una consulta nueva (Probar 17/12, caso 2): la espera se descarta y se contesta la nueva. Es una respuesta solo
+  // si nombra una sucursal, un barrio o una dirección, o si es corta y sin pregunta propia ("la de la avenida", "cualquiera").
+  const waitedAnswer = sinceLastReply.map((m) => m.text ?? "").join("\n");
+  const newQuery = pending && sinceLastReply.length > 0 && branchId === null && dialog.among === null && sinceLastReply.every((m) => m.text !== null && m.attachment === null)
+    && (/[?¿]/.test(waitedAnswer) || STARTS_QUERY.test(waitedAnswer)) && matchBranch(waitedAnswer, branches ?? []).kind === "none" && !bringsAddress(waitedAnswer)
+    && !sinceLastReply.some((m) => insistsInText(m.text as string));
+  if (pending && sinceLastReply.length > 0 && branchId === null && !newQuery) {
     const among = dialog.among === null || branches === null ? null : branches.filter((b) => (dialog.among as string[]).includes(b.id));
     const text = among === null ? null : question(askBranchAmongText(among.map((b) => b.name)));
     const allowed = identityAction(mode, enabledTopics);

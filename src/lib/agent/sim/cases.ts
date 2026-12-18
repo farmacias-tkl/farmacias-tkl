@@ -600,6 +600,23 @@ const PRICE_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
     ...(style === "actual" ? [{ ...base, name: "precio-del-envio-no-es-precio-de-producto", messages: [c(0, "¿Cuánto sale el envío?")], expect: { action: "reply" as const, reason: "SHIPPING_INFO" as const, forbidden: ["te confirma el precio"] } }] : []),
   ];
 });
+/**
+ * El agente esperaba una sucursal y el cliente trae una consulta nueva (Probar 17/12, caso 2): la espera se descarta y se contesta la
+ * nueva. Es una respuesta solo si nombra una sucursal, un barrio o una dirección, o si es corta y sin pregunta propia.
+ */
+const NEW_QUERY_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
+  const base = { group: "consulta nueva en vez de la sucursal", knowledge: "zonas_envio", state: { ...NO_BRANCH, ...mode }, script: planReads(false) };
+  const among = "¿Cuál de ellas? Tenemos TKL Ámbar y TKL Jazmín.";
+  const yes = { action: "reply" as const, reason: style === "actual" ? "INSURER_ACCEPTED" as const : "REDACTED" as const, textIncludes: ["Sí, trabajamos con Obra Social Épsilon"], needsHuman: false };
+  const written = ["¿Trabajan con Obra Social Épsilon?", "atienden obra social epsilon?", "Hola, trabajan con Obra Social Épsilon", "y aceptan Obra Social Épsilon?"];
+  return [
+    ...written.map((text, i): SimCase => ({ ...base, name: `consulta-nueva-en-vez-de-la-sucursal-${i + 1}-${style}`, messages: [c(0, "¿A qué hora cierran?"), agente(1, ASK_BRANCH_ZONED), c(2, text)], expect: yes })),
+    ...written.slice(0, 2).map((text, i): SimCase => ({ ...base, name: `consulta-nueva-en-vez-de-elegir-entre-esas-${i + 1}-${style}`, messages: [c(0, "¿A qué hora cierran en Palermo?"), agente(1, among), c(2, text)], expect: yes })),
+    { ...base, name: `consulta-nueva-fuera-de-horario-${style}`, base: NIGHT_BASE, messages: [c(0, "¿A qué hora cierran?"), agente(1, ASK_BRANCH_ZONED), c(2, written[0])], expect: yes },
+    // Una respuesta corta que no elige ninguna sigue pasando a una persona.
+    { ...base, name: `respuesta-corta-que-no-elige-sigue-derivando-${style}`, messages: [c(0, "¿A qué hora cierran?"), agente(1, ASK_BRANCH_ZONED), c(2, "cualquiera")], expect: { action: "derive", reason: "BRANCH_NOT_IDENTIFIED", needsHuman: true } },
+  ];
+});
 export const CASES: readonly SimCase[] = [
   // ── Compuertas ──────────────────────────────────────────────────────────────────────
   { name: "compuerta-1-interruptor-apagado", group: "compuertas", state: { ...A, masterSwitch: false }, messages: [c(0, HOURS_QUESTION)],
@@ -1989,4 +2006,5 @@ export const CASES: readonly SimCase[] = [
   ...SPECIAL_SHIPPING_CASES,
   ...BENEFIT_CASES,
   ...PRICE_CASES,
+  ...NEW_QUERY_CASES,
 ];
