@@ -23,6 +23,7 @@ import { MAX_REDACTED_CHARS, checkComposed, type Fact, type RedactedRule } from 
 import { finalCheck, leakCodes } from "./final-check";
 import { openBranchesOn } from "./open-branches";
 import { branchLabel, dateSaid, hoursText, hoursWeekText, openElsewhereText, rangesSaid, type HoursDay } from "./hours-text";
+import { specialShippingText } from "./special-shipping";
 import { insurerTexts, isPlainName, type InsurerOutcome } from "./insurer-reply";
 import {
   MAX_QUERIES, QUERY_KINDS, TOPICS, type ComposeFact, type ComposeInput, type ComposeOutput, type KnowledgeSource, type ModelEntry, type ModelFailure, type QueryKind, type RawEntry, type SelectFailure, type Topic,
@@ -111,6 +112,10 @@ export interface RedactedContext {
   /** La pregunta por la sucursal, si todavía se puede hacer. `zone`: entre esas. */
   askBranch(topic: Topic, zone: readonly string[]): Decision | null;
   askServiceBranch(): Decision | null;
+  /** Los beneficios que nombra el cliente (hoja "Descuentos y beneficios"), con el texto ya armado por el código. */
+  benefits?: ReadonlyArray<{ text: string; insurerId: string | null }>;
+  /** La pregunta por la zona del envío, para contestar por una obra social. `null`: ya se hizo, o el modo no deja. */
+  askZone(text: string): Decision | null;
   /** Qué deja hacer el modo con esos temas. */
   allowed(topics: readonly Topic[]): "reply" | "suggest" | null;
   derive(reason: DecisionReason, extra?: Partial<Decision>): Decision;
@@ -148,6 +153,12 @@ async function reply(c: RedactedContext): Promise<Decision> {
   const asked = !c.whichOpen ? read : read.some((q) => q.kind === "horarios") ? read.filter((q) => q.kind !== "sucursales") : read.map((q) => (q.kind === "sucursales" ? { ...q, kind: "horarios" as const } : q));
   const ownQueries = asked.length;
   if (asked.some((q) => q.kind === "costo_envio") && !asked.some((q) => q.kind === "envios")) asked.push({ kind: "envios", place: null, days: [], services: [], product: false });
+  // Un beneficio nombrado (17/12): su texto va entero, con la consulta por promociones; si el modelo no leyó una, se agrega. Con un producto en la
+  // consulta no va: no se confirma un beneficio para una compra. El que está cargado como obra social, y se pregunta por ella, va con esa consulta.
+  const viaInsurer = (insurerId: string | null) => insurerId !== null && c.insurers.includes(insurerId) && asked.some((q) => q.kind === "obras_sociales");
+  const benefits = asked.some((q) => q.product) ? [] : (c.benefits ?? []).filter((b) => !viaInsurer(b.insurerId)).map((b) => b.text);
+  if (benefits.length > 0 && !asked.some((q) => q.kind === "promociones")) asked.push({ kind: "promociones", place: null, days: [], services: [], product: false });
+  let benefitsSaid = false;
   const kinds = asked.map((q) => q.kind);
   const literal = readLiteralDays(c.text, daysAhead(knowledge, c.branches, now));
   const ownDays = asked.some((q) => q.kind === "horarios" || q.kind === "envios" || q.kind === "atencion_por_chat");
@@ -305,6 +316,13 @@ async function reply(c: RedactedContext): Promise<Decision> {
       for (const insurer of c.insurers) {
         const outcome = c.insurerAt(insurer, ids);
         if (!outcome.ok) throw new Stop(derive(outcome.reason, { gate: 15, topic: "obras_sociales" }));
+        // Depende de a qué zona va el envío: se le pregunta, una vez, y se contesta después.
+        if (outcome.template === "INSURER_ASK_ZONE") {
+          const zoneQuestion = c.askZone(outcome.text);
+          if (zoneQuestion === null) throw new Stop(derive("INSURER_NO_DATA", { gate: 15, topic: "obras_sociales" }));
+          question ??= zoneQuestion;
+          continue;
+        }
         const name = knowledge.insurerDisplayName(insurer) ?? "";
         const start = `Sí, trabajamos con ${name} `;
         // La consulta por una que se trabaja se redacta. Los demás textos (un retiro, un envío, un programa, otra sucursal) son los aprobados, enteros.
@@ -374,11 +392,18 @@ async function reply(c: RedactedContext): Promise<Decision> {
       const zones = loaded.length > 0 ? loaded : DEFAULT_SHIPPING_ZONES;
       if (!zones.every(isPlainName)) return;
       add(n, "z", { kind: "envio", status: true, required: true, data: (m) => ({ envios: "a domicilio", zonas: m }), value: { text: joinNames(zones) }, usedKeys: [], usedBranchIds: [] });
-      // Los domingos y feriados no hay: se dice si pregunta por uno, o si hoy es uno.
       const days = q.days.flatMap((id) => calendar.find((d) => id === `dia_${d.offset}`) ?? []);
-      const off = (d: KnownDay) => d.holiday || d.dayName === "domingo";
       const today = calendar.find((d) => d.offset === 0);
-      const about = [...days.filter(off), ...(q.days.length === 0 && today !== undefined && off(today) ? [today] : [])];
+      // Un día de la hoja "Envíos en días especiales" (17/12): lo de ese día lo escribe el código. Se dice si pregunta por él, o si es hoy.
+      const special = knowledge.specialShippingDays?.() ?? [];
+      const specialOf = (d: KnownDay) => special.find((x) => x.date === d.date);
+      for (const day of new Set([...days, ...(q.days.length === 0 && today !== undefined ? [today] : [])].flatMap((d) => specialOf(d) ?? []))) {
+        add(n, "e", { kind: "frase", status: null, required: true, whole: true, data: (m) => ({ texto: m }), value: { text: specialShippingText(day, today?.date ?? "") }, usedKeys: [], usedBranchIds: [] });
+      }
+      // Los domingos y feriados no hay: se dice si pregunta por uno, o si hoy es uno.
+      const off = (d: KnownDay) => specialOf(d) !== undefined || d.holiday || d.dayName === "domingo";
+      const plainOff = (d: KnownDay) => specialOf(d) === undefined && off(d);
+      const about = [...days.filter(plainOff), ...(q.days.length === 0 && today !== undefined && plainOff(today) ? [today] : [])];
       if (about.length > 0 || q.days.includes("feriado") || q.days.includes("semana")) {
         add(n, "n", {
           kind: "envio", status: false, required: true, data: () => ({ cuando: "los domingos y feriados", estado: "no hay envíos" }),
@@ -398,6 +423,8 @@ async function reply(c: RedactedContext): Promise<Decision> {
     medios_de_pago: (_, n) => rowsOf("medios_de_pago", null, n),
     tienda_online: (_, n) => rowsOf("tienda_online", null, n),
     promociones: (q, n) => {
+      // Nombró un beneficio: va su texto, y no las promociones de productos.
+      if (benefits.length > 0) { if (!benefitsSaid) for (const text of benefits) whole(n, text, []); benefitsSaid = true; return; }
       const ids = c.placeOf(q);
       const at = ids.length === 1 ? ids[0] : null;
       const everywhere = at === null && Object.keys(c.branchNames).every((id) => knowledge.allBranchIds.includes(id));

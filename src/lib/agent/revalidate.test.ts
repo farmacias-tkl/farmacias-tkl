@@ -147,6 +147,17 @@ test("venció la promoción que se iba a ofrecer: recalcular", async () => {
   assert.equal(check(decision, snap(messages, { now: at(5) }), knowledgeSource(content, 7)), "recalculate:CITED_DATA_EXPIRED");
 });
 
+test("17/12 · una respuesta de ayer no vale en un día especial de envíos: se arma de nuevo, con el aviso de ese día", async () => {
+  const { decision, messages } = await answered(PROMO, "¿Tienen alguna promo?");
+  const nextDay = snap(messages, { now: at(13 * 60) });
+  const content = sampleContent();
+  const plain = check(decision, nextDay, knowledgeSource(content, 7));
+  content.enviosDiasEspeciales = [{ fecha: "2026-12-16", hasta: null, sinEnvios: true }];
+  assert.notEqual(plain, "recalculate:CITED_DATA_EXPIRED");
+  assert.equal(check(decision, nextDay, knowledgeSource(content, 7)), "recalculate:CITED_DATA_EXPIRED");
+  assert.equal(check(decision, snap(messages, { now: at(5) }), knowledgeSource(content, 7)), plain === "keep:UNCHANGED" ? "keep:UNCHANGED" : check(decision, snap(messages, { now: at(5) })));
+});
+
 test("el modo ya no permite esa acción: se descarta esa acción", async () => {
   const { decision, messages } = await answered();
   // Pasó a "solo sugerir" con una respuesta pública lista.

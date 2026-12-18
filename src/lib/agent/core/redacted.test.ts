@@ -281,6 +281,60 @@ void (async () => {
     assert.equal((await at("¿Qué horario tiene Ámbar de lunes a viernes?", "Ámbar", ["semana"], "2026-12-18T15:00:00.000Z")).action, "derive");
   });
 
+  await test("envíos en un día especial: lo dice el código, cuando preguntan por ese día y ese mismo día", async () => {
+    const k = "envios_especiales";
+    const zones = "Hacemos envíos a domicilio en CABA, Munro y San Miguel.";
+    const script = (days: string[]): Script => ({ understand: reads([{ kind: "envios", days }]), compose: writes(["Hacemos envíos a domicilio en {z1}.", "z1"], ["{e1}", "e1"]), verify: YES });
+    const r = await run([c(0, "¿Hacen envíos el 24?")], script(["otro"]), { k });
+    assert.equal(r.decision.text, `${zones} El jueves 24 de diciembre los envíos se entregan hasta las 14.`);
+    assert.equal(r.decision.needsHuman, false, "no queda nada para una persona");
+    assert.equal((await run([c(0, "¿Hacen envíos el 26/12?")], script(["otro"]), { k })).decision.text, `${zones} El sábado 26 de diciembre no hay envíos.`);
+    // Ese mismo día, sin preguntar por el día.
+    assert.equal((await run([c(0, "¿Hacen envíos?")], script([]), { k, base: "2026-12-24T15:00:00.000Z" })).decision.text, `${zones} Hoy, 24 de diciembre, los envíos se entregan hasta las 14.`);
+    // Si el modelo no lo pone, no sale.
+    const silent = await run([c(0, "¿Hacen envíos el 24?")], { ...script(["otro"]), compose: writes(["Sí, el 24 hacemos envíos a domicilio en {z1}.", "z1"]) }, { k });
+    assert.equal(silent.decision.action, "derive");
+    // Un día que no está en la hoja: lo confirma una persona, como siempre.
+    const other = await run([c(0, "¿Hacen envíos el 23?")], { understand: reads([{ kind: "envios", days: ["otro"] }]), compose: writes(["Hacemos envíos a domicilio en {z1}.", "z1"]), verify: YES }, { k });
+    assert.equal(other.decision.needsHuman, true);
+    // Sin la hoja, el 24 es un día como cualquier otro.
+    const before = await run([c(0, "¿Hacen envíos el 24?")], { understand: reads([{ kind: "envios", days: ["otro"] }]), compose: writes(["Hacemos envíos a domicilio en {z1}.", "z1"]), verify: YES });
+    assert.equal(before.decision.needsHuman, true);
+    assert.ok(!(before.decision.text ?? "").includes("se entregan"));
+  });
+
+  await test("un beneficio junto con otra consulta: el texto del beneficio lo escribe el código y va con lo demás", async () => {
+    const k = "beneficios";
+    const wallet = "Con Billetera Inventada, los lunes tenés 20% de descuento en medicamentos, sobre el precio de venta al público. Si ese día es feriado, no aplica. Vale solo en el mostrador. No se suma al descuento de la obra social, al descuento por efectivo ni a las promociones.";
+    const zones = "Hacemos envíos a domicilio en CABA, Munro y San Miguel.";
+    const compose = writes(["Hacemos envíos a domicilio en {z1}.", "z1"], ["{f1}", "f1"]);
+    const state = { branchId: null };
+    for (const queries of [[{ kind: "envios" }, { kind: "promociones" }], [{ kind: "envios" }]]) {
+      const r = await run([c(0, "¿Hacen envíos? ¿Y tienen descuento con Billetera Inventada?")], { understand: reads(queries), compose, verify: YES }, { k, state });
+      assert.equal(r.decision.text, `${zones} ${wallet}`, JSON.stringify(queries));
+      assert.equal(r.decision.action, "reply");
+    }
+    // Si el modelo no lo pone, el descuento no sale: lo confirma una persona.
+    const silent = await run([c(0, "¿Hacen envíos? ¿Y tienen descuento con Billetera Inventada?")], { understand: reads([{ kind: "envios" }, { kind: "promociones" }]), compose: writes(["Hacemos envíos a domicilio en {z1}.", "z1"]), verify: YES }, { k, state });
+    assert.equal(silent.decision.text, `${zones} Lo de las promociones te lo confirma un compañero.`);
+    assert.equal(silent.decision.needsHuman, true);
+    // Y si el modelo escribe el descuento por su cuenta, tampoco.
+    const own = await run([c(0, "¿Hacen envíos? ¿Y tienen descuento con Billetera Inventada?")], { understand: reads([{ kind: "envios" }, { kind: "promociones" }]), compose: writes(["Hacemos envíos a domicilio en {z1}.", "z1"], ["Con Billetera Inventada tenés 20% los lunes.", "f1"]), verify: YES }, { k, state });
+    assert.equal(own.decision.action, "derive");
+  });
+
+  await test("un beneficio que cambia con la sucursal, junto con otra consulta: va el de la sucursal que nombra, no el de la conversación", async () => {
+    const compose = writes(["Hacemos envíos a domicilio en {z1}.", "z1"], ["{f1}", "f1"]);
+    const ask = (text: string) => run([c(0, text)], { understand: reads([{ kind: "envios" }, { kind: "promociones" }]), compose, verify: YES }, { k: "beneficios", state: { branchId: "s-jazmin" } });
+    const named = await ask("¿Hacen envíos? ¿Y qué descuento hay por pago en efectivo en Ámbar?");
+    assert.ok(named.decision.text?.includes("en TKL Ámbar tenés 21%") && !named.decision.text.includes("15%"), String(named.decision.text));
+    const own = await ask("¿Hacen envíos? ¿Y qué descuento hay por pago en efectivo?");
+    assert.ok(own.decision.text?.includes("en TKL Jazmín tenés 15%"), String(own.decision.text));
+    // Con dos sucursales nombradas no hay un texto solo: el descuento no sale.
+    const two = await ask("¿Hacen envíos? ¿Y qué descuento hay por pago en efectivo en Ámbar y en Rosal?");
+    assert.ok(!/\d+%/.test(two.decision.text ?? ""), String(two.decision.text));
+  });
+
   console.log(`\nredacted: ${passed} ok, ${failures.length} fail`);
   if (failures.length > 0) process.exit(1);
 })();

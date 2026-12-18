@@ -38,7 +38,7 @@ import { deliveryFor, geoFor, knownPlaces, nearestToMessage } from "./geo-locate
 import { asksPlace, placeAt, placeText, type PlaceAsk, type PlaceText } from "./geo-place";
 import { NONE_OPEN_TODAY_TEXT, OPEN_TODAY_START, ORDER_TAKEN_TEXT, SUGGEST_PICKUP_ONE_END, SUGGEST_PICKUP_TWO_END, TOKEN_REMINDER_TEXT, askedIn, isWaitNotice, optionPromotionText } from "./order-texts";
 import { DEFAULT_PII_FILTER_CONFIG, PLACEHOLDER_LABELS, filterConversation, readSafeText, type FilteredMessage, type PiiCounts, type PiiFilterConfig } from "./pii-filter";
-import { isContraceptivePlan, namesContraceptive, PLAN_PICKUP_END, withContraceptivePlan } from "./plans";
+import { isContraceptivePlan, namesContraceptive, PLAN_PICKUP_END, withContraceptivePlan, withoutVariantBase } from "./plans";
 import { asksShippingAddress, bringsAddress } from "./shipping";
 import { asksForProduct, compiled, isMenuClosing } from "./text-rules";
 import type { ConversationSnapshot, OrderMode, SnapshotMessage } from "./types";
@@ -391,7 +391,7 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
     if (turn !== null) {
       // Con el nombre corto de la planilla ("OSIN" por "OSIN (ex IOSIN)"), y la que no está en la lista como la escribió (17/12).
       const told = readInsurers([...question, ...run], knowledge?.insurers ?? [], filterConfig);
-      const insurers = [...new Set([...turn.insurerIds.filter((id) => !isProgram(id)), ...told.ids])];
+      const insurers = withoutVariantBase([...new Set([...turn.insurerIds.filter((id) => !isProgram(id)), ...told.ids])]);
       const coverage = turn.coverage ?? (asks || raw === "" ? null : SAYS_PRIVATE.test(raw) ? "particular" : insurers.length > 0 ? "obra_social" : null);
       if (coverage !== null) {
         took(setField(form, "coverage", coverage, "cliente", meta));

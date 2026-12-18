@@ -93,6 +93,12 @@ export const SHEETS: readonly SheetDef[] = [
   { section: "zonasEnvio", name: "Zonas de envío", columns: ["zona", "sucursal de salida", "localidades", "hasta km", "importe hasta", "importe más"], prefilled: [], optionalSheet: true,
     optional: ["hasta km", "importe hasta", "importe más"],
     fields: { zona: "zona", branchId: "sucursal de salida", localidades: "localidades", limiteKm: "hasta km", importeHasta: "importe hasta", importeMas: "importe más" } },
+  { section: "enviosDiasEspeciales", name: "Envíos en días especiales", columns: ["fecha", "se entrega hasta", "sin envíos"], prefilled: [], optionalSheet: true,
+    fields: { fecha: "fecha", hasta: "se entrega hasta", sinEnvios: "sin envíos" } },
+  { section: "beneficios", name: "Descuentos y beneficios", prefilled: [], optionalSheet: true,
+    columns: ["beneficio", "alias", "obra social", "días", "rubro", "no incluye", "descuento", "mínimo a cargo del cliente", "uno por compra", "dónde vale", "se suma a", "no se suma a", "sucursales", "desde", "hasta"],
+    fields: { beneficio: "beneficio", alias: "alias", obraSocialId: "obra social", dias: "días", rubro: "rubro", noIncluye: "no incluye", porcentaje: "descuento", importe: "descuento", minimo: "mínimo a cargo del cliente", unoPorCompra: "uno por compra",
+      valeEn: "dónde vale", seSumaA: "se suma a", noSeSumaA: "no se suma a", sucursales: "sucursales", desde: "desde", hasta: "hasta" } },
 ];
 
 const README_SHEET = "Leeme";
@@ -122,6 +128,15 @@ const OS_TIPOS: Array<[string, NonNullable<KnowledgeContent["obrasSociales"][num
 ];
 const VALE_EN: Array<[string, KnowledgeContent["mediosDePago"][number]["valeEn"][number]]> = [
   ["sucursal", "sucursal"], ["envío", "envio"], ["tienda online", "tienda_online"],
+];
+const BENEFIT_RUBROS: Array<[string, KnowledgeContent["beneficios"][number]["rubro"]]> = [
+  ["medicamentos", "medicamentos"], ["perfumería masiva", "perfumeria_masiva"], ["perfumería", "perfumeria"], ["dermocosmética", "dermocosmetica"], ["toda la compra", "toda_la_compra"],
+];
+const BENEFIT_VALE_EN: Array<[string, KnowledgeContent["beneficios"][number]["valeEn"][number]]> = [
+  ["mostrador", "mostrador"], ["sucursal", "mostrador"], ["envío", "envio"], ["envíos", "envio"], ["tienda online", "tienda_online"],
+];
+const BENEFIT_SUMA: Array<[string, KnowledgeContent["beneficios"][number]["seSumaA"][number]]> = [
+  ["obra social", "obra_social"], ["obras sociales", "obra_social"], ["efectivo", "efectivo"], ["descuento por efectivo", "efectivo"], ["promociones", "promociones"], ["promoción", "promociones"], ["promos", "promociones"],
 ];
 const CANALES: Array<[string, KnowledgeContent["promociones"][number]["canal"]]> = [
   ["tiendas", "tiendas"], ["tiendas físicas", "tiendas"], ["online", "online"], ["tienda online", "online"],
@@ -183,6 +198,10 @@ const README = [
   ["Direcciones, \"barrios cercanos\": los barrios desde los que conviene esa sucursal, separados por coma. El agente reconoce la zona por la localidad y por estos barrios. Un barrio puede ir en varias sucursales."],
   ["Direcciones, \"latitud\" y \"longitud\": dónde está la sucursal, en grados decimales (por ejemplo -34,6037 y -58,3816). Van las dos o ninguna. Con ellas el agente puede sugerir la sucursal más cercana."],
   ["Zonas de envío: una fila por zona. \"sucursal de salida\": el id o el nombre de la sucursal de la que salen los envíos de la zona. \"localidades\": las localidades o partidos que incluye, separados por coma (para la ciudad, CABA). Las tarifas son opcionales y van las tres: \"hasta km\", \"importe hasta\" e \"importe más\"."],
+  ["Envíos en días especiales: una fila por fecha en la que los envíos no son los de siempre, como el 24/12 o el 31/12. \"se entrega hasta\": hasta qué hora se entregan los envíos ese día. Si ese día no hay envíos, \"sin envíos\" va en sí y la hora queda vacía. El agente lo dice cuando le preguntan por los envíos de ese día, ese mismo día, y en un pedido con envío."],
+  ["Descuentos y beneficios: los descuentos que no son la promoción de un producto: el de una tarjeta o un club, el de una billetera, un cupón, el del pago en efectivo. Una fila por beneficio y rubro; si un beneficio tiene dos rubros (20% en medicamentos y 10% en perfumería masiva), van dos filas con el mismo nombre. La respuesta la escribe el agente con estas columnas, cuando el cliente nombra el beneficio."],
+  ["Descuentos y beneficios, columnas: \"alias\": otras formas de nombrarlo, separadas por coma. \"obra social\": si el beneficio ya está cargado en la hoja Obras sociales, su identificador; si no, vacía. \"días\": lunes, viernes (separados por coma); vacía es todos los días. Un beneficio por día no aplica si ese día es feriado. \"rubro\": medicamentos, perfumería masiva, perfumería, dermocosmética o toda la compra. \"no incluye\": los rubros que quedan afuera. \"descuento\": un porcentaje (20%) o un importe ($2000); el porcentaje siempre es sobre el precio de venta al público. \"dónde vale\": mostrador, envío, tienda online. \"se suma a\" y \"no se suma a\": obra social, efectivo, promociones; de lo que no esté en ninguna de las dos, el agente no dice nada y lo pasa a una persona. \"sucursales\": vacía es todas; si no, los ids o los nombres separados por coma, o \"todas menos\" y las que no."],
+  ["Descuentos y beneficios, el descuento por pago en efectivo: va con la palabra \"efectivo\" en el nombre (por ejemplo, pago en efectivo), una fila por cada porcentaje, con sus sucursales. Si el cliente no dijo la sucursal, el agente se la pregunta."],
   ["Servicios, \"condiciones\": si tiene texto, el agente lo agrega tal cual al final de cada respuesta sobre ese servicio."],
   ["Servicios, \"sucursal alternativa\": solo en una fila con \"disponible\" en no. Va el id o el nombre de la sucursal que se le recomienda al cliente; tiene que tener ese servicio disponible. Vacía: el agente nombra todas las que lo tienen."],
   ["Atención del Call Center: el horario del Call Center principal (el WhatsApp de la cadena), una fila por día y una para los feriados. Un día en que no atiende va con \"cerrado\" en sí. Un día sin completar queda sin dato."],
@@ -587,6 +606,67 @@ export function importWorkbook(file: Uint8Array, input: { branches: TemplateBran
     push("zonasEnvio", r, { zona: zona!, branchId: branchId!, localidades, limiteKm: number("hasta km"), importeHasta: number("importe hasta"), importeMas: number("importe más") });
   });
 
+  eachRow("enviosDiasEspeciales", (r) => {
+    const fecha = r.day("fecha", true);
+    const hasta = r.hour("se entrega hasta");
+    const sinEnvios = r.yesNo("sin envíos") === true;
+    if (!r.failed && !sinEnvios && hasta === null) r.fail("se entrega hasta", "falta el dato: hasta qué hora se entrega ese día, o \"sí\" en \"sin envíos\"");
+    if (!r.failed && sinEnvios && hasta !== null) r.fail("se entrega hasta", "un día sin envíos no lleva hora");
+    push("enviosDiasEspeciales", r, { fecha: fecha!, hasta, sinEnvios });
+  });
+
+  eachRow("beneficios", (r) => {
+    const beneficio = r.text("beneficio", true);
+    const alias = (r.text("alias") ?? "").split(/[,;\n]/).map((x) => x.trim()).filter(Boolean);
+    const list = <T>(column: string, table: Array<[string, T]>, message: string): T[] => {
+      const out: T[] = [];
+      for (const part of (r.plain(column) ?? "").split(/[,;\n]/).map((x) => x.trim()).filter(Boolean)) {
+        const v = lookup(table, part);
+        if (v === undefined) { r.fail(column, message); break; }
+        if (!out.includes(v)) out.push(v);
+      }
+      return out;
+    };
+    // Los días: vacía o "todos" es todos los días.
+    const written = r.plain("días");
+    const dias = written === null || /^todos(\s+los\s+d[ií]as)?$/i.test(written.trim()) ? [] : list("días", DAYS.flatMap((d, i): Array<[string, number]> => [[d, i + 1], [`${d}s`, i + 1]]), "van días de la semana separados por coma; vacía es todos los días").sort((a, b) => a - b);
+    const rubro = r.choice("rubro", BENEFIT_RUBROS, "tiene que ser: medicamentos, perfumería masiva, perfumería, dermocosmética o toda la compra");
+    const noIncluye = list("no incluye", BENEFIT_RUBROS, "admite: medicamentos, perfumería masiva, perfumería, dermocosmética");
+    // El descuento: "20%" o "$2000". Un número suelto no dice cuál de los dos es.
+    let porcentaje: string | null = null, importe: string | null = null;
+    const cell = r.number("descuento");
+    const shown = (r.plain("descuento") ?? "").replace(/\s/g, "");
+    const percent = /^(\d{1,2})(?:[.,](\d))?%$/.exec(shown);
+    if (cell === null) r.fail("descuento", "falta el dato");
+    else if (typeof cell === "number" && cell > 0 && cell < 1 && !shown.includes("$")) porcentaje = String(Math.round(cell * 1000) / 10).replace(".", ",");
+    else if (percent) porcentaje = percent[2] === undefined || percent[2] === "0" ? percent[1] : `${percent[1]},${percent[2]}`;
+    else if (typeof cell === "number" && shown.includes("$") && cell >= 1 && Math.abs(cell * 100 - Math.round(cell * 100)) < 1e-6) importe = String(Math.round(cell * 100) / 100).replace(".", ",");
+    else if (typeof cell !== "number" && /^\$(?:\d{1,3}(?:\.\d{3})+|\d{1,7})(?:,\d{1,2})?$/.test(shown)) importe = shown.slice(1).replace(/\./g, "");
+    else r.fail("descuento", "tiene que ser un porcentaje (20%) o un importe ($2000), escrito con su signo");
+    const valeEn = list("dónde vale", BENEFIT_VALE_EN, "admite: mostrador, envío, tienda online");
+    if (!r.failed && valeEn.length === 0) r.fail("dónde vale", "falta el dato");
+    const seSumaA = list("se suma a", BENEFIT_SUMA, "admite: obra social, efectivo, promociones");
+    const noSeSumaA = list("no se suma a", BENEFIT_SUMA, "admite: obra social, efectivo, promociones");
+    // Las sucursales: vacía o "todas" es todas; "todas menos X" son las que atienden público sin esas; si no, por id o por nombre.
+    const open = content.sucursales.filter((s) => s.atiendePublico).map((s) => s.branchId);
+    const where = (r.plain("sucursales") ?? "").trim();
+    const except = /^todas(?:\s+las\s+sucursales)?\s*,?\s+(?:menos|excepto|salvo)\s+(.+)$/i.exec(where);
+    const named = (except ? except[1] : /^todas$/i.test(where) ? "" : where).split(/[,;\n]|\s+y\s+/).map((x) => x.trim()).filter(Boolean).map((name) => {
+      const exact = input.branches.filter((b) => b.name.trim() === name);
+      const alike = input.branches.filter((b) => normalizeName(b.name) === normalizeName(name));
+      const branchId = branchById.has(name) ? name : exact.length === 1 ? exact[0].id : alike.length === 1 ? alike[0].id : undefined;
+      if (branchId === undefined) r.fail("sucursales", alike.length > 1 ? "hay más de una sucursal con ese nombre: poné el id" : "van los ids o los nombres de las sucursales, separados por coma");
+      return branchId;
+    });
+    const sucursales = except ? open.filter((id) => !named.includes(id)) : (named.filter((id) => id !== undefined) as string[]);
+    // Sin ninguna, la lista vacía se leería como "todas".
+    if (!r.failed && except && sucursales.length === 0) r.fail("sucursales", "no queda ninguna sucursal: sacá la fila, o dejá alguna");
+    push("beneficios", r, {
+      beneficio: beneficio!, alias, obraSocialId: r.plain("obra social"), dias, rubro: rubro!, noIncluye, porcentaje, importe, minimo: r.amount("mínimo a cargo del cliente"), unoPorCompra: r.yesNo("uno por compra") === true,
+      valeEn, seSumaA, noSeSumaA, sucursales, desde: r.day("desde"), hasta: r.day("hasta"),
+    });
+  });
+
   eachRow("obrasSociales", (r) => {
     const id = r.required("identificador");
     const nombre = r.text("nombre", true);
@@ -793,6 +873,13 @@ class RowReader {
     const v = asYesNo(this.get(column));
     if (v === "invalid") { this.fail(column, "tiene que ser sí o no"); return null; }
     if (v === null && required) this.fail(column, "falta el dato");
+    return v;
+  }
+
+  /** Una hora sola, "HH:MM". */
+  hour(column: string): string | null {
+    const v = asHour(this.get(column), false);
+    if (v === "invalid") { this.fail(column, "la hora no es válida"); return null; }
     return v;
   }
 

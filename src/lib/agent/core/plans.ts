@@ -26,6 +26,14 @@ export function withContraceptivePlan(ids: readonly string[], insurers: readonly
 /** Al revés: el pedido ya no lleva ningún anticonceptivo. */
 export const withoutContraceptivePlan = (ids: readonly string[]): string[] => [...new Set(ids.map((id) => (isContraceptivePlan(id) ? id.slice(0, -SUFFIX.length) : id)))];
 
+/**
+ * Una variante de otra obra social ("os-alfa-delta" de "os-alfa"): es otra fila, con sus propias
+ * sucursales. Si el cliente escribió las dos ("Alfa - Delta", "Alfa, plan Delta"), vale la variante
+ * y la común no cuenta (17/12). El plan anticonceptivos no entra acá: tiene su regla, arriba.
+ */
+export const withoutVariantBase = (ids: readonly string[]): string[] =>
+  ids.filter((id) => !ids.some((other) => other.startsWith(`${id}-`) && !isContraceptivePlan(other)));
+
 const CONTRACEPTIVE = /(?<!\p{L})(?:ant[ií]?n?i?con[csz]ep[tc]?[ií]\p{L}*|anovulator\p{L}*)(?!\p{L})/iu;
 /** La de emergencia no es del plan mensual: la ve una persona, con la obra social común. */
 const EMERGENCY = /d[ií]a\s+(?:despu[eé]s|siguiente)|de\s+emergencia/iu;

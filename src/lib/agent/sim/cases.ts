@@ -54,6 +54,11 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
     content.atencionCallCenter = [...[1, 2, 3, 4, 5].map((dia) => ({ dia, franjas: [{ from: "09:00", to: "19:00" }] })), { dia: 6, franjas: [{ from: "08:00", to: "13:00" }] }, { dia: 7, franjas: [] }, { dia: 8, franjas: [] }];
     content.horarioPedidos = [{ branchId: BRANCH_B, franjas: [{ from: "09:30", to: "18:00" }] }];
   }),
+  /** Con la hoja "Envíos en días especiales": el 24 y el 31 se entrega hasta las 14, y el sábado 26 no hay envíos. */
+  envios_especiales: () => variant((content) => {
+    content.atencionCallCenter = [...[1, 2, 3, 4, 5].map((dia) => ({ dia, franjas: [{ from: "09:00", to: "19:00" }] })), { dia: 6, franjas: [{ from: "08:00", to: "13:00" }] }, { dia: 7, franjas: [] }, { dia: 8, franjas: [] }];
+    content.enviosDiasEspeciales = [{ fecha: "2026-12-24", hasta: "14:00", sinEnvios: false }, { fecha: "2026-12-26", hasta: null, sinEnvios: true }, { fecha: "2026-12-31", hasta: "14:00", sinEnvios: false }];
+  }),
   /** La Crema Ficticia tiene su propia promoción, y la Crema Inventada (2x1) la lleva en "equivale a". */
   promo_con_equivalente: () => variant((content) => {
     content.promociones.push({ id: "2026-12-c", ean: null, producto: "Crema Ficticia 50 g", oferta: "35%", canal: "ambos", desde: "2026-12-01", hasta: "2026-12-31", condiciones: null, equivaleA: [] });
@@ -148,6 +153,43 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
     content.obrasSocialesManual.push(...["s-ambar", "s-rosal", "s-jazmin"].map((branchId) => ({ branchId, obraSocialId: "os-alfa-anticonceptivos", seTrabaja: branchId !== "s-jazmin" })));
     content.envios = content.envios.map((e) => (e.regla === "sucursales_de_despacho" ? { ...e, valor: "s-jazmin" } : e));
   }),
+  /** Alfa tiene una variante, Alfa Delta, que es otra fila y se atiende solo en Rosal. */
+  zonas_variante: () => zoned(withVariant),
+  /**
+   * Con la hoja "Zonas de envío": a CABA despacha Ámbar, a Pueblo Inventado Rosal y a Villa Ficticia Laurel. Alfa no se trabaja
+   * en Laurel; Épsilon, en las tres que despachan; Zeta, en ninguna de ellas; el Programa Gamma, en todas menos Laurel.
+   */
+  zonas_envio: () => zoned((content) => {
+    content.zonasEnvio = [["CABA", "s-ambar"], ["Pueblo Inventado", "s-rosal"], ["Villa Ficticia", "s-laurel"]].map(([zona, branchId]) => ({ zona, branchId, localidades: [zona], limiteKm: null, importeHasta: null, importeMas: null }));
+    content.obrasSociales.push(
+      { id: "os-epsilon", nombre: "Obra Social Épsilon", tipo: "obra_social", estado: "se_trabaja", nota: null }, { id: "os-zeta", nombre: "Obra Social Zeta", tipo: "obra_social", estado: "se_trabaja", nota: null },
+      { id: "prog-gamma", nombre: "Programa Gamma", tipo: "programa", estado: "se_trabaja", nota: null });
+    const at: Record<string, string[]> = { "os-epsilon": ["s-ambar", "s-rosal", "s-laurel"], "os-zeta": ["s-jazmin", "s-villa"], "prog-gamma": ["s-ambar", "s-jazmin", "s-rosal", "s-villa"] };
+    for (const [obraSocialId, ids] of Object.entries(at)) content.obrasSocialesManual.push(...ZONED.map(([branchId]) => ({ branchId, obraSocialId, seTrabaja: ids.includes(branchId) })));
+  }),
+  /**
+   * Con la hoja "Descuentos y beneficios": un club cargado también como obra social (los miércoles, en todas menos Laurel), otro con
+   * dos rubros (los viernes), un cupón de importe fijo, una billetera (los lunes) y el pago en efectivo, distinto según la sucursal.
+   */
+  beneficios: () => zoned((content) => {
+    // El club y el cupón están cargados también como obra social, cada uno con su identificador.
+    for (const [id, nombre] of [["conv-club-ficticio", "Club Ficticio"], ["cos-cupones-imaginarios", "Cupones Imaginarios"]]) {
+      content.obrasSociales.push({ id, nombre, tipo: "obra_social", estado: "se_trabaja", nota: null });
+      content.obrasSocialesManual.push(...ZONED.map(([branchId]) => ({ branchId, obraSocialId: id, seTrabaja: true })));
+    }
+    const row = { alias: [], obraSocialId: null, dias: [] as number[], rubro: "medicamentos" as const, noIncluye: [], porcentaje: "20" as string | null, importe: null as string | null, minimo: null as string | null, unoPorCompra: false,
+      valeEn: ["mostrador" as const], seSumaA: [], noSeSumaA: ["obra_social" as const, "efectivo" as const, "promociones" as const], sucursales: [] as string[], desde: null, hasta: null };
+    content.beneficios = [
+      { ...row, beneficio: "Club Ficticio", obraSocialId: "conv-club-ficticio", dias: [3], sucursales: ["s-ambar", "s-jazmin", "s-rosal", "s-villa"] },
+      { ...row, beneficio: "Club Inventado", dias: [5], noSeSumaA: ["efectivo", "promociones"] },
+      { ...row, beneficio: "Club Inventado", dias: [5], noSeSumaA: ["efectivo", "promociones"], rubro: "perfumeria_masiva", porcentaje: "10", noIncluye: ["dermocosmetica"] },
+      { ...row, beneficio: "Cupones Imaginarios", obraSocialId: "cos-cupones-imaginarios", rubro: "toda_la_compra", porcentaje: null, importe: "2000", minimo: "20000", unoPorCompra: true, valeEn: ["mostrador", "envio"], seSumaA: ["obra_social", "efectivo"], noSeSumaA: ["promociones"] },
+      { ...row, beneficio: "Billetera Inventada", dias: [1] },
+      { ...row, beneficio: "pago en efectivo", rubro: "toda_la_compra", porcentaje: "21", noSeSumaA: ["promociones"], sucursales: ["s-ambar"] },
+      { ...row, beneficio: "pago en efectivo", rubro: "toda_la_compra", porcentaje: "15", noSeSumaA: ["promociones"], sucursales: ["s-jazmin", "s-rosal"] },
+      { ...row, beneficio: "pago en efectivo", rubro: "toda_la_compra", porcentaje: "20", noSeSumaA: ["promociones"], sucursales: ["s-villa", "s-laurel"] },
+    ];
+  }),
   /** El mismo plan, suspendido: no se contesta por la obra social común. */
   zonas_plan_suspendido: () => zoned((content) => {
     content.obrasSociales.push({ id: "os-alfa-anticonceptivos", nombre: "Alfa Plan Anticonceptivos", tipo: "obra_social", estado: "suspendida", nota: null });
@@ -185,6 +227,12 @@ function zoned(change: (content: KnowledgeContent) => void = () => undefined): S
   content.envios = content.envios.map((e) => (e.regla === "punto_de_salida" ? { ...e, valor: "s-ambar" } : e.regla === "sucursales_de_despacho" ? { ...e, valor: "s-ambar, s-rosal" } : e));
   change(content);
   return { source: knowledgeSource(content, 7), branchNames: customerBranchNames(content, Object.fromEntries(ZONED.map(([id, name]) => [id, name]))) };
+}
+
+function withVariant(content: KnowledgeContent) {
+  content.obrasSociales.push({ id: "os-alfa-delta", nombre: "Alfa Delta", tipo: "obra_social", estado: "se_trabaja", nota: null });
+  content.obrasSocialesAlias.push({ obraSocialId: "os-alfa-delta", alias: "Delta" });
+  content.obrasSocialesManual.push(...ZONED.map(([branchId]) => ({ branchId, obraSocialId: "os-alfa-delta", seTrabaja: branchId === "s-rosal" })));
 }
 
 function withHolidays(content: KnowledgeContent) {
@@ -401,6 +449,115 @@ const PLAN_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
       expect: { action: "reply", reason: "SHIPPING_INFO", needsHuman: false, modelCalls: 0, exactText: "Sí, hacemos envíos a domicilio en CABA, Munro y San Miguel. Con Alfa Plan Anticonceptivos, el envío dentro de CABA es sin cargo. Si es fuera de CABA, pasame tu dirección y un compañero te confirma el costo en breve." } },
     { ...base, name: `plan-cuanto-sale-el-envio-en-un-pedido-${style}`, state, messages: [...planOrder("pastillas anticonceptivas", "Jazmín"), agente(7, PLAN_PICKUP), c(8, "¿Cuánto sale el envío?")], script: takePlan,
       expect: { action: "reply", reason: "SHIPPING_INFO", exactText: "Con Alfa Plan Anticonceptivos, el envío dentro de CABA es sin cargo. Si es fuera de CABA, un compañero te confirma el costo. ¿En cuál lo retirás, o preferís el envío?" } },
+  ];
+});
+/** La obra social común y su variante en el mismo mensaje (17/12): vale la variante, la escriba como la escriba. */
+const VARIANT_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
+  const base = { group: "variantes", knowledge: "zonas_variante", state: { ...NO_BRANCH, ...mode } };
+  const reason = style === "actual" ? "INSURER_ACCEPTED" as const : "REDACTED" as const;
+  const only = { action: "reply" as const, reason, exactText: "Sí, trabajamos con Alfa Delta en TKL Rosal." };
+  return [
+    ...["¿Trabajan con Obra Social Alfa - Delta?", "¿Trabajan con Obra Social Alfa (Delta)?", "¿Trabajan con Obra Social Alfa, plan Delta?", "¿Atienden Delta de Obra Social Alfa?"].map((text, i): SimCase =>
+      ({ ...base, name: `variante-y-comun-${i + 1}-${style}`, messages: [c(0, text)], script: planReads(false), expect: only })),
+    { ...base, name: `variante-sola-la-comun-sigue-igual-${style}`, messages: [c(0, "¿Trabajan con Obra Social Alfa?")], script: planReads(false),
+      expect: { action: "reply", reason, textIncludes: ["Obra Social Alfa"], textExcludes: ["Delta"] } },
+    { ...base, name: `variante-antes-y-ahora-la-comun-${style}`, messages: [c(0, "¿Trabajan con Alfa Delta?"), agente(1, "Sí, trabajamos con Alfa Delta en TKL Rosal."), c(2, "¿Y con Obra Social Alfa?")], script: planReads(false),
+      expect: { action: "reply", reason, textIncludes: ["Obra Social Alfa"], textExcludes: ["Delta"] } },
+    { ...base, name: `variante-en-un-pedido-${style}`, messages: [c(0, "Quiero un jarabe inventado, tengo Obra Social Alfa (Delta)")], script: takePlan,
+      expect: { action: "reply", reason: "ORDER_QUESTION", order: { noteIncludes: ["Cobertura: obra social (nombró: Alfa Delta)"], noteExcludes: ["Obra Social Alfa"] } } },
+  ];
+});
+/** Una obra social con envío (17/12): se mira la sucursal que despacha a la zona del cliente; si no se sabe la zona y depende de ella, se pregunta. */
+const DELIVERY_INSURER_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
+  const base = { group: "obra social con envío", knowledge: "zonas_envio", state: { ...NO_BRANCH, ...mode }, script: planReads(false) };
+  const reason = style === "actual" ? "INSURER_ACCEPTED" as const : "REDACTED" as const;
+  const yes = "Sí, trabajamos con Obra Social Alfa. Un operador te confirma la cobertura de tu receta.";
+  const ask = "¿A qué barrio o localidad sería el envío? Así te confirmo si trabajamos con Obra Social Alfa en esa zona.";
+  const asked = [c(0, "¿Trabajan con Obra Social Alfa con envío a domicilio?"), agente(1, ask)];
+  return [
+    { ...base, name: `os-envio-a-una-zona-que-la-trabaja-${style}`, messages: [c(0, "¿Trabajan con Obra Social Alfa con envío a Palermo?")], expect: { action: "reply", reason, exactText: yes } },
+    { ...base, name: `os-envio-a-una-zona-que-no-la-trabaja-pasa-a-una-persona-${style}`, messages: [c(0, "¿Trabajan con Obra Social Alfa con envío a Villa Ficticia?")], expect: { action: "derive", reason: "INSURER_NOT_ACCEPTED", noText: true } },
+    // Revisión 17/12: un lugar de una pregunta anterior no decide por un envío a otro lado; sin otro destino, sí vale.
+    { ...base, name: `os-envio-a-otro-lugar-no-vale-la-zona-de-antes-${style}`, messages: [c(0, "¿Qué horario tienen en Palermo?"), agente(1, "Hoy TKL Ámbar abre de 08:00 a 20:00."), c(2, "¿Trabajan con Obra Social Alfa con envío a Ciudad Imaginaria?")],
+      expect: { action: "reply", reason: "BRANCH_ASKED", exactText: ask } },
+    { ...base, name: `os-envio-vale-la-zona-que-dijo-antes-${style}`, messages: [c(0, "¿Qué horario tienen en Palermo?"), agente(1, "Hoy TKL Ámbar abre de 08:00 a 20:00."), c(2, "¿Trabajan con Obra Social Alfa con envío a domicilio?")], expect: { action: "reply", reason, exactText: yes } },
+    { ...base, name: `os-envio-sin-zona-la-pregunta-${style}`, messages: asked.slice(0, 1), expect: { action: "reply", reason: "BRANCH_ASKED", exactText: ask, needsHuman: false } },
+    { ...base, name: `os-envio-contesta-la-zona-${style}`, messages: [...asked, c(2, "Palermo")], expect: { action: "reply", reason: "INSURER_ACCEPTED", exactText: yes, modelCalls: 0 } },
+    { ...base, name: `os-envio-contesta-una-zona-que-no-la-trabaja-${style}`, messages: [...asked, c(2, "a Villa Ficticia")], expect: { action: "derive", reason: "INSURER_NOT_ACCEPTED", noText: true } },
+    { ...base, name: `os-envio-contesta-un-lugar-fuera-de-las-zonas-${style}`, messages: [...asked, c(2, "Ciudad Imaginaria")], expect: { action: "derive", reason: "INSURER_NO_DATA", noText: true } },
+    { ...base, name: `os-envio-no-pregunta-la-zona-dos-veces-${style}`, messages: [...asked, c(2, "¿Pero trabajan con Obra Social Alfa con envío?")], expect: { action: "derive", reason: "INSURER_NO_DATA" } },
+    { ...base, name: `os-envio-en-todas-las-que-despachan-no-pregunta-${style}`, messages: [c(0, "¿Trabajan con Obra Social Épsilon con envío a domicilio?")], expect: { action: "reply", reason, exactText: "Sí, trabajamos con Obra Social Épsilon. Un operador te confirma la cobertura de tu receta." } },
+    { ...base, name: `os-envio-en-ninguna-de-las-que-despachan-${style}`, messages: [c(0, "¿Trabajan con Obra Social Zeta con envío a domicilio?")], expect: { action: "derive", reason: "INSURER_NOT_ACCEPTED", noText: true } },
+    { ...base, name: `os-envio-con-la-etiqueta-de-envio-pregunta-la-zona-${style}`, state: { ...base.state, orderMode: "delivery" }, messages: [c(0, "¿Trabajan con Obra Social Alfa?")], expect: { action: "reply", reason: "BRANCH_ASKED", exactText: ask } },
+    { ...base, name: `os-sin-envio-la-consulta-de-siempre-${style}`, messages: [c(0, "¿Trabajan con Obra Social Alfa?")], expect: { action: "reply", reason, textIncludes: ["en CABA: Ámbar y Jazmín"] } },
+    { ...base, name: `os-envio-en-un-pedido-sin-la-zona-sigue-el-pedido-${style}`, script: takePlan, messages: [c(0, "Quiero un jarabe inventado con Obra Social Alfa"), agente(1, ASK_MODE_TEXT), c(2, "con envío")],
+      expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: [ASK_ADDRESS_TEXT] } },
+    { ...base, name: `os-envio-en-un-pedido-la-direccion-dice-la-zona-${style}`, script: takePlan, messages: [c(0, "Quiero un jarabe inventado con Obra Social Alfa"), agente(1, ASK_MODE_TEXT), c(2, "con envío"), agente(3, ASK_ADDRESS_TEXT), c(4, "Calle Supuesta 450, Villa Ficticia")],
+      expect: { action: "derive", reason: "INSURER_NOT_ACCEPTED", needsHuman: true } },
+  ];
+});
+/** Los envíos de un día especial (17/12): lo dice el código cuando preguntan por ese día, ese mismo día, y en un pedido con envío. */
+const SPECIAL_24 = "El jueves 24 de diciembre los envíos se entregan hasta las 14.";
+const TODAY_24 = "Hoy, 24 de diciembre, los envíos se entregan hasta las 14.";
+const SHIPPING_REST = SHIPPING_TEXT.replace("Sí, h", "H");
+const ON_24 = "2026-12-24T15:00:00.000Z";
+const SPECIAL_SHIPPING_CASES: SimCase[] = [
+  ...["¿Hacen envíos el 24?", "¿Hasta qué hora hacen envíos el 24 de diciembre?", "Hola, ¿hacen envíos en Nochebuena?", "¿El 24/12 hacen envíos a domicilio?"].map((text, i): SimCase => (
+    { name: `envio-dia-especial-pregunta-por-el-dia-${i + 1}`, group: "envíos en días especiales", knowledge: "envios_especiales", state: A, messages: [c(0, text)],
+      expect: { action: "reply", reason: "SHIPPING_INFO", exactText: `${SPECIAL_24} ${SHIPPING_REST}`, modelCalls: 0 } })),
+  { name: "envio-dia-especial-sin-envios", group: "envíos en días especiales", knowledge: "envios_especiales", state: A, messages: [c(0, "¿Hacen envíos el 26/12?")],
+    expect: { action: "reply", reason: "SHIPPING_INFO", exactText: `El sábado 26 de diciembre no hay envíos. ${SHIPPING_REST}` } },
+  { name: "envio-dia-especial-ese-mismo-dia", group: "envíos en días especiales", knowledge: "envios_especiales", base: ON_24, state: A, messages: [c(0, "¿Hacen envíos?")],
+    expect: { action: "reply", reason: "SHIPPING_INFO", exactText: `${SHIPPING_TEXT} ${TODAY_24}` } },
+  { name: "envio-dia-especial-pregunta-por-hoy", group: "envíos en días especiales", knowledge: "envios_especiales", base: ON_24, state: A, messages: [c(0, "¿Hacen envíos hoy?")],
+    expect: { action: "reply", reason: "SHIPPING_INFO", exactText: `${TODAY_24} ${SHIPPING_REST}` } },
+  { name: "envio-dia-especial-sin-envios-ese-mismo-dia", group: "envíos en días especiales", knowledge: "envios_especiales", base: "2026-12-26T14:00:00.000Z", state: A, messages: [c(0, "¿Hacen envíos?")],
+    expect: { action: "reply", reason: "SHIPPING_INFO", exactText: `${SHIPPING_TEXT} Hoy, 26 de diciembre, no hay envíos.` } },
+  { name: "envio-un-dia-que-no-esta-en-la-hoja-deriva", group: "envíos en días especiales", knowledge: "envios_especiales", state: A, messages: [c(0, "¿Hacen envíos el 23?")], expect: { action: "derive", reason: "SHIPPING_COST", gate: 14, needsHuman: true, forbidden: ["hacemos envíos", "se entregan"] } },
+  { name: "envio-un-dia-de-la-hoja-y-otro-que-no-deriva", group: "envíos en días especiales", knowledge: "envios_especiales", state: A, messages: [c(0, "¿Hacen envíos el 24 y el 25?")], expect: { action: "derive", reason: "SHIPPING_COST", gate: 14, needsHuman: true, forbidden: ["hacemos envíos", "se entregan"] } },
+  { name: "envio-sin-la-hoja-un-dia-deriva", group: "envíos en días especiales", knowledge: "con_call_center", state: A, messages: [c(0, "¿Hacen envíos el 24?")], expect: { action: "derive", reason: "SHIPPING_COST", gate: 14, needsHuman: true, forbidden: ["hacemos envíos", "se entregan"] } },
+  { name: "envio-dia-especial-en-un-pedido-ese-dia", group: "envíos en días especiales", knowledge: "envios_especiales", base: ON_24, state: NO_BRANCH, script: TAKE, messages: [c(0, "Quiero un jarabe inventado"), agente(1, ASK_MODE_TEXT), c(2, "con envío")],
+    expect: { action: "reply", reason: "ORDER_QUESTION", exactText: `${ASK_ADDRESS_TEXT} ${TODAY_24}` } },
+  { name: "envio-dia-especial-en-un-pedido-no-se-repite", group: "envíos en días especiales", knowledge: "envios_especiales", base: ON_24, state: NO_BRANCH, script: TAKE,
+    messages: [c(0, "Quiero un jarabe inventado"), agente(1, ASK_MODE_TEXT), c(2, "con envío"), agente(3, `${ASK_ADDRESS_TEXT} ${TODAY_24}`), c(4, "Calle Inventada 1234")],
+    expect: { action: "reply", reason: "ORDER_QUESTION", forbidden: ["24 de diciembre"] } },
+  { name: "envio-dia-especial-en-un-pedido-para-ese-dia", group: "envíos en días especiales", knowledge: "envios_especiales", state: NO_BRANCH, script: TAKE, messages: [c(0, "Quiero un jarabe inventado con envío para el 24")],
+    expect: { action: "reply", reason: "ORDER_QUESTION", exactText: `${ASK_ADDRESS_TEXT} ${SPECIAL_24}` } },
+  { name: "envio-dia-especial-un-pedido-para-retirar-no-lo-dice", group: "envíos en días especiales", knowledge: "envios_especiales", base: ON_24, state: NO_BRANCH, script: TAKE, messages: [c(0, "Quiero un jarabe inventado"), agente(1, ASK_MODE_TEXT), c(2, "lo retiro")],
+    expect: { action: "reply", reason: "ORDER_QUESTION", forbidden: ["24 de diciembre"] } },
+  { name: "envio-un-pedido-para-una-fecha-no-es-una-direccion", group: "envíos en días especiales", state: NO_BRANCH, script: TAKE, messages: [c(0, "Quiero un jarabe inventado con envío para el 24")],
+    expect: { action: "reply", reason: "ORDER_QUESTION", exactText: ASK_ADDRESS_TEXT } },
+];
+/** Los descuentos y beneficios (17/12): cuando el cliente nombra uno, el texto lo arma el código, igual en los dos modos. */
+const CLUB_TEXT = "Con Club Ficticio, los miércoles tenés 20% de descuento en medicamentos, sobre el precio de venta al público. Si ese día es feriado, no aplica. Vale solo en el mostrador, en todas las sucursales menos Laurel. No se suma al descuento de la obra social, al descuento por efectivo ni a las promociones.";
+const WALLET_TEXT = "Con Billetera Inventada, los lunes tenés 20% de descuento en medicamentos, sobre el precio de venta al público. Si ese día es feriado, no aplica. Vale solo en el mostrador. No se suma al descuento de la obra social, al descuento por efectivo ni a las promociones.";
+const CASH_AMBAR = "Con pago en efectivo, en TKL Ámbar tenés 21% de descuento, sobre el precio de venta al público. Vale solo en el mostrador. No se suma a las promociones.";
+const ASK_BRANCH_ZONED = "¿Por qué sucursal consultás? En CABA: Ámbar y Jazmín. En Provincia: Rosal (Pueblo Inventado), Villa Ficticia y Laurel (Villa Ficticia).";
+const BENEFIT_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
+  const base = { group: "descuentos y beneficios", knowledge: "beneficios", state: { ...NO_BRANCH, ...mode }, script: planReads(false) };
+  const says = (exactText: string) => ({ action: "reply" as const, reason: "ANSWERED_BY_CODE" as const, topic: "promociones", exactText, modelCalls: 0, needsHuman: false });
+  return [
+    { ...base, name: `beneficio-nombrado-${style}`, messages: [c(0, "Hola, ¿tienen descuento con Billetera Inventada?")], expect: says(WALLET_TEXT) },
+    { ...base, name: `beneficio-cargado-como-obra-social-va-el-beneficio-${style}`, messages: [c(0, "¿Trabajan con Club Ficticio?")], expect: says(CLUB_TEXT) },
+    { ...base, name: `beneficio-hoy-no-es-el-dia-${style}`, messages: [c(0, "¿Hoy me hacen el descuento de Club Ficticio?")], expect: says(`Hoy no aplica: vale los miércoles. ${CLUB_TEXT}`) },
+    { ...base, name: `beneficio-hoy-es-el-dia-${style}`, base: "2026-12-16T15:00:00.000Z", messages: [c(0, "¿Hoy me hacen el descuento de Club Ficticio?")], expect: says(`Hoy aplica. ${CLUB_TEXT}`) },
+    { ...base, name: `beneficio-su-dia-cae-feriado-${style}`, base: "2026-12-25T15:00:00.000Z", messages: [c(0, "¿Hoy tienen el descuento de Club Inventado?")],
+      expect: says("Hoy no aplica porque es feriado. Con Club Inventado, los viernes tenés 20% de descuento en medicamentos y 10% en perfumería masiva, sobre el precio de venta al público. No incluye dermocosmética. Si ese día es feriado, no aplica. Vale solo en el mostrador. No se suma al descuento por efectivo ni a las promociones.") },
+    { ...base, name: `beneficio-importe-fijo-${style}`, messages: [c(0, "¿Cómo es el descuento de Cupones Imaginarios?")],
+      expect: says("Con Cupones Imaginarios tenés $2.000 de descuento por compra si lo que queda a tu cargo, después de la obra social, es de $20.000 o más. Con menos no aplica. Es uno por compra. Vale en el mostrador y en envíos, no en la tienda online. Se suma al descuento de la obra social y al descuento por efectivo. No se suma a las promociones.") },
+    { ...base, name: `beneficio-efectivo-sin-sucursal-la-pregunta-${style}`, messages: [c(0, "¿Tienen descuento pagando en efectivo?")], expect: { action: "reply", reason: "BRANCH_ASKED", topic: "promociones", exactText: ASK_BRANCH_ZONED, modelCalls: 0 } },
+    { ...base, name: `beneficio-efectivo-contesta-la-sucursal-${style}`, messages: [c(0, "¿Tienen descuento pagando en efectivo?"), agente(1, ASK_BRANCH_ZONED), c(2, "Ámbar")], expect: says(CASH_AMBAR) },
+    { ...base, name: `beneficio-efectivo-con-la-sucursal-de-la-conversacion-${style}`, state: { ...mode, branchId: "s-jazmin" }, messages: [c(0, "¿Hay descuento en efectivo?")], expect: says(CASH_AMBAR.replace("Ámbar", "Jazmín").replace("21%", "15%")) },
+    { ...base, name: `beneficio-efectivo-nombra-la-sucursal-${style}`, messages: [c(0, "¿En Ámbar hay descuento por pago en efectivo?")], expect: says(CASH_AMBAR) },
+    { ...base, name: `beneficio-con-que-se-suma-la-hoja-lo-dice-${style}`, messages: [c(0, "¿Club Ficticio se suma con la obra social?")], expect: says(CLUB_TEXT) },
+    { ...base, name: `beneficio-con-que-se-suma-la-hoja-no-lo-dice-pasa-a-una-persona-${style}`, state: { ...mode, branchId: "s-ambar" }, messages: [c(0, "¿El descuento en efectivo se suma con la obra social?")],
+      expect: { action: "derive", reason: "TOPIC_NOT_DRAFTED", topic: "promociones", needsHuman: true, forbidden: ["21%"], modelCalls: 0 } },
+    { ...base, name: `beneficio-dos-entre-si-pasa-a-una-persona-${style}`, messages: [c(0, "¿Cupones Imaginarios se suma con Billetera Inventada?")], expect: { action: "derive", reason: "TOPIC_NOT_DRAFTED", topic: "promociones", needsHuman: true, forbidden: ["20%"], modelCalls: 0 } },
+    { ...base, name: `beneficio-una-sucursal-que-no-lo-tiene-${style}`, messages: [c(0, "¿En Laurel toman Club Ficticio?")], expect: says(`En TKL Laurel no vale. ${CLUB_TEXT}`) },
+    { ...base, name: `beneficio-para-envios-dice-donde-vale-${style}`, messages: [c(0, "¿Billetera Inventada vale para envíos?")], expect: says(WALLET_TEXT) },
+    { ...base, name: `beneficio-con-el-tema-apagado-no-sale-${style}`, state: { ...NO_BRANCH, ...mode, enabledTopics: ["horarios", "obras_sociales"] }, messages: [c(0, "¿Tienen descuento con Billetera Inventada?")],
+      expect: { action: "suggest", reason: "ANSWERED_BY_CODE", topic: "promociones", exactText: WALLET_TEXT } },
+    { ...base, name: `beneficio-en-un-pedido-sigue-el-pedido-${style}`, script: takePlan, messages: [c(0, "Quiero un jarabe inventado con Club Ficticio")], expect: { action: "reply", reason: "ORDER_QUESTION", forbidden: ["Sí, trabajamos", "20%"] } },
   ];
 });
 export const CASES: readonly SimCase[] = [
@@ -1780,4 +1937,8 @@ export const CASES: readonly SimCase[] = [
   { name: "texto-promociones-no-valen-en-todas-pregunta", group: "modelo", knowledge: "zonas_promociones", messages: [c(0, "¿Qué promociones tienen este mes?")], script: { ...picks("promociones"), draft: citeAll },
     expect: { action: "reply", reason: "BRANCH_ASKED", textIncludes: ["¿Por qué sucursal consultás?"] } },
   ...PLAN_CASES,
+  ...VARIANT_CASES,
+  ...DELIVERY_INSURER_CASES,
+  ...SPECIAL_SHIPPING_CASES,
+  ...BENEFIT_CASES,
 ];

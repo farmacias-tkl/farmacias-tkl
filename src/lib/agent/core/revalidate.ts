@@ -13,7 +13,7 @@
  *
  * PURO.
  */
-import { ANSWERS, attachmentWithQuestion, conversationKey, redactedShipping, effectiveAction, effectiveBranchId, hoursNoticeFor, identityAction, shippingInfoFor, lastCustomerMessageId, lastPublicMessage, looseOrderSummaryAllowed, segmentMs, type Decision } from "./decide";
+import { ANSWERS, attachmentWithQuestion, conversationKey, insurerShippingTurn, redactedShipping, effectiveAction, effectiveBranchId, hoursNoticeFor, identityAction, shippingInfoFor, lastCustomerMessageId, lastPublicMessage, looseOrderSummaryAllowed, segmentMs, type Decision } from "./decide";
 import { runGates, windowClosed, type SilentReason } from "./gates";
 import type { KnowledgeSource } from "./model";
 import { CHAT_WEEK_PREFIX, OUT_OF_HOURS_PREFIX, isOpenAt } from "./call-center-hours";
@@ -131,7 +131,7 @@ export function revalidate(decision: Decision, whole: ConversationSnapshot, deps
       // Y la respuesta a una consulta general de envío (17/12): sale con la 14 por detrás.
       || (gate.gate === 14 && decision.reason === "SHIPPING_INFO"))
       // En el modo redactado la consulta de envío sigue, y lo que se decida sale con la 14 por detrás (o la 15, si frenó la obra social).
-      || (gate.gate === 14 && (decision.gate === 14 || decision.gate === 15) && redactedShipping(s, form ?? null));
+      || (gate.gate === 14 && (decision.gate === 14 || decision.gate === 15) && (redactedShipping(s, form ?? null) || (decision.topic === "obras_sociales" && insurerShippingTurn(s, deps.knowledge, form ?? null))));
   if (!sameGate) return { action: "recalculate", reason: "GATE_CHANGED" };
   // El aviso de la espera: con el menú otra vez con la palabra o la ventana cerrada no se manda, salga por la compuerta que salga.
   if (decision.reason === "WAIT_NOTICE" && (s.status === "pending" || windowClosed(s))) return { action: "recalculate", reason: "GATE_CHANGED" };
@@ -163,6 +163,12 @@ export function revalidate(decision: Decision, whole: ConversationSnapshot, deps
 
   if (decision.action !== "reply" && decision.action !== "suggest") return { action: "keep", reason: "UNCHANGED" };
 
+  // El texto de un beneficio puede decir si hoy aplica, y hasta cuándo vale: al otro día se arma de nuevo.
+  if (decision.template === "BENEFIT_INFO" && arDay(decision.decidedAt) !== arDay(s.now)) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
+  // Hoy es un día especial de envíos y la respuesta es de otro día: se arma de nuevo, con el aviso de hoy si corresponde.
+  if (arDay(decision.decidedAt) !== arDay(s.now) && (deps.knowledge?.specialShippingDays?.() ?? []).some((day) => day.date === arDay(new Date(s.now)))) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
+  // "Hoy, 24 de diciembre, los envíos se entregan hasta…": al otro día ya no es hoy.
+  if (decision.text !== null && /Hoy, \d{1,2} de \p{L}+, (?:los envíos se entregan|no hay envíos)/u.test(decision.text) && arDay(decision.decidedAt) !== arDay(s.now)) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
   // Una pregunta del pedido que dice algo de este momento (el chat está cerrado, qué sucursales siguen abiertas): con otra hora se arma de nuevo.
   if (orderText && decision.text !== null && [OUT_OF_HOURS_PREFIX, OPEN_TODAY_START, NONE_OPEN_TODAY_TEXT].some((t) => (decision.text as string).includes(t))) {
     const callCenter = deps.knowledge?.callCenter?.(new Date(s.now)) ?? null;

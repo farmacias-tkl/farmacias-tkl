@@ -318,6 +318,8 @@ test("cada campo de cada sección tiene un destino declarado, de una lista cerra
     servicios: [...sample.servicios, { branchId: BRANCH_B, servicio: "Toma de presión", disponible: false, diasHorarios: null, condiciones: null, sucursalAlternativa: BRANCH_A }],
     sucursales: sample.sucursales.map((s, i) => (i === 0 ? { ...s, nombreCliente: "Inventada A", barriosCercanos: ["Barrio Imaginario"], latitud: -34.6, longitud: -58.4 } : s)),
     zonasEnvio: [{ zona: "Capital", branchId: BRANCH_A, localidades: ["CABA"], limiteKm: "5", importeHasta: "6000", importeMas: "8000" }],
+    enviosDiasEspeciales: [{ fecha: "2026-12-24", hasta: "14:00", sinEnvios: false }],
+    beneficios: [{ beneficio: "Billetera Inventada", alias: [], obraSocialId: null, dias: [1], rubro: "medicamentos", noIncluye: [], porcentaje: "20", importe: null, minimo: null, unoPorCompra: false, valeEn: ["mostrador"], seSumaA: [], noSeSumaA: [], sucursales: [], desde: null, hasta: null }],
   } as unknown as Record<string, Array<Record<string, unknown>>>;
   assert.equal(parseKnowledgeContent(content).ok, true);
   for (const section of SECTION_NAMES) {

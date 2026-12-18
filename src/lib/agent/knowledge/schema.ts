@@ -61,6 +61,8 @@ function isPublicHttpsUrl(s: string): boolean {
 }
 const url = z.string().max(200).refine(isPublicHttpsUrl);
 const day = z.string().refine(isValidDayISO);
+export const BENEFIT_CATEGORIES = ["medicamentos", "perfumeria_masiva", "perfumeria", "dermocosmetica", "toda_la_compra"] as const;
+export const BENEFIT_TARGETS = ["obra_social", "efectivo", "promociones"] as const;
 
 const timeRange = z
   .object({ from: z.string().regex(HHMM), to: z.string().refine((v) => v === "24:00" || HHMM.test(v)) })
@@ -327,6 +329,49 @@ const rowSchemas = {
     const set = [r.limiteKm, r.importeHasta, r.importeMas].filter((v) => v !== null).length;
     if (set !== 0 && set !== 3) ctx.addIssue({ code: "custom", path: [r.limiteKm === null ? "limiteKm" : r.importeHasta === null ? "importeHasta" : "importeMas"] });
   }),
+
+  /**
+   * Envíos en días especiales (17/12): una fecha en la que los envíos no son los de siempre. Dice
+   * hasta qué hora se entrega ese día, o que no hay envíos: una de las dos.
+   */
+  enviosDiasEspeciales: z.object({
+    fecha: day,
+    hasta: z.string().regex(HHMM).nullable(),
+    sinEnvios: z.boolean(),
+  }).strict().refine((r) => r.sinEnvios === (r.hasta === null), { path: ["hasta"] }),
+
+  /**
+   * Descuentos y beneficios (17/12): el de una tarjeta, una billetera, un cupón, el del pago en
+   * efectivo. Una fila por beneficio y rubro; el mismo rubro en dos filas es un beneficio que
+   * cambia con la sucursal. El descuento es un porcentaje (sobre el precio de venta al público) o
+   * un importe. Todo de listas cerradas: el texto lo arma el código.
+   */
+  beneficios: z.object({
+    beneficio: shortText,
+    alias: z.array(shortText).max(10),
+    obraSocialId: id.nullable(),
+    /** 1: lunes … 7: domingo. Vacía: todos los días. */
+    dias: z.array(z.number().int().min(1).max(7)).max(7),
+    rubro: z.enum(BENEFIT_CATEGORIES),
+    noIncluye: z.array(z.enum(BENEFIT_CATEGORIES)).max(4),
+    porcentaje: z.string().regex(/^\d{1,2}(,\d)?$/).nullable(),
+    importe: amount.nullable(),
+    minimo: amount.nullable(),
+    unoPorCompra: z.boolean(),
+    valeEn: z.array(z.enum(["mostrador", "envio", "tienda_online"])).min(1).max(3),
+    seSumaA: z.array(z.enum(BENEFIT_TARGETS)).max(3),
+    noSeSumaA: z.array(z.enum(BENEFIT_TARGETS)).max(3),
+    /** Vacía: todas las que atienden público. */
+    sucursales: z.array(id).max(100),
+    desde: day.nullable(),
+    hasta: day.nullable(),
+  }).strict().superRefine((r, ctx) => {
+    if (r.porcentaje !== null && r.importe !== null) ctx.addIssue({ code: "custom", path: ["importe"] });
+    if (r.porcentaje === null && r.importe === null) ctx.addIssue({ code: "custom", path: ["porcentaje"] });
+    if (r.seSumaA.some((target) => r.noSeSumaA.includes(target))) ctx.addIssue({ code: "custom", path: ["seSumaA"] });
+    if (r.desde !== null && r.hasta !== null && r.desde > r.hasta) ctx.addIssue({ code: "custom", path: ["desde"] });
+    if (r.noIncluye.includes(r.rubro) || r.noIncluye.includes("toda_la_compra")) ctx.addIssue({ code: "custom", path: ["noIncluye"] });
+  }),
 } as const;
 
 /**
@@ -334,7 +379,7 @@ const rowSchemas = {
  * no las trae: se lee con la sección vacía, y una sección vacía no entra en la huella, así la
  * huella de esas versiones sigue siendo la que tienen guardada.
  */
-export const LATER_SECTIONS = ["atencionCallCenter", "horarioPedidos", "aclaracionesProductos", "zonasEnvio"] as const satisfies readonly (keyof typeof rowSchemas)[];
+export const LATER_SECTIONS = ["atencionCallCenter", "horarioPedidos", "aclaracionesProductos", "zonasEnvio", "enviosDiasEspeciales", "beneficios"] as const satisfies readonly (keyof typeof rowSchemas)[];
 const isLater = (s: string) => (LATER_SECTIONS as readonly string[]).includes(s);
 
 export type SectionName = keyof typeof rowSchemas;
@@ -347,7 +392,7 @@ const MAX_ROWS: Record<SectionName, number> = {
   sucursales: 100, horarios: 700, feriados: 4000, obrasSociales: 2000, obrasSocialesAlias: 6000,
   obrasSocialesSiaf: 8000, obrasSocialesManual: 8000, envios: 20, retiro: 101, servicios: 1000,
   tiendaOnline: 10, mediosDePago: 100, promociones: 2000, promocionesPorSucursal: 100,
-  atencionCallCenter: 8, horarioPedidos: 100, aclaracionesProductos: 500, zonasEnvio: 30,
+  atencionCallCenter: 8, horarioPedidos: 100, aclaracionesProductos: 500, zonasEnvio: 30, enviosDiasEspeciales: 100, beneficios: 300,
 };
 
 /** Normaliza un nombre para compararlo: mayúsculas, sin acentos ni signos. Es la misma regla que usa el núcleo. */
@@ -414,6 +459,9 @@ const rowKeys: { [S in SectionName]: (row: Row<S>) => string } = {
   horarioPedidos: (r) => r.branchId,
   aclaracionesProductos: (r) => opaque(...r.producto.map(normalizeName)),
   zonasEnvio: (r) => opaque(normalizeName(r.zona)),
+  enviosDiasEspeciales: (r) => r.fecha,
+  // El nombre de un beneficio puede ser el de un convenio: va opaco.
+  beneficios: (r) => opaque(normalizeName(r.beneficio), r.rubro, ...[...r.sucursales].sort()),
 };
 /** Tope de largo de una clave guardada. Holgado respecto del máximo que puede generar `rowKeys`. */
 const MAX_KEY_LENGTH = 400;
@@ -461,6 +509,13 @@ export const FIELD_DESTINATIONS: { [S in SectionName]: { [F in keyof Row<S>]-?: 
   atencionCallCenter: { dia: "codigo", franjas: "codigo" },
   horarioPedidos: { branchId: "codigo", franjas: "codigo" },
   zonasEnvio: { zona: "codigo", branchId: "codigo", localidades: "codigo", limiteKm: "codigo", importeHasta: "codigo", importeMas: "codigo" },
+  // Lo dice el código, con su texto fijo.
+  enviosDiasEspeciales: { fecha: "codigo", hasta: "codigo", sinEnvios: "codigo" },
+  // El texto de un beneficio lo arma el código con estas celdas: nada va al modelo.
+  beneficios: {
+    beneficio: "codigo", alias: "codigo", obraSocialId: "codigo", dias: "codigo", rubro: "codigo", noIncluye: "codigo", porcentaje: "codigo", importe: "codigo", minimo: "codigo", unoPorCompra: "codigo",
+    valeEn: "codigo", seSumaA: "codigo", noSeSumaA: "codigo", sucursales: "codigo", desde: "codigo", hasta: "codigo",
+  },
   // La pregunta de aclaración la arma el código con estas celdas: nada de esto va al modelo.
   aclaracionesProductos: { producto: "codigo", pregunta: "codigo", opciones: "codigo", pregunta2: "codigo", opciones2: "codigo" },
 };
@@ -623,6 +678,47 @@ function crossChecks(c: KnowledgeContent, checkPrograms: boolean): string[] {
     const mine = new Set(z.localidades.map(localityKey).filter((key) => key !== ""));
     if ([...mine].some((key) => zoneLocalities.has(key))) errors.push(`zonasEnvio.${i}.localidades: una localidad ya está en otra zona`);
     for (const key of mine) zoneLocalities.add(key);
+  });
+  // Envíos en días especiales: una fila por fecha.
+  const specialDates = new Set<string>();
+  c.enviosDiasEspeciales.forEach((e, i) => {
+    if (specialDates.has(e.fecha)) errors.push(`enviosDiasEspeciales.${i}.fecha: la fecha está repetida`);
+    specialDates.add(e.fecha);
+  });
+  // Descuentos y beneficios.
+  const insurerOf = new Map<string, string>();
+  for (const o of c.obrasSociales) insurerOf.set(normalizeName(o.nombre), o.id);
+  for (const a of c.obrasSocialesAlias) insurerOf.set(normalizeName(a.alias), a.obraSocialId);
+  const benefitOf = new Map<string, string>();
+  const firstRow = new Map<string, KnowledgeContent["beneficios"][number]>();
+  const same = (a: readonly unknown[], b: readonly unknown[]) => a.length === b.length && a.every((x) => b.includes(x));
+  c.beneficios.forEach((b, i) => {
+    const key = normalizeName(b.beneficio);
+    if (b.obraSocialId !== null && !c.obrasSociales.some((o) => o.id === b.obraSocialId)) errors.push(`beneficios.${i}.obraSocialId: la obra social no está en la sección de obras sociales`);
+    for (const branchId of b.sucursales) {
+      const branch = c.sucursales.find((s) => s.branchId === branchId);
+      if (!branch || !branch.atiendePublico) { errors.push(`beneficios.${i}.sucursales: una sucursal no está cargada o no atiende público`); break; }
+    }
+    // Un nombre que es el de una obra social se leería como esa obra social: va con su identificador, o con otro nombre.
+    [b.beneficio, ...b.alias].forEach((name, n) => {
+      const field = n === 0 ? "beneficio" : "alias";
+      const insurer = insurerOf.get(normalizeName(name));
+      if (insurer !== undefined && insurer !== b.obraSocialId) errors.push(`beneficios.${i}.${field}: ese nombre es el de una obra social cargada: escribí su identificador en "obra social"`);
+      const other = benefitOf.get(normalizeName(name));
+      if (other !== undefined && other !== key) errors.push(`beneficios.${i}.${field}: ese nombre ya es de otro beneficio`);
+      benefitOf.set(normalizeName(name), key);
+    });
+    // Las filas de un mismo beneficio dicen lo mismo de los días, de dónde vale y de con qué se suma.
+    const first = firstRow.get(key);
+    if (first === undefined) { firstRow.set(key, b); return; }
+    const differs = b.obraSocialId !== first.obraSocialId ? "obraSocialId" : !same(b.dias, first.dias) ? "dias" : !same(b.valeEn, first.valeEn) ? "valeEn" : !same(b.seSumaA, first.seSumaA) ? "seSumaA"
+      : !same(b.noSeSumaA, first.noSeSumaA) ? "noSeSumaA" : b.desde !== first.desde ? "desde" : b.hasta !== first.hasta ? "hasta" : null;
+    if (differs !== null) errors.push(`beneficios.${i}.${differs}: las filas de un mismo beneficio tienen que decir lo mismo en esta columna`);
+    // El mismo rubro en dos filas: cada una con sus sucursales, sin repetir ninguna.
+    const twins = c.beneficios.slice(0, i).filter((x) => normalizeName(x.beneficio) === key && x.rubro === b.rubro);
+    if (twins.some((twin) => b.sucursales.length === 0 || twin.sucursales.length === 0 || b.sucursales.some((id) => twin.sucursales.includes(id)))) {
+      errors.push(`beneficios.${i}.sucursales: el mismo beneficio y rubro en dos filas va con sucursales distintas en cada una`);
+    }
   });
   // El punto de salida de los envíos es una sucursal cargada.
   c.envios.forEach((e, i) => {

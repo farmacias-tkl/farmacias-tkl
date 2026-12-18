@@ -42,7 +42,7 @@ import type { AgentModel, ExtractOutput, KnowledgeSource, ModelMessage, ModelRes
 import {
   DEFAULT_PII_FILTER_CONFIG, PLACEHOLDER_LABELS, filterConversation, readSafeText, type CoverageState, type PiiCounts, type PiiFilterConfig,
 } from "./pii-filter";
-import { isContraceptivePlan, namesContraceptive, withContraceptivePlan } from "./plans";
+import { isContraceptivePlan, namesContraceptive, withContraceptivePlan, withoutVariantBase } from "./plans";
 import { asksForProduct, compiled, isMenuClosing } from "./text-rules";
 import type { ConversationSnapshot, OrderMode } from "./types";
 
@@ -325,7 +325,7 @@ export async function summarizeOrder(s: ConversationSnapshot, deps: OrderSummary
     closingMessageId: round ? s.messages[round.closing].id : null, lastCustomerMessageId: lastCustomerMessageId(s),
     mode, coverage: coverage === null ? pending() : ok(coverage),
     // Una obra social que solo mencionó no es su cobertura: se muestra solo si contestó que tiene.
-    insurerIds: coverage === "obra_social" ? distinct([...filtered.insurerIds.filter((id) => !isProgram(id)), ...told.ids]).sort() : [],
+    insurerIds: coverage === "obra_social" ? withoutVariantBase(distinct([...filtered.insurerIds.filter((id) => !isProgram(id)), ...told.ids])).sort() : [],
     // Un programa no es la cobertura: el operador tiene que verlo aunque el cliente pague particular.
     programIds: [...new Set([...filtered.insurerIds, ...filtered.coverageReplyIds])].filter(isProgram).sort(),
     unlistedInsurer: filtered.unlistedProgram || told.written !== null, writtenInsurer: told.written?.text ?? null, registeredInsurer: told.registered, unlistedProgram: filtered.unlistedProgram,

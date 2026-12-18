@@ -46,6 +46,21 @@ const DAY_AND_DATE = new RegExp(`${B}(?:el )?(?:${WEEKDAYS.join("|")}),? (?:el )
 
 const FEASTS: ReadonlyArray<[string, number, number]> = [["nochebuena", 24, 12], ["navidad", 25, 12], ["(?:fin de ano|ano viejo)", 31, 12], ["ano nuevo", 1, 1]];
 
+const MONTH = `(?:${MONTHS.join("|")})`;
+const YEAR = "(?:\\s+(?:de|del)\\s+\\d{4})?";
+const WEEKDAY_WRITTEN = "(?:lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bados?|domingos?)";
+/**
+ * Una fecha escrita: "el 24", "el día 24 de diciembre", "el jueves 24", "24 de diciembre de 2026", "24/12".
+ * Seguida de un número es una calle con su altura ("25 de Mayo 340"): esa no.
+ */
+const DATE_WRITTEN = new RegExp(
+  `(?<![\\p{L}\\p{Nd}/])(?:(?:(?:(?:el|del)\\s+)?(?:d[ií]a|${WEEKDAY_WRITTEN})\\s+|(?:el|del)\\s+)\\d{1,2}(?:\\s+de\\s+${MONTH}${YEAR})?|\\d{1,2}\\s+de\\s+${MONTH}${YEAR}|\\d{1,2}/\\d{1,2}(?:/\\d{2}(?:\\d{2})?)?)(?![\\p{L}\\p{Nd}/]|\\s*[°º]|\\s+\\d)`, "giu");
+/** El texto sin las fechas que trae: "para el 24 de diciembre" no es una dirección (17/12). */
+export const withoutDates = (text: string): string => text.replace(DATE_WRITTEN, " ");
+const DAY_WRITTEN = new RegExp(`(?<![\\p{L}\\p{Nd}])(?:(?:para|en|por)\\s+)?(?:(?:el|la|este|esta)\\s+)?(?:pasado\\s+ma[nñ]ana|ma[nñ]ana|hoy|${WEEKDAY_WRITTEN}|nochebuena|navidad|fin\\s+de\\s+a[nñ]o|a[nñ]o\\s+(?:nuevo|viejo))(?![\\p{L}\\p{Nd}])`, "giu");
+/** El texto sin los días que nombra, con fecha o con palabras ("hoy", "el jueves", "en Nochebuena"). */
+export const withoutDays = (text: string): string => withoutDates(text).replace(DAY_WRITTEN, " ");
+
 /** "De lunes a viernes", "todos los días": pregunta por la semana. La que viene puede tener otro horario: esa no. */
 export const asksWeek = (text: string): boolean => RANGE.test(fold(text)) && !asksOtherWeek(text);
 /** Una semana que no es la de siempre: la que viene, o una con fechas ("del 21 al 25", "28/12", "en enero"). De esa no se sabe. */
