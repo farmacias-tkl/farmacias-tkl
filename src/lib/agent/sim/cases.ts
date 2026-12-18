@@ -746,6 +746,17 @@ const FARE_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
     // Con el tema apagado no se le dice el importe: pasa a una persona, y lo calculado queda en la nota.
     { ...base, name: `costo-envio-con-el-tema-apagado-pasa-a-una-persona-${style}`, state: { ...base.state, enabledTopics: ["horarios"] }, messages: [c(0, "¿Cuánto sale el envío a Calle Inventada 1234?")],
       expect: { action: "derive", reason: "SHIPPING_COST", needsHuman: true, exactText: "Un compañero del equipo te responde en breve.", order: { noteIncludes: ["Consulta de costo de envío.", "zona CABA", "Distancia en línea recta: 1,4 km.", "Tarifa de la planilla: $6.000"] } } },
+    // En un pedido con envío el costo queda en la ficha del operador; al cliente se le dice solo si lo pregunta.
+    { ...base, name: `costo-envio-en-un-pedido-no-se-dice-por-iniciativa-propia-${style}`, knowledge: "geo", script: TAKE, messages: askedAddress("Calle Inventada 1234"),
+      expect: { action: "reply", reason: "ORDER_QUESTION", textExcludes: ["$", "6.000", "sale"], order: { noteIncludes: ["Distancia en línea recta: 1,4 km. Tarifa de la planilla: $6.000, a confirmar por el operador."] } } },
+    ...["¿Cuánto sale el envío?", "cuanto sale el envio", "Hola, ¿cuánto me cobran el envío?", "y el envio cuanto sale?"].map((text, i): SimCase => ({ ...base, name: `costo-envio-en-un-pedido-si-lo-pregunta-se-le-dice-${i + 1}-${style}`, knowledge: "geo", script: TAKE, priorUpTo: 5,
+      messages: [...askedAddress("Calle Inventada 1234"), agente(5, ASK_COVERAGE_TEXT), c(6, text)], expect: { action: "reply", reason: "SHIPPING_FARE", gate: 14, exactText: FARE_NEAR, modelNeverSees: ["1234"], geoSent: [] } })),
+    { ...base, name: `costo-envio-en-un-pedido-en-la-franja-de-duda-${style}`, knowledge: "geo", script: TAKE, priorUpTo: 5, messages: [...askedAddress("Calle Dudosa 4800"), agente(5, ASK_COVERAGE_TEXT), c(6, "¿Cuánto sale el envío?")],
+      expect: { action: "reply", reason: "SHIPPING_COST_DOUBT", needsHuman: true, exactText: FARE_PERSON, geoSent: [] } },
+    { ...base, name: `costo-envio-en-un-pedido-despues-sigue-el-pedido-${style}`, knowledge: "geo", script: TAKE, priorUpTo: 5, messages: [...askedAddress("Calle Inventada 1234"), agente(5, ASK_COVERAGE_TEXT), c(6, "¿Cuánto sale el envío?"), agente(7, FARE_NEAR), c(8, "particular")],
+      expect: { action: "reply", reason: "ORDER_QUESTION", textExcludes: ["$"] } },
+    { ...base, name: `costo-envio-en-un-pedido-sin-la-direccion-no-se-dice-${style}`, knowledge: "geo", script: TAKE, messages: [c(0, "Quiero un jarabe inventado"), agente(1, ASK_MODE_TEXT), c(2, "envío a domicilio"), agente(3, ASK_ADDRESS_TEXT), c(4, "¿Cuánto sale el envío?")],
+      expect: { action: "derive", reason: "SHIPPING_COST", textExcludes: ["$"] } },
     // Sin el servicio de mapas, como siempre: una persona confirma el costo.
     { ...base, name: `costo-envio-sin-mapas-queda-como-siempre-${style}`, state: { ...NO_BRANCH, ...mode }, geo: undefined, messages: [c(0, "¿Cuánto sale el envío a Calle Inventada 1234?")], expect: { action: "derive", reason: "SHIPPING_COST" } },
   ];

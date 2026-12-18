@@ -112,6 +112,8 @@ export interface SimCase {
   /** La hora base del caso (minuto 0), en ISO. Sin esto, la del conjunto. */
   base?: string;
   state?: SimState;
+  /** En dos pasos: primero la conversación hasta ese mensaje (sin incluirlo), y el resto con la ficha que quedó. */
+  priorUpTo?: number;
   messages: SimMessage[];
   /** Un modelo guionado. Sin esto, el modelo por reglas. */
   script?: Script;
@@ -224,8 +226,13 @@ export async function runSnapshot(snapshot: ConversationSnapshot, knowledge: Sim
 }
 
 export async function simulate(
-  input: { messages: readonly SimMessage[]; state?: SimState; script?: Script; geo?: GeoScript }, knowledge: SimKnowledge, options: SimOptions,
+  input: { messages: readonly SimMessage[]; state?: SimState; script?: Script; geo?: GeoScript; priorUpTo?: number }, knowledge: SimKnowledge, options: SimOptions,
 ): Promise<SimResult> {
+  // En dos pasos (18/12): primero la conversación hasta ese mensaje, y lo que sigue se decide con la ficha que quedó, como pasa turno por turno.
+  if (input.priorUpTo !== undefined && options.priorForm === undefined) {
+    const first = await simulate({ ...input, messages: input.messages.slice(0, input.priorUpTo), priorUpTo: undefined }, knowledge, options);
+    return simulate({ ...input, priorUpTo: undefined }, knowledge, { ...options, priorForm: first.order.form });
+  }
   const snapshot = buildSnapshot(input.messages, input.state ?? {}, options.base);
   // Solo el modelo guionado o el de reglas: acá no entra ningún otro.
   return runSnapshot(snapshot, knowledge, input.script ? scriptedModel(input.script) : rulesModel(), options.priorForm ?? null, input.geo ? scriptedGeoClient(input.geo) : null);

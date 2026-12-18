@@ -110,6 +110,42 @@ test("la nota del resumen se muestra solo si se pide; sin conocimiento, se avisa
   assert.ok(formatResult(bare, { showModelInput: false, showNote: true }).join(" | ").includes("El agente no pudo leer el pedido"));
 });
 
+test("18/12 · el importe del envío vale para la planilla, el día y el servicio de mapas con que se calculó: si algo cambia, se calcula de nuevo", async () => {
+  for (const name of ["costo-envio-con-la-direccion-en-la-consulta-1-actual", "costo-envio-pasa-la-direccion-1-redactado", "costo-envio-en-un-pedido-si-lo-pregunta-se-le-dice-1-actual"]) {
+    const k = CASES.find((x) => x.name === name)!;
+    const result = await runCase(k);
+    assert.equal(result.decision.reason, "SHIPPING_FARE", name);
+    const { source, branchNames } = KNOWLEDGE[k.knowledge!]();
+    const snapshot = withOrderForm(buildSnapshot(k.messages, k.state ?? {}, new Date(DEFAULT_BASE)), result.order.form);
+    const check = (at: typeof snapshot, knowledge: typeof source = source) => revalidate(result.decision, at, { knowledge, branchNames }, result.order.form).action;
+    assert.equal(check(snapshot), "keep", name);
+    // La planilla cambió el importe, o sacó la tarifa de la zona.
+    const zones = source?.deliveryZones?.() ?? [];
+    const withZones = (changed: typeof zones) => Object.assign(Object.create(source), { deliveryZones: () => changed }) as typeof source;
+    assert.equal(check(snapshot, withZones(zones.map((z) => (z.fare === null ? z : { ...z, fare: { ...z.fare, upTo: 7000 } })))), "recalculate", name);
+    assert.equal(check(snapshot, withZones(zones.map((z) => ({ ...z, fare: null })))), "recalculate", name);
+    assert.equal(check(snapshot, withZones([])), "recalculate", name);
+    // Se apagó el servicio de mapas.
+    assert.notEqual(check({ ...snapshot, config: { ...snapshot.config, geolocation: undefined } }), "keep", name);
+    // Es otro día.
+    assert.notEqual(check({ ...snapshot, now: new Date(new Date(snapshot.now).getTime() + 24 * 3_600_000) }), "keep", name);
+    // Lo que queda guardado no lleva ni la dirección ni las coordenadas.
+    // (La nota de un pedido lleva el recorrido para el operador, como siempre: es una nota interna de la misma conversación.)
+    const stored = JSON.stringify([result.decision, result.order.form]);
+    for (const secret of ["1234", "Inventada 1", "-34.61", "-58.41"]) assert.equal(stored.includes(secret), false, `${name}: quedó "${secret}"`);
+  }
+});
+
+test("18/12 · el texto de que el costo lo confirma una persona se arma de nuevo si el chat cerró", async () => {
+  const k = CASES.find((x) => x.name === "costo-envio-en-la-franja-de-duda-pasa-a-una-persona-actual")!;
+  const result = await runCase(k);
+  const { source, branchNames } = KNOWLEDGE[k.knowledge!]();
+  const snapshot = withOrderForm(buildSnapshot(k.messages, k.state ?? {}, new Date(DEFAULT_BASE)), result.order.form);
+  assert.equal(revalidate(result.decision, snapshot, { knowledge: source, branchNames }, result.order.form).action, "keep");
+  const night = withOrderForm(buildSnapshot(k.messages, k.state ?? {}, new Date("2026-12-15T23:30:00.000Z")), result.order.form);
+  assert.equal(revalidate({ ...result.decision, decidedAt: new Date("2026-12-15T23:30:00.000Z") }, { ...night, messages: snapshot.messages }, { knowledge: source, branchNames }, result.order.form).action, "recalculate");
+});
+
 test("una conversación a mano se decide turno por turno: con la ficha del paso anterior, un mensaje ya leído no vuelve al modelo", async () => {
   const k = CASES.find((x) => x.name === "toma-retiro-una-pregunta-por-vez")!;
   const options = { base: new Date(DEFAULT_BASE) };

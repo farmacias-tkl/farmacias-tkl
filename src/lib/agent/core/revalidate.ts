@@ -14,7 +14,7 @@
  * PURO.
  */
 import { fareText } from "./shipping-fare";
-import { ANSWERS, attachmentWithQuestion, conversationKey, fareTurn, faresByCode, insurerShippingTurn, redactedShipping, effectiveAction, effectiveBranchId, hoursNoticeFor, identityAction, shippingInfoFor, lastCustomerMessageId, lastPublicMessage, looseOrderSummaryAllowed, segmentMs, type Decision } from "./decide";
+import { ANSWERS, attachmentWithQuestion, conversationKey, fareTurn, faresByCode, orderFareTurn, insurerShippingTurn, redactedShipping, effectiveAction, effectiveBranchId, hoursNoticeFor, identityAction, shippingInfoFor, lastCustomerMessageId, lastPublicMessage, looseOrderSummaryAllowed, segmentMs, type Decision } from "./decide";
 import { runGates, windowClosed, type SilentReason } from "./gates";
 import type { KnowledgeSource } from "./model";
 import { CHAT_WEEK_PREFIX, OUT_OF_HOURS_PREFIX, isOpenAt } from "./call-center-hours";
@@ -203,7 +203,7 @@ export function revalidate(decision: Decision, whole: ConversationSnapshot, deps
   // El costo del envío calculado (18/12) vale para la planilla y el día con que se calculó, con el servicio de mapas prendido y la misma consulta.
   if (byFare) {
     const knowledge = deps.knowledge;
-    if (knowledge === null || !faresByCode(s, knowledge) || fareTurn(s, knowledge, form ?? null) === null || arDay(decision.decidedAt) !== arDay(s.now)) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
+    if (knowledge === null || !faresByCode(s, knowledge) || (fareTurn(s, knowledge, form ?? null) === null && !orderFareTurn(s, form ?? null)) || arDay(decision.decidedAt) !== arDay(s.now)) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
     if (decision.template === "SHIPPING_FARE") {
       const fare = knowledge.deliveryZones?.().find((zone) => zone.name === decision.shippingFare?.zone)?.fare ?? null;
       if (fare === null || decision.shippingFare === undefined || (fare.upTo !== decision.shippingFare.fare && fare.beyond !== decision.shippingFare.fare) || decision.text !== fareText(decision.shippingFare.fare)) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };

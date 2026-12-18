@@ -71,7 +71,7 @@ import { isWaiting, nextOrderStep, WAIT_MINUTES, waitNoticeText, type OrderReaso
 import { hasOrder, isActive, planOf, setField, type OrderForm } from "./order-form";
 import { ASK_ADDRESS_TEXT, ASK_MODE_TEXT, outOfHoursLead } from "./order-texts";
 import { isContraceptivePlan, namesContraceptive, PLAN_PICKUP_END, withContraceptivePlan, withoutVariantBase } from "./plans";
-import { answersShippingAddress, asksShipping, asksShippingAddress, bringsAddress, DEFAULT_SHIPPING_ZONES, isGeneralShippingTurn, NO_SHIPPING_DAYS_TEXT, planOrderShippingText, shippingInfoText, saysInProgress, shippingReason, shippingSaid, type ShippingReason } from "./shipping";
+import { answersShippingAddress, asksShipping, asksShippingAddress, asksShippingCost, bringsAddress, DEFAULT_SHIPPING_ZONES, isGeneralShippingTurn, NO_SHIPPING_DAYS_TEXT, planOrderShippingText, shippingInfoText, saysInProgress, shippingReason, shippingSaid, type ShippingReason } from "./shipping";
 import {
   INTENTS, MATTERS, QUERY_KINDS, TOPICS, type AgentModel, type ClassifyOutput, type Intent, type KnowledgeSource, type Matter, type ModelEntry, type ModelFailure, type ModelMessage, type ModelResult,
   type ModelUsage, type SelectFailure, type Topic,
@@ -696,6 +696,19 @@ export function fareTurn(s: ConversationSnapshot, knowledge: KnowledgeSource, fo
   const last = turn[turn.length - 1];
   return { place, messageId: last.id, at: new Date(last.at), askedLocality };
 }
+/**
+ * En un pedido con envío (18/12): ¿lo último que escribió es la pregunta por el costo del envío, y nada más, con la dirección ya ubicada?
+ * El costo queda siempre en la ficha del operador; al cliente se le dice solo si lo pregunta. También la usa la revalidación.
+ */
+export function orderFareTurn(s: ConversationSnapshot, form: OrderForm | null): boolean {
+  if (form === null || !hasOrder(form) || !isActive(form) || form.mode.value !== "delivery" || !form.billing.address || form.delivery === undefined) return false;
+  const tail = publicOf(s);
+  for (let i = tail.length - 1; i >= 0 && tail[i].author === "customer"; i--) if (tail[i].text === null || tail[i].attachment !== null) return false;
+  const text = lastTurn(s).turn.map((m) => m.text as string).join("\n");
+  if (text.trim() === "" || matterInText(text) !== null || insistsInText(text) || bringsAddress(text)) return false;
+  const said = text.split(/[?¿!¡.\n]+/).filter((part) => /\p{L}/u.test(part) && !isGreetingOnly(part));
+  return said.length === 1 && asksShippingCost(said[0]);
+}
 /** ¿El costo del envío lo calcula el código? Hace falta el servicio de mapas prendido y la hoja "Zonas de envío". */
 export const faresByCode = (s: ConversationSnapshot, knowledge: KnowledgeSource | null): boolean => s.config.geolocation !== undefined && knowledge !== null && (knowledge.deliveryZones?.() ?? []).length > 0;
 
@@ -816,7 +829,9 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     const ask = s.status === "pending" || windowClosed(s) || lastPublic?.author === "agent" ? null : orderStep({ gate: gate.gate, orderSummary: closed.orderSummary, orderSummaryAllowed: true });
     return ask !== null && ask.reason === "ORDER_QUESTION" ? ask : closed;
   }
-  if (gate.action === "derive" && (gate.gate === 13 || gate.gate === 14) && order?.consumed === true && !turnAsks && (gate.gate === 14 || form?.prescription.received === true)) {
+  if (gate.action === "derive" && (gate.gate === 13 || gate.gate === 14) && order?.consumed === true && !turnAsks && (gate.gate === 14 || form?.prescription.received === true)
+    // "cuanto sale el envio", sin signo, es la pregunta por el costo y no la respuesta a lo que se le preguntó (18/12).
+    && !(gate.gate === 14 && faresByCode(s, knowledgeOrNull) && orderFareTurn(s, form))) {
     // M5 (revisión del 13/12): una receta inequívoca, o un pedido con envío, no frenan las
     // preguntas de logística del código cuando lo que el cliente escribió es parte del pedido.
     // La marca para una persona va siempre. Un adjunto sin identificar, un comprobante o una
@@ -880,6 +895,23 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
           ...(outcome.kind === "fare" && info !== null && info.zone !== null ? { shippingFare: { zone: info.zone, fare: outcome.fare } } : {}) };
     }
     if (decided !== null) return decided;
+  }
+  // En un pedido con envío, con la dirección ya ubicada: si pregunta el costo, se le dice lo que quedó en la ficha. No se busca de nuevo.
+  if (gate.action === "derive" && gate.gate === 14 && fareGeo !== null && knowledgeOrNull !== null && form !== null && form.delivery !== undefined && orderFareTurn(s, form)) {
+    const knowledge = knowledgeOrNull, info = form.delivery;
+    const allowed = effectiveAction(s.config.mode, "envios", s.config.enabledTopics);
+    const can = allowed === "reply" || s.config.mode === "suggest" ? (allowed as "reply" | "suggest") : null;
+    const zone = info.zone === null ? undefined : (knowledge.deliveryZones?.() ?? []).find((z) => z.name === info.zone);
+    const outcome = fareOutcome(info, { plan: planInTalk(s, knowledge, form) !== null, cityZone: isCityZone(zone), askedLocality: true });
+    const about = { gate: 14, topic: "envios" as const, intent: "consulta" as const, topicEnabled: s.config.enabledTopics.includes("envios"), orderSummaryAllowed: s.segmentStartAt !== null };
+    const text = outcome.kind === "fare" ? fareText(outcome.fare) : outcome.kind === "free" ? SHIPPING_FREE_TEXT
+      : outcome.kind === "person" ? toPersonText({ why: outcome.why, zone: outcome.zone !== null && isPlainName(outcome.zone) ? outcome.zone : null }, answerWhen(knowledge, now), noticeAlreadySaid(s, knowledge, OUT_OF_HOURS_PREFIX, now)) : null;
+    if (can !== null && text !== null && text.length <= MAX_REPLY_CHARS && leakCodes(text).length === 0 && !mentionsContact(text, contactNames)) {
+      return outcome.kind === "person"
+        ? { ...base, ...about, action: can, needsHuman: true, reason: outcome.why === "duda" ? "SHIPPING_COST_DOUBT" : "SHIPPING_COST", template: "SHIPPING_TO_PERSON", text }
+        : { ...base, ...about, action: can, needsHuman: can !== "reply" || form.prescription.received || form.status !== "en_armado", reason: "SHIPPING_FARE", template: outcome.kind === "free" ? "SHIPPING_FREE" : "SHIPPING_FARE", text,
+          ...(outcome.kind === "fare" && info.zone !== null ? { shippingFare: { zone: info.zone, fare: outcome.fare } } : {}) };
+    }
   }
   // El envío del plan anticonceptivos lo contesta el código en los dos modos (17/12): dentro de CABA no hay costo que confirmar.
   if (gate.action === "derive" && gate.gate === 14 && !insurerAside && (!redacted || fareGeo !== null || (knowledgeOrNull !== null && planInTalk(s, knowledgeOrNull, form) !== null))) {

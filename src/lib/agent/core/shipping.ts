@@ -54,6 +54,8 @@ const SHIPPING_COST = word(
   + `|(?:costo|precio|valor|tarifa)s? (?:(?:tiene|tienen|es|para|por) )?(?:del?|de los|el|los) ${SHIPPING}(?: a domicilio)?`
   + `|${SHIPPING}(?: a domicilio)?,? (?:cu[aá]nto ${PRICE_VERB}|qu[eé] (?:costo|precio|valor) tienen?)`
   + `|cobran (?:el |los |por el |por los )?${SHIPPING}`);
+/** ¿Pregunta cuánto sale el envío, con esas palabras? */
+export const asksShippingCost = (text: string): boolean => SHIPPING_COST.test(text);
 /** "¿Y cuánto sale?", sin decir qué: es el del envío solo si se venía hablando del envío. */
 const ONLY_PRICE = new RegExp(`^\\s*(?:y\\s+)?(?:a\\s+)?cu[aá]nto\\s+(?:me\\s+|nos\\s+)?${PRICE_VERB}\\s*$`, "iu");
 /** Si hacen envíos y a dónde. */
