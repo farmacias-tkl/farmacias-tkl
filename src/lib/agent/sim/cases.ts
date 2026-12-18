@@ -190,6 +190,12 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
       { ...row, beneficio: "pago en efectivo", rubro: "toda_la_compra", porcentaje: "20", noSeSumaA: ["promociones"], sucursales: ["s-villa", "s-laurel"] },
     ];
   }),
+  /** Las zonas, con las coordenadas de cada sucursal: para decir cuál queda más cerca de una dirección. */
+  cercania: () => zoned((content) => {
+    const at: Record<string, [number, number]> = { "s-ambar": [-34.6, -58.4], "s-jazmin": [-34.62, -58.43], "s-rosal": [-34.9, -58.9], "s-villa": [-34.55, -58.5], "s-laurel": [-34.56, -58.52] };
+    content.sucursales = content.sucursales.map((s) => (at[s.branchId] ? { ...s, latitud: at[s.branchId][0], longitud: at[s.branchId][1] } : s));
+    content.atencionCallCenter = [...[1, 2, 3, 4, 5].map((dia) => ({ dia, franjas: [{ from: "09:00", to: "19:00" }] })), { dia: 6, franjas: [{ from: "08:00", to: "13:00" }] }, { dia: 7, franjas: [] }, { dia: 8, franjas: [] }];
+  }),
   /** El mismo plan, suspendido: no se contesta por la obra social común. */
   zonas_plan_suspendido: () => zoned((content) => {
     content.obrasSociales.push({ id: "os-alfa-anticonceptivos", nombre: "Alfa Plan Anticonceptivos", tipo: "obra_social", estado: "suspendida", nota: null });
@@ -615,6 +621,41 @@ const NEW_QUERY_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
     { ...base, name: `consulta-nueva-fuera-de-horario-${style}`, base: NIGHT_BASE, messages: [c(0, "¿A qué hora cierran?"), agente(1, ASK_BRANCH_ZONED), c(2, written[0])], expect: yes },
     // Una respuesta corta que no elige ninguna sigue pasando a una persona.
     { ...base, name: `respuesta-corta-que-no-elige-sigue-derivando-${style}`, messages: [c(0, "¿A qué hora cierran?"), agente(1, ASK_BRANCH_ZONED), c(2, "cualquiera")], expect: { action: "derive", reason: "BRANCH_NOT_IDENTIFIED", needsHuman: true } },
+  ];
+});
+/**
+ * Cercanía (Probar 17/12, caso 1): qué sucursal queda cerca de un barrio o de una dirección. Lo arma el código, igual en los dos modos:
+ * con un barrio o una localidad de la planilla, las sucursales de ahí con su dirección; con una calle y altura, la más cercana primero;
+ * sin coincidencia, se le pide la calle y la altura. No hay tope de tres ni "¿Cuál de ellas?".
+ */
+const NEAR_OFFER = "Si me pasás una calle y altura, o una esquina, te digo cuál te queda más cerca.";
+const NEAR_ASK = "Pasame una calle y altura, o una esquina, y te digo qué sucursal te queda más cerca.";
+const NEAR_TWO = "Cerca de Barrio Imaginario tenés TKL Ámbar (Calle Inventada 100) y TKL Jazmín (Avenida Ficticia 200).";
+const NEAR_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
+  const base = { group: "cercanía", knowledge: "cercania", state: { ...NO_BRANCH, ...mode, ...GEO_ON }, geo: GEO, script: planReads(false) };
+  const says = (exactText: string, extra: Partial<SimCase["expect"]> = {}) => ({ action: "reply" as const, reason: "ANSWERED_BY_CODE" as const, topic: "sucursales", exactText, needsHuman: false, modelCalls: 0, ...extra });
+  const asks = { action: "reply" as const, reason: "BRANCH_ASKED" as const, topic: "sucursales", exactText: NEAR_ASK, needsHuman: false, modelCalls: 0 };
+  const nearest = "La sucursal más cercana a esa dirección es TKL Ámbar (Calle Inventada 100). También tenés cerca TKL Jazmín (Avenida Ficticia 200).";
+  const written = ["Que sucursal tengo cerca de barrio imaginario?", "¿Qué sucursal me queda cerca de Barrio Imaginario?", "que sucursal tengo cerca de barrio imaginario", "Hola, tienen alguna sucursal por Barrio Imaginario?",
+    "hay una farmacia de ustedes cerca de barrio imaginario?", "cual es la sucursal mas cercana a Barrio Imaginario", "Hola! estoy en barrio imaginario, que sucursal me queda cerca?", "sucursales cerca de Barrio Imaginario", "qe sucursal tengo serca de barrio imaginario?"];
+  return [
+    ...written.map((text, i): SimCase => ({ ...base, name: `cerca-de-un-barrio-${i + 1}-${style}`, messages: [c(0, text)], expect: says(`${NEAR_TWO} ${NEAR_OFFER}`) })),
+    { ...base, name: `cerca-de-un-barrio-fuera-de-horario-${style}`, base: NIGHT_BASE, messages: [c(0, written[0])], expect: says(`${NEAR_TWO} ${NEAR_OFFER}`) },
+    { ...base, name: `cerca-de-un-barrio-con-una-sola-${style}`, messages: [c(0, "¿Qué sucursal tengo cerca de Loma Falsa?")], expect: says("Cerca de Loma Falsa tenés TKL Ámbar (Calle Inventada 100).") },
+    { ...base, name: `cerca-de-una-localidad-${style}`, messages: [c(0, "¿Tienen sucursales cerca de Villa Ficticia?")], expect: says(`Cerca de Villa Ficticia tenés TKL Laurel (Calle Supuesta 900) y TKL Villa Ficticia (Calle Supuesta 400). ${NEAR_OFFER}`) },
+    { ...base, name: `cerca-de-un-barrio-sin-mapas-no-ofrece-la-direccion-${style}`, state: { ...NO_BRANCH, ...mode }, geo: undefined, messages: [c(0, written[0])], expect: says(NEAR_TWO) },
+    { ...base, name: `cerca-de-un-lugar-que-la-planilla-no-tiene-pide-la-calle-${style}`, messages: [c(0, "¿Qué sucursal tengo cerca de Villa Desconocida?")], expect: asks },
+    { ...base, name: `cerca-sin-decir-de-donde-pide-la-calle-${style}`, messages: [c(0, "¿Qué sucursal me queda más cerca?")], expect: asks },
+    { ...base, name: `cerca-de-una-direccion-la-mas-cercana-primero-${style}`, messages: [c(0, "¿Qué sucursal me queda cerca de Calle Inventada 1234?")], expect: says(nearest, { geoSent: ["Calle Inventada 1234"] }) },
+    { ...base, name: `cerca-contesta-la-calle-${style}`, messages: [c(0, "¿Qué sucursal me queda más cerca?"), agente(1, NEAR_ASK), c(2, "Calle Inventada 1234")], expect: says(nearest, { geoSent: ["Calle Inventada 1234"] }) },
+    { ...base, name: `cerca-contesta-la-calle-despues-de-la-lista-${style}`, messages: [c(0, written[0]), agente(1, `${NEAR_TWO} ${NEAR_OFFER}`), c(2, "Calle Inventada 1234, piso 2")], expect: says(nearest, { geoSent: ["Calle Inventada 1234"] }) },
+    { ...base, name: `cerca-contesta-un-barrio-${style}`, messages: [c(0, "¿Qué sucursal me queda más cerca?"), agente(1, NEAR_ASK), c(2, "estoy en Loma Falsa")], expect: says("Cerca de Loma Falsa tenés TKL Ámbar (Calle Inventada 100).") },
+    { ...base, name: `cerca-una-direccion-que-no-se-ubica-pregunta-el-barrio-${style}`, messages: [c(0, "¿Qué sucursal me queda más cerca?"), agente(1, NEAR_ASK), c(2, "Calle Desconocida 999")],
+      expect: { action: "reply", reason: "BRANCH_ASKED", topic: "sucursales", exactText: "¿En qué barrio o localidad queda?", modelCalls: 0 } },
+    { ...base, name: `cerca-tampoco-con-el-barrio-pasa-a-una-persona-${style}`, messages: [c(0, "¿Qué sucursal me queda más cerca?"), agente(1, NEAR_ASK), c(2, "Calle Desconocida 999"), agente(3, "¿En qué barrio o localidad queda?"), c(4, "Villa Desconocida")],
+      expect: { action: "derive", reason: "BRANCH_NOT_IDENTIFIED", topic: "sucursales", needsHuman: true, exactText: "Un compañero del equipo te responde en breve." } },
+    { ...base, name: `cerca-no-pide-la-calle-dos-veces-${style}`, messages: [c(0, "¿Qué sucursal me queda más cerca?"), agente(1, NEAR_ASK), c(2, "no sé, la que sea")], expect: { action: "derive", reason: "BRANCH_NOT_IDENTIFIED", topic: "sucursales", needsHuman: true } },
+    { ...base, name: `cerca-con-el-tema-apagado-es-una-sugerencia-${style}`, state: { ...NO_BRANCH, ...mode, ...GEO_ON, enabledTopics: ["horarios"] }, messages: [c(0, written[0])], expect: { action: "suggest", reason: "ANSWERED_BY_CODE", topic: "sucursales", exactText: `${NEAR_TWO} ${NEAR_OFFER}` } },
   ];
 });
 export const CASES: readonly SimCase[] = [
@@ -2007,4 +2048,5 @@ export const CASES: readonly SimCase[] = [
   ...BENEFIT_CASES,
   ...PRICE_CASES,
   ...NEW_QUERY_CASES,
+  ...NEAR_CASES,
 ];

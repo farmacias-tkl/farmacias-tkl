@@ -55,9 +55,11 @@ import { asksAddress, asksSeveralBranches, branchAddressText, mentionsBranch, wi
 import { relevantPromotions } from "./promo-relevance";
 import { asksCap, asksCapClearly, asksClinical, COMPOUNDED_TEXT, insistsInText, MATTER_RULES, matterAction, matterInText, PAYMENT_RECEIPT_TEXT, saysCancellation, type MatterReason, type MatterTemplate } from "./operator-matters";
 import { menuInCharge, runGates, windowClosed, type DeriveReason, type SilentReason } from "./gates";
-import type { GeoClient } from "./geo";
-import { geoFor, knownPlaces, nearestToMessage } from "./geo-locate";
-import { asksPlace, placeAt, type PlaceAsk } from "./geo-place";
+import { haversineKm, type GeoClient } from "./geo";
+import { areaKey } from "./geo-areas";
+import { geoFor, knownPlaces, locateMessage, nearestToMessage } from "./geo-locate";
+import { PLACE_ASKS, asksPlace, placeAt, placeText, type PlaceAsk } from "./geo-place";
+import { ALSO_NEAR_KM, NEAR_ASK_AREA_TEXT, NEAR_ASK_TEXT, NEAR_OFFER_TEXT, asksNearness, knownPlaceIn, nearPlaceText, nearestText, placePartOf } from "./nearness";
 import { ASK_DELIVERY_ZONE_START, SAYS_DELIVERY, zoneNamedIn } from "./delivery-zone";
 import { specialDaysAsked, specialShippingText } from "./special-shipping";
 import { priceToPersonText, productSaid, readPriceTurn } from "./price-inquiry";
@@ -130,7 +132,7 @@ export type DecisionReason =
   | "DECISION_EXPIRED";
 
 /** Respuestas que arma el código con un texto fijo. El texto lo pone quien ejecuta la decisión, con la redacción aprobada. */
-export type DecisionTemplate = InsurerTemplate | "ASSISTANT_IDENTITY" | "GREETING" | "ASK_BRANCH" | "ASK_BRANCH_AMONG" | "ASK_SERVICE_BRANCH" | "SERVICE" | "SERVICE_PRODUCT" | "HOURS" | "OPEN_BRANCHES" | "BRANCH_ADDRESS" | "CHAT_HOURS" | "HANDOFF" | "OUT_OF_HOURS_AGAIN" | "PRICE_ASK" | "PRICE_TO_PERSON" | "CLAIM_NOTICE" | "OUT_OF_HOURS" | "ORDER_HOURS" | "FAREWELL" | "SHIPPING_INFO" | MatterTemplate | OrderTemplate;
+export type DecisionTemplate = InsurerTemplate | "ASSISTANT_IDENTITY" | "GREETING" | "ASK_BRANCH" | "ASK_BRANCH_AMONG" | "ASK_SERVICE_BRANCH" | "SERVICE" | "SERVICE_PRODUCT" | "HOURS" | "OPEN_BRANCHES" | "BRANCH_ADDRESS" | "CHAT_HOURS" | "HANDOFF" | "BRANCHES_NEAR" | "ASK_NEAR_PLACE" | "OUT_OF_HOURS_AGAIN" | "PRICE_ASK" | "PRICE_TO_PERSON" | "CLAIM_NOTICE" | "OUT_OF_HOURS" | "ORDER_HOURS" | "FAREWELL" | "SHIPPING_INFO" | MatterTemplate | OrderTemplate;
 
 export interface Decision {
   action: DecisionAction;
@@ -1125,6 +1127,54 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   };
   if (!knowledgeOrNull) return derive("KNOWLEDGE_NOT_LOADED");
   const knowledge = knowledgeOrNull;
+  // Cercanía (Probar 17/12, caso 1): qué sucursal le queda cerca, y nada más. Lo arma el código, sin modelo, igual en los dos modos, con el
+  // permiso del tema Sucursales. Con un barrio o una localidad de la planilla, las sucursales de ahí con su dirección, sin tope; con una calle
+  // y altura, la más cercana primero; sin coincidencia se le pide la calle y la altura, una vez. Al servicio de mapas va solo el lugar.
+  const nearOnly = branches !== null && !orderInProgress && !(form !== null && hasOrder(form)) && unanswered.length > 0 && asked.insurerIds.length === 0
+    && unanswered.every((m) => m.text !== null && m.attachment === null && inThisSegment(m) && matterInText(m.text) === null && !insistsInText(m.text));
+  const agentSaid = (text: string) => publicMessages.some((m) => m.author === "agent" && inThisSegment(m) && m.text !== null && m.text.includes(text));
+  const nearTurn = nearOnly && asksNearness(turnQuery);
+  // Lo que contesta después de que se le pidió la calle, o el barrio de esa calle: es una respuesta si no trae una consulta propia.
+  const nearWaiting = lastAgentText !== null && sinceLastReply.length > 0 && (lastAgentText.includes(NEAR_OFFER_TEXT) || lastAgentText.includes(NEAR_ASK_TEXT) || lastAgentText.includes(NEAR_ASK_AREA_TEXT) || (asksPlace(lastAgentText, "locality") && (agentSaid(NEAR_OFFER_TEXT) || agentSaid(NEAR_ASK_TEXT))));
+  const nearFollow = nearOnly && !nearTurn && nearWaiting && !/[?¿]/.test(turnQuery) && !STARTS_QUERY.test(turnQuery);
+  if (nearTurn || nearFollow) {
+    const about = { topic: "sucursales" as const, intent: "consulta" as const, topicEnabled: enabledTopics.includes("sucursales") };
+    const allowed = effectiveAction(mode, "sucursales", enabledTopics);
+    if (allowed === null) return derive("TOPIC_NOT_DRAFTED", about);
+    const geo = geoFor(s.config, deps.geo);
+    const places = knownPlaces(knowledge);
+    const said = (ids: readonly string[], text: (items: Array<{ name: string; address: string }>) => string): Decision | null => {
+      const items = ids.map((id) => ({ name: Object.hasOwn(branchNames, id) ? String(branchNames[id]) : "", address: knowledge.branchAddress?.(id)?.address ?? "" }));
+      if (items.length === 0 || items.some((i) => !isPlainName(i.name) || i.address.trim() === "")) return null;
+      const out = text(items);
+      // Una dirección lleva un número: lo único que se le perdona al control es la altura después de "calle" o "piso".
+      if (out.length > MAX_REPLY_CHARS || leakCodes(withoutStreetWord(out)).length > 0 || mentionsContact(out, contactNames)) return null;
+      return { ...base, ...about, ...handoff, action: allowed, reason: "ANSWERED_BY_CODE", template: "BRANCHES_NEAR", text: withIdentity(out), usedKeys: ids.map((id) => `sucursales/${id}`), usedBranchNames: Object.fromEntries(ids.map((id) => [id, branchNames[id]])) };
+    };
+    const ask = (text: string): Decision => ({ ...base, ...about, ...handoff, action: allowed, reason: "BRANCH_ASKED", template: "ASK_NEAR_PLACE", text });
+    // Una calle y altura, o una esquina: la más cercana primero, y las que también quedan cerca.
+    const place = nearFollow ? placeAt(publicMessages, publicMessages.length - 1, places) : placeText(placePartOf(turnQuery), places);
+    if (geo !== null && place !== null && place.kind === "address") {
+      const found = await locateMessage(geo, place, undefined, places);
+      if (found?.ok) {
+        const measured = branches.flatMap((b) => { const point = knowledge.branchPoint?.(b.id) ?? null; return point === null ? [] : [{ id: b.id, km: haversineKm(found.point, point) }]; }).sort((x, y) => x.km - y.km || x.id.localeCompare(y.id));
+        const near = measured.filter((m, i) => i === 0 || (i < 3 && m.km <= ALSO_NEAR_KM)).map((m) => m.id);
+        const reply = said(near, nearestText);
+        if (reply !== null) return reply;
+      } else if (!agentSaid(PLACE_ASKS.locality)) return ask(PLACE_ASKS.locality);
+    }
+    // Un barrio o una localidad de la planilla: las sucursales de ahí, todas.
+    const label = knownPlaceIn(turnQuery, places);
+    if (label !== null) {
+      const ids = branches.filter((b) => [b.locality ?? "", ...(b.neighborhoods ?? [])].some((zone) => zone !== "" && areaKey(zone) === areaKey(label))).map((b) => b.id);
+      const reply = isPlainName(label) ? said(ids, (items) => nearPlaceText(label, items, geo !== null)) : null;
+      if (reply !== null) return reply;
+    }
+    // Sin coincidencia: se le pide la calle y la altura (o el barrio, sin servicio de mapas), una vez.
+    if (geo !== null && !agentSaid(NEAR_ASK_TEXT)) return ask(NEAR_ASK_TEXT);
+    if (geo === null && !agentSaid(NEAR_ASK_AREA_TEXT)) return ask(NEAR_ASK_AREA_TEXT);
+    return derive("BRANCH_NOT_IDENTIFIED", about);
+  }
   // Una consulta de precio, y nada más (Probar 17/12, caso 4): no es un pedido ni el costo de un envío. Sin el producto se le pregunta cuál,
   // una vez; con el producto pasa a una persona, con un texto que lo dice. Sin modelo, igual en los dos modos. Si venía preguntando por un
   // envío, "¿y cuánto sale?" es del envío y sigue ese camino.
