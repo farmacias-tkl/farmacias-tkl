@@ -45,7 +45,7 @@ import { answersOnlyBranch, askBranchAmongText, askBranchText, matchBranch, read
 import { askedDays, asksOtherWeek, asksWeek, resolveDays, type KnownDay } from "./asked-day";
 import { FAREWELL_START, farewellText, isClosingOnly } from "./closing";
 import { finalCheck, finalCheckMessages, leakCodes, type LeakCode } from "./final-check";
-import { CLAIM_TEXT, HANDOFF_TEXT, claimClosedText, claimSaid, handoffSaid, isClaimingNow, withoutHandoff } from "./handoff";
+import { CLAIM_TEXT, HANDOFF_AGAIN_TEXT, HANDOFF_TEXT, claimClosedText, claimSaid, handoffSaid, isClaimingNow, withoutHandoff } from "./handoff";
 import { GREETING_TEXT, isGreetingOnly } from "./greeting";
 import { branchLabel, dateSaid, hoursText, hoursWeekText, joinHoursTexts, namesOnlyBranch, openElsewhereText, type HoursDay } from "./hours-text";
 import { othersInZone } from "./branch-list";
@@ -132,7 +132,7 @@ export type DecisionReason =
   | "DECISION_EXPIRED";
 
 /** Respuestas que arma el código con un texto fijo. El texto lo pone quien ejecuta la decisión, con la redacción aprobada. */
-export type DecisionTemplate = InsurerTemplate | "ASSISTANT_IDENTITY" | "GREETING" | "ASK_BRANCH" | "ASK_BRANCH_AMONG" | "ASK_SERVICE_BRANCH" | "SERVICE" | "SERVICE_PRODUCT" | "HOURS" | "OPEN_BRANCHES" | "BRANCH_ADDRESS" | "CHAT_HOURS" | "HANDOFF" | "BRANCHES_NEAR" | "ASK_NEAR_PLACE" | "OUT_OF_HOURS_AGAIN" | "PRICE_ASK" | "PRICE_TO_PERSON" | "CLAIM_NOTICE" | "OUT_OF_HOURS" | "ORDER_HOURS" | "FAREWELL" | "SHIPPING_INFO" | MatterTemplate | OrderTemplate;
+export type DecisionTemplate = InsurerTemplate | "ASSISTANT_IDENTITY" | "GREETING" | "ASK_BRANCH" | "ASK_BRANCH_AMONG" | "ASK_SERVICE_BRANCH" | "SERVICE" | "SERVICE_PRODUCT" | "HOURS" | "OPEN_BRANCHES" | "BRANCH_ADDRESS" | "CHAT_HOURS" | "HANDOFF" | "HANDOFF_AGAIN" | "BRANCHES_NEAR" | "ASK_NEAR_PLACE" | "OUT_OF_HOURS_AGAIN" | "PRICE_ASK" | "PRICE_TO_PERSON" | "CLAIM_NOTICE" | "OUT_OF_HOURS" | "ORDER_HOURS" | "FAREWELL" | "SHIPPING_INFO" | MatterTemplate | OrderTemplate;
 
 export interface Decision {
   action: DecisionAction;
@@ -550,8 +550,28 @@ export function hoursNoticeFor(d: Decision, s: ConversationSnapshot, deps: Pick<
     return said(ORDER_HOURS_PREFIX) ? null : withNotice("ORDER_HOURS", orderHoursText(name, orderHours, callCenter.time, store === null || isOpenAt(store, callCenter.time)));
   }
   // En horario (17/12): que le responde una persona. Solo si el cliente escribió lo último.
-  if (s.clock === true || handoffSaid(s) || lastPublicMessage(s)?.fromCustomer !== true) return null;
-  return withNotice("HANDOFF", HANDOFF_TEXT);
+  if (s.clock === true || lastPublicMessage(s)?.fromCustomer !== true) return null;
+  if (!handoffSaid(s)) return withNotice("HANDOFF", HANDOFF_TEXT);
+  // Con el aviso ya dicho (18/12): una consulta nueva lleva un texto. La misma consulta repetida, una insistencia o algo que sigue a lo anterior, no: es la regla de la insistencia.
+  return d.reason !== "INSISTING" && d.reason !== "CUSTOMER_INSISTS" && d.priority !== true && bringsNewQuery(s) ? withNotice("HANDOFF_AGAIN", HANDOFF_AGAIN_TEXT) : null;
+}
+
+/** Sin mayúsculas, tildes ni signos: para ver si dos mensajes dicen lo mismo. */
+const sameWords = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^\p{L}\p{Nd}]+/gu, " ").trim();
+/** ¿Lo último que escribió el cliente es una consulta nueva? Pregunta algo, no insiste, y no es lo mismo que ya había escrito. */
+function bringsNewQuery(s: ConversationSnapshot): boolean {
+  const visible = withoutHandoff(s).messages.filter((m) => !m.isInternalNote);
+  const turn: SnapshotMessage[] = [];
+  let i = visible.length - 1;
+  for (; i >= 0 && visible[i].author === "customer"; i--) turn.unshift(visible[i]);
+  // Lo anterior del cliente: hasta el aviso, sus mensajes quedaron pegados a los nuevos; se separan por la hora del último aviso.
+  const noticeAt = [...s.messages].reverse().find((m) => m.author === "agent" && !m.isInternalNote && m.text !== null && !withoutHandoff(s).messages.includes(m))?.at ?? null;
+  const fresh = turn.filter((m) => noticeAt === null || new Date(m.at).getTime() > new Date(noticeAt).getTime());
+  const before = new Set(visible.filter((m) => m.author === "customer" && m.text !== null && !fresh.includes(m)).map((m) => sameWords(m.text as string)));
+  const texts = fresh.flatMap((m) => (m.text === null ? [] : [m.text]));
+  if (texts.length === 0 || fresh.some((m) => m.attachment !== null)) return false;
+  if (texts.some((t) => insistsInText(t)) || texts.every((t) => before.has(sameWords(t)) || isGreetingOnly(t))) return false;
+  return texts.some((t) => !before.has(sameWords(t)) && (/[?¿]/.test(t) || STARTS_QUERY.test(t) || /^\s*(?:otra\s+(?:cosa|consulta|pregunta))(?!\p{L})/iu.test(t)));
 }
 
 /** Lo público de este tramo, con texto. */

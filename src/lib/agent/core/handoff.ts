@@ -11,6 +11,8 @@ import { claimSignals } from "./text-rules";
 import type { ConversationSnapshot, SnapshotMessage } from "./types";
 
 export const HANDOFF_TEXT = "Un compañero del equipo te responde en breve.";
+/** Con ese aviso ya dicho (18/12): una consulta nueva que también pasa a una persona no queda sin texto. */
+export const HANDOFF_AGAIN_TEXT = "Ya se lo pasé al equipo, te responden en breve.";
 
 const CLAIM_START = "Lamentamos el inconveniente. Ya";
 export const CLAIM_TEXT = `${CLAIM_START} le pasamos tu caso a un compañero del equipo, que te responde en breve.`;
@@ -18,7 +20,7 @@ export const claimClosedText = (resumes: string): string => `${CLAIM_START} qued
 
 const fromAgent = (m: SnapshotMessage): boolean => m !== null && typeof m === "object" && m.author === "agent" && !m.isInternalNote && typeof m.text === "string";
 const isClaimNotice = (m: SnapshotMessage): boolean => fromAgent(m) && (m.text as string).trim().startsWith(CLAIM_START);
-const isHandoff = (m: SnapshotMessage): boolean => fromAgent(m) && ((m.text as string).trim() === HANDOFF_TEXT || isClaimNotice(m));
+const isHandoff = (m: SnapshotMessage): boolean => fromAgent(m) && ((m.text as string).trim() === HANDOFF_TEXT || (m.text as string).trim() === HANDOFF_AGAIN_TEXT || isClaimNotice(m));
 
 /** La misma foto sin esos avisos. */
 export function withoutHandoff(s: ConversationSnapshot): ConversationSnapshot {
