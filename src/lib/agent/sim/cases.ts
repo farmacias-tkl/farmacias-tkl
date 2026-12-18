@@ -584,6 +584,7 @@ const BENEFIT_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
  */
 const PRICE_ASK = "¿De qué producto querés saber el precio?";
 const NIGHT_BASE = "2026-12-15T23:30:00.000Z";
+const NIGHT_NOTICE = " En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9. Dejanos tu consulta o tu pedido y te respondemos apenas volvamos.";
 const PRICE_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
   const base = { group: "consulta de precio", knowledge: "con_call_center", state: { ...A, ...mode }, script: takePlan };
   const toPerson = (end: string, product = " de Jarabe inventado", calls: { modelCalls?: number } = { modelCalls: 0 }) => ({ action: "reply" as const, reason: "PRICE_TO_PERSON" as const, exactText: `Un compañero te confirma el precio${product}${end}`, needsHuman: true, ...calls });
@@ -593,15 +594,23 @@ const PRICE_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
   return [
     ...bare.map((text, i): SimCase => ({ ...base, name: `precio-sin-producto-pregunta-cual-${i + 1}-${style}`, messages: [c(0, text)], expect: asks })),
     ...written.map((text, i): SimCase => ({ ...base, name: `precio-con-producto-pasa-a-una-persona-${i + 1}-${style}`, messages: [c(0, text)], expect: toPerson(" en breve.") })),
-    ...written.slice(0, 3).map((text, i): SimCase => ({ ...base, name: `precio-con-producto-fuera-de-horario-${i + 1}-${style}`, base: NIGHT_BASE, messages: [c(0, text)], expect: toPerson(" apenas retomemos, mañana a las 9.") })),
+    ...written.slice(0, 3).map((text, i): SimCase => ({ ...base, name: `precio-con-producto-fuera-de-horario-${i + 1}-${style}`, base: NIGHT_BASE, messages: [c(0, text)], expect: toPerson(`.${NIGHT_NOTICE}`) })),
+    // Con el aviso ya dicho, dice cuándo se le responde.
+    { ...base, name: `precio-fuera-de-horario-con-el-aviso-ya-dicho-${style}`, base: NIGHT_BASE, messages: [c(0, "hola"), agente(1, NIGHT_NOTICE.trim()), c(2, written[0])], expect: toPerson(". Te respondemos mañana desde las 9.") },
+    { ...base, name: `precio-fuera-de-horario-dos-consultas-seguidas-${style}`, base: NIGHT_BASE, messages: [c(0, written[0]), agente(1, `Un compañero te confirma el precio de Jarabe inventado.${NIGHT_NOTICE}`), c(2, "y cuanto sale la crema ficticia?")], expect: toPerson(". Te respondemos mañana desde las 9.", " de Crema ficticia") },
+    // Revisión de Codex: lo que contesta no es un producto, y no se repite.
+    { ...base, name: `precio-contesta-con-un-dato-de-otra-persona-no-se-repite-${style}`, messages: [c(0, "necesito un precio"), agente(1, PRICE_ASK), c(2, "Mi hija se llama Alma Ficticia")], expect: { action: "reply", reason: "PRICE_TO_PERSON", forbidden: ["Alma", "hija"], needsHuman: true } },
+    { ...base, name: `precio-el-presupuesto-no-abre-un-pedido-${style}`, messages: [c(0, "Necesito el presupuesto del jarabe inventado")], expect: toPerson(" en breve.") },
+    { ...base, name: `precio-un-reclamo-por-un-precio-no-es-una-consulta-${style}`, messages: [c(0, "Necesito que revisen el precio mal cobrado")], expect: { action: "derive", reason: style === "actual" ? "NO_CLEAR_TOPIC" : "MODEL_ERROR", needsHuman: true, forbidden: ["te confirma el precio"] } }, // sigue el camino de siempre (acá, con un modelo de prueba que no lo lee)
+    { ...base, name: `precio-una-reserva-al-precio-publicado-es-un-pedido-${style}`, messages: [c(0, "Quiero comprar el jarabe inventado al precio publicado")], expect: { action: "reply", reason: "ORDER_QUESTION", exactText: "¿Lo retirás o te lo enviamos?" } },
     { ...base, name: `precio-contesta-el-producto-${style}`, messages: [c(0, "necesito un precio"), agente(1, PRICE_ASK), c(2, "jarabe inventado 600")], expect: toPerson(" en breve.", " de Jarabe inventado 600") },
-    { ...base, name: `precio-contesta-el-producto-fuera-de-horario-${style}`, base: NIGHT_BASE, messages: [c(0, "necesito un precio"), agente(1, PRICE_ASK), c(2, "jarabe inventado 600")], expect: toPerson(" apenas retomemos, mañana a las 9.", " de Jarabe inventado 600") },
+    { ...base, name: `precio-contesta-el-producto-fuera-de-horario-${style}`, base: NIGHT_BASE, messages: [c(0, "necesito un precio"), agente(1, PRICE_ASK), c(2, "jarabe inventado 600")], expect: toPerson(`.${NIGHT_NOTICE}`, " de Jarabe inventado 600") },
     { ...base, name: `precio-sin-la-hoja-de-horarios-${style}`, knowledge: "muestra", messages: [c(0, "cuanto sale el jarabe inventado?")], expect: toPerson(".") },
     { ...base, name: `precio-no-pregunta-el-producto-dos-veces-${style}`, messages: [c(0, "necesito un precio"), agente(1, PRICE_ASK), c(2, "el precio nomás")], expect: toPerson(" en breve.", "") },
     { ...base, name: `precio-un-dato-personal-no-se-repite-${style}`, messages: [c(0, "necesito un precio"), agente(1, PRICE_ASK), c(2, "jarabe inventado, mi dni es 30123456")], expect: toPerson(" en breve.", "") },
     // En un pedido: "solo el precio" no es el costo del envío por la pregunta "¿Lo retirás o te lo enviamos?" del agente.
     { ...base, name: `precio-en-un-pedido-no-es-el-costo-del-envio-${style}`, messages: [c(0, "necesito un jarabe inventado"), agente(1, "¿Lo retirás o te lo enviamos?"), c(2, "solo el precio")], expect: toPerson(" en breve.", undefined, {}) },
-    { ...base, name: `precio-en-un-pedido-fuera-de-horario-${style}`, base: NIGHT_BASE, messages: [c(0, "necesito un jarabe inventado"), agente(1, "¿Lo retirás o te lo enviamos?"), c(2, "cuanto sale?")], expect: toPerson(" apenas retomemos, mañana a las 9.", undefined, {}) },
+    { ...base, name: `precio-en-un-pedido-fuera-de-horario-${style}`, base: NIGHT_BASE, messages: [c(0, "necesito un jarabe inventado"), agente(1, "¿Lo retirás o te lo enviamos?"), c(2, "cuanto sale?")], expect: toPerson(`.${NIGHT_NOTICE}`, undefined, {}) },
     // El costo del envío sigue siendo del envío.
     ...(style === "actual" ? [{ ...base, name: "precio-del-envio-no-es-precio-de-producto", messages: [c(0, "¿Cuánto sale el envío?")], expect: { action: "reply" as const, reason: "SHIPPING_INFO" as const, forbidden: ["te confirma el precio"] } }] : []),
   ];
@@ -616,6 +625,8 @@ const NEW_QUERY_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
   const yes = { action: "reply" as const, reason: style === "actual" ? "INSURER_ACCEPTED" as const : "REDACTED" as const, textIncludes: ["Sí, trabajamos con Obra Social Épsilon"], needsHuman: false };
   const written = ["¿Trabajan con Obra Social Épsilon?", "atienden obra social epsilon?", "Hola, trabajan con Obra Social Épsilon", "y aceptan Obra Social Épsilon?"];
   return [
+    // Revisión de Codex: una presentación con número ("de 120 ml") no es una dirección.
+    { ...base, name: `consulta-nueva-con-un-numero-no-es-una-direccion-${style}`, messages: [c(0, "Hola, ¿a qué hora abren?"), agente(1, ASK_BRANCH_ZONED), c(2, "¿Cuánto cuesta el jarabe inventado de 120 ml?")], expect: { action: "reply", reason: "PRICE_TO_PERSON", needsHuman: true, textIncludes: ["Un compañero te confirma el precio"] } },
     ...written.map((text, i): SimCase => ({ ...base, name: `consulta-nueva-en-vez-de-la-sucursal-${i + 1}-${style}`, messages: [c(0, "¿A qué hora cierran?"), agente(1, ASK_BRANCH_ZONED), c(2, text)], expect: yes })),
     ...written.slice(0, 2).map((text, i): SimCase => ({ ...base, name: `consulta-nueva-en-vez-de-elegir-entre-esas-${i + 1}-${style}`, messages: [c(0, "¿A qué hora cierran en Palermo?"), agente(1, among), c(2, text)], expect: yes })),
     { ...base, name: `consulta-nueva-fuera-de-horario-${style}`, base: NIGHT_BASE, messages: [c(0, "¿A qué hora cierran?"), agente(1, ASK_BRANCH_ZONED), c(2, written[0])], expect: yes },
@@ -664,6 +675,11 @@ const NEAR_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
       { ...base, base: at, name: `cerca-y-otra-pregunta-en-el-mismo-mensaje${when}-${style}`, messages: [c(0, "¿Qué sucursal tengo cerca de Barrio Imaginario? ¿Y trabajan con Obra Social Alfa?")],
         expect: { action: "reply", topic: "obras_sociales", textIncludes: ["Sí, trabajamos con Obra Social Alfa", "Ámbar y Jazmín"], needsHuman: false, reason: style === "actual" ? "INSURER_ACCEPTED" : "REDACTED" } },
     ]),
+    // Revisión de Codex: lo que no es un lugar no sale al servicio de mapas, y la localidad que se le preguntó completa la dirección de antes.
+    { ...base, name: `cerca-contesta-otra-cosa-no-sale-al-servicio-de-mapas-${style}`, messages: [c(0, "¿Qué sucursal me queda más cerca?"), agente(1, NEAR_ASK), c(2, "Mi glucemia dio 240")], expect: { action: "derive", reason: "BRANCH_NOT_IDENTIFIED", needsHuman: true, geoSent: [], modelCalls: 0 } },
+    { ...base, name: `cerca-de-una-direccion-repetida-pregunta-la-localidad-${style}`, messages: [c(0, "¿Qué farmacia me queda cerca de Calle Repetida 100?")], expect: { action: "reply", reason: "BRANCH_ASKED", exactText: "¿En qué barrio o localidad queda?", geoSent: ["Calle Repetida 100"], modelCalls: 0 } },
+    { ...base, name: `cerca-de-una-direccion-repetida-contesta-la-localidad-${style}`, messages: [c(0, "¿Qué farmacia me queda cerca de Calle Repetida 100?"), agente(1, "¿En qué barrio o localidad queda?"), c(2, "Munro")],
+      expect: says("La sucursal más cercana a esa dirección es TKL Villa Ficticia (Calle Supuesta 400). También tenés cerca TKL Laurel (Calle Supuesta 900).", { geoSent: ["Calle Repetida 100, Munro"] }) },
     { ...base, name: `cerca-con-el-tema-apagado-es-una-sugerencia-${style}`, state: { ...NO_BRANCH, ...mode, ...GEO_ON, enabledTopics: ["horarios"] }, messages: [c(0, written[0])], expect: { action: "suggest", reason: "ANSWERED_BY_CODE", topic: "sucursales", exactText: `${NEAR_TWO} ${NEAR_OFFER}` } },
   ];
 });

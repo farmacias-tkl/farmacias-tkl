@@ -75,6 +75,8 @@ export interface TryTurn {
   failedRule: string | null;
   /** Modo redactado: los textos del modelo que no pasaron una regla, en orden, con la oración y la regla en palabras. Con uno solo, se redactó de nuevo y el segundo pasó. */
   rejections: Array<{ rule: string; ruleText: string; sentence: string | null }>;
+  /** Se le pidió al modelo que redacte de nuevo. */
+  retried: boolean;
   secondReading: string;
   /** Qué reemplazó el filtro, por tipo. `null`: el filtro no llegó a correr. */
   replaced: Array<{ label: string; count: number }> | null;
@@ -270,6 +272,7 @@ export async function runTryTurn(body: unknown, deps: TryDeps): Promise<TryResul
     usedKeys: [...decision.usedKeys], knowledgeVersion: decision.knowledgeVersion,
     failedRule: decision.verification.failedRule,
     rejections: (decision.verification.rejections ?? []).map((r) => ({ rule: r.rule, ruleText: ruleHint(r.rule), sentence: r.sentence })),
+    retried: decision.verification.retried === true,
     secondReading: SECOND_READING_LABELS[decision.verification.secondReading] ?? decision.verification.secondReading,
     replaced: replaced === null ? null : PLACEHOLDER_KINDS.filter((k) => replaced[k] > 0).map((k) => ({ label: PLACEHOLDER_LABELS[k], count: replaced[k] })),
     stopped,

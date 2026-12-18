@@ -70,8 +70,9 @@ function Detail({ turn }: { turn: TryTurn }) {
           <ul className="space-y-1">
             {turn.rejections.map((r, i) => (
               <li key={i}>
-                {i === 0 ? "Primer intento" : "Segundo intento"}: {r.sentence === null ? "el mensaje entero" : <>«{r.sentence}»</>} no pasó la regla {r.rule}. {r.ruleText}
-                {i === 0 && turn.rejections.length === 1 ? " Se le pidió al modelo que redacte de nuevo." : ""}
+                {i === 0 ? "Primer intento" : "Segundo intento"}: {r.sentence === null ? "el texto (no se muestra)" : <>«{r.sentence}»</>} no pasó la regla {r.rule}. {r.ruleText}
+                {i === 0 && turn.retried ? " Se le pidió al modelo que redacte de nuevo." : ""}
+                {i === 0 && !turn.retried ? " No se le pidió de nuevo: lo que escribió no puede volver al modelo." : ""}
               </li>
             ))}
           </ul>

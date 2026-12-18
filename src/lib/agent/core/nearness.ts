@@ -25,12 +25,23 @@ const HAVE = /(?<![a-z])(?:tienen|tenes|hay)\s+(?:alguna?\s+|una\s+)?(?:sucursal
 /** Otra consulta en el mismo mensaje: no es solo por la cercanía. */
 const OTHER = /(?<![a-z])(?:horarios?|hora|abren|abre|cierran|cierra|abiert[ao]s?|turno|guardia|obras? social(?:es)?|prepaga|envios?|delivery|vacunas?|inyecc?ion(?:es)?|inyectables?|presion|precios?|descuentos?|promos?|promocion(?:es)?|recetas?|pedido|stock|pago|telefono|whatsapp)(?![a-z])/;
 
+/** Cuenta algo que pasó en una sucursal, o pide algo de ella: nombra dónde fue, no pregunta cuál le queda cerca (revisión de Codex). */
+const STORY = /(?<![a-z])(?:perdieron|perdi|atendieron|atendio|cobraron|dijeron|dieron|vendieron|entregaron|trataron|fui|estuve|compre|deje|retire|pase|mal|problema|reclamo|queja|documento|receta|pedido|ayer|anteayer|no tenian|no habia)(?![a-z])/;
+/** Pregunta: tiene el signo, o una palabra de pregunta. */
+const ASKS = /(?<![a-z])(?:que|qe|cual|cuales|alguna|algun|hay|tienen|tenes|donde|tengo|queda|quedan|cercana|cercanas|proxima|proximas)(?![a-z])/;
+
 /** ¿Pregunta qué sucursal le queda cerca, y nada más? */
 export function asksNearness(text: string): boolean {
   const said = fold(text);
-  if (OTHER.test(said)) return false;
-  return (NEAR.test(said) && (BRANCH.test(said) || /(?<![a-z])(?:queda|quedan|tengo)(?![a-z])/.test(said))) || WHICH.test(said) || HAVE.test(`${said} `);
+  if (OTHER.test(said) || STORY.test(said)) return false;
+  // "Sucursales cerca de Villa Tal", sin más, también es la pregunta.
+  const asks = /[?¿]/.test(text) || ASKS.test(said) || said.split(" ").length <= 7;
+  return (asks && NEAR.test(said) && (BRANCH.test(said) || /(?<![a-z])(?:queda|quedan|tengo)(?![a-z])/.test(said))) || WHICH.test(said) || HAVE.test(`${said} `);
 }
+
+/** Lo que contesta cuando se le pidió la calle habla de él, no de un lugar ("mi glucemia dio 240"): no sale al servicio de mapas (revisión de Codex). */
+const NOT_A_STREET = /(?<![a-z])(?:mi|mis|me|tengo|tomo|tome|soy|dio|dieron|medi|mide|salio|peso|pesa|presion|glucemia|glucosa|fiebre|temperatura|dosis|mg|ml|anos|edad|dni|afiliado|receta)(?![a-z])/;
+export const looksLikeStreet = (street: string): boolean => !NOT_A_STREET.test(fold(street));
 
 /** Una letra de más, de menos o cambiada, en palabras largas. */
 function alike(a: string, b: string): boolean {

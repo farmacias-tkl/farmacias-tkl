@@ -100,7 +100,7 @@ export const isMenuClosing = (m: SnapshotMessage): boolean =>
 const WANTS = "quiero|quisiera|necesito|necesitar[ií]a|pedir|pido|pedirte|pedirles|encargar|comprar|me mand[aá]s|mandame|m[aá]ndame|me env[ií]as|env[ií]ame"
   + "|guardame|gu[aá]rdame|me guard[aá]s|reservame|res[eé]rvame|me reserv[aá]s|separame|sep[aá]rame";
 const NOT_A_PRODUCT = "saber|hablar|consultar|consultarte|consultarles|preguntar|preguntarte|hacer|ayuda|informaci[oó]n|info|que|si|ver|conocer|averiguar|cancelar|devolver|reclamar|quejarme|comunicarme|contactar|contactarme"
-  + "|un precio|el precio|los precios|precios?|un presupuesto|presupuesto|una cotizaci[oó]n|cotizaci[oó]n"
+  + "|un precio|el precio|los precios|precios?|un presupuesto|el presupuesto|presupuesto|una cotizaci[oó]n|la cotizaci[oó]n|cotizaci[oó]n"
   + "|un turno|una consulta|una pregunta|un reclamo|una queja|un operador|una persona|un asesor|una asesora|el horario|los horarios|la direcci[oó]n|el tel[eé]fono|atenci[oó]n|disculpas|perd[oó]n";
 const PRODUCT_REQUEST = new RegExp(`(?<!\\p{L})(?:${WANTS})\\s+(?!(?:${NOT_A_PRODUCT})(?!\\p{L}))[\\p{L}\\p{Nd}]`, "iu");
 /**

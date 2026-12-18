@@ -23,7 +23,7 @@ import { withoutHandoff } from "./handoff";
 import { NONE_OPEN_TODAY_TEXT, OPEN_TODAY_START } from "./order-texts";
 import { farewellText } from "./closing";
 import { answerWhen, closingText } from "./redacted-closing";
-import { priceToPersonText } from "./price-inquiry";
+import { NEAR_ASK_TEXT, NEAR_OFFER_TEXT } from "./nearness";
 import { matterAction, MATTER_TEXT_REASONS } from "./operator-matters";
 import type { ConversationSnapshot } from "./types";
 
@@ -167,7 +167,14 @@ export function revalidate(decision: Decision, whole: ConversationSnapshot, deps
   // El texto de un beneficio puede decir si hoy aplica, y hasta cuándo vale: al otro día se arma de nuevo.
   if (decision.template === "BENEFIT_INFO" && arDay(decision.decidedAt) !== arDay(s.now)) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
   // "Un compañero te confirma el precio… en breve": si el chat cerró o abrió, se arma de nuevo.
-  if (decision.template === "PRICE_TO_PERSON" && decision.text !== null && deps.knowledge !== null && deps.knowledge !== undefined && !decision.text.endsWith(priceToPersonText(null, answerWhen(deps.knowledge, new Date(s.now))).slice("Un compañero te confirma el precio".length))) {
+  // Se mira qué dice, no cómo termina: detrás puede ir el aviso de un beneficio (revisión de Codex).
+  if (decision.template === "PRICE_TO_PERSON" && decision.text !== null && deps.knowledge !== null && deps.knowledge !== undefined) {
+    const when = answerWhen(deps.knowledge, new Date(s.now)).kind;
+    const saysOpen = decision.text.includes(" en breve."), saysClosed = decision.text.includes(OUT_OF_HOURS_PREFIX) || decision.text.includes("Te respondemos ");
+    if ((when === "open") !== saysOpen || (when === "closed") !== saysClosed) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
+  }
+  // Pedirle la calle y la altura sirve solo con el servicio de mapas: si se apagó, se decide de nuevo (revisión de Codex).
+  if ((decision.template === "ASK_NEAR_PLACE" || decision.template === "BRANCHES_NEAR") && decision.text !== null && s.config.geolocation === undefined && (decision.text.includes(NEAR_ASK_TEXT) || decision.text.includes(NEAR_OFFER_TEXT))) {
     return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
   }
   // Hoy es un día especial de envíos y la respuesta es de otro día: se arma de nuevo, con el aviso de hoy si corresponde.

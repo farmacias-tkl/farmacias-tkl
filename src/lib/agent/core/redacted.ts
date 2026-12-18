@@ -170,7 +170,10 @@ async function reply(c: RedactedContext): Promise<Decision> {
   const derive = (reason: DecisionReason, extra: Partial<Decision> = {}) => c.derive(reason, { ...known, ...extra });
   /** Los textos del modelo que no pasaron una regla. Con el primero se le pide que redacte de nuevo, una vez (17/12, caso 5). */
   const rejections: Array<{ rule: RedactedRule; sentence: string | null }> = [];
-  const checkedBy = (v: Pick<Decision["verification"], "failedRule" | "secondReading">): Decision["verification"] => ({ ...v, ...(rejections.length > 0 ? { rejections: [...rejections] } : {}) });
+  let retried = false;
+  const checkedBy = (v: Pick<Decision["verification"], "failedRule" | "secondReading">): Decision["verification"] => ({ ...v, ...(rejections.length > 0 ? { rejections: [...rejections], retried } : {}) });
+  /** Lo rechazado queda anotado para Probar solo si se puede mostrar: sin forma de dato, sin nada que frene el filtro y sin el nombre del contacto. */
+  const shown = (sentence: string | null): string | null => (sentence !== null && sentence.length <= MAX_REPLY_CHARS && leakCodes(sentence).length === 0 && filterKnowledgeText(sentence, c.filterConfig).ok && !c.mentionsContact(sentence) ? sentence : null);
   const rejected = (failedRule: RedactedRule, secondReading: Decision["verification"]["secondReading"] = "not_run") => derive("DRAFT_REJECTED", { verification: checkedBy({ failedRule, secondReading }) });
   const action = c.allowed(topics);
   if (action === null) return { ...c.base, ...known, action: "silent", reason: "MODE_OFF", gate: 1 };
@@ -490,13 +493,14 @@ async function reply(c: RedactedContext): Promise<Decision> {
     let checked = check(drafted.value);
     if (!checked.ok) {
       // Un reintento (17/12, caso 5): el modelo recibe lo que escribió y la regla que no pasó, y redacta de nuevo. Si tampoco pasa, deriva.
-      rejections.push({ rule: checked.rule, sentence: checked.sentence });
-      const back = rejectedDraft(drafted.value, checked, c.filterConfig);
+      rejections.push({ rule: checked.rule, sentence: shown(checked.sentence) });
+      const back = rejectedDraft(drafted.value, checked, c.filterConfig, c.mentionsContact);
       if (back === null) return rejected(checked.rule);
+      retried = true;
       drafted = await c.compose({ ...input, rejected: back });
       if (!drafted.ok) return derive(c.failureReason[drafted.failure], { verification: checkedBy({ failedRule: null, secondReading: "not_run" }) });
       checked = check(drafted.value);
-      if (!checked.ok) { rejections.push({ rule: checked.rule, sentence: checked.sentence }); return rejected(checked.rule); }
+      if (!checked.ok) { rejections.push({ rule: checked.rule, sentence: shown(checked.sentence) }); return rejected(checked.rule); }
     }
     composed = checked;
     if (checked.review !== "") {
@@ -536,12 +540,13 @@ async function reply(c: RedactedContext): Promise<Decision> {
  * Lo que vuelve al modelo de un texto rechazado: sus oraciones, como las escribió (con las marcas, sin los valores), la que falló y la regla.
  * `null`: no se reintenta. El texto no tiene la forma esperada, o algo de lo que escribió tiene forma de dato o no pasa el filtro: eso no vuelve a salir.
  */
-function rejectedDraft(value: unknown, failed: { rule: RedactedRule; sentence: string | null }, config: PiiFilterConfig): ComposeInput["rejected"] | null {
+function rejectedDraft(value: unknown, failed: { rule: RedactedRule; sentence: string | null }, config: PiiFilterConfig, mentionsContact: (text: string) => boolean): ComposeInput["rejected"] | null {
   if (failed.rule === "PERSONAL_DATA_SHAPE") return null;
   const sentences = (value as { sentences?: unknown } | null)?.sentences;
   if (!Array.isArray(sentences)) return null;
   const safe = (text: unknown): SafeText | null => {
-    if (typeof text !== "string" || text.length > MAX_REPLY_CHARS || leakCodes(text).length > 0) return null;
+    // El filtro del conocimiento no mira el nombre del contacto de esta conversación: se mira aparte (revisión de Codex).
+    if (typeof text !== "string" || text.length > MAX_REPLY_CHARS || leakCodes(text).length > 0 || mentionsContact(text)) return null;
     const r = filterKnowledgeText(text, config);
     return r.ok ? r.text : null;
   };

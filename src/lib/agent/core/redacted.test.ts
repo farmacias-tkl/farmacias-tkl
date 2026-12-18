@@ -252,19 +252,26 @@ void (async () => {
     assert.deepEqual({ sentences: seen[1].rejected?.sentences.map(readSafeText), failed: seen[1].rejected?.failed === null ? null : readSafeText(seen[1].rejected!.failed), rule: seen[1].rejected?.rule },
       { sentences: ["Sí, hacemos envíos a domicilio en {z1}.", "El costo depende de la zona."], failed: "El costo depende de la zona.", rule: "NO_BACKING" });
     // Queda anotado qué se rechazó, aunque la respuesta haya salido.
-    assert.deepEqual(r.decision.verification, { failedRule: null, secondReading: "supported", rejections: [{ rule: "NO_BACKING", sentence: "El costo depende de la zona." }] });
+    assert.deepEqual(r.decision.verification, { failedRule: null, secondReading: "supported", rejections: [{ rule: "NO_BACKING", sentence: "El costo depende de la zona." }], retried: true });
   });
   await test("17/12, caso 5: si el segundo texto tampoco pasa, deriva; no hay un tercero", async () => {
     const script: Script = { understand: reads([{ kind: "envios" }, { kind: "costo_envio" }]), compose: (input: ComposeInput) => ({ sentences: [{ text: "Sí, hacemos envíos en {z1}.", facts: ["z1"] }, { text: input.rejected === undefined ? "El costo depende de la zona." : "¿A qué zona sería?", facts: ["z1"] }], unanswered: [2] }), verify: YES };
     const r = await run([c(0, "hola, hacen envios? que valen?")], script);
     assert.deepEqual([r.decision.action, r.decision.reason, r.decision.text], ["derive", "DRAFT_REJECTED", HANDOFF_TEXT]);
     assert.deepEqual(tasks(r), ["understand", "compose", "compose"]);
-    assert.deepEqual(r.decision.verification, { failedRule: "QUESTION", secondReading: "not_run", rejections: [{ rule: "NO_BACKING", sentence: "El costo depende de la zona." }, { rule: "QUESTION", sentence: "¿A qué zona sería?" }] });
+    assert.deepEqual(r.decision.verification, { failedRule: "QUESTION", secondReading: "not_run", rejections: [{ rule: "NO_BACKING", sentence: "El costo depende de la zona." }, { rule: "QUESTION", sentence: "¿A qué zona sería?" }], retried: true });
   });
   await test("17/12, caso 5: un texto rechazado con forma de dato no vuelve al modelo", async () => {
     const r = await run([c(0, "hola, hacen envios?")], { understand: reads([{ kind: "envios" }]), compose: writes(["Sí, hacemos envíos en {z1}, llamá al 11 5555 0000.", "z1"]), verify: YES });
     assert.equal(r.decision.action === "reply", false);
     assert.deepEqual(tasks(r), ["understand", "compose"]);
+    // Revisión de Codex: tampoco queda anotado para mostrar, y no se dice que hubo un reintento.
+    assert.deepEqual([r.decision.verification.rejections?.map((x) => x.sentence), r.decision.verification.retried], [[null], false]);
+  });
+  await test("17/12, caso 5 (revisión de Codex): un texto rechazado que nombra al contacto no vuelve al modelo ni se muestra", async () => {
+    const r = await run([c(0, "hola, hacen envios?")], { understand: reads([{ kind: "envios" }]), compose: writes(["¿Hacemos envíos a Alma Nacar en {z1}?", "z1"]), verify: YES }, { state: { contactNames: ["Alma Nacar"] } });
+    assert.deepEqual(tasks(r), ["understand", "compose"]);
+    assert.deepEqual([r.decision.action, r.decision.verification.rejections?.map((x) => x.sentence), r.decision.verification.retried], ["derive", [null], false]);
   });
   await test("17/12, caso 5: una falla del modelo en el segundo intento deriva por la falla", async () => {
     let n = 0;
@@ -272,6 +279,29 @@ void (async () => {
     assert.equal(r.decision.action, "derive");
     assert.notEqual(r.decision.reason, "DRAFT_REJECTED");
     assert.equal(r.decision.verification.rejections?.length, 1);
+  });
+  await test("revisión de Codex: pedir la calle para la sucursal más cercana vale solo con el servicio de mapas encendido", async () => {
+    for (const style of [undefined, "redactado"] as const) {
+      const messages = [c(0, "¿Qué sucursal me queda más cerca?")], state: SimState = { branchId: null, replyStyle: style, geolocation: "georef" };
+      const knowledge = KNOWLEDGE.cercania(), deps = { knowledge: knowledge.source, branchNames: knowledge.branchNames };
+      const r = await simulate({ messages, script: {}, state, geo: { places: {} } }, KNOWLEDGE.cercania(), { base: new Date(DEFAULT_BASE) });
+      assert.equal(r.decision.text, "Pasame una calle y altura, o una esquina, y te digo qué sucursal te queda más cerca.");
+      const at = (extra: SimState) => revalidate(r.decision, buildSnapshot(messages, { ...state, nowMinute: 1, ...extra }, new Date(DEFAULT_BASE)), deps).action;
+      assert.deepEqual([at({}), at({ geolocation: undefined })], ["keep", "recalculate"], String(style));
+    }
+  });
+  await test("revisión de Codex: el precio en un pedido con un beneficio de solo mostrador: el aviso va detrás y la decisión sigue valiendo", async () => {
+    for (const style of [undefined, "redactado"] as const) {
+      const messages = [c(0, "¿Cuánto cuesta el jarabe inventado?")];
+      const state: SimState = { replyStyle: style };
+      const knowledge = KNOWLEDGE.con_call_center(), deps = { knowledge: knowledge.source, branchNames: knowledge.branchNames };
+      const r = await simulate({ messages, script: {}, state }, KNOWLEDGE.con_call_center(), { base: new Date(DEFAULT_BASE) });
+      assert.equal(r.decision.reason, "PRICE_TO_PERSON", String(style));
+      const withNotice = { ...r.decision, text: `${r.decision.text} El descuento de Club Ficticio vale solo comprando en el mostrador.` };
+      const at = (nowMinute: number) => revalidate(withNotice, buildSnapshot(messages, { ...state, nowMinute }, new Date(DEFAULT_BASE)), deps).action;
+      // Sigue valiendo en el momento; si el chat cerró, se arma de nuevo.
+      assert.deepEqual([at(1), at(60 * 9)], ["keep", "recalculate"], `${style}: ${withNotice.text}`);
+    }
   });
   await test("sin el interruptor, nada de esto corre", async () => {
     const r = await simulate({ messages: [c(0, "¿Hacen envíos?")], state: {} }, KNOWLEDGE.con_call_center(), { base: new Date(DEFAULT_BASE) });

@@ -58,8 +58,8 @@ import { menuInCharge, runGates, windowClosed, type DeriveReason, type SilentRea
 import { haversineKm, type GeoClient } from "./geo";
 import { areaKey } from "./geo-areas";
 import { geoFor, knownPlaces, locateMessage, nearestToMessage } from "./geo-locate";
-import { PLACE_ASKS, asksPlace, placeAt, placeText, type PlaceAsk } from "./geo-place";
-import { ALSO_NEAR_KM, NEAR_ASK_AREA_TEXT, NEAR_ASK_TEXT, NEAR_OFFER_TEXT, asksNearness, knownPlaceIn, nearPlaceText, nearestText, placePartOf } from "./nearness";
+import { PLACE_ASKS, asksPlace, placeAt, placeText, streetOf, type PlaceAsk } from "./geo-place";
+import { ALSO_NEAR_KM, NEAR_ASK_AREA_TEXT, NEAR_ASK_TEXT, NEAR_OFFER_TEXT, asksNearness, knownPlaceIn, looksLikeStreet, nearPlaceText, nearestText, placePartOf } from "./nearness";
 import { ASK_DELIVERY_ZONE_START, SAYS_DELIVERY, zoneNamedIn } from "./delivery-zone";
 import { specialDaysAsked, specialShippingText } from "./special-shipping";
 import { priceToPersonText, productSaid, readPriceTurn } from "./price-inquiry";
@@ -167,6 +167,8 @@ export interface Decision {
     failedRule: RedactedRule | null; secondReading: "supported" | "unsupported" | "failed" | "not_run";
     /** Modo redactado (17/12): los textos del modelo que no pasaron una regla, en orden. Con uno solo, se redactó de nuevo y el segundo pasó. No se guarda: es para Probar. */
     rejections?: Array<{ rule: RedactedRule; sentence: string | null }>;
+    /** Se le pidió al modelo que redacte de nuevo. Falso con un rechazo: lo que escribió tenía forma de dato y no volvió al modelo. */
+    retried?: boolean;
   };
   modelUsage: ModelUsage[];
   /** Cuántos datos reemplazó el filtro, por tipo. `null` si no llegó a correr. */
@@ -935,7 +937,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   // si nombra una sucursal, un barrio o una dirección, o si es corta y sin pregunta propia ("la de la avenida", "cualquiera").
   const waitedAnswer = sinceLastReply.map((m) => m.text ?? "").join("\n");
   const newQuery = pending && sinceLastReply.length > 0 && branchId === null && dialog.among === null && sinceLastReply.every((m) => m.text !== null && m.attachment === null)
-    && (/[?¿]/.test(waitedAnswer) || STARTS_QUERY.test(waitedAnswer)) && matchBranch(waitedAnswer, branches ?? []).kind === "none" && !bringsAddress(waitedAnswer)
+    && (/[?¿]/.test(waitedAnswer) || STARTS_QUERY.test(waitedAnswer)) && matchBranch(waitedAnswer, branches ?? []).kind === "none" && (!bringsAddress(waitedAnswer) || /[?¿]/.test(waitedAnswer))
     && !sinceLastReply.some((m) => insistsInText(m.text as string));
   if (pending && sinceLastReply.length > 0 && branchId === null && !newQuery) {
     const among = dialog.among === null || branches === null ? null : branches.filter((b) => (dialog.among as string[]).includes(b.id));
@@ -1139,7 +1141,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   const agentSaid = (text: string) => publicMessages.some((m) => m.author === "agent" && inThisSegment(m) && m.text !== null && m.text.includes(text));
   const nearTurn = nearOnly && asksNearness(turnQuery);
   // Lo que contesta después de que se le pidió la calle, o el barrio de esa calle: es una respuesta si no trae una consulta propia.
-  const nearWaiting = lastAgentText !== null && sinceLastReply.length > 0 && (lastAgentText.includes(NEAR_OFFER_TEXT) || lastAgentText.includes(NEAR_ASK_TEXT) || lastAgentText.includes(NEAR_ASK_AREA_TEXT) || (asksPlace(lastAgentText, "locality") && (agentSaid(NEAR_OFFER_TEXT) || agentSaid(NEAR_ASK_TEXT))));
+  const nearWaiting = lastAgentText !== null && sinceLastReply.length > 0 && (lastAgentText.includes(NEAR_OFFER_TEXT) || lastAgentText.includes(NEAR_ASK_TEXT) || lastAgentText.includes(NEAR_ASK_AREA_TEXT) || (asksPlace(lastAgentText, "locality") && (agentSaid(NEAR_OFFER_TEXT) || agentSaid(NEAR_ASK_TEXT) || publicMessages.some((m) => m.author === "customer" && inThisSegment(m) && m.text !== null && asksNearness(m.text)))));
   const nearFollow = nearOnly && !nearTurn && nearWaiting && !/[?¿]/.test(turnQuery) && !STARTS_QUERY.test(turnQuery);
   if (nearTurn || nearFollow) {
     const about = { topic: "sucursales" as const, intent: "consulta" as const, topicEnabled: enabledTopics.includes("sucursales") };
@@ -1157,7 +1159,15 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     };
     const ask = (text: string): Decision => ({ ...base, ...about, ...handoff, action: allowed, reason: "BRANCH_ASKED", template: "ASK_NEAR_PLACE", text });
     // Una calle y altura, o una esquina: la más cercana primero, y las que también quedan cerca.
-    const place = nearFollow ? placeAt(publicMessages, publicMessages.length - 1, places) : placeText(placePartOf(turnQuery), places);
+    let place = nearFollow ? placeAt(publicMessages, publicMessages.length - 1, places) : placeText(placePartOf(turnQuery), places);
+    // La localidad que se le preguntó completa la dirección que venía en la consulta ("cerca de Calle Tal 100" → "Villa Cual").
+    if (nearFollow && place !== null && place.kind === "area" && asksPlace(lastAgentText, "locality")) {
+      const before = [...publicMessages].reverse().filter((m) => m.author === "customer" && m.text !== null && !sinceLastReply.some((x) => x.id === m.id))[0];
+      const prior = before === undefined ? null : placeText(placePartOf(before.text as string), places);
+      if (prior !== null && prior.kind === "address") place = { text: `${streetOf(prior)}, ${place.text}`, kind: "address", locality: place.text };
+    }
+    // Lo que no parece una calle (habla de él, o de su salud) no sale al servicio de mapas.
+    if (place !== null && place.kind === "address" && !looksLikeStreet(streetOf(place))) place = null;
     if (geo !== null && place !== null && place.kind === "address") {
       const found = await locateMessage(geo, place, undefined, places);
       if (found?.ok) {
@@ -1197,9 +1207,11 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     // Contesta otra pregunta del agente ("¿en qué sucursal?" → "Centro, ¿cuánto cuesta?"): lo que escribió al lado no es el producto.
     const answersOther = lastAgentText !== null && sinceLastReply.length > 0 && /[?？]/.test(lastAgentText) && !priceAnswering;
     const product = (answersOther ? null : priceTurn.product) ?? (priceTurn.bare && items.length === 1 ? productSaid(items[0].label ?? items[0].product) : null);
-    const text = priceToPersonText(product, answerWhen(knowledge, new Date(s.now)));
+    // Fuera de horario va el aviso completo, una vez; después, cuándo se le responde.
+    const when = answerWhen(knowledge, new Date(s.now)), noticeSaid = noticeAlreadySaid(s, knowledge, OUT_OF_HOURS_PREFIX, new Date(s.now));
+    const text = priceToPersonText(product, when, noticeSaid);
     const safe = text.length <= MAX_REPLY_CHARS && leakCodes(text).length === 0 && !mentionsContact(text, contactNames);
-    return { ...base, action: allowed, reason: "PRICE_TO_PERSON", needsHuman: true, template: "PRICE_TO_PERSON", text: withIdentity(safe ? text : priceToPersonText(null, answerWhen(knowledge, new Date(s.now)))) };
+    return { ...base, action: allowed, reason: "PRICE_TO_PERSON", needsHuman: true, template: "PRICE_TO_PERSON", text: withIdentity(safe ? text : priceToPersonText(null, when, noticeSaid)) };
   }
   // Nombra un beneficio de la hoja "Descuentos y beneficios" y no pregunta nada más (17/12): la respuesta la arma el código, sin modelo,
   // con el permiso del tema Promociones. Con un pedido, un producto, un precio u otra consulta en el mismo turno, sigue el camino de siempre.
