@@ -373,10 +373,11 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
       if (another) Reflect.deleteProperty(form, "delivery");
       // La zona, la distancia y la tarifa del envío, para la nota del operador. Solo con un pedido de envío
       // armado o una consulta por el costo del envío, y solo en la tanda que disparó esta vuelta: una vuelta, una búsqueda.
-      if (geo !== null && knowledge !== null && readingLatest && ((form.mode.value === "delivery" && hasOrder(form)) || shippingQuery) && (first || another || givesLocality)) {
+      // La consulta por el costo sin un pedido la ubica la decisión (18/12, decide.ts), que además le contesta: acá no, para no buscar dos veces.
+      if (geo !== null && knowledge !== null && readingLatest && form.mode.value === "delivery" && hasOrder(form) && (first || another || givesLocality)) {
         const info = await deliveryFor(geo, place(), { zones: knowledge.deliveryZones?.() ?? [], doubtKm: knowledge.deliveryDoubtKm?.(), branchPoint: (id) => knowledge.branchPoint?.(id) ?? null, known: places });
         if (info !== null) form.delivery = { ...info, messageId: meta.messageId };
-        if (info?.result === "ambigua" && !shippingQuery && !alreadyAsked("locality")) result.askPlace = "locality";
+        if (info?.result === "ambigua" && !alreadyAsked("locality")) result.askPlace = "locality";
       }
       resolved = true;
       if (q?.kind === "address") answered();

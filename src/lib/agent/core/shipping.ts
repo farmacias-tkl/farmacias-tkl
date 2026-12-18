@@ -18,6 +18,7 @@ import { isClosingOnly } from "./closing";
 import { placeText } from "./geo-place";
 import { isGreetingOnly } from "./greeting";
 import { planShippingText } from "./plans";
+import { asksFarePlace, SHIPPING_ASK_STREET } from "./shipping-fare";
 import { asksClinical, insistsInText, matterInText } from "./operator-matters";
 import { asksForProduct, compiled } from "./text-rules";
 import type { ConversationSnapshot, SnapshotMessage } from "./types";
@@ -29,7 +30,10 @@ export const NO_SHIPPING_DAYS_TEXT = "Domingos y feriados no hay envíos.";
 /** Las zonas mientras la hoja "Zonas de envío" no esté cargada. */
 export const DEFAULT_SHIPPING_ZONES: readonly string[] = ["CABA", "Munro", "San Miguel"];
 /** `plan`: con qué plan de envío sin cargo consulta, si es uno. */
-export const shippingInfoText = (zones: readonly string[], plan: string | null = null): string =>
+export const shippingInfoText = (zones: readonly string[], plan: string | null = null, byCode = false): string => byCode
+  // Con el costo calculado por el código (18/12): se le pide la calle y la altura, y el costo se lo dice el agente.
+  ? `${plan === null ? `Sí, hacemos envíos a domicilio en ${zones.length === 1 ? zones[0] : `${zones.slice(0, -1).join(", ")} y ${zones[zones.length - 1]}`}. ${SHIPPING_ASK_STREET}` : `${planShippingText(plan)} Si es fuera de CABA, ${SHIPPING_ASK_STREET.charAt(0).toLowerCase()}${SHIPPING_ASK_STREET.slice(1)}`}`
+  :
   `Sí, hacemos envíos a domicilio en ${zones.length === 1 ? zones[0] : `${zones.slice(0, -1).join(", ")} y ${zones[zones.length - 1]}`}. ${plan === null ? SHIPPING_ASK_ADDRESS : `${planAddressText(plan)}${SHIPPING_ASK_ADDRESS.slice(SHIPPING_ASK_ADDRESS_START.length)}`}`;
 
 /** Con el plan anticonceptivos (17/12): dentro de CABA no hay costo que confirmar; afuera, como cualquier envío. */
@@ -50,6 +54,11 @@ const SHIPPING_COST = word(
   + `|(?:costo|precio|valor|tarifa)s? (?:(?:tiene|tienen|es|para|por) )?(?:del?|de los|el|los) ${SHIPPING}(?: a domicilio)?`
   + `|${SHIPPING}(?: a domicilio)?,? (?:cu[aá]nto ${PRICE_VERB}|qu[eé] (?:costo|precio|valor) tienen?)`
   + `|cobran (?:el |los |por el |por los )?${SHIPPING}`);
+/** ¿Pregunta cuánto sale el envío, con esas palabras? */
+export const asksShippingCost = (text: string): boolean => SHIPPING_COST.test(text);
+/** ¿Es esa pregunta y nada más? "¿Cuánto sale el envío y puedo pagar con tarjeta?" trae otra pegada. */
+export const asksOnlyShippingCost = (text: string): boolean => SHIPPING_COST.test(text)
+  && text.replace(SHIPPING_COST, " ").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().split(/[^a-z0-9]+/).every((w) => w === "" || FILLER.has(w));
 /** "¿Y cuánto sale?", sin decir qué: es el del envío solo si se venía hablando del envío. */
 const ONLY_PRICE = new RegExp(`^\\s*(?:y\\s+)?(?:a\\s+)?cu[aá]nto\\s+(?:me\\s+|nos\\s+)?${PRICE_VERB}\\s*$`, "iu");
 /** Si hacen envíos y a dónde. */
@@ -149,7 +158,7 @@ function askedAddressAt(s: ConversationSnapshot): number {
 }
 /** El pedido de la dirección como lo escribe el código: el de siempre, y los dos cierres del modo redactado (redacted-closing.ts). */
 const ASKED_ADDRESS = new RegExp(`${SHIPPING_ASK_ADDRESS_START} y (?:un compañero te confirma el costo|te confirma también el costo del envío)(?: en breve| apenas retomemos|\\.)`, "i");
-export const asksShippingAddress = (m: SnapshotMessage): boolean => m.author === "agent" && !m.isInternalNote && m.text !== null && ASKED_ADDRESS.test(m.text);
+export const asksShippingAddress = (m: SnapshotMessage): boolean => m.author === "agent" && !m.isInternalNote && m.text !== null && (ASKED_ADDRESS.test(m.text) || asksFarePlace(m.text));
 
 const ASKS = /[?¿]|^\s*(?:(?:hola|buenas|gracias|y|ok|dale)[\s,.!]+)*(?:(?:a|hasta|desde|en|de|con|por)\s+)?(?:qu[eé]|cu[aá]l(?:es)?|cu[aá]ndo|cu[aá]nt[oa]s?|d[oó]nde|c[oó]mo|qui[eé]n|tienen|hacen|aceptan|trabajan|atienden|abren|cierran|hay)(?!\p{L})/iu;
 const NOT_YET = word("todav[ií]a no|no (?:la |lo |te )?(?:s[eé]|tengo|paso|digo|quiero|hace falta)|despu[eé]s te (?:la |lo )?(?:paso|digo|mando)|ahora te (?:la |lo )?(?:paso|digo|mando)|lo (?:pienso|veo)|nada");

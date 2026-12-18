@@ -30,8 +30,9 @@
  * sola coincide, el texto no se manda.
  *
  * LÍMITES. Es por patrones. Un nombre propio escrito adentro de un mensaje, sin fórmula, no se
- * detecta. Una dirección sin palabra de calle ("Los Inventados 742") pasa, salvo en la
- * respuesta a una pregunta por la dirección: no se distingue de "ibuprofeno 600". Una obra
+ * detecta. Una dirección sin palabra de calle ("Los Inventados 742") escrita sola pasa, salvo en la
+ * respuesta a una pregunta por la dirección: no se distingue de "ibuprofeno 600". Sí se tapa (18/12)
+ * cuando el mensaje dice dónde: "cerca de…", "vivo en…", "¿hacen envíos a…?". Una obra
  * social que no está en la lista, nombrada suelta, pasa. Una credencial corta que nadie pidió
  * y que el cliente escribe sin decir qué es, también. Un importe de seis cifras o más se
  * reemplaza como cualquier otro número.
@@ -172,6 +173,8 @@ export const DEFAULT_IDENTITY_QUESTIONS: readonly string[] = [
   "\\m(dni|documento|credencial|carnet|token)\\M",
   "nombre (y apellido|completo)|\\m(tu|su) (nombre|apellido)\\M|a nombre de qui[eé]n|c[oó]mo (te llam[aá]s|se llama)",
   "\\m(direcci[oó]n|domicilio)\\M",
+  // 18/12: el agente pide la calle y la altura, o el barrio, para el costo del envío o la sucursal más cercana.
+  "calle y (la )?altura|barrio o localidad",
   "\\m(tel[eé]fono|celular)\\M",
   "fecha de nacimiento",
   "\\m(mail|correo)\\M",
@@ -472,10 +475,33 @@ const ADDRESS_PATTERNS: RegExp[] = [
   new RegExp(`(?<![${L}])esq(?:uina)?\\.?\\s+(?:de\\s+)?[${L}][${LN}]*(?:\\s+[${L}][${LN}]*)?`, "giu"),
 ];
 
-function replaceAddresses(text: string, w: Work): string {
+/**
+ * Una dirección sin palabra de calle ("cerca de Los Inventados 742", "¿hacen envíos a Los Inventados 742?") (18/12). Solo en
+ * los mensajes del cliente, y solo cuando el mensaje dice dónde: sin eso no se distingue de "ibuprofeno 600".
+ */
+const LOOSE_STOP = "las|los|unas|unos|hasta|desde|horas?|casa|domicilio|siempre|ahora|hoy|ma[nñ]ana|partir|solo|casi|m[aá]s|menos|total|eso|esa|ese|esto|esta|este|todo|toda|cada|para|por|con|sin|que|mis?|tus?|sus?|stock|tratamiento|falta|existencia";
+const LOOSE_WORD = `(?!(?:${LOOSE_STOP})(?![${L}]))[${L}]{3,}`;
+const LOOSE_NAME = `(?:\\p{Nd}{1,2}\\s+de\\s+)?(?:(?:los|las|el|la|del|de|san|santa|dr|dra|doctor|doctora|general|gral|pte|presidente|ing|ingeniero)\\.?\\s+)*${LOOSE_WORD}(?:\\s+(?:de\\s+la\\s+|de\\s+los\\s+|del\\s+|de\\s+)?${LOOSE_WORD}){0,2}`;
+/** El número es una altura: no una concentración, una cantidad, una hora ni un importe. */
+const LOOSE_NUMBER = `\\p{Nd}{1,5}(?![${LN}])(?![.,:]\\p{Nd})(?!\\s*(?:mg|mcg|ml|cc|g|gr|grs|kg|ui|u|%|cm|mm|comp|comprimidos?|c[aá]psulas?|caps|tabletas?|unidades|cajas?|hs|h|horas?|min|minutos?|d[ií]as?|semanas?|mes(?:es)?|a[nñ]os?|pesos|cuotas?|veces|x)(?![${L}]))(?!\\s*[x×]\\s*\\p{Nd})`;
+const LOOSE_ALWAYS = new RegExp(`((?<![${L}])(?:cerca\\s+de|a\\s+la\\s+altura\\s+de|altura\\s+de|vivo\\s+(?:en|por)|estoy\\s+(?:en|por)|mi\\s+(?:casa|depto|departamento|domicilio)\\s+queda\\s+(?:en|por)|esquina\\s+de)\\s+(?:la\\s+)?)${LOOSE_NAME}\\s+${LOOSE_NUMBER}`, "giu");
+/** Una esquina sin altura ("estoy en Inventados y Supuestas"): solo si dice dónde está y la oración termina ahí. */
+const LOOSE_CORNER = new RegExp(`((?<![${L}])(?:vivo\\s+(?:en|por)|estoy\\s+(?:en|por)|mi\\s+(?:casa|depto|departamento|domicilio)\\s+queda\\s+(?:en|por))\\s+(?:la\\s+)?)${LOOSE_NAME}\\s+(?:y|e|esquina|esq\\.?)\\s+${LOOSE_NAME}(?=\\s*(?:[.,;?!\\n]|$))`, "giu");
+/** "¿Hacen envíos a Inventados esquina Supuestas?": lo que sigue a "esquina" ya se tapó; acá se va la primera calle, que quedó pegada a la marca. */
+const LOOSE_CORNER_AFTER_PREPOSITION = new RegExp(`((?<![${L}])(?:a|en|hasta|por)\\s+)${LOOSE_NAME}\\s+(?=[${MARK_RANGE}])`, "giu");
+const LOOSE_AFTER_PREPOSITION = new RegExp(`((?<![${L}])(?:a|en|hasta|por)\\s+)${LOOSE_NAME}\\s+${LOOSE_NUMBER}`, "giu");
+/** El mensaje habla de un envío o de dónde está: ahí "a Los Inventados 742" es una dirección. */
+const LOOSE_CUE = new RegExp(`(?<![${L}])(?:env[ií][oa]s?|env[ií]an?|enviar|mandan?|mandar|mand[aá]s|llevan?|llevar|llegan?|llegar|entregan?|entrega|delivery|cadete|reparto|zona|direcci[oó]n|vivo|estoy|cerca|altura|ubicad[oa])(?![${L}])`, "iu");
+
+function replaceLooseAddresses(text: string, w: Work): string {
+  const out = text.replace(LOOSE_ALWAYS, (_, lead: string) => lead + w.mark("DIRECCION")).replace(LOOSE_CORNER, (_, lead: string) => lead + w.mark("DIRECCION"));
+  return LOOSE_CUE.test(text) ? out.replace(LOOSE_CORNER_AFTER_PREPOSITION, (_, lead: string) => lead + w.mark("DIRECCION")).replace(LOOSE_AFTER_PREPOSITION, (_, lead: string) => lead + w.mark("DIRECCION")) : out;
+}
+
+function replaceAddresses(text: string, w: Work, loose = false): string {
   let out = text.replace(ADDRESS_STATED, () => w.mark("DIRECCION"));
   for (const rx of ADDRESS_PATTERNS) out = out.replace(rx, () => w.mark("DIRECCION"));
-  return out;
+  return loose ? replaceLooseAddresses(out, w) : out;
 }
 
 // ── 7 y 9. Lo que sigue a una fórmula ────────────────────────────────────────────────
@@ -608,14 +634,14 @@ function replaceInsurers(text: string, c: Compiled, w: Work, found: Set<string>)
 }
 
 /** Las reglas 1 a 9, las mismas para un mensaje y para un texto del conocimiento. */
-function applyRules(text: string, c: Compiled, w: Work, named: Set<string>, onUnlistedInsurer: () => void): string {
+function applyRules(text: string, c: Compiled, w: Work, named: Set<string>, onUnlistedInsurer: () => void, fromCustomer = false): string {
   let out = replaceLinks(text, c, w);
   out = replaceInsurers(out, c, w, named);
   out = replaceNumbers(out, w);
   out = replaceLabeledAndAlias(out, w);
   out = out.replace(CREDENTIAL_FORMULA, (_, lead1?: string, word1?: string, lead2?: string, word2?: string) =>
     (lead1 ?? lead2 ?? "") + w.mark(/^d/i.test(word1 ?? word2 ?? "") ? "DNI" : "AFILIADO"));
-  out = replaceAddresses(out, w);
+  out = replaceAddresses(out, w, fromCustomer);
   // La fórmula va antes que el nombre del contacto: "me llamo Nombre Apellido" se va entero
   // aunque el canal conozca solo el nombre.
   out = replaceFollowing(out, NAME_FORMULA, NAME_STOP, "NOMBRE", w);
@@ -801,7 +827,7 @@ export function filterConversation(messages: readonly SnapshotMessage[], config:
         const start = (openLabel.kind === "DATO_PERSONAL" ? LEADING_WORD : LEADING_RUN).exec(text);
         if (start) { lead = start[1] + w.mark(openLabel.kind); body = text.slice(start[0].length); }
       }
-      filtered = lead + applyRules(body, c, w, named, () => { if (m.author === "customer") unlistedInsurer = true; });
+      filtered = lead + applyRules(body, c, w, named, () => { if (m.author === "customer") unlistedInsurer = true; }, m.author === "customer");
       if (m.author === "customer") {
         for (const id of named) insurerIds.add(id);
         // Solo en lo que escribe el cliente: un texto de la farmacia puede nombrar un programa propio.

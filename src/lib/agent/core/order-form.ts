@@ -548,12 +548,13 @@ function deliveryLines(d: NonNullable<OrderForm["delivery"]>, deps: NoteDeps): s
   const plan = deps.planShipping === true;
   if (d.result === "fuera_de_zona") return ["Envío: la dirección está fuera de zona de envío."];
   if (d.result === "ambigua") return ["Envío: hay más de un lugar con esa dirección. Falta confirmar el barrio o la localidad."];
+  if (d.result === "sin_servicio") return ["Envío: el servicio de mapas no respondió. No se pudo ubicar la dirección."];
   if (d.result === "no_ubicada" || d.zone === null || d.originBranchId === null) return ["Envío: no se pudo ubicar la dirección en el mapa."];
   const name = deps.branchName(d.originBranchId);
   const origin = name === null ? "una sucursal sin nombre cargado" : `TKL ${name.replace(/^tkl\s+/i, "")}`;
-  const km = d.km === null ? null : `Distancia en auto: ${String(d.km).replace(".", ",")} km.`;
+  const km = d.km === null ? null : `Distancia en ${d.line === true ? "línea recta" : "auto"}: ${String(d.km).replace(".", ",")} km.`;
   const fare = d.result === "ok" && d.fare !== null ? `Tarifa de la planilla${plan ? ", si es fuera de CABA" : ""}: $${d.fare.toLocaleString("es-AR")}, a confirmar por el operador.`
-    : d.result === "duda" ? "Está en el margen de duda de la tarifa: la define el operador."
+    : d.result === "duda" ? (d.line === true ? "Está en la franja de duda de la tarifa (por la línea recta no se sabe de qué lado del límite cae el recorrido): la define el operador." : "Está en el margen de duda de la tarifa: la define el operador.")
     : d.result === "sin_tarifa" ? "La zona no tiene tarifa cargada." : null;
   const line = [`Envío: zona ${d.zone}, sale de ${origin}.`, ...(km === null || fare === null ? ["No se pudo calcular la distancia."] : [km, fare])].join(" ");
   const route = deps.route?.(d.originBranchId, d.messageId) ?? null;
@@ -649,7 +650,7 @@ export function parseOrderForm(v: unknown): OrderForm | null {
   if (registeredInsurer !== undefined && registeredInsurer !== null && !(isObject(registeredInsurer) && exact(registeredInsurer, ["text"])
     && (registeredInsurer.text === null || (typeof registeredInsurer.text === "string" && isCopyable(registeredInsurer.text))))) return null;
   if (writtenInsurer !== undefined && writtenInsurer !== null && !(typeof writtenInsurer === "string" && isCopyable(writtenInsurer))) return null;
-  if (delivery !== undefined && !(isObject(delivery) && exact(delivery, ["result", "zone", "originBranchId", "km", "fare", "messageId"]) && (DELIVERY_RESULTS as readonly unknown[]).includes(delivery.result)
+  if (delivery !== undefined && !(isObject(delivery) && (delivery.line === undefined || delivery.line === true) && exact(Object.fromEntries(Object.entries(delivery).filter(([key]) => key !== "line")), ["result", "zone", "originBranchId", "km", "fare", "messageId"]) && (DELIVERY_RESULTS as readonly unknown[]).includes(delivery.result)
     && optional(delivery.zone, 120) && optional(delivery.originBranchId, 64) && optional(delivery.messageId, 100)
     && [delivery.km, delivery.fare].every((n) => n === null || typeof n === "number") && isCoherentDelivery(delivery as unknown as DeliveryInfo))) return null;
   if (!exact(rest, FORM_KEYS) || v.version !== 1 || !short(v.conversationKey) || typeof v.segmentStartAt !== "number" || !STATUSES.includes(v.status as string)) return null;

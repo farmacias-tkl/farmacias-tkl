@@ -6,9 +6,10 @@
  *
  * Apagada, o sin servicio de mapas, no se llama a nadie y el agente sigue como siempre.
  */
-import { DEFAULT_DOUBT_KM, MAX_ROUTE_KM, deliveryQuote, localityKey, nearestBranches, zoneOf, type DeliveryZone, type GeoClient, type GeoLookup, type GeoPoint } from "./geo";
+import { DEFAULT_DOUBT_KM, MAX_ROUTE_KM, deliveryQuote, haversineKm, localityKey, nearestBranches, zoneOf, type DeliveryZone, type GeoClient, type GeoLookup, type GeoPoint } from "./geo";
 import { placeText, type PlaceAsk, type PlaceText } from "./geo-place";
 import type { KnowledgeSource } from "./model";
+import { straightQuote } from "./shipping-fare";
 import type { GeoProvider } from "./types";
 
 /** Las localidades y los barrios de la planilla: los de las sucursales y los de las zonas de envío. */
@@ -51,16 +52,18 @@ export async function nearestToMessage(geo: GeoClient, message: string | PlaceTe
   return { ids: [], ask: found?.reason === "ambiguous" ? "locality" : found?.reason === "not_found" && place?.kind === "area" ? "street" : null };
 }
 
-export type DeliveryResult = "ok" | "sin_tarifa" | "duda" | "sin_distancia" | "fuera_de_zona" | "no_ubicada" | "ambigua";
-export const DELIVERY_RESULTS: readonly DeliveryResult[] = ["ok", "sin_tarifa", "duda", "sin_distancia", "fuera_de_zona", "no_ubicada", "ambigua"];
+export type DeliveryResult = "ok" | "sin_tarifa" | "duda" | "sin_distancia" | "fuera_de_zona" | "no_ubicada" | "ambigua" | "sin_servicio";
+export const DELIVERY_RESULTS: readonly DeliveryResult[] = ["ok", "sin_tarifa", "duda", "sin_distancia", "fuera_de_zona", "no_ubicada", "ambigua", "sin_servicio"];
 
 /** Lo que queda del envío en la ficha: ni la dirección ni las coordenadas. */
 export interface DeliveryInfo {
   result: DeliveryResult;
   zone: string | null;
   originBranchId: string | null;
-  /** En auto, desde la sucursal de salida, con un decimal. */
+  /** En auto, desde la sucursal de salida, con un decimal. Con `line`, en línea recta. */
   km: number | null;
+  /** El servicio de mapas no dio el recorrido en auto (18/12): la distancia es la línea recta, y la tarifa se decidió con lo que es seguro (shipping-fare.ts). */
+  line?: true;
   /** El importe de la planilla. `null`: sin tarifa, en el margen de duda o sin distancia. */
   fare: number | null;
 }
@@ -87,7 +90,7 @@ export async function deliveryFor(geo: GeoClient, message: string | PlaceText | 
   const none = (result: DeliveryResult): DeliveryInfo => ({ result, zone: null, originBranchId: null, km: null, fare: null });
   const found = await locateMessage(geo, message, "address", knowledge.known ?? []);
   if (found === null) return none("no_ubicada");
-  if (!found.ok) return none(found.reason === "outside" ? "fuera_de_zona" : found.reason === "ambiguous" ? "ambigua" : "no_ubicada");
+  if (!found.ok) return none(found.reason === "outside" ? "fuera_de_zona" : found.reason === "ambiguous" ? "ambigua" : found.reason === "error" ? "sin_servicio" : "no_ubicada");
   // Sin la localidad ni el partido no se sabe la zona: no es lo mismo que estar afuera.
   if (!found.precise || !found.areas.some((area) => localityKey(area) !== "")) return none("no_ubicada");
   const zone = zoneOf(found.areas, knowledge.zones);
@@ -95,7 +98,13 @@ export async function deliveryFor(geo: GeoClient, message: string | PlaceText | 
   const origin = knowledge.branchPoint(zone.originBranchId);
   let km: number | null = null;
   if (origin !== null) { try { km = await geo.drivingKm(origin, found.point); } catch { km = null; } }
-  if (km === null || !Number.isFinite(km) || km < 0 || km > MAX_ROUTE_KM) return { result: "sin_distancia", zone: zone.name, originBranchId: zone.originBranchId, km: null, fare: null };
+  if (km === null || !Number.isFinite(km) || km < 0 || km > MAX_ROUTE_KM) {
+    // Sin el recorrido en auto (18/12): la línea recta, y la tarifa solo cuando es segura.
+    const straight = origin === null ? null : haversineKm(origin, found.point);
+    if (straight === null || !Number.isFinite(straight) || straight > MAX_ROUTE_KM) return { result: "sin_distancia", zone: zone.name, originBranchId: zone.originBranchId, km: null, fare: null };
+    const line = straightQuote(straight, zone);
+    return { result: line.doubt ? "duda" : line.fare === null ? "sin_tarifa" : "ok", zone: zone.name, originBranchId: zone.originBranchId, km: line.km, fare: line.fare, line: true };
+  }
   const quote = deliveryQuote(km, zone, knowledge.doubtKm ?? DEFAULT_DOUBT_KM);
   return { result: quote.doubt ? "duda" : quote.fare === null ? "sin_tarifa" : "ok", zone: zone.name, originBranchId: zone.originBranchId, km: quote.km, fare: quote.fare };
 }

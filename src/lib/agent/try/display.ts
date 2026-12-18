@@ -36,6 +36,8 @@ export const REASON_LABELS: Readonly<Record<DecisionReason, string>> = {
   CLAIM: "Es un reclamo",
   ORDER_FLOW_CLOSED: "Terminó el recorrido del menú con un pedido: corresponde el resumen para el operador",
   SHIPPING_COST: "Consulta de costo de envío",
+  SHIPPING_FARE: "Costo de envío calculado por el código",
+  SHIPPING_COST_DOUBT: "Costo de envío: cae en la franja de duda de la distancia",
   SHIPPING_IN_PROGRESS: "Envío en curso: pregunta cuándo llega un pedido ya hecho",
   SHIPPING_QUERY: "Pide o pregunta por un envío",
   SHIPPING_INFO: "Consulta general de envío: las zonas, y que pase la dirección para que una persona confirme el costo",
