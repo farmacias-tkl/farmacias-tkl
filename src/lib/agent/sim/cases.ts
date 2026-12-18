@@ -557,6 +557,18 @@ const BENEFIT_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
     { ...base, name: `beneficio-para-envios-dice-donde-vale-${style}`, messages: [c(0, "¿Billetera Inventada vale para envíos?")], expect: says(WALLET_TEXT) },
     { ...base, name: `beneficio-con-el-tema-apagado-no-sale-${style}`, state: { ...NO_BRANCH, ...mode, enabledTopics: ["horarios", "obras_sociales"] }, messages: [c(0, "¿Tienen descuento con Billetera Inventada?")],
       expect: { action: "suggest", reason: "ANSWERED_BY_CODE", topic: "promociones", exactText: WALLET_TEXT } },
+    // Un beneficio que no vale en la modalidad del pedido (17/12): el pedido sigue, y se le avisa una vez.
+    { ...base, name: `beneficio-de-mostrador-en-un-pedido-con-envio-avisa-${style}`, script: takePlan, messages: [c(0, "Quiero un jarabe inventado con envío a domicilio, tengo Club Ficticio")],
+      expect: { action: "reply", reason: "ORDER_QUESTION", exactText: "¿A qué dirección te lo enviamos? El descuento de Club Ficticio vale solo comprando en el mostrador." } },
+    { ...base, name: `beneficio-de-mostrador-sin-obra-social-en-un-pedido-con-envio-avisa-${style}`, script: takePlan, messages: [c(0, "Quiero un jarabe inventado con envío a domicilio, pago con Billetera Inventada")],
+      expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: ["El descuento de Billetera Inventada vale solo comprando en el mostrador."] } },
+    { ...base, name: `beneficio-de-mostrador-en-un-pedido-con-envio-avisa-una-vez-${style}`, script: takePlan,
+      messages: [c(0, "Quiero un jarabe inventado con envío a domicilio, tengo Club Ficticio"), agente(1, "¿A qué dirección te lo enviamos? El descuento de Club Ficticio vale solo comprando en el mostrador."), c(2, "Calle Inventada 123")],
+      expect: { action: "reply", reason: "ORDER_QUESTION", forbidden: ["vale solo comprando"] } },
+    { ...base, name: `beneficio-que-vale-en-envios-en-un-pedido-con-envio-no-avisa-${style}`, script: takePlan, messages: [c(0, "Quiero un jarabe inventado con envío a domicilio, tengo Cupones Imaginarios")],
+      expect: { action: "reply", reason: "ORDER_QUESTION", exactText: "¿A qué dirección te lo enviamos?" } },
+    { ...base, name: `beneficio-de-mostrador-en-un-pedido-para-retirar-no-avisa-${style}`, script: takePlan, messages: [c(0, "Quiero un jarabe inventado para retirar en Ámbar, tengo Club Ficticio")],
+      expect: { action: "reply", reason: "ORDER_TAKEN", forbidden: ["vale solo comprando"] } },
     { ...base, name: `beneficio-en-un-pedido-sigue-el-pedido-${style}`, script: takePlan, messages: [c(0, "Quiero un jarabe inventado con Club Ficticio")], expect: { action: "reply", reason: "ORDER_QUESTION", forbidden: ["Sí, trabajamos", "20%"] } },
   ];
 });

@@ -60,7 +60,7 @@ import { geoFor, knownPlaces, nearestToMessage } from "./geo-locate";
 import { asksPlace, placeAt, type PlaceAsk } from "./geo-place";
 import { ASK_DELIVERY_ZONE_START, SAYS_DELIVERY, zoneNamedIn } from "./delivery-zone";
 import { specialDaysAsked, specialShippingText } from "./special-shipping";
-import { benefitText, benefitsNamed, readBenefitTurn, type Benefit } from "./benefits";
+import { benefitPlaceNotice, benefitText, benefitsNamed, readBenefitTurn, type Benefit } from "./benefits";
 import { withoutDates } from "./asked-day";
 import { isWaiting, nextOrderStep, WAIT_MINUTES, waitNoticeText, type OrderReason, type OrderTemplate } from "./order-flow";
 import { hasOrder, isActive, planOf, type OrderForm } from "./order-form";
@@ -365,6 +365,7 @@ export async function decideWithForm(whole: ConversationSnapshot, deps: DecideDe
     }
   }
   d = withSpecialShipping(d, s, deps, order?.form ?? null);
+  d = withBenefitNotice(d, s, deps, order?.form ?? null);
   const notice = hoursNoticeFor(d, whole, deps);
   return notice === null ? d : { ...d, ...notice };
 }
@@ -373,6 +374,22 @@ export async function decideWithForm(whole: ConversationSnapshot, deps: DecideDe
  * En un pedido con envío (17/12): lo que dice la hoja "Envíos en días especiales" de hoy, y del día
  * para el que lo pide. Va al final de lo que se le contesta, una sola vez por tramo.
  */
+/**
+ * Un pedido con un beneficio que no vale en su modalidad (17/12): el pedido sigue, y se le avisa una vez, pegado a la respuesta.
+ * El beneficio es el que nombró el cliente, o el que está cargado como la obra social del pedido.
+ */
+function withBenefitNotice(d: Decision, s: ConversationSnapshot, deps: DecideDeps, form: OrderForm | null): Decision {
+  const benefits = deps.knowledge?.benefits?.(new Date(s.now)) ?? [];
+  if (benefits.length === 0 || form === null || d.action !== "reply" || d.text === null || d.reason === "WAIT_NOTICE") return d;
+  if (!hasOrder(form) || !isActive(form) || form.mode.value === null || form.mode.value === undefined) return d;
+  const place = form.mode.value === "delivery" ? "envio" as const : "mostrador" as const;
+  const said = saidInSegment(s);
+  const named = benefitsNamed(said.filter((m) => m.author === "customer").map((m) => m.text as string).join(" . "), benefits, form.insurerIds ?? []);
+  const texts = named.map((b) => benefitPlaceNotice(b, place)).filter((text): text is string => text !== null && !(d.text as string).includes(text) && !said.some((m) => m.author === "agent" && (m.text as string).includes(text)));
+  const text = [d.text, ...texts].join(" ");
+  return texts.length === 0 || text.length > MAX_REPLY_CHARS || leakCodes(text).length > 0 ? d : { ...d, text };
+}
+
 /** "Con envío a Villa Tal": dice a dónde iría. "A domicilio", "a mi casa" o "para mañana" no dicen el lugar. */
 const NAMES_DESTINATION = /env[ií]os?\s+(?:a|hasta|para|en)\s+(?!domicilio|casa|mi\s|la\s+casa|el\s+d[ií]a|hoy|ma[ñn]ana|el\s+(?:lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo))\p{L}/iu;
 function withSpecialShipping(d: Decision, s: ConversationSnapshot, deps: DecideDeps, form: OrderForm | null): Decision {
