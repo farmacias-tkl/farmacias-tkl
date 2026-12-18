@@ -19,7 +19,7 @@ import type { KnownBranch } from "./branch-question";
 import { chatDayText, chatWeekText } from "./call-center-hours";
 import type { ServiceOption } from "./choices";
 import type { Decision, DecisionReason } from "./decide";
-import { MAX_REDACTED_CHARS, checkComposed, type Fact, type RedactedRule } from "./facts";
+import { MAX_REDACTED_CHARS, checkComposed, type ComposedCheck, type Fact, type RedactedRule } from "./facts";
 import { finalCheck, leakCodes } from "./final-check";
 import { openBranchesOn } from "./open-branches";
 import { branchLabel, dateSaid, hoursText, hoursWeekText, openElsewhereText, rangesSaid, type HoursDay } from "./hours-text";
@@ -168,7 +168,10 @@ async function reply(c: RedactedContext): Promise<Decision> {
   const info = (pending: QueryKind[] = [], closing = ""): { redacted: RedactedInfo } => ({ redacted: { queries: kinds, topics, pending, closing, ...(c.plan !== null && pending.includes("costo_envio") ? { plan: c.plan } : {}) } });
   const known: Partial<Decision> = { ...c.known, ...info() };
   const derive = (reason: DecisionReason, extra: Partial<Decision> = {}) => c.derive(reason, { ...known, ...extra });
-  const rejected = (failedRule: RedactedRule, secondReading: Decision["verification"]["secondReading"] = "not_run") => derive("DRAFT_REJECTED", { verification: { failedRule, secondReading } });
+  /** Los textos del modelo que no pasaron una regla. Con el primero se le pide que redacte de nuevo, una vez (17/12, caso 5). */
+  const rejections: Array<{ rule: RedactedRule; sentence: string | null }> = [];
+  const checkedBy = (v: Pick<Decision["verification"], "failedRule" | "secondReading">): Decision["verification"] => ({ ...v, ...(rejections.length > 0 ? { rejections: [...rejections] } : {}) });
+  const rejected = (failedRule: RedactedRule, secondReading: Decision["verification"]["secondReading"] = "not_run") => derive("DRAFT_REJECTED", { verification: checkedBy({ failedRule, secondReading }) });
   const action = c.allowed(topics);
   if (action === null) return { ...c.base, ...known, action: "silent", reason: "MODE_OFF", gate: 1 };
 
@@ -472,16 +475,29 @@ async function reply(c: RedactedContext): Promise<Decision> {
     const entries = finalCheck(sent.flatMap((f) => Object.values(f.fields)));
     if (!entries.ok) return leaked(entries.codes);
     const withFacts = asked.flatMap((q, i) => (facts.some((f) => f.query === i + 1) ? [{ n: i + 1, kind: q.kind }] : []));
-    const drafted = await c.compose({ queries: withFacts, facts: sent, maxChars: asked.length > 1 ? MAX_REDACTED_CHARS : MAX_DRAFT_CHARS });
-    if (!drafted.ok) return derive(c.failureReason[drafted.failure]);
+    const input = { queries: withFacts, facts: sent, maxChars: asked.length > 1 ? MAX_REDACTED_CHARS : MAX_DRAFT_CHARS };
     const names = c.branches.flatMap((b) => [b.name.replace(/^tkl\s+/i, ""), ...(b.locality === null ? [] : [b.locality]), ...(b.neighborhoods ?? [])]);
-    const checked = checkComposed(drafted.value, facts, asked.length, {
-      names,
-      // Varias promociones: la aclaración del precio va una sola vez.
-      joinWhole: (own, text) => (own.every((f) => f.id.startsWith("p")) ? knowledge.joinApproved(own.map((f) => f.marks[f.id].text)) : text),
-    });
-    if (!checked.ok) return rejected(checked.rule);
-    if (checked.used.filter((f) => f.id.startsWith("p")).length > MAX_PROMOS) return rejected("TOO_LONG");
+    const check = (value: unknown): ComposedCheck => {
+      const r = checkComposed(value, facts, asked.length, {
+        names,
+        // Varias promociones: la aclaración del precio va una sola vez.
+        joinWhole: (own, text) => (own.every((f) => f.id.startsWith("p")) ? knowledge.joinApproved(own.map((f) => f.marks[f.id].text)) : text),
+      });
+      return r.ok && r.used.filter((f) => f.id.startsWith("p")).length > MAX_PROMOS ? { ok: false, rule: "TOO_LONG", sentence: null } : r;
+    };
+    let drafted = await c.compose(input);
+    if (!drafted.ok) return derive(c.failureReason[drafted.failure]);
+    let checked = check(drafted.value);
+    if (!checked.ok) {
+      // Un reintento (17/12, caso 5): el modelo recibe lo que escribió y la regla que no pasó, y redacta de nuevo. Si tampoco pasa, deriva.
+      rejections.push({ rule: checked.rule, sentence: checked.sentence });
+      const back = rejectedDraft(drafted.value, checked, c.filterConfig);
+      if (back === null) return rejected(checked.rule);
+      drafted = await c.compose({ ...input, rejected: back });
+      if (!drafted.ok) return derive(c.failureReason[drafted.failure], { verification: checkedBy({ failedRule: null, secondReading: "not_run" }) });
+      checked = check(drafted.value);
+      if (!checked.ok) { rejections.push({ rule: checked.rule, sentence: checked.sentence }); return rejected(checked.rule); }
+    }
     composed = checked;
     if (checked.review !== "") {
       // Segunda lectura: lo que escribió el modelo, contra los datos que citó.
@@ -493,8 +509,8 @@ async function reply(c: RedactedContext): Promise<Decision> {
       const ready = finalCheck([review.text, ...read.flatMap((e) => Object.values(e.fields ?? {}))]);
       if (!ready.ok) return leaked(ready.codes);
       const verified = await c.verify(review.text, read as ModelEntry[]);
-      if (!verified.ok) return derive(c.failureReason[verified.failure], { verification: { failedRule: null, secondReading: "failed" } });
-      if (verified.value?.supported !== true) return derive("NOT_SUPPORTED", { verification: { failedRule: null, secondReading: "unsupported" } });
+      if (!verified.ok) return derive(c.failureReason[verified.failure], { verification: checkedBy({ failedRule: null, secondReading: "failed" }) });
+      if (verified.value?.supported !== true) return derive("NOT_SUPPORTED", { verification: checkedBy({ failedRule: null, secondReading: "unsupported" }) });
       secondReading = "supported";
     }
   }
@@ -512,8 +528,27 @@ async function reply(c: RedactedContext): Promise<Decision> {
     ...c.base, ...known, ...info(pending, closing), action, reason: composed.text === "" && closing === "" ? "PRICE_ASKED" : "REDACTED", text: c.withIdentity(text),
     needsHuman: c.needsHuman || pending.some((kind) => kind !== "costo_envio"),
     usedKeys: [...new Set(composed.used.flatMap((f) => [...f.usedKeys]))], usedBranchNames: Object.fromEntries(branchIds.map((id) => [id, String(c.branchNames[id])])),
-    branchSet: composed.used.some((f) => f.all) ? Object.keys(c.branchNames).sort().join("|") : null, verification: { failedRule: null, secondReading },
+    branchSet: composed.used.some((f) => f.all) ? Object.keys(c.branchNames).sort().join("|") : null, verification: checkedBy({ failedRule: null, secondReading }),
   };
+}
+
+/**
+ * Lo que vuelve al modelo de un texto rechazado: sus oraciones, como las escribió (con las marcas, sin los valores), la que falló y la regla.
+ * `null`: no se reintenta. El texto no tiene la forma esperada, o algo de lo que escribió tiene forma de dato o no pasa el filtro: eso no vuelve a salir.
+ */
+function rejectedDraft(value: unknown, failed: { rule: RedactedRule; sentence: string | null }, config: PiiFilterConfig): ComposeInput["rejected"] | null {
+  if (failed.rule === "PERSONAL_DATA_SHAPE") return null;
+  const sentences = (value as { sentences?: unknown } | null)?.sentences;
+  if (!Array.isArray(sentences)) return null;
+  const safe = (text: unknown): SafeText | null => {
+    if (typeof text !== "string" || text.length > MAX_REPLY_CHARS || leakCodes(text).length > 0) return null;
+    const r = filterKnowledgeText(text, config);
+    return r.ok ? r.text : null;
+  };
+  const texts = sentences.map((s) => safe((s as { text?: unknown } | null)?.text));
+  const one = failed.sentence === null ? null : safe(failed.sentence);
+  if (texts.some((t) => t === null) || (failed.sentence !== null && one === null)) return null;
+  return { sentences: texts as SafeText[], failed: one, rule: failed.rule };
 }
 
 /** Los campos de un dato, filtrados. `null`: alguno no puede ir al modelo. */

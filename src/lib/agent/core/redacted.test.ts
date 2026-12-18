@@ -239,6 +239,40 @@ void (async () => {
     assert.equal(at(61, { enabledTopics: ["horarios"] }).action, "recalculate");
     assert.equal(at(61, { replyStyle: undefined }).action, "recalculate");
   });
+  await test("17/12, caso 5: un texto que no pasa una regla se redacta una vez más, con las oraciones y la regla", async () => {
+    const seen: ComposeInput[] = [];
+    const bad = [{ text: "Sí, hacemos envíos a domicilio en {z1}.", facts: ["z1"] }, { text: "El costo depende de la zona.", facts: ["z1"] }];
+    const good = [{ text: "Sí, hacemos envíos a domicilio en {z1}.", facts: ["z1"] }];
+    const compose = (input: ComposeInput) => { seen.push(input); return { sentences: input.rejected === undefined ? bad : good, unanswered: [2] }; };
+    const r = await run([c(0, "hola, hacen envios? que valen?")], { understand: reads([{ kind: "envios" }, { kind: "costo_envio" }]), compose, verify: YES });
+    assert.deepEqual([r.decision.action, r.decision.reason], ["reply", "REDACTED"]);
+    assert.equal(r.decision.text, "Sí, hacemos envíos a domicilio en CABA, Munro y San Miguel. Pasame tu dirección y un compañero te confirma el costo en breve.");
+    assert.deepEqual(tasks(r), ["understand", "compose", "compose", "verify"]);
+    assert.equal(seen[0].rejected, undefined);
+    assert.deepEqual({ sentences: seen[1].rejected?.sentences.map(readSafeText), failed: seen[1].rejected?.failed === null ? null : readSafeText(seen[1].rejected!.failed), rule: seen[1].rejected?.rule },
+      { sentences: ["Sí, hacemos envíos a domicilio en {z1}.", "El costo depende de la zona."], failed: "El costo depende de la zona.", rule: "NO_BACKING" });
+    // Queda anotado qué se rechazó, aunque la respuesta haya salido.
+    assert.deepEqual(r.decision.verification, { failedRule: null, secondReading: "supported", rejections: [{ rule: "NO_BACKING", sentence: "El costo depende de la zona." }] });
+  });
+  await test("17/12, caso 5: si el segundo texto tampoco pasa, deriva; no hay un tercero", async () => {
+    const script: Script = { understand: reads([{ kind: "envios" }, { kind: "costo_envio" }]), compose: (input: ComposeInput) => ({ sentences: [{ text: "Sí, hacemos envíos en {z1}.", facts: ["z1"] }, { text: input.rejected === undefined ? "El costo depende de la zona." : "¿A qué zona sería?", facts: ["z1"] }], unanswered: [2] }), verify: YES };
+    const r = await run([c(0, "hola, hacen envios? que valen?")], script);
+    assert.deepEqual([r.decision.action, r.decision.reason, r.decision.text], ["derive", "DRAFT_REJECTED", HANDOFF_TEXT]);
+    assert.deepEqual(tasks(r), ["understand", "compose", "compose"]);
+    assert.deepEqual(r.decision.verification, { failedRule: "QUESTION", secondReading: "not_run", rejections: [{ rule: "NO_BACKING", sentence: "El costo depende de la zona." }, { rule: "QUESTION", sentence: "¿A qué zona sería?" }] });
+  });
+  await test("17/12, caso 5: un texto rechazado con forma de dato no vuelve al modelo", async () => {
+    const r = await run([c(0, "hola, hacen envios?")], { understand: reads([{ kind: "envios" }]), compose: writes(["Sí, hacemos envíos en {z1}, llamá al 11 5555 0000.", "z1"]), verify: YES });
+    assert.equal(r.decision.action === "reply", false);
+    assert.deepEqual(tasks(r), ["understand", "compose"]);
+  });
+  await test("17/12, caso 5: una falla del modelo en el segundo intento deriva por la falla", async () => {
+    let n = 0;
+    const r = await run([c(0, "hola, hacen envios?")], { understand: reads([{ kind: "envios" }]), compose: () => { if (++n > 1) throw new Error("caído"); return { sentences: [{ text: "El costo depende de la zona.", facts: ["z1"] }], unanswered: [] }; }, verify: YES });
+    assert.equal(r.decision.action, "derive");
+    assert.notEqual(r.decision.reason, "DRAFT_REJECTED");
+    assert.equal(r.decision.verification.rejections?.length, 1);
+  });
   await test("sin el interruptor, nada de esto corre", async () => {
     const r = await simulate({ messages: [c(0, "¿Hacen envíos?")], state: {} }, KNOWLEDGE.con_call_center(), { base: new Date(DEFAULT_BASE) });
     assert.deepEqual([r.decision.reason, "redacted" in r.decision], ["SHIPPING_INFO", false]);

@@ -68,8 +68,8 @@ export function worstCallMicroUsd(model: string, maxTokens: number, prices: Read
 type Style = "redactado" | undefined;
 /** Con qué modo corre una corrida de ese tipo. */
 const styleOf = (kind: string): Style => (Object.hasOwn(PLANS, kind) ? PLANS[kind as EvalKind].replyStyle : undefined);
-/** Las tareas del modo redactado: las dos suyas, la segunda lectura y leer el pedido. No clasifica ni redacta como el actual. */
-const REDACTED_CASE: readonly ModelTask[] = [...(Object.keys(REDACTED_TASKS) as RedactedTask[]), "verify", "extract"];
+/** Las tareas del modo redactado: las dos suyas, la segunda lectura y leer el pedido. No clasifica ni redacta como el actual. Redactar va dos veces: puede haber un reintento (17/12). */
+const REDACTED_CASE: readonly ModelTask[] = [...(Object.keys(REDACTED_TASKS) as RedactedTask[]), "compose", "verify", "extract"];
 
 /** Las llamadas que puede llevar un caso: una de cada tarea con el modelo de base, y una más por cada tarea que se compara. */
 export function caseCalls(style?: Style): Array<{ task: ModelTask; model: string; maxTokens: number }> {

@@ -27,6 +27,7 @@ import {
 } from "../core/model";
 import { finalCheck } from "../core/final-check";
 import { readSafeText, type SafeText } from "../core/pii-filter";
+import { ruleHint } from "../core/redacted-rules";
 import type { ModelCallRecord, ModelCallRecorder } from "../usage/record";
 
 /** Lo que este archivo usa del cliente del SDK. El cliente real y el falso de las pruebas tienen esta forma. */
@@ -201,6 +202,8 @@ export const REDACTED_PROMPTS: Record<RedactedTask, string> = {
     "Un dato con entero en verdadero va solo, con su marca y nada más, en su propia oración. Uno obligatorio tiene que estar si contestás esa consulta. De los que no son obligatorios, usá solo los que contestan lo que pregunta; de promociones, tres como mucho. " +
     "Si los datos no contestan una consulta, poné su número en unanswered y no escribas nada sobre ella: de eso se ocupa el sistema. No digas que vas a averiguar, que alguien le va a responder ni cuánto tarda. " +
     "Como mucho podés empezar con un saludo corto (\"¡Hola!\"), si el cliente saludó. No pases el largo máximo. No hagas preguntas. " +
+    "Si viene rechazado, es tu intento anterior, que no pasó el control: oraciones es lo que escribiste, oracion la que falló (si se sabe) y regla el motivo. " +
+    "Redactá el mensaje de nuevo corrigiendo eso; si la oración que falló no se puede decir solo con los datos, sacala. " +
     TONE_GUIDE + " No des precios, costos de envío, dosis ni indicaciones, no recomiendes medicamentos y no prometas entregas ni coberturas. " + DATA_NOTE,
 };
 const ALL_TASKS: Record<ModelTask, TaskSettings> = { ...DEFAULT_TASKS, ...REDACTED_TASKS };
@@ -341,8 +344,10 @@ export function anthropicModel(config: AnthropicModelConfig): AgentModel {
       const chosen = (ids: readonly string[]) => ids.filter((id) => id !== NO_OPTION);
       return { ...r, value: { ...r.value, queries: r.value.queries.map((q) => ({ ...q, place: q.place === NO_OPTION ? null : q.place, days: chosen(q.days), services: chosen(q.services) })) } };
     },
-    compose: ({ messages, queries, facts, maxChars }) =>
-      run<ComposeOutput>("compose", [...messages.map((m) => m.text), ...facts.flatMap((f) => Object.values(f.fields))], () => ({
+    compose: ({ messages, queries, facts, maxChars, rejected }) =>
+      run<ComposeOutput>("compose", [...messages.map((m) => m.text), ...facts.flatMap((f) => Object.values(f.fields)), ...(rejected === undefined ? [] : [...rejected.sentences, ...(rejected.failed === null ? [] : [rejected.failed])])], () => ({
+        // El intento anterior, si no pasó una regla (17/12): va una sola vez, con la regla en palabras.
+        ...(rejected === undefined ? {} : { rechazado: { oraciones: rejected.sentences.map(readSafeText), oracion: rejected.failed === null ? null : readSafeText(rejected.failed), regla: ruleHint(rejected.rule) } }),
         consultas: queries.map((q) => ({ n: q.n, clase: q.kind })), largo_maximo: maxChars, mensajes: messagesData(messages),
         datos: facts.map((f) => ({ id: f.id, consulta: f.query, dice: f.says, obligatorio: f.required, entero: f.whole, campos: Object.fromEntries(Object.entries(f.fields).map(([name, value]) => [name, readSafeText(value)])) })),
       })),

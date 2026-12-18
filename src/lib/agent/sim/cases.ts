@@ -658,6 +658,27 @@ const NEAR_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
     { ...base, name: `cerca-con-el-tema-apagado-es-una-sugerencia-${style}`, state: { ...NO_BRANCH, ...mode, ...GEO_ON, enabledTopics: ["horarios"] }, messages: [c(0, written[0])], expect: { action: "suggest", reason: "ANSWERED_BY_CODE", topic: "sucursales", exactText: `${NEAR_TWO} ${NEAR_OFFER}` } },
   ];
 });
+/**
+ * El reintento del modo redactado (Probar 17/12, caso 5): si el primer texto no pasa una regla, el modelo recibe lo que escribió y la regla, y
+ * redacta de nuevo, una vez. La misma consulta escrita distinto da la misma respuesta, en horario y fuera de horario.
+ */
+const RETRY_CASES: SimCase[] = (() => {
+  const understand = { value: { intent: "consulta", matter: null, more: false, queries: ["envios", "costo_envio"].map((kind) => ({ kind, place: null, days: [], services: [], product: false })) } };
+  const zones = { text: "Sí, hacemos envíos a domicilio en {z1}.", facts: ["z1"] };
+  /** El primer texto agrega algo que los datos no dicen; el segundo, si llega, es el que va. */
+  const twice = (second: { text: string; facts: string[] }[]) => ({ understand, verify: SUPPORTED, compose: (input: { rejected?: unknown }) => ({ sentences: input.rejected === undefined ? [zones, { text: "El costo depende de la zona.", facts: ["z1"] }] : second, unanswered: [2] }) });
+  const base = { group: "reintento de redacción", knowledge: "con_call_center", state: { replyStyle: "redactado" as const } };
+  const answer = "Sí, hacemos envíos a domicilio en CABA, Munro y San Miguel. Pasame tu dirección y un compañero te confirma el costo";
+  const written = ["hola, hacen envios? que valen?", "Hola, hacen envios? cuato valen?", "hacen envios? que sale?", "hola, qué costo tienen los envios?", "HACEN ENVIOS?? QUE VALEN"];
+  return [
+    ...written.flatMap((text, i): SimCase[] => [
+      { ...base, name: `reintento-el-segundo-texto-pasa-${i + 1}`, script: twice([zones]), messages: [c(0, text)], expect: { action: "reply", reason: "REDACTED", exactText: `${answer} en breve.`, needsHuman: false, modelCalls: 4 } },
+      { ...base, name: `reintento-el-segundo-texto-pasa-fuera-de-horario-${i + 1}`, base: NIGHT_BASE, script: twice([zones]), messages: [c(0, text)], expect: { action: "reply", reason: "REDACTED", textIncludes: ["Sí, hacemos envíos a domicilio en CABA, Munro y San Miguel.", "mañana"], forbidden: ["en breve"], modelCalls: 4 } },
+    ]),
+    { ...base, name: "reintento-el-segundo-tampoco-pasa-deriva-con-el-aviso", script: twice([zones, { text: "¿A qué zona sería?", facts: ["z1"] }]), messages: [c(0, written[0])], expect: { action: "derive", reason: "DRAFT_REJECTED", needsHuman: true, exactText: "Un compañero del equipo te responde en breve.", modelCalls: 3 } },
+    { ...base, name: "reintento-el-segundo-tampoco-pasa-fuera-de-horario", base: NIGHT_BASE, script: twice([zones, { text: "¿A qué zona sería?", facts: ["z1"] }]), messages: [c(0, written[0])], expect: { action: "derive", reason: "DRAFT_REJECTED", needsHuman: true, textIncludes: ["mañana"], modelCalls: 3 } },
+  ];
+})();
 export const CASES: readonly SimCase[] = [
   // ── Compuertas ──────────────────────────────────────────────────────────────────────
   { name: "compuerta-1-interruptor-apagado", group: "compuertas", state: { ...A, masterSwitch: false }, messages: [c(0, HOURS_QUESTION)],
@@ -2049,4 +2070,5 @@ export const CASES: readonly SimCase[] = [
   ...PRICE_CASES,
   ...NEW_QUERY_CASES,
   ...NEAR_CASES,
+  ...RETRY_CASES,
 ];

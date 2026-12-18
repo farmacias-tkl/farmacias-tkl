@@ -163,7 +163,11 @@ export interface Decision {
   claim: ClaimSignals | null;
   usedKeys: string[];
   knowledgeVersion: number | null;
-  verification: { failedRule: RedactedRule | null; secondReading: "supported" | "unsupported" | "failed" | "not_run" };
+  verification: {
+    failedRule: RedactedRule | null; secondReading: "supported" | "unsupported" | "failed" | "not_run";
+    /** Modo redactado (17/12): los textos del modelo que no pasaron una regla, en orden. Con uno solo, se redactó de nuevo y el segundo pasó. No se guarda: es para Probar. */
+    rejections?: Array<{ rule: RedactedRule; sentence: string | null }>;
+  };
   modelUsage: ModelUsage[];
   /** Cuántos datos reemplazó el filtro, por tipo. `null` si no llegó a correr. */
   replaced: PiiCounts | null;
