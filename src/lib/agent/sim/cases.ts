@@ -655,6 +655,15 @@ const NEAR_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
     { ...base, name: `cerca-tampoco-con-el-barrio-pasa-a-una-persona-${style}`, messages: [c(0, "¿Qué sucursal me queda más cerca?"), agente(1, NEAR_ASK), c(2, "Calle Desconocida 999"), agente(3, "¿En qué barrio o localidad queda?"), c(4, "Villa Desconocida")],
       expect: { action: "derive", reason: "BRANCH_NOT_IDENTIFIED", topic: "sucursales", needsHuman: true, exactText: "Un compañero del equipo te responde en breve." } },
     { ...base, name: `cerca-no-pide-la-calle-dos-veces-${style}`, messages: [c(0, "¿Qué sucursal me queda más cerca?"), agente(1, NEAR_ASK), c(2, "no sé, la que sea")], expect: { action: "derive", reason: "BRANCH_NOT_IDENTIFIED", topic: "sucursales", needsHuman: true } },
+    // Cambio de tema y dos preguntas en un mensaje, en horario y fuera de horario: la consulta nueva se contesta, no se toma como la calle.
+    ...[["", DEFAULT_BASE], ["-fuera-de-horario", NIGHT_BASE]].flatMap(([when, at]): SimCase[] => [
+      ...["Atienden Obra Social Alfa?", "y trabajan con obra social alfa", "Ah, otra cosa: ¿toman Obra Social Alfa?"].map((text, i): SimCase => ({ ...base, base: at, name: `cerca-despues-cambia-de-tema-${i + 1}${when}-${style}`, messages: [c(0, written[0]), agente(1, `${NEAR_TWO} ${NEAR_OFFER}`), c(2, text)],
+        expect: { action: "reply", topic: "obras_sociales", textIncludes: ["Sí, trabajamos con Obra Social Alfa"], forbidden: ["¿Cuál de ellas?"], needsHuman: false, reason: style === "actual" ? "INSURER_ACCEPTED" : "REDACTED" } })),
+      { ...base, base: at, name: `cerca-pidio-la-calle-y-cambia-de-tema${when}-${style}`, messages: [c(0, "¿Qué sucursal me queda más cerca?"), agente(1, NEAR_ASK), c(2, "Atienden Obra Social Alfa?")],
+        expect: { action: "reply", topic: "obras_sociales", textIncludes: ["Sí, trabajamos con Obra Social Alfa"], needsHuman: false, reason: style === "actual" ? "INSURER_ACCEPTED" : "REDACTED" } },
+      { ...base, base: at, name: `cerca-y-otra-pregunta-en-el-mismo-mensaje${when}-${style}`, messages: [c(0, "¿Qué sucursal tengo cerca de Barrio Imaginario? ¿Y trabajan con Obra Social Alfa?")],
+        expect: { action: "reply", topic: "obras_sociales", textIncludes: ["Sí, trabajamos con Obra Social Alfa", "Ámbar y Jazmín"], needsHuman: false, reason: style === "actual" ? "INSURER_ACCEPTED" : "REDACTED" } },
+    ]),
     { ...base, name: `cerca-con-el-tema-apagado-es-una-sugerencia-${style}`, state: { ...NO_BRANCH, ...mode, ...GEO_ON, enabledTopics: ["horarios"] }, messages: [c(0, written[0])], expect: { action: "suggest", reason: "ANSWERED_BY_CODE", topic: "sucursales", exactText: `${NEAR_TWO} ${NEAR_OFFER}` } },
   ];
 });

@@ -250,6 +250,27 @@ test("el simulador no usa la red ni el modelo real", async () => {
   }
 });
 
+// Probar 17/12, caso 6: fuera de horario el cliente espera hasta la mañana. Todo lo que el agente contesta solo en horario (sin dejarlo
+// para una persona) lo contesta también fuera de horario: el mismo caso, a la noche, no pasa a una persona.
+test("fuera de horario se contesta lo mismo que en horario: ningún caso que se contesta solo pasa a una persona a la noche", async () => {
+  const NIGHT = new Date("2026-12-15T23:30:00.000Z");
+  const changed: string[] = [];
+  let looked = 0;
+  for (const k of CASES) {
+    if (k.base !== undefined) continue;
+    const knowledge = KNOWLEDGE[k.knowledge ?? "muestra"]();
+    const hours = knowledge.source?.callCenter?.(NIGHT) ?? null;
+    if (hours === null) continue;
+    const day = await runCase(k);
+    if ((day.decision.action !== "reply" && day.decision.action !== "suggest") || day.decision.needsHuman) continue;
+    looked++;
+    const night = await simulate(k, KNOWLEDGE[k.knowledge ?? "muestra"](), { base: NIGHT });
+    if (night.decision.action !== day.decision.action || night.decision.needsHuman) changed.push(`${k.name}: ${night.decision.action}:${night.decision.reason}`);
+  }
+  assert.ok(looked >= 60, `casos mirados: ${looked}`);
+  assert.deepEqual(changed, []);
+});
+
 Promise.all(pending).then(() => {
   console.log(`\nagent/sim/cases: ${passed} ok, ${failures.length} fail`);
   if (failures.length > 0) process.exit(1);
