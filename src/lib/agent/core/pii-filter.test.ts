@@ -783,8 +783,8 @@ test("18/12 · un producto con su concentración, una hora o una cantidad no son
 });
 test("18/12 · lo que contesta cuando se le pidió la calle y la altura, o el barrio, se reemplaza entero", () => {
   for (const ask of ["Sí, hacemos envíos a domicilio en Ciudad Inventada. Pasame tu calle y altura, o una esquina, y te digo el costo.", "Pasame una calle y altura, o una esquina, y te digo qué sucursal te queda más cerca.", "¿En qué barrio o localidad queda?",
-    "Si me pasás una calle y altura, o una esquina, te digo cuál te queda más cerca."]) {
-    for (const reply of ["Los Inventados 742", "inventados y supuestas", "los inventados 742, 3 B, timbre Persona"]) {
+    "Si me pasás una calle y altura, o una esquina, te digo cuál te queda más cerca.", "Hay más de un lugar con esa calle y altura. ¿Entre qué calles queda?"]) {
+    for (const reply of ["Los Inventados 742", "inventados y supuestas", "los inventados 742, 3 B, timbre Persona", "entre Supuestas y Ficticias"]) {
       const out = T(run([msg("customer", "hola"), msg("agent", ask), msg("customer", reply)]).messages[2].text);
       assert.equal(out, "[DATO PERSONAL]", `${ask} / ${reply} → ${out}`);
     }

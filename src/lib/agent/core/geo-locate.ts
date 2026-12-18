@@ -88,8 +88,15 @@ export function isCoherentDelivery(d: DeliveryInfo): boolean {
 export async function deliveryFor(geo: GeoClient, message: string | PlaceText | null, knowledge: DeliveryKnowledge): Promise<DeliveryInfo | null> {
   if (knowledge.zones.length === 0) return null;
   const none = (result: DeliveryResult): DeliveryInfo => ({ result, zone: null, originBranchId: null, km: null, fare: null });
-  const found = await locateMessage(geo, message, "address", knowledge.known ?? []);
+  let found = await locateMessage(geo, message, "address", knowledge.known ?? []);
   if (found === null) return none("no_ubicada");
+  // Más de un lugar con esa dirección (18/12): si uno solo cae dentro de alguna zona de envío, es ese, sin preguntar.
+  // Con más de uno adentro se pregunta; con ninguno, esté donde esté, queda fuera de zona.
+  if (!found.ok && found.reason === "ambiguous" && found.options !== undefined && found.options.length > 0) {
+    const served = found.options.filter((option) => zoneOf(option.areas, knowledge.zones) !== null);
+    if (served.length === 0) return none("fuera_de_zona");
+    if (served.length === 1) found = { ok: true, point: served[0].point, precise: true, areas: served[0].areas };
+  }
   if (!found.ok) return none(found.reason === "outside" ? "fuera_de_zona" : found.reason === "ambiguous" ? "ambigua" : found.reason === "error" ? "sin_servicio" : "no_ubicada");
   // Sin la localidad ni el partido no se sabe la zona: no es lo mismo que estar afuera.
   if (!found.precise || !found.areas.some((area) => localityKey(area) !== "")) return none("no_ubicada");

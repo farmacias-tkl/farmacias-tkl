@@ -17,7 +17,10 @@ export type GeoLookup =
   /** `precise`: es una dirección o una esquina, no un barrio. `areas`: la localidad, el partido o comuna y la provincia que devolvió el servicio. */
   | { ok: true; point: GeoPoint; precise: boolean; areas: string[] }
   /** `ambiguous`: hay más de un lugar con ese nombre. `outside`: cae fuera del área que se atiende. `error`: el servicio no contestó. */
-  | { ok: false; reason: "not_found" | "ambiguous" | "outside" | "error" };
+  | { ok: false; reason: "not_found" | "outside" | "error" }
+  /** `options`: los lugares distintos que hay con esa dirección, cuando se pudieron separar. Quien sabe las zonas de envío puede elegir (geo-locate.ts). */
+  | { ok: false; reason: "ambiguous"; options?: GeoOption[] };
+export interface GeoOption { point: GeoPoint; areas: string[] }
 
 /** El servicio de mapas. Recibe solo el lugar, sin ningún otro dato del cliente. */
 export interface GeoClient {

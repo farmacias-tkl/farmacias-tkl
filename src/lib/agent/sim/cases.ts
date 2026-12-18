@@ -664,6 +664,8 @@ const NEAR_TWO = "Cerca de Barrio Imaginario tenés TKL Ámbar (Calle Inventada 
  * Pasa a una persona, siempre con un texto: en la franja de duda, en una zona sin tarifa, fuera de todas las zonas, y cuando la dirección
  * no se ubica. La misma consulta escrita distinto da la misma respuesta.
  */
+/** Cómo puede decir el barrio: sin tilde, abreviado, con el nombre de todos los días. */
+const FARE_BARRIOS = ["Palermo", "palermo", "Recoleta", "nunez", "Nuñez", "V. Urquiza", "Pque Chacabuco", "Once", "Barrio Norte", "Retiro", "Capital", "cap fed"];
 const FARE_PLACES: GeoScript = {
   places: {
     ...GEO.places,
@@ -674,6 +676,19 @@ const FARE_PLACES: GeoScript = {
     "Calle Gemela 300": { ok: false, reason: "ambiguous" },
     ...Object.fromEntries(["CABA", "caba", "Capital"].map((said) => [`Calle Gemela 300, ${said}`, { ok: true as const, point: { lat: -34.605, lng: -58.405 }, precise: true, areas: CITY_AREAS }])),
     "Calle Caída 10": { ok: false, reason: "error" },
+    // 18/12. Una avenida de la ciudad: se ubica sola, y con el barrio que diga (aunque no sea el de esa altura).
+    "Av Santa Inventada 2960": { ok: true, point: { lat: -34.605, lng: -58.405 }, precise: true, areas: ["Recoleta", "Comuna 2", "Ciudad Autónoma de Buenos Aires"] },
+    "av las inventadas 2890": { ok: true, point: { lat: -34.605, lng: -58.405 }, precise: true, areas: ["Comuna 2", "Ciudad Autónoma de Buenos Aires", "Palermo", "Comuna 14"] },
+    // Más de un lugar con esa dirección, y uno solo dentro de las zonas de envío.
+    "Calle Compartida 500": { ok: false, reason: "ambiguous", options: [{ point: { lat: -34.7, lng: -58.3 }, areas: ["Otra Localidad", "Otro Partido", "Buenos Aires"] }, { point: { lat: -34.605, lng: -58.405 }, areas: CITY_AREAS }] },
+    // En la ciudad y en otra localidad con envío: se pregunta.
+    "Calle Melliza 300": { ok: false, reason: "ambiguous", options: [{ point: { lat: -34.605, lng: -58.405 }, areas: CITY_AREAS }, { point: { lat: -34.56, lng: -58.51 }, areas: ["Villa Ficticia", "Partido Inventado", "Buenos Aires"] }] },
+    ...Object.fromEntries(FARE_BARRIOS.map((said) => [`Calle Melliza 300, ${said}`, { ok: true as const, point: { lat: -34.605, lng: -58.405 }, precise: true, areas: CITY_AREAS }])),
+    // Con el barrio sigue habiendo más de una: entre qué calles.
+    "Calle Trilliza 700": { ok: false, reason: "ambiguous" },
+    "Calle Trilliza 700, Palermo": { ok: false, reason: "ambiguous" },
+    "Calle Trilliza y Supuestas, Palermo": { ok: true, point: { lat: -34.605, lng: -58.405 }, precise: true, areas: CITY_AREAS },
+    "Calle Trilliza y supuestas, Palermo": { ok: true, point: { lat: -34.605, lng: -58.405 }, precise: true, areas: CITY_AREAS },
   },
   km: {},
 };
@@ -682,6 +697,7 @@ const FARE_NEAR = "El envío a esa dirección sale $6.000.";
 const FARE_FAR = "El envío a esa dirección sale $8.000.";
 const FARE_PERSON = "El costo del envío a esa dirección te lo confirma un compañero.";
 const FARE_ASK_LOCALITY = "¿En qué barrio o localidad queda? Así te digo el costo.";
+const FARE_ASK_CROSS = "Hay más de un lugar con esa calle y altura. ¿Entre qué calles queda?";
 const FARE_ASK_AGAIN = "Para decirte el costo necesito la calle y la altura, o una esquina.";
 const FARE_LATER = " Te respondemos mañana desde las 9.";
 const FARE_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
@@ -729,6 +745,29 @@ const FARE_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
     { ...base, name: `costo-envio-direccion-que-no-se-ubica-pregunta-la-localidad-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Calle Desconocida 999")], expect: asks(FARE_ASK_LOCALITY) },
     { ...base, name: `costo-envio-sigue-sin-ubicarse-pasa-a-una-persona-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Calle Desconocida 999"), agente(3, FARE_ASK_LOCALITY), c(4, "CABA")],
       expect: person(FARE_PERSON, { order: { noteIncludes: ["Consulta de costo de envío.", "no se pudo ubicar"] } }) },
+    // 18/12, lo que pasó en Probar: una avenida de la ciudad se ubica sin preguntar, y si se le preguntó el barrio vale el que diga.
+    ...[["Av Santa Inventada 2960", "Palermo"], ["av las inventadas 2890", "Recoleta"]].flatMap(([street, barrio], i): SimCase[] => [
+      { ...night, name: `costo-envio-avenida-de-la-ciudad-fuera-de-horario-${i + 1}-${style}`, messages: [c(0, "Hola, hacen envios? qué valen?"), agente(1, `${FARE_INFO} En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9.`), c(2, street)],
+        expect: tells(FARE_NEAR, { modelNeverSees: ["2960", "2890"], geoSent: [street] }) },
+      { ...night, name: `costo-envio-avenida-de-la-ciudad-con-el-barrio-ya-preguntado-${i + 1}-${style}`, geo: { ...FARE_PLACES, places: { ...FARE_PLACES.places, [`${street}, ${barrio}`]: FARE_PLACES.places![street] } },
+        messages: [c(0, "Hola, hacen envios? qué valen?"), agente(1, `${FARE_INFO} En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9.`), c(2, street), agente(3, FARE_ASK_LOCALITY), c(4, barrio)],
+        expect: tells(FARE_NEAR, { modelNeverSees: ["2960", "2890"], geoSent: [`${street}, ${barrio}`] }) },
+    ]),
+    // Más de un lugar con esa dirección y uno solo dentro de las zonas de envío: es ese, sin preguntar.
+    ...["¿Cuánto sale el envío a Calle Compartida 500?", "cuanto sale el envio a Calle Compartida 500"].map((text, i): SimCase => ({ ...base, name: `costo-envio-un-solo-lugar-dentro-de-las-zonas-no-pregunta-${i + 1}-${style}`, messages: [c(0, text)], expect: tells(FARE_NEAR, { modelNeverSees: ["500", "Compartida"] }) })),
+    { ...base, name: `costo-envio-un-solo-lugar-dentro-de-las-zonas-en-la-respuesta-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Calle Compartida 500")], expect: tells(FARE_NEAR) },
+    // En la ciudad y en otra localidad con envío: se pregunta, y el barrio porteño vale como se lo diga.
+    { ...base, name: `costo-envio-en-dos-zonas-pregunta-la-localidad-${style}`, messages: [c(0, "¿Cuánto sale el envío a Calle Melliza 300?")], expect: asks(FARE_ASK_LOCALITY) },
+    ...FARE_BARRIOS.flatMap((said, i): SimCase[] => [said, ...(i === 0 ? ["en Palermo", "es en Palermo", "Palermo, gracias"] : [])].map((text, j): SimCase => ({ ...base, name: `costo-envio-con-el-barrio-porteño-dice-el-importe-${i + 1}-${j + 1}-${style}`,
+      messages: [c(0, "¿Cuánto sale el envío a Calle Melliza 300?"), agente(1, FARE_ASK_LOCALITY), c(2, text)], expect: tells(FARE_NEAR, { modelNeverSees: ["300", "Melliza"], geoSent: [`Calle Melliza 300, ${said}`] }) }))),
+    // Con el barrio sigue habiendo más de una: una repregunta más concreta, una vez; después, una persona.
+    { ...base, name: `costo-envio-con-el-barrio-sigue-ambigua-pregunta-entre-que-calles-${style}`, messages: [c(0, "¿Cuánto sale el envío a Calle Trilliza 700?"), agente(1, FARE_ASK_LOCALITY), c(2, "Palermo")], expect: asks(FARE_ASK_CROSS) },
+    { ...base, name: `costo-envio-con-el-barrio-en-la-consulta-pregunta-entre-que-calles-${style}`, messages: [c(0, "¿Cuánto sale el envío a Calle Trilliza 700, Palermo?")], expect: asks(FARE_ASK_CROSS) },
+    ...["entre Supuestas y Ficticias", "es entre supuestas y ficticias", "esquina Supuestas", "Supuestas", "y Supuestas", "entre Raras y Supuestas", "Calle Trilliza y Supuestas"].map((text, i): SimCase => ({ ...base, name: `costo-envio-con-las-calles-dice-el-importe-${i + 1}-${style}`,
+      messages: [c(0, "¿Cuánto sale el envío a Calle Trilliza 700?"), agente(1, FARE_ASK_LOCALITY), c(2, "Palermo"), agente(3, FARE_ASK_CROSS), c(4, text)], expect: tells(FARE_NEAR, { modelNeverSees: ["700", "Trilliza", "Supuestas", "supuestas"] }) })),
+    ...["entre Raras y Extrañas", "ni idea"].map((text, i): SimCase => ({ ...base, name: `costo-envio-con-las-calles-sigue-sin-ubicarse-pasa-a-una-persona-${i + 1}-${style}`,
+      messages: [c(0, "¿Cuánto sale el envío a Calle Trilliza 700?"), agente(1, FARE_ASK_LOCALITY), c(2, "Palermo"), agente(3, FARE_ASK_CROSS), c(4, text)], expect: person(FARE_PERSON) })),
+    { ...night, name: `costo-envio-entre-que-calles-fuera-de-horario-${style}`, messages: [c(0, "¿Cuánto sale el envío a Calle Trilliza 700, Palermo?")], expect: asks(FARE_ASK_CROSS) },
     // Un barrio suelto o un lugar de referencia: se le pide la calle y la altura, una vez más.
     ...["Villa Ficticia", "en villa ficticia", "cerca del Hospital Inventado"].map((text, i): SimCase => ({ ...base, name: `costo-envio-contesta-un-barrio-pide-la-calle-${i + 1}-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, text)], expect: asks(FARE_ASK_AGAIN) })),
     { ...base, name: `costo-envio-otra-vez-un-barrio-pasa-a-una-persona-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Villa Ficticia"), agente(3, FARE_ASK_AGAIN), c(4, "por Villa Ficticia")], expect: person(FARE_PERSON) },

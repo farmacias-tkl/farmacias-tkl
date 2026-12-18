@@ -4,7 +4,8 @@
  *   npx tsx src/lib/agent/core/shipping-fare.test.ts
  */
 import assert from "node:assert/strict";
-import { fareOutcome, fareText, isCityZone, shippingPlace, straightQuote, toPersonText, SHIPPING_ASK_STREET, STRAIGHT_FACTOR } from "./shipping-fare";
+import { asksFarePlace, fareOutcome, fareText, isCityZone, shippingPlace, straightQuote, toPersonText, SHIPPING_ASK_CROSS, SHIPPING_ASK_STREET, STRAIGHT_FACTOR } from "./shipping-fare";
+import { crossPlaces } from "./geo-place";
 import type { DeliveryZone } from "./geo";
 
 let passed = 0;
@@ -51,6 +52,31 @@ test("revisión de Codex · una zona de barrios porteños es de CABA; una de Pro
   assert.equal(isCityZone({ ...zone, localities: ["Villa Ficticia"] }), false);
   assert.equal(isCityZone({ ...zone, localities: [] }), false);
 });
+test("18/12 · más de un lugar con esa dirección: primero el barrio, después entre qué calles, y recién ahí una persona", () => {
+  const ambiguous = { result: "ambigua" as const, zone: null, originBranchId: null, km: null, fare: null };
+  const ctx = { plan: false, cityZone: false, askedLocality: false, hasLocality: false, askedCross: false };
+  assert.deepEqual(fareOutcome(ambiguous, ctx), { kind: "ask", ask: "locality" });
+  assert.deepEqual(fareOutcome(ambiguous, { ...ctx, askedLocality: true }), { kind: "ask", ask: "cross" });
+  // Ya había dicho el barrio con la dirección: no se le pregunta de nuevo.
+  assert.deepEqual(fareOutcome(ambiguous, { ...ctx, hasLocality: true }), { kind: "ask", ask: "cross" });
+  assert.deepEqual(fareOutcome(ambiguous, { ...ctx, askedLocality: true, askedCross: true }), { kind: "person", why: "ambigua", zone: null });
+  // Si no se ubica, las calles de al lado no ayudan.
+  assert.deepEqual(fareOutcome({ ...ambiguous, result: "no_ubicada" }, { ...ctx, askedLocality: true }), { kind: "person", why: "no_ubicada", zone: null });
+  assert.equal(SHIPPING_ASK_CROSS, "Hay más de un lugar con esa calle y altura. ¿Entre qué calles queda?");
+  assert.equal(asksFarePlace(SHIPPING_ASK_CROSS), true);
+});
+test("18/12 · lo que contesta a '¿entre qué calles queda?' arma la esquina con la calle que ya había dicho", () => {
+  const prior = { text: "Calle Trilliza 700, Palermo", kind: "address" as const, locality: "Palermo" };
+  const corner = (cross: string) => ({ text: `Calle Trilliza y ${cross}, Palermo`, kind: "address", locality: "Palermo" });
+  for (const said of ["entre Supuestas y Ficticias", "Entre supuestas y ficticias.", "es entre Supuestas y Ficticias", "queda entre Supuestas y Ficticias", "Supuestas y Ficticias"])
+    assert.deepEqual(crossPlaces(said, prior).map((p) => p.text.toLowerCase()), [corner("Supuestas").text.toLowerCase(), corner("Ficticias").text.toLowerCase()], said);
+  for (const said of ["esquina Supuestas", "y Supuestas", "Supuestas", "casi Supuestas", "con Supuestas", "Calle Trilliza y Supuestas", "calle trilliza esquina Supuestas"])
+    assert.deepEqual(crossPlaces(said, prior), [corner("Supuestas")], said);
+  assert.deepEqual(crossPlaces("entre Supuestas e Inventadas", { text: "Calle Trilliza 700", kind: "address" }), [{ text: "Calle Trilliza y Supuestas", kind: "address" }, { text: "Calle Trilliza y Inventadas", kind: "address" }]);
+  // Con una dirección entera, es esa. Lo que no es una calle no sale.
+  assert.deepEqual(crossPlaces("Calle Inventada 1234", prior), [{ text: "Calle Inventada 1234", kind: "address" }]);
+  for (const said of ["no sé", "¿para qué?", "soy Persona Inventada", "mi tel es 1155550000", "gracias", ""]) assert.deepEqual(crossPlaces(said, prior), [], said);
+});
 test("qué se hace con cada resultado", () => {
   const placed = { zone: "CABA", originBranchId: "a" };
   const none = { zone: null, originBranchId: null, km: null, fare: null };
@@ -66,7 +92,7 @@ test("qué se hace con cada resultado", () => {
   assert.deepEqual(fareOutcome({ result: "sin_servicio", ...none }, ctx), { kind: "person", why: "sin_servicio", zone: null });
   assert.deepEqual(fareOutcome({ result: "ambigua", ...none }, ctx), { kind: "ask", ask: "locality" });
   assert.deepEqual(fareOutcome({ result: "no_ubicada", ...none }, ctx), { kind: "ask", ask: "locality" });
-  assert.deepEqual(fareOutcome({ result: "ambigua", ...none }, { ...ctx, askedLocality: true }), { kind: "person", why: "ambigua", zone: null });
+  assert.deepEqual(fareOutcome({ result: "ambigua", ...none }, { ...ctx, askedLocality: true, askedCross: true }), { kind: "person", why: "ambigua", zone: null });
   assert.deepEqual(fareOutcome({ result: "no_ubicada", ...none }, { ...ctx, askedLocality: true }), { kind: "person", why: "no_ubicada", zone: null });
   assert.deepEqual(fareOutcome(null, ctx), { kind: "person", why: "no_ubicada", zone: null });
 });
