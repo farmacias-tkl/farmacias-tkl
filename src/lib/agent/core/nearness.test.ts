@@ -20,7 +20,7 @@ test("la misma consulta escrita distinto se lee igual", () => {
 });
 test("con otra consulta al lado no es solo por la cercanía", () => {
   for (const text of ["¿A qué hora abre la sucursal más cercana?", "¿Qué sucursal cerca de Barrio Imaginario aplica vacunas?", "¿Tienen sucursal en Villa Ficticia que trabaje con obra social?", "¿Hacen envíos cerca de Barrio Imaginario?",
-    "Quiero un jarabe inventado", "¿Tienen el jarabe inventado?", "¿Qué sucursal está de turno?", "queda cerca mi pedido?"]) {
+    "Quiero un jarabe inventado", "¿Qué sucursales tienen?", "¿Cuáles son las sucursales que hay?", "¿Tienen el jarabe inventado?", "¿Qué sucursal está de turno?", "queda cerca mi pedido?"]) {
     assert.equal(asksNearness(text), false, text);
   }
 });

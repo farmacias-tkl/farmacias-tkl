@@ -20,7 +20,7 @@ export const ALSO_NEAR_KM = 3;
 
 const NEAR = /(?<![a-z])(?:cerca|serca|cercan[ao]s?|proxim[ao]s?|a mano)(?![a-z])/;
 const BRANCH = /(?<![a-z])(?:sucursal(?:es)?|farmacias?|local(?:es)?)(?![a-z])/;
-const WHICH = /(?<![a-z])(?:que|qe|cual(?:es)?|alguna|algun|donde)\s+(?:[a-z]+\s+){0,3}?(?:sucursal(?:es)?|farmacias?|local(?:es)?)\s+(?:[a-z]+\s+){0,3}?(?:tengo|tienen|tenes|hay|queda|quedan)(?![a-z])/;
+const WHICH = /(?<![a-z])(?:que|qe|cual(?:es)?|alguna|algun|donde)\s+(?:[a-z]+\s+){0,3}?(?:sucursal(?:es)?|farmacias?|local(?:es)?)\s+(?:[a-z]+\s+){0,3}?(?:(?:tengo|queda|quedan)(?![a-z])|(?:tienen|tenes|hay)\s+(?:mas\s+)?(?:cerca|en|por)(?![a-z]))/;
 const HAVE = /(?<![a-z])(?:tienen|tenes|hay)\s+(?:alguna?\s+|una\s+)?(?:sucursal(?:es)?|farmacias?|local(?:es)?)\s+(?:[a-z]+\s+){0,3}?(?:en|por)\s/;
 /** Otra consulta en el mismo mensaje: no es solo por la cercanía. */
 const OTHER = /(?<![a-z])(?:horarios?|hora|abren|abre|cierran|cierra|abiert[ao]s?|turno|guardia|obras? social(?:es)?|prepaga|envios?|delivery|vacunas?|inyecc?ion(?:es)?|inyectables?|presion|precios?|descuentos?|promos?|promocion(?:es)?|recetas?|pedido|stock|pago|telefono|whatsapp)(?![a-z])/;
