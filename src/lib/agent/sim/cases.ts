@@ -790,6 +790,13 @@ const FARE_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
     { ...base, name: `costo-envio-otra-vez-un-barrio-pasa-a-una-persona-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Villa Ficticia"), agente(3, FARE_ASK_AGAIN), c(4, "por Villa Ficticia")], expect: person(FARE_PERSON) },
     { ...base, name: `costo-envio-despues-del-barrio-pasa-la-calle-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Villa Ficticia"), agente(3, FARE_ASK_AGAIN), c(4, "Avenida Falsa 800")],
       expect: person("En Villa Ficticia el costo te lo confirma un compañero.", { geoSent: ["Avenida Falsa 800, Villa Ficticia"] }) },
+    // Dos mensajes seguidos, sin respuesta en el medio y sin nada guardado (así llegan en sombra): el barrio del primero vale para la calle del segundo.
+    { ...base, name: `costo-envio-barrio-y-calle-seguidos-sin-respuesta-${style}`, messages: [c(0, "Estoy en Villa Ficticia, ¿hacen envíos?"), c(1, "Avenida Falsa 800")],
+      expect: person("En Villa Ficticia el costo te lo confirma un compañero.", { geoSent: ["Avenida Falsa 800, Villa Ficticia"] }) },
+    { ...base, name: `costo-envio-barrio-y-calle-seguidos-sin-respuesta-no-se-ubica-ahi-${style}`, messages: [c(0, "Estoy en Villa Ficticia, ¿hacen envíos?"), c(1, "Calle Inventada 1234")],
+      expect: { ...asks(FARE_ASK_LOCALITY), geoSent: ["Calle Inventada 1234, Villa Ficticia"] } },
+    { ...base, name: `costo-envio-barrio-corregido-y-calle-seguidos-${style}`, messages: [c(0, "estoy en Belgrano, hacen envios?"), agente(1, "Sí, hacemos envíos a Belgrano. Pasame tu calle y altura, o una esquina, y te digo el costo."), c(2, "Recoleta"), c(3, "Calle Melliza 300")],
+      expect: tells(FARE_NEAR, { modelNeverSees: ["300", "Melliza"], geoSent: ["Calle Melliza 300, Recoleta"] }) },
     // La calle no se ubica en la localidad que dijo: no se la busca en otro lado (daría el costo de otra dirección). Se le pregunta, y si repite la localidad, una persona.
     { ...base, name: `costo-envio-despues-del-barrio-la-calle-no-se-ubica-ahi-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Villa Ficticia"), agente(3, FARE_ASK_AGAIN), c(4, "Calle Inventada 1234")],
       expect: { ...asks(FARE_ASK_LOCALITY), geoSent: ["Calle Inventada 1234, Villa Ficticia"] } },
