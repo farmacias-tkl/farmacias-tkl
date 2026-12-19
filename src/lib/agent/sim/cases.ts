@@ -713,7 +713,8 @@ const FARE_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
   return [
     // Sin dirección: las zonas, y que pase la calle y la altura.
     ...general.map((text, i): SimCase => ({ ...base, name: `costo-envio-sin-direccion-pide-la-calle-${i + 1}-${style}`, messages: [c(0, text)], expect: { ...asks(FARE_INFO), geoSent: [] } })),
-    { ...night, name: `costo-envio-sin-direccion-fuera-de-horario-${style}`, messages: [c(0, "¿Cuánto sale el envío?")], expect: asks(`${FARE_INFO} En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9.`) },
+    // Fuera de horario, con el costo calculado por el código, falta solo un dato: se pide sin el aviso de que el chat está cerrado (19/12).
+    { ...night, name: `costo-envio-sin-direccion-fuera-de-horario-${style}`, messages: [c(0, "¿Cuánto sale el envío?")], expect: asks(FARE_INFO) },
     { ...base, name: `costo-envio-a-un-barrio-pide-la-calle-${style}`, messages: [c(0, "¿Cuánto sale el envío a Villa Ficticia?")], expect: asks(FARE_INFO.replace("a domicilio en CABA y Villa Ficticia", "a Villa Ficticia")) },
     // Con la dirección en el mismo mensaje, escrita de distintas formas: el mismo importe.
     ...withAddress.map((text, i): SimCase => ({ ...base, name: `costo-envio-con-la-direccion-en-la-consulta-${i + 1}-${style}`, messages: [c(0, text)], expect: tells(FARE_NEAR, { geoRoutes: 1 }) })),

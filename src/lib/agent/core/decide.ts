@@ -719,7 +719,8 @@ export function shippingInfoFor(s: ConversationSnapshot, knowledge: KnowledgeSou
   // Lo de hoy: lo que dice la hoja, si hoy está. Si no, los domingos y feriados no hay. Sin la hoja del Call Center se sabe igual qué día es; el feriado, no.
   if (todaySpecial !== undefined) { if (days.days.length === 0) parts.push(specialShippingText(todaySpecial, todayISO)); }
   else if (today !== null ? today.holiday || today.dayName === "domingo" : new Date(now.getTime() - 3 * 3_600_000).getUTCDay() === 0) parts.push(NO_SHIPPING_DAYS_TEXT);
-  if (callCenter !== null && today !== null && today.ranges !== null && !isOpenAt(today.ranges, callCenter.time) && !noticeAlreadySaid(s, knowledge, OUT_OF_HOURS_PREFIX, now)) {
+  // Con el costo calculado por el código falta solo un dato y no hace falta nadie: se pide sin anunciar que el chat está cerrado (19/12). El aviso va si después lo tiene que confirmar una persona.
+  if (!(byCode && loaded.length > 0) && callCenter !== null && today !== null && today.ranges !== null && !isOpenAt(today.ranges, callCenter.time) && !noticeAlreadySaid(s, knowledge, OUT_OF_HOURS_PREFIX, now)) {
     const resumes = resumesText(callCenter.days, callCenter.time);
     if (resumes !== null) parts.push(outOfHoursLead(resumes));
   }

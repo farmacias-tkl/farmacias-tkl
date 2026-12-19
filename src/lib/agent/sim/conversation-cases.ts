@@ -69,6 +69,8 @@ const fare = { knowledge: "envio_costo", base: DEFAULT_BASE, state: GEOREF, geo:
 
 // ── Lo que se espera, por tipo de turno ──────────────────────────────────────────────────────────
 const NO_PERSON_PROMISE = ["compañero", "en breve"];
+/** El aviso de que el chat está cerrado: no va cuando el agente resuelve solo o le falta un dato. */
+const NO_CLOSED_NOTICE = ["no estamos atendiendo", "Retomamos"];
 /** Dice que hay envíos y pide lo que falta para decir el costo, una sola vez. */
 const asksAddress = (extra: Partial<TurnExpect> = {}): TurnExpect => ({ outcome: "aclaracion", resolved: ["si hacen envíos"], pending: ["costo del envío: falta la dirección"], says: ["hacemos envíos", "calle", "altura"], notSays: NO_PERSON_PROMISE, human: false, geoSent: [], ...extra });
 /** Pide la dirección sin volver a decir la cobertura, que ya se dijo. */
@@ -137,8 +139,34 @@ export const CONVERSATIONS: Conversation[] = [
     name: "costo-de-envio-fuera-de-horario", priority: "17/12-2", about: "Con el chat cerrado el importe se dice igual: no necesita a nadie",
     ...fare, base: NIGHT_BASE,
     steps: [
-      c("Hola, cuanto sale el envio?", asksAddress()),
-      c("Calle Inventada 1234", tellsFare("Calle Inventada 1234")),
+      c("Hola, cuanto sale el envio?", asksAddress({ notSays: [...NO_PERSON_PROMISE, ...NO_CLOSED_NOTICE] })),
+      c("Calle Inventada 1234", tellsFare("Calle Inventada 1234", { notSays: ["compañero", ...NO_CLOSED_NOTICE] })),
+    ],
+  },
+  // Fuera de horario (decisión de Dirección del 19/12): lo que se resuelve se contesta; si falta un dato se pide, sin anunciar
+  // una derivación; si hace falta una persona, va el texto aprobado con cuándo se retoma, una vez, y sin «en breve».
+  {
+    name: "fuera-de-horario-el-costo-lo-confirma-una-persona", priority: "17/12-5", about: "Con el chat cerrado y una dirección en la franja de duda: el aviso completo va recién cuando hace falta una persona, y dice cuándo se retoma",
+    ...fare, base: NIGHT_BASE,
+    steps: [
+      c("cuanto sale el envio?", asksAddress({ notSays: [...NO_PERSON_PROMISE, ...NO_CLOSED_NOTICE] })),
+      c("Calle Dudosa 4800", { outcome: "derivacion", pending: ["costo del envío: lo confirma una persona"], says: ["te lo confirma un compañero", "no estamos atendiendo", "mañana"], notSays: ["en breve", "$"], human: true }),
+    ],
+  },
+  {
+    name: "fuera-de-horario-pide-el-dato-sin-anunciar-nada", priority: "17/12-5", about: "Con el chat cerrado, si falta el producto se pregunta y nada más; el aviso va con la derivación, y a la consulta siguiente solo se le dice cuándo se responde",
+    knowledge: "envio_costo", base: NIGHT_BASE, state: { branchId: null }, script: reads(["precio"]),
+    steps: [
+      c("Necesito un precio", { outcome: "aclaracion", pending: ["precio: falta el producto"], says: ["de qué producto"], notSays: NO_CLOSED_NOTICE, human: false, modelCalls: 0 }),
+      c("jarabe inventado 600", { outcome: "derivacion", pending: ["precio: lo confirma una persona"], says: ["precio", "no estamos atendiendo", "mañana"], notSays: ["en breve"], redundant: ["de qué producto"], human: true }),
+      c("y cuanto sale la crema ficticia?", { outcome: "derivacion", pending: ["precio: lo confirma una persona"], says: ["precio", "mañana"], notSays: ["en breve", "no estamos atendiendo", "Dejanos tu consulta"], human: true }),
+    ],
+  },
+  {
+    name: "domingo-el-aviso-de-que-no-hay-envios-se-conserva", priority: "17/12-5", about: "Un domingo, el aviso operativo de que no hay envíos va igual, junto con el pedido de la dirección",
+    ...fare, base: "2026-12-20T15:00:00.000Z",
+    steps: [
+      c("cuanto sale el envio?", asksAddress({ says: ["hacemos envíos", "calle", "altura", "Domingos y feriados no hay envíos"], notSays: [...NO_PERSON_PROMISE, ...NO_CLOSED_NOTICE] })),
     ],
   },
 
