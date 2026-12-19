@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { noteCustomerMessage, runtimeMode } from "./trigger";
+import { agentWorkOf, noteAgentWork, noteCustomerMessage, runtimeMode } from "./trigger";
 
 let passed = 0;
 const failures: string[] = [];
@@ -23,12 +23,42 @@ const fakeDb = (fail?: unknown) => {
   return { calls, $queryRawUnsafe: async () => [] as never, $executeRawUnsafe: async (...args: unknown[]) => { calls.push(args); if (fail !== undefined) throw fail; return 1; } };
 };
 
+const PROD = { VERCEL_ENV: "production" };
 test("el modo sale de una variable y, sin ella o con cualquier otro valor, es apagado", () => {
-  assert.equal(runtimeMode({}), "apagado");
-  assert.equal(runtimeMode({ AGENT_RUNTIME_MODE: "" }), "apagado");
-  assert.equal(runtimeMode({ AGENT_RUNTIME_MODE: "sombra" }), "sombra");
+  assert.equal(runtimeMode({ ...PROD }), "apagado");
+  assert.equal(runtimeMode({ ...PROD, AGENT_RUNTIME_MODE: "" }), "apagado");
+  assert.equal(runtimeMode({ ...PROD, AGENT_RUNTIME_MODE: "sombra" }), "sombra");
   // Todavía no existen: no se pueden prender por error.
-  for (const value of ["respuestas", "sugerencias", "on", "true", "SOMBRA", " sombra", "reply"]) assert.equal(runtimeMode({ AGENT_RUNTIME_MODE: value }), "apagado");
+  for (const value of ["respuestas", "sugerencias", "on", "true", "SOMBRA", " sombra", "reply"]) assert.equal(runtimeMode({ ...PROD, AGENT_RUNTIME_MODE: value }), "apagado");
+});
+
+test("fuera del despliegue de producción el modo es apagado, diga lo que diga la variable: el mismo criterio para el disparo, el trabajador y la pantalla", () => {
+  for (const env of [undefined, "preview", "development", "PRODUCTION", ""]) assert.equal(runtimeMode({ AGENT_RUNTIME_MODE: "sombra", ...(env === undefined ? {} : { VERCEL_ENV: env }) }), "apagado", String(env));
+});
+
+test("qué eventos pueden dejar trabajo: un mensaje público del cliente, un evento que destrabó otros pendientes, y una conversación que se abre", () => {
+  const base = { eventType: "message_created", customerMessage: false, openStatus: false, recovered: 0 };
+  assert.equal(agentWorkOf({ ...base, customerMessage: true }), "message");
+  assert.equal(agentWorkOf(base), null);
+  // Un mensaje que llegó antes que el alta de su conversación se procesa cuando llega el alta: ese evento no es un mensaje, pero dejó uno.
+  assert.equal(agentWorkOf({ ...base, eventType: "conversation_created", recovered: 1 }), "message");
+  assert.equal(agentWorkOf({ ...base, eventType: "conversation_created" }), null);
+  // El mensaje que reabre una conversación puede decidirse antes de que llegue el cambio de estado.
+  assert.equal(agentWorkOf({ ...base, eventType: "conversation_status_changed", openStatus: true }), "reopening");
+  assert.equal(agentWorkOf({ ...base, eventType: "conversation_status_changed", openStatus: false }), null);
+  for (const eventType of ["conversation_updated", "message_updated"]) assert.equal(agentWorkOf({ ...base, eventType, openStatus: true }), null);
+});
+
+test("una conversación que se abre vuelve a la cola solo si el agente ya la conocía: no se crea nada", async () => {
+  const db = fakeDb();
+  assert.equal(await noteAgentWork(db, { mode: "sombra", work: "reopening", externalConversationId: "720", inboxId: null }), true);
+  assert.equal(db.calls.length, 1);
+  assert.match(String(db.calls[0][0]), /^UPDATE "AgentConversationState"/);
+  assert.equal(/INSERT/.test(String(db.calls[0][0])), false);
+  const off = fakeDb();
+  assert.equal(await noteAgentWork(off, { mode: "apagado", work: "reopening", externalConversationId: "720", inboxId: null }), false);
+  assert.equal(await noteAgentWork(off, { mode: "sombra", work: null, externalConversationId: "720", inboxId: null }), false);
+  assert.equal(off.calls.length, 0);
 });
 
 test("apagado: un mensaje del cliente no toca la base", async () => {

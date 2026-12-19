@@ -37,7 +37,8 @@ export async function saveConfig(db: RuntimeDb, document: unknown, userId: strin
   const config = parseRuntimeConfig(document);
   if (config === null) return null;
   const rows = await db.$queryRawUnsafe<Array<{ number: number }>>(
-    `INSERT INTO "AgentRuntimeConfig" ("createdById", "document") VALUES ($1, $2::jsonb) RETURNING "number"`, userId, JSON.stringify(config),
+    // La hora, en UTC como el resto de estas tablas: desde ese momento vale esta versión (worker.ts, notBefore).
+    `INSERT INTO "AgentRuntimeConfig" ("createdById", "document", "createdAt") VALUES ($1, $2::jsonb, timezone('utc', now())) RETURNING "number"`, userId, JSON.stringify(config),
   );
   return Number(rows[0].number);
 }

@@ -1133,14 +1133,14 @@ async function main() {
     await check("message_updated sin estado de entrega (una edición) queda ignorado", async () => {
       assert.equal((await fromRaw(rawUpdated(880002, undefined))).builtStatus, "IGNORED");
     });
-    await check("message_updated de un mensaje del agente: avanza su estado de entrega y no vuelve atrás", async () => {
+    await check("message_updated de un mensaje que hubiera publicado el agente: la ingesta lo reconoce y no escribe en las tablas del agente (todavía no publica nada)", async () => {
       const conv = await prisma.conversation.findUnique({ where: { externalConversationId: String(CONV) }, select: { id: true } });
       await prisma.$executeRawUnsafe(`INSERT INTO "AgentConversationState" ("conversationId", "updatedAt") VALUES ($1, now())`, conv!.id);
       await prisma.$executeRawUnsafe(`INSERT INTO "AgentTurn" (id, "conversationId", "triggerMessageId", mode, status) VALUES ('t-smoke', $1, 'm-smoke', 'respuestas', 'DECIDIDO')`, conv!.id);
       await prisma.$executeRawUnsafe(`INSERT INTO "AgentAction" (id, "turnId", "conversationId", kind, mode, "dedupeKey", status, "providerMessageId", "updatedAt") VALUES ('a-smoke', 't-smoke', $1, 'respuesta', 'respuestas', 'd-smoke', 'sent', '880003', now())`, conv!.id);
       const status = async () => (await prisma.$queryRaw<{ status: string }[]>`SELECT status FROM "AgentAction" WHERE id = 'a-smoke'`)[0].status;
       const before = await counts();
-      for (const [sent, expected] of [["read", "read"], ["delivered", "read"]] as const) {
+      for (const [sent, expected] of [["read", "sent"], ["delivered", "sent"]] as const) {
         const { id } = await fromRaw(rawUpdated(880003, sent));
         assert.equal((await processWebhookEvent(id)).status, "PROCESSED");
         assert.equal(await status(), expected);

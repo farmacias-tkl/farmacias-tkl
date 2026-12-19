@@ -22,7 +22,7 @@ import type { ConversationSnapshot } from "../core/types";
 import { buildRuntimeSnapshot, type RuntimeSettings } from "./snapshot";
 import { storedNote } from "./stored-note";
 import { failureCode } from "./failure-code";
-import { LeaseLost, MAX_FAILURES, beginAttempt, claim, failTurn, finishTurn, loadConversation, release, renew, type RuntimeRoot, type TurnMode, type TurnRecord } from "./store";
+import { LeaseLost, MAX_FAILURES, beginAttempt, claim, decidedAsResolved, failTurn, finishTurn, loadConversation, release, renew, type RuntimeRoot, type TurnMode, type TurnRecord } from "./store";
 import { readStoredState, runTurn, type StoredState, type TurnResult } from "./turn";
 
 /** Cuánto vale el permiso. Más que lo que puede tardar un turno con sus llamadas al modelo. */
@@ -41,6 +41,11 @@ export interface TurnContext {
   configVersion: number | null;
   /** Un mensaje más viejo que esto no se decide. */
   maxAgeMs: number;
+  /**
+   * Un mensaje anterior a esto tampoco: es desde cuándo vale la configuración con que se decide.
+   * Lo que entró antes de prender el agente (o de cambiarle la configuración) no se decide después.
+   */
+  notBefore?: Date | null;
   /**
    * Si lo que quedó de un turno se usa en el siguiente. Solo cuando el cliente recibió de verdad
    * lo que el agente decidió: en sombra no, porque una pregunta que el agente "hizo" nunca le
@@ -151,8 +156,12 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
         if (isOff(first)) break;
         mode = first.mode;
         const snapshot = loaded === null ? null : buildRuntimeSnapshot(loaded.conversation, loaded.messages, first.settings, w.now());
-        // Nada que decidir: la conversación no está, el cliente no escribió, o ese mensaje ya se decidió (un evento repetido).
-        if (snapshot === null || snapshot.triggerMessageId === claimed.lastTriggerMessageId) {
+        // Ese mensaje ya se decidió (un evento repetido)... salvo que se haya decidido cuando la conversación todavía
+        // figuraba resuelta y ahora esté abierta: el mensaje que reabre puede llegar antes que el cambio de estado.
+        const repeated = snapshot !== null && snapshot.triggerMessageId === claimed.lastTriggerMessageId
+          && !(snapshot.status !== "resolved" && await decidedAsResolved(w.db, conversationId, snapshot.triggerMessageId));
+        // Nada que decidir: la conversación no está, el cliente no escribió, o ese mensaje ya se decidió.
+        if (snapshot === null || repeated) {
           const { behind } = await finishTurn(w.db, { conversationId, token, seq, stored: null, segmentStartAt: null, turn: null });
           skipped++;
           if (!behind) break;
@@ -165,7 +174,7 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
         const prior: StoredState | null = first.carryState && sameSegment ? readStoredState(claimed.stored) : null;
         // Un mensaje viejo (quedó de antes de prender el agente, o de una caída larga) no se decide.
         const at = triggerAt(snapshot);
-        if (at !== null && w.now().getTime() - at.getTime() > first.maxAgeMs) throw new Skipped("STALE");
+        if (at !== null && (w.now().getTime() - at.getTime() > first.maxAgeMs || (first.notBefore != null && at.getTime() < first.notBefore.getTime()))) throw new Skipped("STALE");
         // Sin la prueba de fuga aprobada y vigente no sale nada al modelo. Va antes del tope: no reserva gasto.
         const leak = await first.leakGate();
         if (leak !== "ok") throw new Skipped(leak);

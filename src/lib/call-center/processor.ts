@@ -10,7 +10,7 @@ import { parseTransientSourceUrls } from "./attachment-source";
 import { safeErrorCode } from "./safe-error";
 import { loadClosureLabels, loadSystemAccounts } from "./closure-labels";
 import type { NormalizedConversation, NormalizedMessage, NormalizedStatusEvent, NormalizedUpdateEvent } from "./emozion-types";
-import { DELIVERY_STATUSES, applyDelivery, isMissingAgentTables, type DeliveryStatus } from "../agent/runtime/store";
+import { DELIVERY_STATUSES } from "../agent/runtime/store";
 
 /**
  * Processor del webhook Emozion (Sprint 4B, commit 4/4). Toma un WebhookEvent (RECEIVED),
@@ -252,11 +252,12 @@ export async function processWebhookEvent(webhookEventId: string): Promise<Proce
           break;
         }
         case "message_updated": {
-          // Solo el estado de entrega de un mensaje que publicó el agente. No toca Conversation ni
-          // ConversationMessage: de cualquier otro mensaje no hay nada que actualizar.
+          // El estado de entrega de un mensaje. Sirve solo para los mensajes que publique el agente, y
+          // el agente todavía no publica nada: el evento se reconoce y no se escribe nada. No toca
+          // Conversation ni ConversationMessage, ni ninguna tabla del agente (esté el gate aplicado o no).
+          // Cuando exista un modo que publique, acá se actualiza su AgentAction (store.ts, applyDelivery).
           const u = payload.messageUpdate as { providerMessageId?: unknown; status?: unknown } | null | undefined;
           if (!u || typeof u.providerMessageId !== "string" || !(DELIVERY_STATUSES as readonly unknown[]).includes(u.status)) throw new ProcessError("error", "MESSAGE_UPDATE_PAYLOAD_INVALID");
-          await applyDelivery(tx, u.providerMessageId, u.status as DeliveryStatus);
           break;
         }
         default:
@@ -267,14 +268,6 @@ export async function processWebhookEvent(webhookEventId: string): Promise<Proce
     outcome = "processed";
     if (attempt > 1) warnings.push("reintentado tras una colisión con otro evento simultáneo: el efecto quedó aplicado");
   } catch (e) {
-    // Las tablas del agente todavía no están (el gate sin aplicar): no hay ningún mensaje del
-    // agente que actualizar. El evento queda procesado, no como un error de la ingesta.
-    if (ev.eventType === "message_updated" && isMissingAgentTables(e)) {
-      domainOk = true;
-      outcome = "processed";
-      warnings.push("message_updated sin las tablas del agente: nada que actualizar");
-      break;
-    }
     // Cualquier colisión de un @unique (también la del teléfono del cliente, cuando dos eventos
     // crean al mismo cliente a la vez) es una carrera con otro evento: se reintenta.
     if (getUniqueViolationTarget(e) !== null && attempt < TX_ATTEMPTS) continue;

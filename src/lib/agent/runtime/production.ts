@@ -30,7 +30,7 @@ import { EMOZION_ACCOUNT_ID, effectiveMode, engineConfig, geoUsesOf, type Config
 import { DEFAULT_RETENTION_DAYS, loadCurrentConfig, purgeTurnText } from "./config-store";
 import { guardModel } from "./guard";
 import type { RuntimeRoot } from "./store";
-import { isMissingAgentTables, pendingConversations } from "./store";
+import { isMissingAgentTables, pendingConversations, requeueUnnoted } from "./store";
 import { runtimeMode } from "./trigger";
 import { runConversation, type LeakState, type Off, type TurnContext, type WorkerDeps, type WorkerOutcome } from "./worker";
 
@@ -69,7 +69,7 @@ const OFF: Off = { off: true };
 /** El modo que vale ahora. Con la variable apagada o fuera de producción no se toca la base. */
 export async function currentMode(p: Pick<ProductionDeps, "db" | "env">): Promise<{ mode: ConfigMode; current: Awaited<ReturnType<typeof loadCurrentConfig>> }> {
   const envMode = runtimeMode(p.env);
-  if (envMode === "apagado" || p.env.VERCEL_ENV !== "production") return { mode: "apagado", current: null };
+  if (envMode === "apagado") return { mode: "apagado", current: null };
   const current = await loadCurrentConfig(p.db);
   return { mode: effectiveMode(envMode, current?.config ?? null), current };
 }
@@ -124,6 +124,7 @@ export function workerFor(conversationId: string, p: ProductionDeps): WorkerDeps
       knowledgeVersion: knowledge.source?.version ?? null,
       configVersion: current.number,
       maxAgeMs: config.maxAgeMinutes * 60_000,
+      notBefore: current.createdAt,
       // El cliente recibe lo que el agente decide solo cuando el agente publica respuestas.
       carryState: mode === "respuestas",
       canSpend: async () => runtimeBudget(await loadRuntimeSpend(p.db, p.now()), config.dailyCapMicroUsd, style).canRun,
@@ -171,7 +172,7 @@ async function purgeExpired(p: Pick<ProductionDeps, "db" | "now">): Promise<{ pu
 
 /**
  * El barrido periódico: vacía el texto vencido y decide lo que quedó pendiente (un proceso que se
- * cayó, un pico de mensajes). Una conversación que otro está decidiendo no se toca, y un mensaje ya
+ * cayó, un pico de mensajes, un aviso que se perdió entre la ingesta y la cola). Una conversación que otro está decidiendo no se toca, y un mensaje ya
  * decidido no se decide de nuevo: el barrido no duplica decisiones ni gasto. El texto vencido se
  * vacía también con el agente apagado, por la variable del servidor o por la configuración.
  * Fuera del despliegue de producción no se toca la base.
@@ -184,6 +185,8 @@ export async function sweep(p: ProductionDeps, options: { limit: number }): Prom
   const mode = effectiveMode(runtimeMode(p.env), current?.config ?? null);
   if (mode === "apagado") return { ...NOTHING, purged };
   const deadline = p.enteredAt.getTime() + RUN_BUDGET_MS - 2 * CALL_MAX_MS;
+  // Un mensaje del cliente cuyo aviso se perdió entre la ingesta y la cola: se encuentra acá.
+  if (current?.config) await requeueUnnoted(p.db, current.config.maxAgeMinutes);
   const ids = await pendingConversations(p.db, options.limit);
   let ran = 0, turns = 0, failed = 0;
   for (const id of ids) {

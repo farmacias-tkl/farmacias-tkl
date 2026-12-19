@@ -133,6 +133,15 @@ async function main() {
     /** Con un modelo que lee el producto del pedido. `blind`: uno que no lee nada, para ver que la ficha viene de lo guardado. */
     const ordering = (blind = false) => async (): Promise<TurnContext> => ({ ...(await context()), deps: { ...(await context()).deps, model: scriptedModel({ extract: blind ? () => ({ items: [] }) : reads, classify: other }) } });
     const worker = (over: Partial<WorkerDeps> = {}): WorkerDeps => ({ db: root, context, now: () => clock, agentVersion: "prueba", ...over });
+    /**
+     * Guarda una versión de la configuración como si se hubiera guardado antes de los mensajes de
+     * la prueba, que llevan un reloj fijo: una versión vale para los mensajes que entran después.
+     */
+    const saveCfg = async (target: typeof db, document: unknown, userId: string) => {
+      const number = await saveConfig(target, document, userId);
+      if (number !== null) await x(`UPDATE "AgentRuntimeConfig" SET "createdAt" = $1::timestamp WHERE number = $2`, iso(at(-1440)), number);
+      return number;
+    };
     /** Una base que deja de responder cuando se le dice: un proceso que muere sin llegar a registrar nada ni a soltar el permiso. */
     const dying = () => {
       let dead = false;
@@ -294,6 +303,38 @@ async function main() {
       assert.equal(stored.form.items.length, 0);
       const t = await turns("b");
       assert.equal(t.at(-1)?.triggerMessageId, reopening); assert.equal(t.at(-1)?.action, "reply");
+    });
+
+    await check("el mensaje que reabre se decide cuando la conversación todavía figura resuelta: al abrirse se decide de nuevo, y queda una sola fila", async () => {
+      const { markDirtyKnownByExternalId } = await import("./store");
+      await open("wg");
+      await x(`UPDATE "Conversation" SET status = 'RESUELTA' WHERE id = 'wg'`);
+      await x(`INSERT INTO "ConversationStateHistory" (id, "conversationId", "fromStatus", "toStatus", "changedAt") VALUES ('h-wg-1', 'wg', 'SIN_ASIGNAR', 'RESUELTA', $1::timestamp)`, iso(at(30)));
+      // Llega el mensaje del cliente, y el agente lo decide antes de que llegue el cambio de estado.
+      const reopening = await say("wg", "CUSTOMER", 255, HOURS);
+      clock = at(260);
+      await runConversation("wg", worker());
+      let t = await turns("wg");
+      assert.equal(t.length, 1); assert.equal(t[0].action, "silent"); assert.equal(t[0].reason, "RESOLVED");
+      // Llega el cambio de estado: la conversación se abre. Vuelve a la cola sin que haya un mensaje nuevo.
+      await x(`INSERT INTO "ConversationStateHistory" (id, "conversationId", "fromStatus", "toStatus", "changedAt") VALUES ('h-wg-2', 'wg', 'RESUELTA', 'SIN_ASIGNAR', $1::timestamp)`, iso(at(256)));
+      await x(`UPDATE "Conversation" SET status = 'SIN_ASIGNAR' WHERE id = 'wg'`);
+      assert.equal(await markDirtyKnownByExternalId(db, "ext-wg"), true);
+      const before = modelCalls;
+      assert.deepEqual(await runConversation("wg", worker()), { ran: true, turns: 1, skipped: 0, failed: false, lostLease: false });
+      assert.ok(modelCalls > before);
+      t = await turns("wg");
+      assert.equal(t.length, 1); assert.equal(t[0].triggerMessageId, reopening); assert.equal(t[0].action, "reply"); assert.notEqual(t[0].reason, "RESOLVED");
+      // Otro aviso igual, ya decidida abierta: no se decide de nuevo.
+      const after = modelCalls;
+      assert.equal(await markDirtyKnownByExternalId(db, "ext-wg"), true);
+      assert.deepEqual(await runConversation("wg", worker()), { ran: true, turns: 0, skipped: 1, failed: false, lostLease: false });
+      assert.equal(modelCalls, after); assert.equal((await turns("wg")).length, 1);
+      // Una conversación que el agente no conoce no entra a la cola por abrirse.
+      await conversation("wh");
+      assert.equal(await markDirtyKnownByExternalId(db, "ext-wh"), false);
+      assert.equal(await n(`SELECT count(*) AS n FROM "AgentConversationState" WHERE "conversationId" = 'wh'`), 0);
+      clock = at(60);
     });
 
     // Caída y permiso vencido
@@ -558,11 +599,11 @@ async function main() {
       assert.equal((await turns("p1")).length, 0);
     });
     await check("lo que no tiene la forma de una configuración no se guarda", async () => {
-      assert.equal(await saveConfig(db, { ...shadowConfig(), mode: "encendido" }, "u-1"), null);
+      assert.equal(await saveCfg(db, { ...shadowConfig(), mode: "encendido" }, "u-1"), null);
       assert.equal(await n(`SELECT count(*) AS n FROM "AgentRuntimeConfig"`), 0);
     });
     await check("con una configuración inválida como última versión, apagado: no se usa la anterior", async () => {
-      assert.equal(await saveConfig(db, shadowConfig(), "u-1"), 1);
+      assert.equal(await saveCfg(db, shadowConfig(), "u-1"), 1);
       assert.equal((await currentMode(production())).mode, "sombra");
       await x(`INSERT INTO "AgentRuntimeConfig" ("document") VALUES ('{"mode":"sombra"}'::jsonb)`);
       const current = await loadCurrentConfig(db);
@@ -570,7 +611,7 @@ async function main() {
       assert.equal((await currentMode(production())).mode, "apagado");
     });
     await check("la variable del servidor manda: sin ella, o fuera de producción, apagado sin leer la configuración", async () => {
-      assert.equal(await saveConfig(db, shadowConfig(), "u-1"), 3);
+      assert.equal(await saveCfg(db, shadowConfig(), "u-1"), 3);
       const noDb = { $queryRawUnsafe: async () => { throw new Error("no debería leer"); }, $executeRawUnsafe: async () => { throw new Error("no debería escribir"); }, $transaction: async () => { throw new Error("no"); } };
       assert.equal((await currentMode({ db: noDb as never, env: { VERCEL_ENV: "production" } })).mode, "apagado");
       assert.equal((await currentMode({ db: noDb as never, env: { AGENT_RUNTIME_MODE: "sombra", VERCEL_ENV: "preview" } })).mode, "apagado");
@@ -600,6 +641,41 @@ async function main() {
       assert.equal(await n(`SELECT count(*) AS n FROM "AgentModelCall"`), callsAfter);
       assert.equal((await turns("p2")).length, 1); assert.equal((await turns("p3")).length, 1);
     });
+    await check("el barrido encuentra un mensaje del cliente que quedó sin anotar (el aviso se perdió) y lo decide una sola vez", async () => {
+      // p2 ya está decidida. Entra un mensaje nuevo y nadie avisa.
+      await x(`UPDATE "AgentConversationState" SET "updatedAt" = timezone('utc', now()) - interval '10 minutes' WHERE "conversationId" = 'p2'`);
+      const lost = await say("p2", "CUSTOMER", 52, "¿y los sábados?", false);
+      await x(`UPDATE "ConversationMessage" SET "createdAt" = timezone('utc', now()) - interval '1 minute' WHERE id = $1`, lost);
+      const s0 = await state("p2"); assert.equal(s0.dirtySeq, s0.doneSeq);
+      const first = await sweep(production(), { limit: 10 });
+      assert.equal(first.pending, 1); assert.equal(first.turns, 1);
+      const t = await turns("p2");
+      assert.equal(t.at(-1)?.triggerMessageId, lost);
+      const again = await sweep(production(), { limit: 10 });
+      assert.equal(again.pending, 0); assert.equal(again.turns, 0);
+      // Un mensaje viejo sin anotar (de antes del plazo) no se busca: no hay nada que decidir a esa altura.
+      const old = await say("p3", "CUSTOMER", 53, "¿y los domingos?", false);
+      await x(`UPDATE "ConversationMessage" SET "createdAt" = timezone('utc', now()) - interval '3 days' WHERE id = $1`, old);
+      await x(`UPDATE "AgentConversationState" SET "updatedAt" = timezone('utc', now()) - interval '4 days' WHERE "conversationId" = 'p3'`);
+      assert.equal((await sweep(production(), { limit: 10 })).pending, 0);
+    });
+    await check("un mensaje que entró antes de la configuración vigente no se decide: prender el agente no lo hace contestar lo que ya estaba", async () => {
+      await open("wn");
+      await say("wn", "CUSTOMER", 58, HOURS);
+      const number = (await loadCurrentConfig(db))!.number;
+      // La configuración se guardó un minuto después de ese mensaje.
+      await x(`UPDATE "AgentRuntimeConfig" SET "createdAt" = $1::timestamp WHERE number = $2`, iso(at(59)), number);
+      const before = modelCalls;
+      await runConversation("wn", workerFor("wn", production()));
+      let t = await turns("wn");
+      assert.equal(t.length, 1); assert.equal(t[0].status, "DESCARTADO"); assert.equal(t[0].checkReason, "STALE"); assert.equal(modelCalls, before);
+      // El mensaje siguiente, que entra con esa configuración ya vigente, sí.
+      await say("wn", "CUSTOMER", 60, "¿Y mañana a qué hora abren?");
+      await runConversation("wn", workerFor("wn", production()));
+      t = await turns("wn");
+      assert.equal(t.at(-1)?.status, "DECIDIDO");
+      await x(`UPDATE "AgentRuntimeConfig" SET "createdAt" = $1::timestamp WHERE number = $2`, iso(at(-1440)), number);
+    });
     await check("el tope de gasto cuenta lo registrado hoy, y una llamada sin costo informado cuenta por su máximo", async () => {
       await x(`DELETE FROM "AgentModelCall"`);
       const row = `INSERT INTO "AgentModelCall" (id, "conversationId", task, model, result, "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", ms, "costMicroUsd", source, "createdAt")`;
@@ -610,7 +686,7 @@ async function main() {
       assert.deepEqual(await loadRuntimeSpend(db, new Date()), { pricedMicroUsd: 700000, unpricedCalls: 1 });
     });
     await check("con el tope del día agotado, el agente armado como en producción no llama al modelo", async () => {
-      assert.equal(await saveConfig(db, shadowConfig({ dailyCapMicroUsd: 1_000_000 }), "u-1"), 4);
+      assert.equal(await saveCfg(db, shadowConfig({ dailyCapMicroUsd: 1_000_000 }), "u-1"), 4);
       await fresh("p4", 55);
       const before = await n(`SELECT count(*) AS n FROM "AgentModelCall"`);
       // El reloj del gasto es el de verdad: las filas de arriba son de hoy.
@@ -622,11 +698,11 @@ async function main() {
       await x(`DELETE FROM "AgentModelCall"`);
     });
     await check("los mapas se arman solo si la configuración prende algún uso en ese modo", async () => {
-      assert.equal(await saveConfig(db, shadowConfig({ geo: { ...DEFAULT_RUNTIME_CONFIG.geo, respuestas: { nearness: true, zone: true, fare: true } } }), "u-1"), 5);
+      assert.equal(await saveCfg(db, shadowConfig({ geo: { ...DEFAULT_RUNTIME_CONFIG.geo, respuestas: { nearness: true, zone: true, fare: true } } }), "u-1"), 5);
       await fresh("p5", 58);
       await runConversation("p5", workerFor("p5", production()));
       assert.equal(geoBuilt, 0);
-      assert.equal(await saveConfig(db, shadowConfig({ geo: { ...DEFAULT_RUNTIME_CONFIG.geo, sombra: { nearness: true, zone: false, fare: false } } }), "u-1"), 6);
+      assert.equal(await saveCfg(db, shadowConfig({ geo: { ...DEFAULT_RUNTIME_CONFIG.geo, sombra: { nearness: true, zone: false, fare: false } } }), "u-1"), 6);
       await fresh("p6", 58);
       await runConversation("p6", workerFor("p6", production()));
       assert.ok(geoBuilt > 0);
@@ -661,7 +737,7 @@ async function main() {
       assert.ok(await n(`SELECT count(*) AS n FROM "AgentTurn" WHERE "text" IS NOT NULL`) > 0);
     });
     await check("el barrido vacía el texto vencido también con el agente apagado por la configuración", async () => {
-      assert.equal(await saveConfig(db, { ...shadowConfig(), mode: "apagado", retentionDays: 1 }, "u-1"), 7);
+      assert.equal(await saveCfg(db, { ...shadowConfig(), mode: "apagado", retentionDays: 1 }, "u-1"), 7);
       await x(`UPDATE "AgentTurn" SET "createdAt" = timezone('utc', now()) - interval '2 days' WHERE "conversationId" = 'p1'`);
       const r = await sweep(production({ now: () => new Date(), enteredAt: new Date() }), { limit: 10 });
       assert.equal(r.mode, "apagado"); assert.ok(r.purged > 0); assert.equal(r.ran, 0);
@@ -669,7 +745,7 @@ async function main() {
 
     // ── La prueba de fuga como condición (21/12) ─────────────────────────────────────────
     await check("sin una prueba de fuga aprobada y vigente no sale nada al modelo, tampoco en sombra, y queda registrado por qué", async () => {
-      assert.equal(await saveConfig(db, shadowConfig(), "u-1"), 8);
+      assert.equal(await saveCfg(db, shadowConfig(), "u-1"), 8);
       clock = at(60);
       await fresh("q1", 58);
       const before = await n(`SELECT count(*) AS n FROM "AgentModelCall"`);
@@ -755,15 +831,15 @@ async function main() {
     });
     await check("Dirección apaga el agente entre una llamada al modelo y la siguiente: la siguiente no sale", async () => {
       await open("q7"); await say("q7", "CUSTOMER", 58, PROMO);
-      const cut = tapped(async (calls) => { if (calls === 1) await saveConfig(db, { ...shadowConfig(), mode: "apagado" }, "u-1"); });
+      const cut = tapped(async (calls) => { if (calls === 1) await saveCfg(db, { ...shadowConfig(), mode: "apagado" }, "u-1"); });
       await runConversation("q7", workerFor("q7", production({ model: cut.model })));
       assert.equal(cut.out.calls, 1);
       const t = await turns("q7");
       assert.equal(t.length, 1); assert.equal(t[0].status, "DESCARTADO"); assert.equal(t[0].checkReason, "SWITCHED_OFF"); assert.equal(t[0].text, null);
-      await saveConfig(db, shadowConfig(), "u-1");
+      await saveCfg(db, shadowConfig(), "u-1");
     });
     await check("el servicio de mapas tampoco recibe nada si la prueba dejó de valer o el agente se apagó", async () => {
-      await saveConfig(db, shadowConfig({ geo: { ...DEFAULT_RUNTIME_CONFIG.geo, sombra: { nearness: true, zone: true, fare: true } } }), "u-1");
+      await saveCfg(db, shadowConfig({ geo: { ...DEFAULT_RUNTIME_CONFIG.geo, sombra: { nearness: true, zone: true, fare: true } } }), "u-1");
       let located = 0, ok = true;
       const inner = { locate: async () => { located++; return { ok: false as const, reason: "not_found" as const }; }, drivingKm: async () => { located++; return 1; } };
       const built = await workerFor("q7", production({ geo: () => inner, leakGate: async () => ({ ok }) })).context();
@@ -777,7 +853,7 @@ async function main() {
       assert.equal(await geo.drivingKm({ lat: 0, lng: 0 }, { lat: 0, lng: 0 }), null);
       assert.equal(located, 1);
       assert.equal((built as TurnContext).stopped(), "LEAK_GATE");
-      await saveConfig(db, shadowConfig(), "u-1");
+      await saveCfg(db, shadowConfig(), "u-1");
     });
     await check("con las piezas del servidor: en una base sin ninguna prueba de fuga, la compuerta bloquea", async () => {
       const { leakClearance } = await import("../../call-center/agent-runtime");
@@ -829,7 +905,7 @@ async function main() {
       const [first, second] = await Promise.all([slow, save("u-dir2", { ...shadowConfig(), mode: "apagado" })]);
       assert.ok(first.ok && second.ok);
       assert.equal(first.previousMode, "apagado"); assert.equal(second.number, first.number + 1); assert.equal(second.previousMode, "sombra");
-      await saveConfig(db, shadowConfig(), "u-1");
+      await saveCfg(db, shadowConfig(), "u-1");
     });
 
     // 5. La separación de la sombra

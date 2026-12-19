@@ -37,7 +37,7 @@ import {
 // r2-config (no r2): el webhook NO debe cargar @aws-sdk/client-s3 (B6.3-C2c).
 import { getR2Config } from "@/lib/integrations/r2-config";
 import { safeErrorCode } from "@/lib/call-center/safe-error";
-import { EMOZION_ACCOUNT_ID, noteCustomerMessage, runtimeMode } from "@/lib/agent/runtime/trigger";
+import { EMOZION_ACCOUNT_ID, agentWorkOf, noteAgentWork, runtimeMode } from "@/lib/agent/runtime/trigger";
 import { afterResponse } from "@/lib/after-response";
 
 /** ¿Config R2 completa? (para el gate de captura "on", E3). Nunca expone valores. */
@@ -165,6 +165,8 @@ function buildDebugCapture(raw: any, env: ReturnType<typeof readEnvelope>): unkn
 }
 
 export async function POST(req: NextRequest, { params }: { params: { secret: string } }) {
+  // Cuándo entró este pedido: el tiempo que le queda al agente para decidir se cuenta desde acá, no desde que terminó la ingesta.
+  const enteredAt = new Date();
   const expected = process.env.EMOZION_WEBHOOK_SECRET;
   if (!expected) return NextResponse.json({ error: "Server misconfigured" }, { status: 500 });
   // 404 genérico: la única defensa es que el secret sea secreto; no revelar la ruta.
@@ -182,8 +184,9 @@ export async function POST(req: NextRequest, { params }: { params: { secret: str
   let status: "RECEIVED" | "IGNORED" | "ERROR" = "RECEIVED";
   let error: string | null = null;
   let payload: unknown = null;
-  // Para el agente: si el evento es un mensaje público del cliente. Solo se usa si quedó procesado.
+  // Para el agente: si el evento es un mensaje público del cliente, o deja la conversación abierta. Solo se usa si quedó procesado.
   let customerMessage = false;
+  let openStatus = false;
   let externalMessageId: string | null = env.message?.source_id ?? null; // lectura plana; el fallback "emozion-message:<id>" es propiedad del mapper
 
   if (!raw || typeof raw !== "object") {
@@ -223,7 +226,7 @@ export async function POST(req: NextRequest, { params }: { params: { secret: str
     }
   } else if (eventType === "conversation_status_changed") {
     const r = normalizeStatusEvent(env.conversation);
-    if (r.outcome === "processed") payload = { event: eventType, statusEvent: r.data };
+    if (r.outcome === "processed") { payload = { event: eventType, statusEvent: r.data }; openStatus = r.data!.status !== "RESUELTA"; }
     else { status = "ERROR"; error = `status change incompleto: ${r.warnings.join("; ")}`; }
   } else if (eventType === "conversation_updated") {
     // Solo tipo de cierre, asignado y nombres de etiquetas. Nunca closure_comment ni otro texto.
@@ -307,21 +310,27 @@ export async function POST(req: NextRequest, { params }: { params: { secret: str
       console.log("[emozion-webhook] processed", JSON.stringify({ eventId, eventType, status: result.status, outcome: result.outcome }));
       // Eventos de esta conversación que habían quedado pendientes (llegaron antes que el alta,
       // o chocaron con otro simultáneo): se reintentan ahora. Solo repara datos de la ingesta.
+      let recovered = 0;
       if (result.status === "PROCESSED" && externalConversationId) {
         const retry = await retryPendingEvents(externalConversationId, eventId);
+        recovered = retry.processed;
         if (retry.retried > 0) console.log("[emozion-webhook] retry", JSON.stringify({ eventId, retried: retry.retried, processed: retry.processed }));
       }
-      // El agente (apagado por defecto): con el modo prendido, un mensaje público del cliente deja
-      // trabajo anotado para esa conversación. Acá no se decide ni se publica nada, y un error no
-      // afecta a la ingesta.
-      if (result.status === "PROCESSED" && customerMessage && externalConversationId) {
+      // El agente (apagado por defecto): con el modo prendido, deja trabajo anotado para esa
+      // conversación un mensaje público del cliente, un evento que destrabó otros que habían quedado
+      // pendientes (alguno puede ser un mensaje del cliente) y una conversación que se abre (el
+      // mensaje que la reabre puede haberse decidido cuando todavía figuraba resuelta). Acá no se
+      // decide ni se publica nada, y un error no afecta a la ingesta. Lo que esta anotación pierda
+      // (el proceso se corta justo acá) lo encuentra el barrido periódico.
+      const work = result.status === "PROCESSED" ? agentWorkOf({ eventType, customerMessage, openStatus, recovered }) : null;
+      if (work !== null && externalConversationId) {
         try {
-          const noted = await noteCustomerMessage(prisma, { mode: runtimeMode(process.env), externalConversationId, inboxId: inboxExternalId(env.conversation, env.message) });
+          const noted = await noteAgentWork(prisma, { mode: runtimeMode(process.env), work, externalConversationId, inboxId: inboxExternalId(env.conversation, env.message) });
           // Se decide después de contestarle a Emozion: la respuesta de este pedido no espera al modelo.
           // Si esta corrida no llega, lo toma el barrido periódico.
           if (noted) {
             const conversation = externalConversationId;
-            afterResponse(import("@/lib/call-center/agent-runtime").then((m) => m.decideAfterMessage(prisma, conversation, new Date())));
+            afterResponse(import("@/lib/call-center/agent-runtime").then((m) => m.decideAfterMessage(prisma, conversation, enteredAt)));
           }
         } catch (e) {
           console.error("[emozion-webhook] agent note failed:", JSON.stringify({ eventId, code: safeErrorCode(e, "route.agent") }));

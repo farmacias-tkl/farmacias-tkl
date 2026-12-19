@@ -73,6 +73,51 @@ export async function markDirtyByExternalId(db: RuntimeDb, externalConversationI
 }
 
 /**
+ * La conversación se abrió: vuelve a la cola, solo si el agente ya la conocía. No crea nada.
+ * Devuelve si quedó anotado.
+ */
+export async function markDirtyKnownByExternalId(db: RuntimeDb, externalConversationId: string): Promise<boolean> {
+  const changed = await db.$executeRawUnsafe(
+    `UPDATE "AgentConversationState" SET "dirtySeq" = "dirtySeq" + 1, "updatedAt" = ${NOW}
+     WHERE "conversationId" = (SELECT c.id FROM "Conversation" c WHERE c."externalConversationId" = $1)`,
+    externalConversationId,
+  );
+  return changed > 0;
+}
+
+/**
+ * Mensajes públicos del cliente que entraron y nadie anotó (el aviso se perdió entre la ingesta y
+ * la cola): vuelve a poner en la cola esas conversaciones. Mira el último mensaje público del
+ * cliente de cada conversación que el agente conoce: si entró hace menos de `maxAgeMinutes`, no es
+ * el último decidido y no agotó sus intentos, hay trabajo. Devuelve cuántas anotó.
+ * Una conversación cuyo primer aviso se perdió no tiene fila acá y no se encuentra: entra con el
+ * mensaje siguiente.
+ */
+export async function requeueUnnoted(db: RuntimeDb, maxAgeMinutes: number): Promise<number> {
+  return db.$executeRawUnsafe(
+    `UPDATE "AgentConversationState" s SET "dirtySeq" = s."dirtySeq" + 1, "updatedAt" = ${NOW}
+     WHERE s."dirtySeq" = s."doneSeq" AND (s."leaseUntil" IS NULL OR s."leaseUntil" < ${NOW})
+       AND EXISTS (
+         SELECT 1 FROM (
+           SELECT m.id, m."createdAt" FROM "ConversationMessage" m
+           WHERE m."conversationId" = s."conversationId" AND m."author" = 'CUSTOMER' AND NOT m."isPrivate"
+           ORDER BY m."sentAt" DESC, m."createdAt" DESC, m.id DESC LIMIT 1
+         ) last
+         WHERE last."createdAt" > ${NOW} - ($1::int * interval '1 minute')
+           AND last.id IS DISTINCT FROM s."lastTriggerMessageId"
+           AND NOT (last.id IS NOT DISTINCT FROM s."attemptMessageId" AND s."failures" >= ${MAX_FAILURES})
+       )`,
+    maxAgeMinutes,
+  );
+}
+
+/** ¿Ese mensaje se decidió cuando la conversación figuraba resuelta? El mensaje que reabre puede llegar antes que el cambio de estado. */
+export async function decidedAsResolved(db: RuntimeDb, conversationId: string, messageId: string): Promise<boolean> {
+  const rows = await db.$queryRawUnsafe<unknown[]>(`SELECT 1 FROM "AgentTurn" WHERE "conversationId" = $1 AND "triggerMessageId" = $2 AND "reason" = 'RESOLVED' LIMIT 1`, conversationId, messageId);
+  return rows.length > 0;
+}
+
+/**
  * Llegó un aviso de un mensaje del cliente: puede haber trabajo para el agente en esa conversación.
  * No toca la cuenta de intentos: el mismo evento puede llegar más de una vez.
  */
@@ -198,7 +243,8 @@ const json = (value: unknown) => (value === null || value === undefined ? null :
 
 /** Devuelve el id de la fila que quedó (la de un fallo conserva el suyo). `null`: ese mensaje ya tenía su decisión, y no se tocó. */
 async function writeTurn(tx: RuntimeDb, conversationId: string, t: TurnRecord): Promise<string | null> {
-  // El mismo mensaje se decide una vez. Solo un fallo se puede reemplazar por el intento siguiente.
+  // El mismo mensaje se decide una vez. Se reemplaza solo un fallo (por el intento siguiente) o el silencio de una
+  // conversación que figuraba resuelta (por la decisión con la conversación ya abierta).
   const rows = await tx.$queryRawUnsafe<Array<{ id: string }>>(
     `INSERT INTO "AgentTurn" ("id", "conversationId", "triggerMessageId", "segmentStartAt", "mode", "status", "action", "reason", "gate", "topic", "template", "needsHuman", "priority",
        "text", "note", "decision", "checkAction", "checkReason", "redecided", "agentVersion", "knowledgeVersion", "config", "failure", "ms", "createdAt")
@@ -208,7 +254,7 @@ async function writeTurn(tx: RuntimeDb, conversationId: string, t: TurnRecord): 
        "topic" = EXCLUDED."topic", "template" = EXCLUDED."template", "needsHuman" = EXCLUDED."needsHuman", "priority" = EXCLUDED."priority", "text" = EXCLUDED."text", "note" = EXCLUDED."note",
        "decision" = EXCLUDED."decision", "checkAction" = EXCLUDED."checkAction", "checkReason" = EXCLUDED."checkReason", "redecided" = EXCLUDED."redecided", "agentVersion" = EXCLUDED."agentVersion",
        "knowledgeVersion" = EXCLUDED."knowledgeVersion", "config" = EXCLUDED."config", "failure" = EXCLUDED."failure", "ms" = EXCLUDED."ms", "createdAt" = EXCLUDED."createdAt"
-     WHERE "AgentTurn"."status" = 'FALLO'
+     WHERE "AgentTurn"."status" = 'FALLO' OR ("AgentTurn"."reason" = 'RESOLVED' AND EXCLUDED."reason" IS DISTINCT FROM 'RESOLVED')
      RETURNING "id"`,
     t.id, conversationId, t.triggerMessageId, stamp(t.segmentStartAt), t.mode, t.status, t.action, t.reason, t.gate, t.topic, t.template, t.needsHuman, t.priority,
     t.text, t.note, json(t.decision), t.checkAction, t.checkReason, t.redecided, t.agentVersion, t.knowledgeVersion, json(t.config), t.failure, t.ms,
