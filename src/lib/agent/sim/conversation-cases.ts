@@ -1016,4 +1016,51 @@ export const CONVERSATIONS: Conversation[] = [
       c(said[said.length - 1], { outcome: "aclaracion", geoSent: ["Avenida Falsa 800, Villa Ficticia"], note: ["zona Villa Ficticia"], noteNot: ["no se pudo ubicar"] }),
     ],
   })),
+  // ── Clase 5 (Dirección, 21/12) · Cantidades, productos y modalidad en un mismo mensaje ───────────
+  // Que el código lea una cosa del mensaje (la modalidad, la sucursal) no deja sin leer lo demás: si nombra un producto del pedido, lo lee el modelo también.
+  ...((): Conversation[] => {
+    const order = { ...reads(["otra"], { intent: "pedido" }), extract: QUANTITIES };
+    /** Lo que lee el modelo en el último mensaje: una corrección, un producto nuevo, o nada que pueda leer. */
+    const read = (items: Array<{ kind: "correction" | "item"; product: string | null; quantity: string | null; span: string }>) => ({ ...reads(["otra"], { intent: "pedido" }),
+      extract: (input: ExtractInput) => ({ items: items.map((x) => ({ message: input.messages[input.messages.length - 1].n, span: x.span, product: x.product, presentation: null, concentration: null, quantity: x.quantity, kind: x.kind, contraceptive: false })) }) });
+    const start = c("Quiero dos jarabe inventado y una crema inventada", { outcome: "aclaracion", says: ["retirás"], human: false, note: ["cantidad: dos", "cantidad: una"] });
+    const three = { kind: "correction" as const, product: "jarabe inventado", quantity: "tres" };
+    return [
+      // El caso de la revisión de Codex, y la misma clase con otro orden y otra puntuación.
+      ...["Mejor tres del jarabe inventado y lo retiro", "Lo retiro. Mejor tres del jarabe inventado", "lo paso a buscar, y que sean tres del jarabe inventado", "Paso a retirarlo, perdón, tres del jarabe inventado"].map((text, i): Conversation => ({
+        name: `pedido-cambia-la-cantidad-y-dice-la-modalidad-${i + 1}`, about: `«${text}» al preguntarle si lo retira: queda el retiro, tres jarabes y la crema como estaba`,
+        knowledge: "envio_costo", base: DEFAULT_BASE, state: { branchId: null }, script: order,
+        steps: [start, c(text, { outcome: "aclaracion", says: ["sucursal"], note: ["retiro", "jarabe inventado", "cantidad: tres", "crema inventada", "cantidad: una"], noteNot: ["cantidad: dos", "no pudo leer"] }, read([{ ...three, span: "tres del jarabe inventado" }]))],
+      })),
+      {
+        name: "pedido-cambia-la-cantidad-y-pasa-a-envio", about: "Cambia la modalidad a envío y la cantidad de un producto en el mismo mensaje: quedan las dos cosas",
+        knowledge: "envio_costo", base: DEFAULT_BASE, state: { branchId: null }, script: order,
+        steps: [start, c("lo retiro", { outcome: "aclaracion", says: ["sucursal"] }),
+          c("Mejor con envío a domicilio, y tres del jarabe inventado", { outcome: "aclaracion", says: ["dirección"], note: ["envío a domicilio", "cantidad: tres", "cantidad: una"], noteNot: ["cantidad: dos", "no pudo leer"] }, read([{ ...three, span: "tres del jarabe inventado" }]))],
+      },
+      {
+        name: "pedido-cambia-la-cantidad-de-dos-productos-y-dice-la-modalidad", about: "Las dos cantidades y la modalidad en un mensaje: quedan las tres cosas",
+        knowledge: "envio_costo", base: DEFAULT_BASE, state: { branchId: null }, script: order,
+        steps: [start, c("Lo retiro, mejor tres del jarabe inventado y dos de la crema inventada", { outcome: "aclaracion", says: ["sucursal"], note: ["retiro", "cantidad: tres", "cantidad: dos"], noteNot: ["cantidad: una", "no pudo leer"] },
+          read([{ ...three, span: "tres del jarabe inventado" }, { kind: "correction", product: "crema inventada", quantity: "dos", span: "dos de la crema inventada" }]))],
+      },
+      // Ante la duda: lo que había queda como estaba, la modalidad se anota igual, y el operador queda avisado.
+      {
+        name: "pedido-nombra-un-producto-con-la-modalidad-y-el-modelo-no-lo-puede-leer", about: "Nombra un producto del pedido junto con la modalidad y lo que lee el modelo no se puede comprobar en el mensaje: las cantidades no se tocan, el retiro queda, y la ficha avisa",
+        knowledge: "envio_costo", base: DEFAULT_BASE, state: { branchId: null }, script: order,
+        steps: [start, c("Mejor tres del jarabe inventado y lo retiro", { outcome: "aclaracion", says: ["sucursal"], note: ["retiro", "cantidad: dos", "cantidad: una", "un cambio, que el agente no pudo leer"], noteNot: ["cantidad: tres"] },
+          read([{ kind: "correction", product: "jarabe inventado", quantity: "cinco", span: "cinco jarabes" }]))],
+      },
+      {
+        name: "pedido-nombra-un-producto-con-la-modalidad-sin-cambiar-nada", about: "Nombra el producto al decir que lo retira, sin cambiar nada: el modelo no lee ningún cambio y la ficha queda igual, sin aviso",
+        knowledge: "envio_costo", base: DEFAULT_BASE, state: { branchId: null }, script: order,
+        steps: [start, c("el jarabe inventado y la crema los retiro", { outcome: "aclaracion", says: ["sucursal"], note: ["retiro", "cantidad: dos", "cantidad: una"], noteNot: ["no pudo leer"] }, read([]))],
+      },
+      {
+        name: "pedido-solo-la-modalidad-no-llama-al-modelo", about: "Si el mensaje dice solo la modalidad, no hay nada más que leer: no se llama al modelo",
+        knowledge: "envio_costo", base: DEFAULT_BASE, state: { branchId: null }, script: order,
+        steps: [start, c("lo retiro", { outcome: "aclaracion", says: ["sucursal"], note: ["cantidad: dos", "cantidad: una"], modelCalls: 0 })],
+      },
+    ];
+  })(),
 ];

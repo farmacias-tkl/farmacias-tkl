@@ -456,12 +456,18 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
     if (requests) { form.started = true; resolved = true; }
     const itemsBefore = form.items.length;
     const plain = run.some((m) => m.text !== null && !isClosingOnly(m.text) && !isGreetingOnly(m.text));
-    const wanted = q?.kind === "items" || requests || (hasOrder(form) && !resolved && !asks && plain);
+    // Que el código haya leído una cosa del mensaje (la modalidad, la sucursal, la dirección) no deja sin leer lo demás (Dirección, 21/12):
+    // si el mensaje nombra un producto del pedido, lo lee el modelo también. "Mejor tres del jarabe y lo retiro" cambia las dos cosas.
+    // Ante la duda (el modelo no pudo, o lo que leyó no se comprueba en el mensaje) lo anotado queda como estaba y el operador queda avisado.
+    const stem = (w: string) => w.replace(/(?:es|s)$/, "");
+    const said = wordsOf(raw).map(stem);
+    const touches = hasOrder(form) && !asks && active().some((i) => wordsOf(i.product).some((w) => w.length >= 4 && said.includes(stem(w))));
+    const wanted = q?.kind === "items" || requests || (hasOrder(form) && !asks && plain && (!resolved || touches));
     if (wanted && plain) {
       const checked = await extract(run);
-      if (checked === null) { if (requests || q?.kind === "items") { form.itemsUnread = true; if (namesContraceptive(raw)) form.contraceptive = true; } }
+      if (checked === null) { if (requests || q?.kind === "items" || touches) { form.itemsUnread = true; if (namesContraceptive(raw)) form.contraceptive = true; } }
       else {
-        if (checked.some((x) => x === null) && (requests || q?.kind === "items")) form.itemsUnread = true;
+        if (checked.some((x) => x === null) && (requests || q?.kind === "items" || touches)) form.itemsUnread = true;
         for (const x of checked) {
           if (x === null) continue;
           const at: Meta = { ...meta, messageId: x.messageId };
