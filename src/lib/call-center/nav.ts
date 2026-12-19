@@ -10,7 +10,7 @@
  */
 import type { UserRole } from "@prisma/client";
 import {
-  canManageAgentKnowledge, canReviewAgentLeakTest, canTryAgent, canViewAgentUsage,
+  canManageAgentKnowledge, canReviewAgentLeakTest, canTryAgent, canViewAgentOperation, canViewAgentUsage,
   canViewCallCenter, canViewCallCenterMetrics,
 } from "../permissions";
 
@@ -19,7 +19,7 @@ export type NavUser = { role: UserRole; callCenterAccess?: boolean | null };
 export type SectionKey = "bandeja" | "metricas" | "agente";
 export interface NavSection { key: SectionKey; label: string; href: string }
 
-export type AgentTabKey = "conocimiento" | "probar" | "evaluacion" | "prueba-de-fuga" | "consumo";
+export type AgentTabKey = "conocimiento" | "probar" | "evaluacion" | "prueba-de-fuga" | "consumo" | "operacion";
 export interface AgentTab { key: AgentTabKey; label: string; href: string }
 
 const AGENT_BASE = "/call-center/agente";
@@ -32,6 +32,7 @@ const AGENT_TABS: ReadonlyArray<AgentTab & { can: (u: NavUser) => boolean }> = [
   { key: "evaluacion", label: "Evaluación", href: `${AGENT_BASE}/evaluacion`, can: canTryAgent },
   { key: "prueba-de-fuga", label: "Prueba de fuga", href: `${AGENT_BASE}/prueba-de-fuga`, can: canReviewAgentLeakTest },
   { key: "consumo", label: "Consumo del modelo", href: `${AGENT_BASE}/consumo`, can: canViewAgentUsage },
+  { key: "operacion", label: "Operación", href: `${AGENT_BASE}/operacion`, can: canViewAgentOperation },
 ];
 
 /** Subpestañas del agente que este usuario puede abrir. */
