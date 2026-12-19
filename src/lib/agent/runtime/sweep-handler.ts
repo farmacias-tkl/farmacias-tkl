@@ -7,8 +7,10 @@
  *
  *  1. Secreto sin cargar, corto o que no viaja entero en un encabezado → 503, sin tocar la base.
  *  2. Authorization: Bearer <secreto>, comparado en tiempo constante → si no coincide, 401 sin cuerpo.
- *  3. Con el agente apagado por la variable del servidor, o fuera de producción → 200 "off", sin tocar la base.
- *  4. Vacía el texto vencido y decide lo pendiente (production.ts) → 200 con cantidades.
+ *  3. Fuera de producción, o antes del cambio de base → 200 "off", sin tocar nada.
+ *  4. Vacía el texto vencido, también con el agente apagado (por la variable del servidor o por la
+ *     configuración: → 200 "off" con lo vaciado), y decide lo pendiente si está prendido → 200 con
+ *     cantidades (production.ts).
  *  5. Si algo falla → 500 sin detalle. Al registro va solo el tipo de error.
  *
  * La respuesta lleva solo el estado y cantidades: nunca un identificador, un texto ni un mensaje de error.

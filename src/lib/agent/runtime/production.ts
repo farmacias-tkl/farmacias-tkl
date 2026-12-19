@@ -25,7 +25,7 @@ import { effectiveMode, engineConfig, geoUsesOf, type ConfigMode } from "./confi
 import { DEFAULT_RETENTION_DAYS, loadCurrentConfig, purgeTurnText } from "./config-store";
 import { guardModel } from "./guard";
 import type { RuntimeRoot } from "./store";
-import { pendingConversations } from "./store";
+import { isMissingAgentTables, pendingConversations } from "./store";
 import { runtimeMode } from "./trigger";
 import { runConversation, type LeakState, type Off, type TurnContext, type WorkerDeps, type WorkerOutcome } from "./worker";
 
@@ -125,18 +125,42 @@ export async function runAfterMessage(externalConversationId: string, p: Product
 
 export interface SweepResult { mode: ConfigMode; pending: number; ran: number; turns: number; failed: number; purged: number }
 
+const NOTHING: SweepResult = { mode: "apagado", pending: 0, ran: 0, turns: 0, failed: 0, purged: 0 };
+
+/**
+ * Vacía el texto vencido. No depende de que el agente esté prendido: apagarlo —por la variable del
+ * servidor o por la configuración— no deja textos guardados más allá del plazo (21/12). Lee solo
+ * la configuración, para saber el plazo, y escribe solo sobre las decisiones vencidas: no lee
+ * ninguna conversación, no toma trabajo y no arma el modelo.
+ * `null`: las tablas todavía no existen (un despliegue anterior al cambio de base); no hay nada que vaciar.
+ */
+async function purgeExpired(p: Pick<ProductionDeps, "db" | "now">): Promise<{ purged: number; current: Awaited<ReturnType<typeof loadCurrentConfig>> } | null> {
+  try {
+    // Se pregunta por las tablas sin provocar un error: antes del cambio de base, el barrido no deja ruido en el registro.
+    const there = await p.db.$queryRawUnsafe<Array<{ ok: boolean }>>(`SELECT to_regclass('public."AgentTurn"') IS NOT NULL AND to_regclass('public."AgentRuntimeConfig"') IS NOT NULL AS ok`);
+    if (there[0]?.ok !== true) return null;
+    const current = await loadCurrentConfig(p.db);
+    return { current, purged: await purgeTurnText(p.db, current?.config?.retentionDays ?? DEFAULT_RETENTION_DAYS, p.now()) };
+  } catch (e) {
+    if (isMissingAgentTables(e)) return null;
+    throw e;
+  }
+}
+
 /**
  * El barrido periódico: vacía el texto vencido y decide lo que quedó pendiente (un proceso que se
  * cayó, un pico de mensajes). Una conversación que otro está decidiendo no se toca, y un mensaje ya
  * decidido no se decide de nuevo: el barrido no duplica decisiones ni gasto. El texto vencido se
- * vacía también con el agente apagado.
+ * vacía también con el agente apagado, por la variable del servidor o por la configuración.
+ * Fuera del despliegue de producción no se toca la base.
  */
 export async function sweep(p: ProductionDeps, options: { limit: number }): Promise<SweepResult> {
-  const { mode, current } = await currentMode(p);
-  // Con la variable apagada no se toca la base, tampoco para vaciar: no hay nada que el agente haya escrito desde este despliegue.
-  if (runtimeMode(p.env) === "apagado" || p.env.VERCEL_ENV !== "production") return { mode: "apagado", pending: 0, ran: 0, turns: 0, failed: 0, purged: 0 };
-  const purged = await purgeTurnText(p.db, current?.config?.retentionDays ?? DEFAULT_RETENTION_DAYS, p.now());
-  if (mode === "apagado") return { mode, pending: 0, ran: 0, turns: 0, failed: 0, purged };
+  if (p.env.VERCEL_ENV !== "production") return NOTHING;
+  const cleaned = await purgeExpired(p);
+  if (cleaned === null) return NOTHING;
+  const { purged, current } = cleaned;
+  const mode = effectiveMode(runtimeMode(p.env), current?.config ?? null);
+  if (mode === "apagado") return { ...NOTHING, purged };
   const deadline = p.enteredAt.getTime() + RUN_BUDGET_MS - 2 * CALL_MAX_MS;
   const ids = await pendingConversations(p.db, options.limit);
   let ran = 0, turns = 0, failed = 0;

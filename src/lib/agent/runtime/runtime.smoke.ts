@@ -607,6 +607,29 @@ async function main() {
       const { leakClearance } = await import("../../call-center/agent-runtime");
       assert.deepEqual(await leakClearance(db), { ok: false });
     });
+    await check("apagar el agente no impide vaciar el texto vencido, y vaciar no decide nada ni llama al modelo", async () => {
+      await fresh("q4", 58);
+      await x(`UPDATE "AgentTurn" SET "createdAt" = timezone('utc', now()) - interval '9 days' WHERE "conversationId" = 'q1'`);
+      await x(`UPDATE "AgentTurn" SET "text" = 'texto vencido', decision = '{"a":1}'::jsonb WHERE "conversationId" = 'q1'`);
+      const calls = await n(`SELECT count(*) AS n FROM "AgentModelCall"`), turnsBefore = await n(`SELECT count(*) AS n FROM "AgentTurn"`);
+      // La variable del servidor apagada (sin AGENT_RUNTIME_MODE), en producción.
+      let touched = 0;
+      const r = await sweep(production({ env: { VERCEL_ENV: "production" }, now: () => new Date(), enteredAt: new Date(), model: () => { touched++; return rulesModel(); }, knowledge: async () => { touched++; return knowledge; }, leakGate: async () => { touched++; return { ok: true }; } }), { limit: 10 });
+      assert.equal(r.mode, "apagado"); assert.ok(r.purged >= 1); assert.equal(r.ran, 0); assert.equal(r.turns, 0); assert.equal(r.pending, 0);
+      assert.equal(touched, 0);
+      assert.equal(await n(`SELECT count(*) AS n FROM "AgentTurn" WHERE "conversationId" = 'q1' AND ("text" IS NOT NULL OR decision IS NOT NULL)`), 0);
+      assert.equal(await n(`SELECT count(*) AS n FROM "AgentModelCall"`), calls); assert.equal(await n(`SELECT count(*) AS n FROM "AgentTurn"`), turnsBefore);
+      const s = await state("q4"); assert.ok(s.dirtySeq > s.doneSeq); assert.equal(s.leaseToken, null);
+      await x(`UPDATE "AgentConversationState" SET "doneSeq" = "dirtySeq" WHERE "conversationId" = 'q4'`);
+    });
+    await check("el barrido en un despliegue anterior al gate (sin las tablas) no falla, y fuera de producción no toca la base", async () => {
+      const missing = Object.assign(new Error("Raw query failed. Code: `42P01`. Message: `relation \"AgentRuntimeConfig\" does not exist`"), { code: "P2010", meta: { code: "42P01" } });
+      const noTables = { $queryRawUnsafe: async () => { throw missing; }, $executeRawUnsafe: async () => { throw missing; }, $transaction: async () => { throw missing; } };
+      assert.deepEqual(await sweep(production({ db: noTables, env: { VERCEL_ENV: "production" } }), { limit: 10 }), { mode: "apagado", pending: 0, ran: 0, turns: 0, failed: 0, purged: 0 });
+      assert.deepEqual(await sweep(production({ db: noTables, env: ON }), { limit: 10 }), { mode: "apagado", pending: 0, ran: 0, turns: 0, failed: 0, purged: 0 });
+      const noDb = { $queryRawUnsafe: async () => { throw new Error("no debería leer"); }, $executeRawUnsafe: async () => { throw new Error("no debería escribir"); }, $transaction: async () => { throw new Error("no"); } };
+      assert.deepEqual(await sweep(production({ db: noDb, env: { AGENT_RUNTIME_MODE: "sombra", VERCEL_ENV: "preview" } }), { limit: 10 }), { mode: "apagado", pending: 0, ran: 0, turns: 0, failed: 0, purged: 0 });
+    });
 
     // 5. La separación de la sombra
     await check("ninguna de las corridas dejó una acción para publicar", async () => {
