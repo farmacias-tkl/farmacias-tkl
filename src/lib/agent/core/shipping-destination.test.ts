@@ -54,5 +54,29 @@ test("la calle sola se completa con el barrio; la que ya trae localidad, o un ba
   assert.equal(withArea({ text: "Calle Melliza 300", kind: "address" }, null)?.text, "Calle Melliza 300");
 });
 
+test("revisión de Codex: quien recibe no es el lugar («para Pilar, mi hermana»)", () => {
+  for (const text of ["El envío es para Pilar, mi hermana", "es para Flores, mi hermana", "el pedido es para Pilar que es mi mamá", "el envío es para mi hermana Pilar", "es para Flores, una amiga"]) {
+    assert.deepEqual(areaSaid(text, KNOWN), { area: null, elsewhere: true }, text);
+  }
+  // Y lo que había dicho antes deja de valer: no se sabe a dónde va.
+  assert.equal(destinationArea(["estoy en Recoleta", "El envío es para Flores, mi hermana"], KNOWN), null);
+  // Sin nada que diga que es una persona, es el lugar.
+  assert.deepEqual(areaSaid("el envío es para Flores", KNOWN), { area: "Flores", elsewhere: true });
+});
+
+test("revisión de Codex: una corrección del destino reemplaza al anterior, y vale la última", () => {
+  assert.deepEqual(areaSaid("Es para Villa Ficticia", KNOWN), { area: "Villa Ficticia", elsewhere: true });
+  assert.equal(destinationArea(["estoy en Recoleta", "Es para Villa Ficticia"], KNOWN), "Villa Ficticia");
+  for (const text of ["Estoy en Villa Ficticia pero es para Recoleta\nPerdón, mejor en Villa Ficticia", "pero es para Recoleta\nperdón, es en Villa Ficticia", "es para Recoleta\nno, es para Villa Ficticia", "el envío es para Recoleta\nal final va a Villa Ficticia"]) {
+    assert.equal(areaSaid(text, KNOWN).area, "Villa Ficticia", text);
+  }
+  assert.equal(destinationArea(["Estoy en Villa Ficticia pero es para Recoleta", "Perdón, mejor en Villa Ficticia"], KNOWN), "Villa Ficticia");
+  // Corrige a un lugar que no se reconoce: el anterior no queda.
+  assert.equal(destinationArea(["estoy en Recoleta", "Es para Pueblo Desconocido"], KNOWN), null);
+  assert.deepEqual(areaSaid("pero es para Recoleta\nperdón, es para Pueblo Desconocido", KNOWN), { area: null, elsewhere: true });
+  // Un producto o un texto largo después de «es para» no es un destino: lo dicho antes queda.
+  for (const text of ["es para un jarabe inventado de 200 ml", "es para hoy", "va a ser para la tarde", "es para mañana"]) assert.equal(destinationArea(["estoy en Recoleta", text], KNOWN), "Recoleta", text);
+});
+
 console.log(`\nshipping-destination: ${passed} ok, ${failures.length} fail`);
 if (failures.length) process.exit(1);

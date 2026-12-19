@@ -25,22 +25,46 @@ function listed(name: string, known: readonly string[]): string | null {
 }
 const areaOf = (place: PlaceText | null, known: readonly string[]): string | null => (place !== null && place.kind === "area" ? listed(place.text, known) : null);
 
+/** Con lo que arranca una corrección: "perdón, …", "no, …", "al final …", "mejor …". */
+const LEAD = /^\s*(?:(?:perd[oó]n(?:ame|á)?|no|ah|uy|disculp[aáe]n?|bueno|igual|al final|en realidad)[\s,.:]+)*/iu;
+/** "Mejor en Villa Ficticia", "mejor a Munro": la corrección dicha sin verbo. */
+const BETTER = /^mejor\s+(?:es\s+|ser[ií]a\s+)?(?:en|para|a)\s+([^,.;?!¿¡\n]+)/iu;
+/** Quien lo recibe, no un lugar: "…, mi hermana", "que es mi mamá", "mi hermana Pilar". */
+const PERSON = /(?<!\p{L})(?:mi|mis|una?|su|la|el|lo de)\s+(?:herman[oa]s?|mam[aá]|madre|pap[aá]|padre|hij[oa]s?|abuel[oa]s?|t[ií][oa]s?|espos[oa]|marido|mujer|novi[oa]|pareja|suegr[oa]|amig[oa]s?|vecin[oa]s?|prim[oa]s?|jef[ae]|sobrin[oa]s?|niet[oa]s?|cu[nñ]ad[oa]|compa[nñ]er[oa]|se[nñ]ora?|familiar|conocid[oa])(?!\p{L})/iu;
+
 /**
- * El barrio o la localidad que nombra ese mensaje del cliente para el envío. `elsewhere`: dijo que
- * el envío va a otro lado que donde está; si ese lado no se reconoce, `area` es `null` y lo que
- * había dicho antes deja de valer.
+ * El barrio o la localidad que nombra ese mensaje del cliente para el envío. `elsewhere`: dijo a
+ * dónde va el envío ("pero es para…", "Es para…", "mejor en…"); si ese lado no se reconoce, o es
+ * quien lo recibe y no un lugar, `area` es `null` y lo que había dicho antes deja de valer.
+ * Se lee línea por línea hasta el final: vale lo último que dijo.
  */
 export function areaSaid(text: string, known: readonly string[] = []): { area: string | null; elsewhere: boolean } {
-  let area: string | null = null;
-  for (const line of text.split(/\n+/).map((part) => part.trim()).filter((part) => part !== "")) {
-    const other = ELSEWHERE.exec(line);
-    if (other !== null && /(?<!\p{L})(?:pero|aunque|env[ií]o|pedido)(?!\p{L})/iu.test(line.slice(0, other.index + other[0].length - other[1].length))) {
-      return { area: areaOf(placeText(other[1].trim(), known), known), elsewhere: true };
+  let said: { area: string | null; elsewhere: boolean } = { area: null, elsewhere: false };
+  for (const raw of text.split(/\n+/).map((part) => part.trim()).filter((part) => part !== "")) {
+    const corrects = (LEAD.exec(raw)?.[0] ?? "").trim() !== "";
+    const line = raw.replace(LEAD, "");
+    const other = ELSEWHERE.exec(line) ?? BETTER.exec(line);
+    if (other !== null) {
+      const name = other[other.length - 1].trim(), rest = line.slice(other.index + other[0].length);
+      // Dicho con "pero", "aunque", "el envío" o "el pedido" adelante, o al empezar la línea ("Es para Munro"): dice a dónde va.
+      const marked = /(?<!\p{L})(?:pero|aunque|env[ií]o|pedido)(?!\p{L})/iu.test(line.slice(0, other.index + other[0].length - other[other.length - 1].length));
+      const starts = other.index === 0;
+      if (marked || starts) {
+        // "para Pilar, mi hermana", "para mi hermana": es quien lo recibe. No se sabe a dónde va.
+        const person = PERSON.test(name) || (/^\s*(?:,|que\s)/u.test(rest) && PERSON.test(rest.slice(0, 40)));
+        const area = person ? null : areaOf(placeText(name, known), known);
+        // Al empezar la línea, sin nada que lo marque, lo que no se reconoce cuenta como un lugar solo si está escrito como un nombre ("Es para Pueblo Desconocido").
+        // "es para hoy", "es para un jarabe de 200 ml" no dicen nada del destino.
+        if (area !== null || person || marked || corrects || (/^\p{Lu}/u.test(name) && name.split(/\s+/).length <= 3 && !/\d/.test(name))) { said = { area, elsewhere: true }; continue; }
+      }
     }
     const again = AGAIN.exec(line);
-    area = areaOf(shippingPlace(line, known), known) ?? (again === null ? null : areaOf(placeText(again[1], known), known)) ?? area;
+    const area = areaOf(shippingPlace(line, known), known) ?? (again === null ? null : areaOf(placeText(again[1], known), known));
+    // Una corrección a un lugar que no se reconoce ("perdón, es en Pueblo Desconocido") también deja sin efecto lo anterior.
+    if (area !== null) said = { area, elsewhere: false };
+    else if (corrects && again !== null && shippingPlace(line, known)?.kind !== "address") said = { area: null, elsewhere: true };
   }
-  return { area, elsewhere: false };
+  return said;
 }
 
 /** El último barrio o localidad que dijo para el envío, entre esos mensajes del cliente (del más viejo al más nuevo). */
