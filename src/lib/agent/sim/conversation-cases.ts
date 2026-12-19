@@ -1281,6 +1281,54 @@ export const CONVERSATIONS: Conversation[] = [
         knowledge: "envio_costo", base: DEFAULT_BASE, state: { branchId: null }, script: order,
         steps: [start, c("lo retiro", { outcome: "aclaracion", says: ["sucursal"], note: ["cantidad: dos", "cantidad: una"], modelCalls: 0 })],
       },
+      // ── Segunda pasada (22/12) · Lo que informó Codex ──
+      // Un producto que ya está en el pedido, nombrado al decir la modalidad: no se agrega otro renglón, lea lo que lea el modelo.
+      ...["El jarabe inventado lo retiro", "lo paso a buscar al jarabe inventado", "Retiro yo el jarabe inventado, gracias", "El jarabe inventado.  Lo retiro"].map((text, i): Conversation => ({
+        name: `pedido-nombra-un-producto-que-ya-esta-no-agrega-otro-renglon-${i + 1}`, about: `Lo que informó Codex: «${text}», y el modelo devuelve el jarabe como un producto. Ya está en el pedido y nada dice que quiera otro: quedan los dos renglones`,
+        knowledge: "envio_costo", base: DEFAULT_BASE, state: { branchId: null }, script: order,
+        steps: [start, c(text, { outcome: "aclaracion", says: ["sucursal"], note: ["retiro", "1. jarabe inventado", "cantidad: dos", "2. crema inventada", "cantidad: una"], noteNot: ["3. "] }, read([{ kind: "item", product: "jarabe inventado", quantity: null, span: "jarabe inventado" }]))],
+      })),
+      {
+        name: "pedido-nombra-un-producto-que-ya-esta-con-otra-cantidad-avisa", about: "Si el modelo lo devuelve como un producto con otra cantidad, no se sabe si es otro o una corrección: no se agrega ni se cambia, y la ficha avisa",
+        knowledge: "envio_costo", base: DEFAULT_BASE, state: { branchId: null }, script: order,
+        steps: [start, c("Lo retiro, tres del jarabe inventado", { outcome: "aclaracion", says: ["sucursal"], note: ["retiro", "cantidad: dos", "cantidad: una", "no pudo leer"], noteNot: ["3. "] }, read([{ kind: "item", product: "jarabe inventado", quantity: "tres", span: "tres del jarabe inventado" }]))],
+      },
+      {
+        name: "pedido-pide-otro-del-mismo-producto-si-agrega", about: "El control: pide otro del mismo producto con todas las letras. Ahí sí se anota",
+        knowledge: "envio_costo", base: DEFAULT_BASE, state: { branchId: null }, script: order,
+        steps: [start, c("Agregame otro jarabe inventado", { outcome: "aclaracion", note: ["3. jarabe inventado"] }, read([{ kind: "item", product: "jarabe inventado", quantity: "uno", span: "otro jarabe inventado" }]))],
+      },
+      // Lo que resta del mensaje después de leer la modalidad: un producto nuevo también se lee.
+      ...["Lo retiro y dos gasas inventadas", "dos gasas inventadas, y lo paso a buscar", "Paso a retirarlo. Dos gasas inventadas también"].map((text, i): Conversation => ({
+        name: `pedido-dice-la-modalidad-y-un-producto-nuevo-${i + 1}`, about: `Lo que informó Codex: «${text}». El producto nuevo no se pierde por haber leído la modalidad`,
+        knowledge: "envio_costo", base: DEFAULT_BASE, state: { branchId: null }, script: order,
+        steps: [start, c(text, { outcome: "aclaracion", says: ["sucursal"], note: ["retiro", "cantidad: dos", "cantidad: una", "3. gasas inventadas"], noteNot: ["no pudo leer"] }, read([{ kind: "item", product: "gasas inventadas", quantity: "dos", span: "gasas inventadas" }]))],
+      })),
+      {
+        name: "pedido-dice-la-modalidad-y-algo-mas-que-el-modelo-no-puede-leer", about: "Lo que resta del mensaje no se pudo leer: el retiro queda y la ficha avisa que hay algo sin leer",
+        knowledge: "envio_costo", base: DEFAULT_BASE, state: { branchId: null }, script: order,
+        steps: [start, c("Lo retiro y dos gasas inventadas", { outcome: "aclaracion", says: ["sucursal"], note: ["retiro", "cantidad: dos", "cantidad: una", "no pudo leer"], noteNot: ["3. "] }, read([{ kind: "item", product: "vendas", quantity: "cinco", span: "cinco vendas" }]))],
+      },
+      // La respuesta a «¿a qué dirección?» va tapada entera para el modelo: si ahí corrige el pedido, no se puede comprobar, y la ficha avisa.
+      ...["Mejor tres del jarabe inventado y lo retiro", "lo paso a buscar. Que sean tres jarabes inventados", "No, lo retiro; y del jarabe inventado mejor tres"].map((text, i): Conversation => ({
+        name: `pedido-corrige-la-cantidad-al-contestar-la-direccion-${i + 1}`, about: `Lo que informó Codex: se le preguntó la dirección y contesta «${text}». El modelo no llega a leerlo: la cantidad queda como estaba, y la ficha avisa que hay un cambio sin leer`,
+        knowledge: "envio_costo", base: DEFAULT_BASE, state: { branchId: null }, script: order,
+        steps: [start, c("con envío a domicilio", { outcome: "aclaracion", says: ["dirección"] }),
+          c(text, { outcome: "aclaracion", says: ["sucursal"], note: ["retiro", "no pudo leer"], noteNot: ["3. "] }, read([{ ...three, span: "tres del jarabe inventado" }]))],
+      })),
+      ...["Lo retiro y dos gasas inventadas", "dos gasas inventadas más. Lo paso a buscar"].map((text, i): Conversation => ({
+        name: `pedido-suma-un-producto-al-contestar-la-direccion-${i + 1}`, about: `Se le preguntó la dirección y contesta «${text}»: el modelo no llega a leer el producto nuevo. El retiro queda, y la ficha avisa que hay algo sin leer`,
+        knowledge: "envio_costo", base: DEFAULT_BASE, state: { branchId: null }, script: order,
+        steps: [start, c("con envío a domicilio", { outcome: "aclaracion", says: ["dirección"] }),
+          c(text, { outcome: "aclaracion", says: ["sucursal"], note: ["retiro", "cantidad: dos", "cantidad: una", "no pudo leer"] }, read([{ kind: "item", product: "gasas inventadas", quantity: "dos", span: "gasas inventadas" }]))],
+      })),
+      {
+        name: "pedido-contesta-la-direccion-y-nada-mas-no-avisa", about: "El control: contesta la dirección, o solo que lo retira. No hay nada sin leer y la ficha no avisa",
+        knowledge: "envio_costo", base: DEFAULT_BASE, state: { branchId: null }, script: order,
+        steps: [start, c("con envío a domicilio", { outcome: "aclaracion", says: ["dirección"] }),
+          c("Calle Inventada 1234, 2 B, Recoleta", { outcome: "aclaracion", note: ["Dirección: recibida"], noteNot: ["no pudo leer"] }),
+          c("mejor lo retiro, gracias", { outcome: "aclaracion", says: ["sucursal"], note: ["retiro"], noteNot: ["no pudo leer"] })],
+      },
     ];
   })(),
 ];

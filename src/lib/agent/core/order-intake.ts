@@ -481,6 +481,13 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
     const said = wordsOf(raw).map(stem);
     const touches = hasOrder(form) && !asks && active().some((i) => wordsOf(i.product).some((w) => w.length >= 4 && said.includes(stem(w))));
     const wanted = q?.kind === "items" || requests || (hasOrder(form) && !asks && plain && (!resolved || touches));
+    // Lo que el modelo no llega a ver (segunda pasada, 22/12): la respuesta a «¿a qué dirección?» va tapada entera. Si el código leyó ahí la
+    // modalidad y el mensaje dice algo más (nombra un producto del pedido, o le queda una parte que el código no leyó y no es un lugar), no hay
+    // cómo comprobarlo: lo anotado queda como estaba y la ficha avisa que hay algo sin leer.
+    const unseen = /\p{L}{3}/u.test(raw) && !/\p{L}{3}/u.test(safe.replace(/\[[^\]]*\]/g, ""));
+    const rest = () => raw.split(/[,.;\n]+|\s+(?:y|e|pero)\s+/i).map((clause) => clause.trim()).filter((clause) => /\p{L}{4}/u.test(clause) && readMode(clause, true) === null
+      && !isClosingOnly(clause) && !isGreetingOnly(clause) && placeText(clause) === null && matchBranch(clause, branches, false).kind === "none");
+    if (unseen && plain && hasOrder(form) && !asks && mode !== null && (touches || rest().length > 0)) form.itemsUnread = true;
     if (wanted && plain) {
       const checked = await extract(run);
       if (checked === null) { if (requests || q?.kind === "items" || touches) { form.itemsUnread = true; if (namesContraceptive(raw)) form.contraceptive = true; } }
@@ -490,6 +497,11 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
           if (x === null) continue;
           const at: Meta = { ...meta, messageId: x.messageId };
           const { product, presentation, concentration, quantity } = x.fields;
+          // Un producto que ya está en el pedido, en un mensaje que no pide nada (se lo leyó porque lo nombra al decir otra cosa): para anotarlo de
+          // nuevo tiene que haber evidencia de que quiere otro (segunda pasada, 22/12). Nombrado y nada más, no cambia nada; con otra cantidad u
+          // otra presentación no se sabe si es otro o una corrección: no se toca, y la ficha avisa.
+          const already = x.kind === "item" && !requests && q?.kind !== "items" ? itemFor(product) : null;
+          if (already) { if (quantity !== null || presentation !== null || concentration !== null) form.itemsUnread = true; continue; }
           if (x.kind === "item" && product !== null) {
             addItem(form, { product, presentation, concentration, quantity, contraceptive: x.contraceptive }, knowledge?.productClarification?.(product) ?? null, at);
             form.started = true;
