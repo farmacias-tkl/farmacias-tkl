@@ -1788,6 +1788,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
       services: services.map((o) => o.option),
       // Sin nombrar ninguna ahora ("¿y en la otra?"), la única que nombró en la conversación.
       plan: planInTalk(s, knowledge, form) ?? askedInsurers.filter(isContraceptivePlan).map((id) => knowledge.insurerDisplayName(id))[0] ?? null,
+      fareByCode: fareGeo !== null,
       insurers: askedInsurers.length > 0 ? askedInsurers : namedInsurers.length === 1 ? namedInsurers : [],
       insurerAt: (id, ids) => insurerAt(id, ids.length === 1 ? ids[0] : null, ids.length > 1 ? ids : []),
       benefits: benefitFacts,

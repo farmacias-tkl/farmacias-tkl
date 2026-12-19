@@ -234,7 +234,8 @@ export function revalidate(decision: Decision, whole: ConversationSnapshot, deps
   if (decision.redacted !== undefined) {
     const open = (at: Date) => JSON.stringify(deps.knowledge?.openBranchesNow?.(new Date(at)) ?? []);
     if (deps.knowledge === null || arDay(decision.decidedAt) !== arDay(s.now) || (decision.redacted.topics.includes("horarios") && open(decision.decidedAt) !== open(s.now))
-      || closingText(decision.redacted.pending, answerWhen(deps.knowledge, new Date(s.now)), decision.redacted.plan ?? null) !== decision.redacted.closing) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
+      // El cierre es el de siempre, o el que pide la calle si el costo lo calcula el código.
+      || ![false, ...(faresByCode(s, deps.knowledge) ? [true] : [])].some((byCode) => closingText(decision.redacted?.pending ?? [], answerWhen(deps.knowledge as KnowledgeSource, new Date(s.now)), decision.redacted?.plan ?? null, byCode) === decision.redacted?.closing)) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
   }
 
   // 5. Una respuesta lista: lo que cita tiene que seguir valiendo, y el modo la tiene que permitir.

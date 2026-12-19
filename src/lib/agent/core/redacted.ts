@@ -104,6 +104,8 @@ export interface RedactedContext {
   insurerAt(id: string, places: readonly string[]): InsurerOutcome;
   /** El plan anticonceptivos con que consulta, si es ese: su envío dentro de CABA es sin cargo. */
   plan: string | null;
+  /** El costo del envío lo calcula el código: el cierre pide la calle y la altura. */
+  fareByCode?: boolean;
   /** Ya se le preguntó de qué producto quiere el precio. */
   priceAsked: boolean;
   compose(input: Omit<ComposeInput, "messages">): Promise<{ ok: true; value: ComposeOutput } | { ok: false; failure: ModelFailure }>;
@@ -523,7 +525,7 @@ async function reply(c: RedactedContext): Promise<Decision> {
   const pending = [...new Set([...composed.pending.filter((n) => n <= ownQueries && !(askPrice && kinds[n - 1] === "precio")).map((n) => kinds[n - 1]), ...extra])];
   // Nada para decir: pasa a una persona, con el aviso de siempre.
   if (composed.text === "" && !askPrice && !pending.includes("costo_envio")) return derive(price !== undefined ? "PRICE_TO_PERSON" : "NO_ENTRY");
-  const closing = closingText(pending, answerWhen(knowledge, now), c.plan);
+  const closing = closingText(pending, answerWhen(knowledge, now), c.plan, c.fareByCode === true);
   const text = [composed.text, closing, ...(askPrice ? [PRICE_ASK_TEXT] : [])].filter((t) => t !== "").join(" ");
   if (text.length > MAX_REPLY_CHARS) return rejected("TOO_LONG", secondReading);
   if (c.mentionsContact(text)) return rejected("PERSONAL_DATA_SHAPE", secondReading);

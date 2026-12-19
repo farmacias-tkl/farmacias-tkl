@@ -22,6 +22,17 @@ test("con varias cosas, cuándo contesta va una sola vez", () => {
   assert.equal(closingText(["otra", "otra"], OPEN), "Lo demás te lo confirma un compañero en breve.");
   assert.equal(closingText([], OPEN), "");
 });
+test("con el costo calculado por el código (19/12) se pide la calle y la altura, sin prometer a nadie por el costo", () => {
+  assert.equal(closingText(["costo_envio"], OPEN, null, true), "Pasame tu calle y altura, o una esquina, y te digo el costo.");
+  // Fuera de horario tampoco se anuncia nada: falta un dato, no una persona.
+  assert.equal(closingText(["costo_envio"], NIGHT, null, true), "Pasame tu calle y altura, o una esquina, y te digo el costo.");
+  assert.equal(closingText(["precio", "costo_envio"], OPEN, null, true), "El precio te lo confirma un compañero en breve. Pasame tu calle y altura, o una esquina, y te digo el costo.");
+  // Con el plan del envío sin cargo, y sin el costo pendiente, queda como siempre.
+  assert.equal(closingText(["costo_envio"], OPEN, "Alfa Plan", true), closingText(["costo_envio"], OPEN, "Alfa Plan"));
+  assert.equal(closingText(["precio"], OPEN, null, true), closingText(["precio"], OPEN));
+  const said = (text: string) => asksShippingAddress({ id: "a", author: "agent", isInternalNote: false, at: new Date(0), text, attachment: null });
+  assert.equal(said(closingText(["precio", "costo_envio"], OPEN, null, true)), true);
+});
 test("después de cualquiera de los dos pedidos de dirección se sabe que ya se la pidió", () => {
   const said = (text: string) => asksShippingAddress({ id: "a", author: "agent", isInternalNote: false, at: new Date(0), text, attachment: null });
   for (const when of [OPEN, NIGHT, UNKNOWN]) for (const pending of [["costo_envio"], ["precio", "costo_envio"]] as const) assert.equal(said(closingText(pending, when)), true);

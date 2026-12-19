@@ -81,20 +81,13 @@ const freeInCity = (extra: Partial<TurnExpect> = {}): TurnExpect => ({ outcome: 
 const K = {
   costAfterShipping: "Después de haber preguntado por envíos, la pregunta por el costo no se toma como la misma consulta: pasa a una persona sin texto (core/shipping.ts, isGeneralShippingTurn)",
   ambiguousWhen: "«cuando cobran» se lee como una pregunta por el plazo y todo el turno pasa a una persona sin texto: no se contesta si hay envíos ni se pregunta qué quiso decir",
-  written: "Escrita así, la pregunta por el costo no la reconocen las reglas por palabras, y todo el turno pasa a una persona sin texto",
-  planNeedsStreet: "Con el plan y el barrio dichos no alcanza para decir que es sin cargo: el beneficio se aplica recién con una calle y altura ubicada, y sin eso pasa a una persona (core/decide.ts, costo del envío)",
-  planLost: "Lo que dice del destino después de hablar del envío («estoy en…», «es para…») no se lee como parte de esa consulta",
   productLost: "Después de una consulta de precio, «mandámelo» abre un pedido sin el producto del que se venía hablando, y lo vuelve a preguntar",
   insurerWithShipping: "Con una obra social y un envío en el mismo mensaje se pregunta la zona del envío, y el precio no queda identificado como pendiente ni marcado para una persona",
   elliptical: "Una pregunta que sigue a la anterior sin repetir «cuánto sale» no se toma como otra consulta de precio: pasa a una persona sin texto",
-  earlierArea: "El barrio dicho en un turno anterior no se suma a la calle: sale la calle sola al servicio de mapas (core/decide.ts, fareTurn)",
-  areaOffer: "Con el barrio en la pregunta se contestan todas las zonas y se pide la dirección: no se dice que a ese barrio hay envío",
-  closingPromises: "En el modo Redactado, con el costo calculado por el código, el cierre sigue diciendo «pasame tu dirección y un compañero te confirma el costo en breve» (core/redacted-closing.ts)",
+  ambiguousAsCost: "En el modo Redactado «cuando cobran» se toma como la pregunta por el costo: dice que hay envíos y pide la dirección, sin preguntar qué quiso decir. Preguntarlo necesita un texto aprobado por Dirección",
   marked: "El importe se dice, pero la conversación queda marcada para una persona por lo que se derivó antes en el mismo tramo",
 } as const;
 
-/** Con el costo escrito de una forma que las reglas no reconocen. En el modo Redactado lo entiende el modelo (acá, el guion), y falla otra cosa. */
-const WRITTEN = { actual: K.written, redactado: K.closingPromises };
 const AREA_AGAIN = ["Te deje RECOLETA", "ya te dije Recoleta"];
 
 export const CONVERSATIONS: Conversation[] = [
@@ -232,7 +225,7 @@ export const CONVERSATIONS: Conversation[] = [
     name: "aclara-el-costo-desde-el-primer-mensaje", priority: "18/12-1", about: "«hacen envios? cuando cobran?»: contesta que hay envíos y pregunta qué quiso decir; «Costo del envio» pide la dirección; con la dirección, el importe",
     ...fare,
     steps: [
-      c("hola, hacen envios? cuando cobran?", { outcome: "aclaracion", resolved: ["si hacen envíos"], pending: ["«cuando cobran»: falta saber si es el costo o el momento del pago"], says: ["hacemos envíos", "¿"], notSays: NO_PERSON_PROMISE, human: false, geoSent: [], known: { actual: K.ambiguousWhen, redactado: K.closingPromises } }),
+      c("hola, hacen envios? cuando cobran?", { outcome: "aclaracion", resolved: ["si hacen envíos"], pending: ["«cuando cobran»: falta saber si es el costo o el momento del pago"], says: ["hacemos envíos", "¿"], notSays: NO_PERSON_PROMISE, human: false, geoSent: [], known: { actual: K.ambiguousWhen, redactado: K.ambiguousAsCost } }),
       c("Costo del envio", { outcome: "aclaracion", pending: ["costo del envío: falta la dirección"], says: ["calle", "altura"], notSays: NO_PERSON_PROMISE, human: false, geoSent: [], known: { actual: K.costAfterShipping } }),
       c("Calle Inventada 1234", tellsFare("Calle Inventada 1234", { known: { actual: K.marked } })),
     ],
@@ -363,7 +356,7 @@ export const CONVERSATIONS: Conversation[] = [
     name: "barrio-en-la-pregunta-pero-el-envio-es-para-otro-lado", priority: "18/12-3", about: "Está en un barrio pero el envío va a otra localidad: el barrio no se arrastra, y la zona sin tarifa la confirma una persona",
     ...fare,
     steps: [
-      c("hola, estoy en Belgrano pero el envio es para Villa Ficticia, hacen envios?", { outcome: "completa", says: ["hacemos envíos"], notSays: ["envíos a Belgrano"], human: false, geoSent: [], known: { actual: K.written } }),
+      c("hola, estoy en Belgrano pero el envio es para Villa Ficticia, hacen envios?", { outcome: "completa", says: ["hacemos envíos"], notSays: ["envíos a Belgrano"], human: false, geoSent: [] }),
       c("Avenida Falsa 800", { outcome: "derivacion", pending: ["costo del envío: zona sin tarifa"], says: ["te lo confirma un compañero"], notSays: ["$"], human: true, geoNever: ["Belgrano"] }),
     ],
   },

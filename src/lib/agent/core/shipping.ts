@@ -96,6 +96,8 @@ const isFiller = (text: string): boolean => {
   return only(t) || isGreetingOnly(t) || isClosingOnly(t) || (lives !== null && only(t.slice(0, lives.index)) && !BEYOND.test(t));
 };
 
+/** Dónde está y a dónde va el envío, dicho junto con la consulta. */
+const ELSEWHERE = /(?<!\p{L})(?:estoy|estamos|vivo|soy|somos)\s+(?:en|de)\s+(?:[\p{L}.]+\s+){1,4}?(?:pero|aunque)\s+(?:(?:el|lo\s+del)\s+(?:env[ií]o|pedido)\s+)?(?:es|ser[ií]a|va|ir[ií]a)\s+(?:para|a)\s+[\p{L}.]+(?:\s+[\p{L}.]+){0,3}?\s*(?=,|$)/iu;
 const SENTENCES = /[.;?!¿¡\n]+/;
 const patterns = { cost: SHIPPING_QUERY_PATTERNS.COSTO.map(compiled), reach: SHIPPING_QUERY_PATTERNS.ALCANCE.map(compiled), when: SHIPPING_QUERY_PATTERNS.PLAZO.map(compiled) };
 const some = (rx: readonly RegExp[], text: string) => rx.some((r) => r.test(text));
@@ -109,7 +111,9 @@ const isPlaceOrFiller = (text: string): boolean => text.split(/,|\s+[yo]\s+/u).e
 /** Una consulta general, entera: lo que la rodea no agrega nada que haya que contestar. */
 function isGeneralSentence(written: string, talkingOfShipping: boolean, daysAnswered?: (sentence: string) => boolean): boolean {
   // El día por el que pregunta, si es uno de los que el código sabe contestar, no saca la consulta de acá. "¿Hasta qué hora…?" de ese día, tampoco.
-  const sentence = daysAnswered?.(written) === true ? withoutDays(written).replace(/(?<!\p{L})(?:hasta|a|en)\s+qu[eé]\s+hora(?:rio)?s?(?!\p{L})/giu, " ").replace(/\s+/g, " ") : written;
+  const whole = daysAnswered?.(written) === true ? withoutDays(written).replace(/(?<!\p{L})(?:hasta|a|en)\s+qu[eé]\s+hora(?:rio)?s?(?!\p{L})/giu, " ").replace(/\s+/g, " ") : written;
+  // "Estoy en Belgrano pero el envío es para Villa Ficticia": dice a dónde va, no pregunta otra cosa (19/12).
+  const sentence = whole.replace(ELSEWHERE, " ");
   if (BEYOND.test(sentence) || OF_SOMETHING.test(sentence) || some(patterns.when, sentence)) return false;
   if (ONLY_PRICE.test(sentence)) return talkingOfShipping;
   const found = [SHIPPING_REACH.exec(sentence), SHIPPING_COST.exec(sentence)].filter((m) => m !== null).sort((a, b) => a.index - b.index);
