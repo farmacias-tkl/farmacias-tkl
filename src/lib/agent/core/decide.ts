@@ -996,7 +996,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   const derive = (reason: DecisionReason, extra: Partial<Decision> = {}): Decision => ({ ...base, action: "derive", reason, needsHuman: true, ...extra });
 
   // La toma de pedido (rama 3). Con la ficha como está, el próximo paso lo decide el código y el
-  // texto también es suyo. El permiso es el del tema "pedidos y pagos": sin él queda como sugerencia.
+  // texto también es suyo. El permiso es el del tema "pedidos y pagos": sin él pasa a una persona, sin texto.
   // Una pregunta no marca la conversación (el agente la está atendiendo), salvo que haya una
   // receta, que siempre mira una persona, o que el pedido ya esté en manos del equipo; el pedido
   // terminado, o una sugerencia, sí.
@@ -1458,9 +1458,13 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   const deliveryZones = knowledgeOrNull?.deliveryZones?.() ?? [];
   const zoneAsked = lastAgentText !== null && sinceLastReply.length > 0 && lastAgentText.includes(ASK_DELIVERY_ZONE_START);
   const deliveryTalk = deliveryZones.length > 0 && (zoneAsked || (asked.insurerIds.length > 0 && SAYS_DELIVERY.test(turnQuery)));
+  // Con el tema "envíos" fuera del alcance no se resuelve el despacho (tercera pasada, 23/12): ni la zona que ubicó un pedido ni la que nombra
+  // el cliente. La zona queda sin saberse, y lo que dependa de ella pasa a una persona (más abajo, en `insurerAt`): no se le pregunta.
+  const shippingOn = enabledTopics.includes("envios");
   const deliveryOriginId = ((): string | null | undefined => {
     if (deliveryZones.length === 0) return undefined;
     const inOrder = form !== null && hasOrder(form);
+    if (!shippingOn) return inOrder ? undefined : null;
     if (inOrder && form.delivery?.originBranchId != null) return form.delivery.originBranchId;
     const zonePlaces = { zones: deliveryZones, branches: branches ?? [] };
     const said = publicMessages.filter((m) => m.author === "customer" && m.text !== null && inThisSegment(m));
@@ -1492,6 +1496,8 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     const about: InsurerMode = asMode ?? (insurerMode === "delivery" && spoken.kind === "branches" && spoken.current && !SAYS_DELIVERY.test(turnQuery) ? "inquiry" : insurerMode === "inquiry" && deliveryTalk ? "delivery" : insurerMode);
     // En una consulta por una zona se contesta con todas las de ahí, aunque se sepa la sucursal.
     const outcome = insurerOutcome(id, { knowledge: knowledgeOrNull, mode: about, branchId: about === "inquiry" && zoneIds.length > 1 ? null : at, zoneIds, branchNames, deliveryOriginId });
+    // Con envíos apagado, una respuesta que depende de a dónde va el envío no se arma ni se pregunta la zona: pasa a una persona.
+    if (!shippingOn && outcome.ok && outcome.template === "INSURER_ASK_ZONE") return { ok: false, reason: "INSURER_NO_DATA" };
     // Los nombres los carga una persona: el texto armado se mira igual que cualquier texto que sale.
     return outcome.ok && (outcome.text.length > MAX_REPLY_CHARS || leakCodes(outcome.text).length > 0 || INSURER_DENIAL.test(outcome.text) || mentionsContact(outcome.text, contactNames))
       ? { ok: false, reason: "INSURER_NO_DATA" } : outcome;
