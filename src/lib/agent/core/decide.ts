@@ -1476,6 +1476,13 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     }
     // Lo que no parece una calle (habla de él, o de su salud) no sale al servicio de mapas.
     if (place !== null && place.kind === "address" && !looksLikeStreet(streetOf(place))) place = null;
+    // Un barrio o una localidad de la planilla: las sucursales de ahí, todas. `offer`: se le ofrece medir desde una calle.
+    const label = knownPlaceIn(turnQuery, places);
+    const byLabel = (offer: boolean): Decision | null => {
+      if (label === null || !isPlainName(label)) return null;
+      const ids = branches.filter((b) => [b.locality ?? "", ...(b.neighborhoods ?? [])].some((zone) => zone !== "" && areaKey(zone) === areaKey(label))).map((b) => b.id);
+      return said(ids, (items) => nearPlaceText(label, items, offer));
+    };
     if (geo !== null && place !== null && place.kind === "address") {
       const found = await locateMessage(geo, place, undefined, places);
       if (found?.ok) {
@@ -1483,15 +1490,16 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
         const near = measured.filter((m, i) => i === 0 || (i < 3 && m.km <= ALSO_NEAR_KM)).map((m) => m.id);
         const reply = said(near, nearestText);
         if (reply !== null) return reply;
-      } else if (!agentSaid(PLACE_ASKS.locality)) return ask(PLACE_ASKS.locality);
+      } else {
+        // El servicio de mapas falló o no ubicó la calle (revisión de Codex): si con la dirección dijo una localidad de la planilla, se contesta con esa,
+        // sin volver a ofrecerle medir desde una calle. Se le pregunta el barrio solo si la planilla tampoco alcanza.
+        const reply = byLabel(false);
+        if (reply !== null) return reply;
+        if (!agentSaid(PLACE_ASKS.locality)) return ask(PLACE_ASKS.locality);
+      }
     }
-    // Un barrio o una localidad de la planilla: las sucursales de ahí, todas.
-    const label = knownPlaceIn(turnQuery, places);
-    if (label !== null) {
-      const ids = branches.filter((b) => [b.locality ?? "", ...(b.neighborhoods ?? [])].some((zone) => zone !== "" && areaKey(zone) === areaKey(label))).map((b) => b.id);
-      const reply = isPlainName(label) ? said(ids, (items) => nearPlaceText(label, items, geo !== null)) : null;
-      if (reply !== null) return reply;
-    }
+    const reply = byLabel(geo !== null);
+    if (reply !== null) return reply;
     // Sin coincidencia: se le pide la calle y la altura (o el barrio, sin servicio de mapas), una vez.
     if (geo !== null && !agentSaid(NEAR_ASK_TEXT)) return ask(NEAR_ASK_TEXT);
     if (geo === null && !agentSaid(NEAR_ASK_AREA_TEXT)) return ask(NEAR_ASK_AREA_TEXT);

@@ -25,7 +25,8 @@ import { NONE_OPEN_TODAY_TEXT, OPEN_TODAY_START } from "./order-texts";
 import { farewellText } from "./closing";
 import { answerWhen, closingText } from "./redacted-closing";
 import { deliveryNow, geoOn } from "./geo-locate";
-import { NEAR_ASK_TEXT, NEAR_OFFER_TEXT } from "./nearness";
+import { NEAREST_START, NEAR_ASK_TEXT, NEAR_OFFER_TEXT } from "./nearness";
+import { PLACE_ASKS } from "./geo-place";
 import { matterAction, MATTER_TEXT_REASONS } from "./operator-matters";
 import type { ConversationSnapshot } from "./types";
 
@@ -179,7 +180,9 @@ export function revalidate(decision: Decision, whole: ConversationSnapshot, deps
     if ((when === "open") !== saysOpen || (when === "closed") !== saysClosed) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
   }
   // Pedirle la calle y la altura sirve solo con el servicio de mapas: si se apagó, se decide de nuevo (revisión de Codex).
-  if ((decision.template === "ASK_NEAR_PLACE" || decision.template === "BRANCHES_NEAR") && decision.text !== null && !geoOn(s.config, "nearness") && (decision.text.includes(NEAR_ASK_TEXT) || decision.text.includes(NEAR_OFFER_TEXT))) {
+  // Lo mismo la sucursal que eligió el mapa midiendo desde una dirección, y la pregunta por el barrio de una calle que el mapa no ubicó.
+  if ((decision.template === "ASK_NEAR_PLACE" || decision.template === "BRANCHES_NEAR") && decision.text !== null && !geoOn(s.config, "nearness")
+    && (decision.text.includes(NEAR_ASK_TEXT) || decision.text.includes(NEAR_OFFER_TEXT) || decision.text.includes(NEAREST_START) || (decision.template === "ASK_NEAR_PLACE" && decision.text.includes(PLACE_ASKS.locality)))) {
     return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
   }
   // Hoy es un día especial de envíos y la respuesta es de otro día: se arma de nuevo, con el aviso de hoy si corresponde.

@@ -172,7 +172,9 @@ test("con los tres apagados no sale nada al mapa en ningún caso ni conversació
 });
 
 test("antes de enviar: lo decidido con el mapa no se manda si el uso se apagó después (cercanía y costo)", async () => {
-  for (const [name, use] of [["cerca-sin-decir-de-donde-pide-la-calle-actual", "nearness"], ["costo-envio-con-la-direccion-en-la-consulta-1-actual", "fare"]] as const) {
+  // También la sucursal que eligió el mapa y la pregunta por el barrio de una calle que no se ubicó (revisión de Codex): sin el mapa, la respuesta sería otra.
+  for (const [name, use] of [["cerca-sin-decir-de-donde-pide-la-calle-actual", "nearness"], ["cerca-de-una-direccion-la-mas-cercana-primero-actual", "nearness"], ["cerca-contesta-la-calle-actual", "nearness"],
+    ["cerca-una-direccion-que-no-se-ubica-pregunta-el-barrio-actual", "nearness"], ["costo-envio-con-la-direccion-en-la-consulta-1-actual", "fare"]] as const) {
     const k = CASES.find((x) => x.name === name) ?? assert.fail(name);
     const { result } = await runCase(k);
     const { source, branchNames } = knowledgeOf(k);

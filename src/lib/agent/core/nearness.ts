@@ -84,8 +84,10 @@ export function nearPlaceText(place: string, branches: readonly NearBranch[], of
   return `Cerca de ${place} tenés ${joinNames(branches.map(item))}.${offer && branches.length > 1 ? ` ${NEAR_OFFER_TEXT}` : ""}`;
 }
 
+/** Así empieza la respuesta que mide desde una dirección: la sucursal la eligió el servicio de mapas. */
+export const NEAREST_START = "La sucursal más cercana a esa dirección es";
 /** La más cercana primero; las que siguen, si también quedan cerca. */
 export function nearestText(branches: readonly NearBranch[]): string {
   const [first, ...rest] = branches;
-  return `La sucursal más cercana a esa dirección es ${item(first)}.${rest.length > 0 ? ` También tenés cerca ${joinNames(rest.map(item))}.` : ""}`;
+  return `${NEAREST_START} ${item(first)}.${rest.length > 0 ? ` También tenés cerca ${joinNames(rest.map(item))}.` : ""}`;
 }
