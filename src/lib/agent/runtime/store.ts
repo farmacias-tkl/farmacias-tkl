@@ -237,6 +237,8 @@ export interface TurnRecord {
   config: unknown;
   failure: string | null;
   ms: number;
+  /** Llamadas al modelo de esta decisión que salieron y no se pudieron anotar en el registro de consumo. */
+  unrecordedCalls?: number;
 }
 
 const json = (value: unknown) => (value === null || value === undefined ? null : JSON.stringify(value));
@@ -247,17 +249,18 @@ async function writeTurn(tx: RuntimeDb, conversationId: string, t: TurnRecord): 
   // conversación que figuraba resuelta (por la decisión con la conversación ya abierta).
   const rows = await tx.$queryRawUnsafe<Array<{ id: string }>>(
     `INSERT INTO "AgentTurn" ("id", "conversationId", "triggerMessageId", "segmentStartAt", "mode", "status", "action", "reason", "gate", "topic", "template", "needsHuman", "priority",
-       "text", "note", "decision", "checkAction", "checkReason", "redecided", "agentVersion", "knowledgeVersion", "config", "failure", "ms", "createdAt")
-     VALUES ($1, $2, $3, $4::timestamp, $5, $6, $7, $8, $9::int, $10, $11, $12, $13, $14, $15, $16::jsonb, $17, $18, $19, $20, $21::int, $22::jsonb, $23, $24::int, ${NOW})
+       "text", "note", "decision", "checkAction", "checkReason", "redecided", "agentVersion", "knowledgeVersion", "config", "failure", "ms", "unrecordedCalls", "createdAt")
+     VALUES ($1, $2, $3, $4::timestamp, $5, $6, $7, $8, $9::int, $10, $11, $12, $13, $14, $15, $16::jsonb, $17, $18, $19, $20, $21::int, $22::jsonb, $23, $24::int, $25::int, ${NOW})
      ON CONFLICT ("conversationId", "triggerMessageId") DO UPDATE SET
        "segmentStartAt" = EXCLUDED."segmentStartAt", "mode" = EXCLUDED."mode", "status" = EXCLUDED."status", "action" = EXCLUDED."action", "reason" = EXCLUDED."reason", "gate" = EXCLUDED."gate",
        "topic" = EXCLUDED."topic", "template" = EXCLUDED."template", "needsHuman" = EXCLUDED."needsHuman", "priority" = EXCLUDED."priority", "text" = EXCLUDED."text", "note" = EXCLUDED."note",
        "decision" = EXCLUDED."decision", "checkAction" = EXCLUDED."checkAction", "checkReason" = EXCLUDED."checkReason", "redecided" = EXCLUDED."redecided", "agentVersion" = EXCLUDED."agentVersion",
-       "knowledgeVersion" = EXCLUDED."knowledgeVersion", "config" = EXCLUDED."config", "failure" = EXCLUDED."failure", "ms" = EXCLUDED."ms", "createdAt" = EXCLUDED."createdAt"
+       "knowledgeVersion" = EXCLUDED."knowledgeVersion", "config" = EXCLUDED."config", "failure" = EXCLUDED."failure", "ms" = EXCLUDED."ms", "createdAt" = EXCLUDED."createdAt",
+       "unrecordedCalls" = "AgentTurn"."unrecordedCalls" + EXCLUDED."unrecordedCalls"
      WHERE "AgentTurn"."status" = 'FALLO' OR ("AgentTurn"."reason" = 'RESOLVED' AND EXCLUDED."reason" IS DISTINCT FROM 'RESOLVED')
      RETURNING "id"`,
     t.id, conversationId, t.triggerMessageId, stamp(t.segmentStartAt), t.mode, t.status, t.action, t.reason, t.gate, t.topic, t.template, t.needsHuman, t.priority,
-    t.text, t.note, json(t.decision), t.checkAction, t.checkReason, t.redecided, t.agentVersion, t.knowledgeVersion, json(t.config), t.failure, t.ms,
+    t.text, t.note, json(t.decision), t.checkAction, t.checkReason, t.redecided, t.agentVersion, t.knowledgeVersion, json(t.config), t.failure, t.ms, t.unrecordedCalls ?? 0,
   );
   return rows[0]?.id ?? null;
 }

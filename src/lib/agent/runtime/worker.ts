@@ -67,6 +67,8 @@ export interface TurnContext {
    * se apagó o la prueba dejó de valer, el motivo. La decisión que salió así no vale: se descarta.
    */
   stopped(): Exclude<LeakState, "ok"> | null;
+  /** Cuántas llamadas al modelo de este contexto salieron y no se pudieron anotar en el registro de consumo. */
+  unrecorded?(): number;
 }
 
 export type LeakState = "ok" | "LEAK_GATE" | "LEAK_GATE_ERROR" | "SWITCHED_OFF";
@@ -113,7 +115,7 @@ class Skipped extends Error { constructor(readonly why: Skip) { super(why); this
 const triggerAt = (s: ConversationSnapshot): Date | null => s.messages.find((m) => m.id === s.triggerMessageId)?.at ?? null;
 
 function record(input: {
-  mode: TurnMode; snapshot: ConversationSnapshot; decision: Decision; note: string | null; check: Revalidation; redecided: string | null;
+  unrecordedCalls: number; mode: TurnMode; snapshot: ConversationSnapshot; decision: Decision; note: string | null; check: Revalidation; redecided: string | null;
   agentVersion: string | null; knowledgeVersion: number | null; configVersion: number | null; ms: number;
 }): TurnRecord {
   const d = input.decision;
@@ -122,7 +124,7 @@ function record(input: {
     status: input.check.action === "discard" ? "DESCARTADO" : "DECIDIDO",
     action: d.action, reason: d.reason, gate: d.gate ?? null, topic: d.topic ?? null, template: d.template ?? null, needsHuman: d.needsHuman === true, priority: d.priority === true,
     text: d.text ?? null, note: storedNote(input.note), decision: d, checkAction: input.check.action, checkReason: input.check.reason, redecided: input.redecided,
-    agentVersion: input.agentVersion, knowledgeVersion: input.knowledgeVersion, config: configOf(input.snapshot, input.configVersion), failure: null, ms: input.ms,
+    agentVersion: input.agentVersion, knowledgeVersion: input.knowledgeVersion, config: configOf(input.snapshot, input.configVersion), failure: null, ms: input.ms, unrecordedCalls: input.unrecordedCalls,
   };
 }
 
@@ -144,6 +146,9 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
       let trigger: string | null = null, segment: Date | null = null, mode: TurnMode = "sombra";
       // El mensaje sobre el que se cuentan los intentos de esta vuelta, y si este ya quedó contado.
       let attemptOn: string | null = null, counted = false;
+      // Los contextos con que se llamó al modelo en esta vuelta: de ellos sale cuántas llamadas no se pudieron anotar.
+      const used: TurnContext[] = [];
+      const unrecordedOf = () => used.reduce((sum, c) => sum + (c.unrecorded?.() ?? 0), 0);
       // Sin tiempo para una decisión más: queda pendiente para la corrida siguiente.
       if (w.deadline !== undefined && w.now().getTime() >= w.deadline.getTime()) break;
       try {
@@ -184,6 +189,7 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
         counted = true;
         if (attempts > MAX_FAILURES) throw new Skipped("ATTEMPTS");
         let context: TurnContext = first;
+        used.push(first);
         let last: { snapshot: ConversationSnapshot; result: TurnResult } | null = null;
         // Decidir, revalidar contra una foto nueva y, si algo cambió, decidir una vez más: igual que el canal.
         const made = await turnWithCheck<TurnResult>({
@@ -197,6 +203,7 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
               if (leakNow !== "ok") throw new Skipped(leakNow);
               if (!(await next.canSpend())) throw new Skipped("BUDGET");
               context = next;
+              used.push(next);
               const again = await loadConversation(w.db, conversationId);
               const fresh = again === null ? null : buildRuntimeSnapshot(again.conversation, again.messages, context.settings, w.now());
               // La conversación ya no se puede leer (no está, o pasó el máximo de mensajes): no se decide con la foto vieja.
@@ -225,7 +232,7 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
         const done = last as { snapshot: ConversationSnapshot; result: TurnResult } | null;
         if (done === null) throw new Error("sin decisión");
         const turn = record({
-          mode, snapshot: done.snapshot, decision: made.decision, note: made.check.action === "keep" ? done.result.order.note : null, check: made.check, redecided: made.redecided,
+          unrecordedCalls: unrecordedOf(), mode, snapshot: done.snapshot, decision: made.decision, note: made.check.action === "keep" ? done.result.order.note : null, check: made.check, redecided: made.redecided,
           agentVersion: w.agentVersion, knowledgeVersion: context.knowledgeVersion, configVersion: context.configVersion, ms: Date.now() - started,
         });
         const { behind, turnId } = await finishTurn(w.db, { conversationId, token, seq, stored: context.carryState ? done.result.stored : null, segmentStartAt: done.snapshot.segmentStartAt, turn, supersedes: previous });
@@ -242,7 +249,7 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
           try {
             const { behind } = await finishTurn(w.db, {
               conversationId, token, seq, stored: null, segmentStartAt: segment, supersedes: previous,
-              turn: { ...blank, id: randomUUID(), triggerMessageId: trigger, segmentStartAt: segment, mode, status: "DESCARTADO", checkAction: "discard", checkReason: e.why, agentVersion: w.agentVersion, failure: null, ms: Date.now() - started },
+              turn: { ...blank, id: randomUUID(), triggerMessageId: trigger, segmentStartAt: segment, mode, status: "DESCARTADO", checkAction: "discard", checkReason: e.why, agentVersion: w.agentVersion, failure: null, ms: Date.now() - started, unrecordedCalls: unrecordedOf() },
             });
             skipped++;
             if (behind && !STOPS.has(e.why)) { claimed = await renew(w.db, conversationId, token, LEASE_MS); continue; }
@@ -253,7 +260,7 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
         const turn: TurnRecord | null = trigger === null ? null : {
           id: randomUUID(), triggerMessageId: trigger, segmentStartAt: segment, mode, status: "FALLO", action: null, reason: null, gate: null, topic: null, template: null,
           needsHuman: false, priority: false, text: null, note: null, decision: null, checkAction: null, checkReason: null, redecided: null,
-          agentVersion: w.agentVersion, knowledgeVersion: null, config: null, failure: failureCode(e), ms: Date.now() - started,
+          agentVersion: w.agentVersion, knowledgeVersion: null, config: null, failure: failureCode(e), ms: Date.now() - started, unrecordedCalls: unrecordedOf(),
         };
         try { await failTurn(w.db, { conversationId, token, seq, messageId: attemptOn, counted, turn }); } catch (again) { if (again instanceof LeaseLost) lostLease = true; }
         break;

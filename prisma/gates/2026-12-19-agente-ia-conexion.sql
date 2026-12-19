@@ -88,6 +88,7 @@ CREATE TABLE "AgentTurn" (
     "knowledgeVersion" INTEGER,
     "config" JSONB,
     "failure" TEXT,
+    "unrecordedCalls" INTEGER NOT NULL DEFAULT 0,
     "ms" INTEGER NOT NULL DEFAULT 0,
 
     CONSTRAINT "AgentTurn_pkey" PRIMARY KEY ("id")

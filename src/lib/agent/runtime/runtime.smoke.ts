@@ -856,6 +856,18 @@ async function main() {
       assert.equal(t.length, 1); assert.equal(t[0].status, "DESCARTADO"); assert.equal(t[0].checkReason, "SWITCHED_OFF"); assert.equal(t[0].text, null);
       await saveCfg(db, shadowConfig(), "u-1");
     });
+    await check("una llamada al modelo que no se pudo registrar igual cuenta contra el tope del día, por su máximo, y la siguiente no sale", async () => {
+      await open("q8"); await say("q8", "CUSTOMER", 58, PROMO);
+      const before = await loadRuntimeSpend(db, new Date());
+      const calls = tapped(async () => {});
+      // El registro de consumo no responde: la llamada salió, se pagó, y no quedó anotada en ningún lado.
+      await runConversation("q8", workerFor("q8", production({ model: calls.model, recorder: () => async () => { throw new Error("sin base"); } })));
+      assert.equal(calls.out.calls, 1);
+      const t = await q<{ status: string; unrecordedCalls: number }>(`SELECT status, "unrecordedCalls" FROM "AgentTurn" WHERE "conversationId" = 'q8'`);
+      assert.equal(t.length, 1); assert.equal(t[0].unrecordedCalls, 1);
+      const after = await loadRuntimeSpend(db, new Date());
+      assert.equal(after.pricedMicroUsd, before.pricedMicroUsd); assert.equal(after.unpricedCalls, before.unpricedCalls + 1);
+    });
     await check("el servicio de mapas tampoco recibe nada si la prueba dejó de valer o el agente se apagó", async () => {
       await saveCfg(db, shadowConfig({ geo: { ...DEFAULT_RUNTIME_CONFIG.geo, sombra: { nearness: true, zone: true, fare: true } } }), "u-1");
       let located = 0, ok = true;

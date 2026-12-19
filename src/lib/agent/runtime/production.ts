@@ -83,9 +83,11 @@ export function workerFor(conversationId: string, p: ProductionDeps): WorkerDeps
     const knowledge = await p.knowledge();
     if (knowledge === null) throw new KnowledgeUnavailable();
     let recordFailed = false;
+    let unrecorded = 0;
     const write = p.recorder(mode === "sombra" ? "sombra" : null);
     // Un error al registrar no corta la decisión en curso, pero no sale ninguna llamada más: no se gasta sin dejar registro.
-    const record: ModelCallRecorder = async (call) => { try { await write(call); } catch { recordFailed = true; } };
+    // Una llamada que salió y no se pudo anotar: no sale ninguna más, y queda contada en la decisión para el tope del día.
+    const record: ModelCallRecorder = async (call) => { try { await write(call); } catch { recordFailed = true; unrecorded++; } };
     const inner = p.model(conversationId, record);
     if (inner === null) throw new ModelUnavailable();
     // La lista de obras sociales que recibe el filtro en este turno: la aprobación se pide para esta, no para la que esté vigente al preguntar.
@@ -130,6 +132,7 @@ export function workerFor(conversationId: string, p: ProductionDeps): WorkerDeps
       canSpend: async () => runtimeBudget(await loadRuntimeSpend(p.db, p.now()), config.dailyCapMicroUsd, style).canRun,
       leakGate,
       stopped: () => stopped,
+      unrecorded: () => unrecorded,
     };
   };
   const sha = p.env.VERCEL_GIT_COMMIT_SHA;

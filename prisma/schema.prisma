@@ -2422,6 +2422,9 @@ model AgentTurn {
   config           Json?
   /// Código fijo del fallo técnico. Nunca el texto del error.
   failure          String?
+  /// Llamadas al modelo de esta decisión que salieron y no se pudieron anotar en el registro de
+  /// consumo. Cuentan contra el tope de gasto del día por su máximo.
+  unrecordedCalls  Int                    @default(0)
   ms               Int                    @default(0)
 
   actions          AgentAction[]
