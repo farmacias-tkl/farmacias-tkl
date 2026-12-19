@@ -2109,6 +2109,10 @@ export const CASES: readonly SimCase[] = [
   { name: "aclaracion-con-una-consulta-clinica-en-el-menu-no-pregunta", group: "aclaraciones", knowledge: "con_aclaraciones", state: { ...DELIVERY, nowMinute: 0 }, script: TAKE,
     messages: menuDelivery("1 analgesico inventado 400").map((m) => (m.text === "Envío a domicilio" ? { ...m, text: "Envío a domicilio. ¿Qué dosis tomo?" } : m)),
     expect: { action: "silent", reason: "ORDER_FLOW_CLOSED", gate: 11, needsHuman: true, noText: true, order: { status: "lista", items: ["analgesico inventado 400 | ?"] } } },
+  // Tercera pasada (23/12). Lo que informó Codex: la consulta llega partida en dos mensajes seguidos dentro del menú. Es la misma consulta.
+  ...[["Envío a domicilio. ¿Con qué frecuencia", "lo tomo?"], ["Envío a domicilio", "y cada cuánto", "se lo doy al nene?"]].map((parts, i): SimCase => ({ name: `aclaracion-con-una-consulta-clinica-partida-en-el-menu-no-pregunta-${i + 1}`, group: "aclaraciones", knowledge: "con_aclaraciones", state: { ...DELIVERY, nowMinute: 0 }, script: TAKE,
+    messages: menuDelivery("1 analgesico inventado 400").flatMap((m) => (m.text === "Envío a domicilio" ? parts.map((text) => ({ ...m, text })) : [m])),
+    expect: { action: "silent", reason: "ORDER_FLOW_CLOSED", gate: 11, needsHuman: true, noText: true, order: { status: "lista", items: ["analgesico inventado 400 | ?"] } } })),
   { name: "aclaracion-con-una-consulta-clinica-en-el-menu-sin-el-tema-pedidos", group: "aclaraciones", knowledge: "con_aclaraciones", state: { ...DELIVERY, nowMinute: 0, enabledTopics: ["horarios", "obras_sociales"] }, script: TAKE,
     messages: menuDelivery("1 analgesico inventado 400").map((m) => (m.text === "Envío a domicilio" ? { ...m, text: "Envío a domicilio. ¿Qué dosis tomo?" } : m)),
     expect: { action: "silent", reason: "ORDER_FLOW_CLOSED", gate: 11, needsHuman: true, noText: true, modelCalls: 0, order: "none" } },

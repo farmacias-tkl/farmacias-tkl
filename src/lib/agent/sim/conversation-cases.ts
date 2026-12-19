@@ -793,6 +793,40 @@ export const CONVERSATIONS: Conversation[] = [
       c("¿Trabajan con Obra Social Alfa?", { outcome: "completa", says: ["trabajamos con Obra Social Alfa"], human: false }),
     ],
   },
+  // ── Compuerta clínica, tercera pasada (23/12) · Lo que informó Codex ──
+  // El verbo en una forma que no está escrita en ningún lado, junto a una obra social o a un pedido; y la consulta partida en dos mensajes.
+  ...["¿Trabajan con Obra Social Alfa? ¿Cada cuánto  debería darle el jarabe?", "¿Trabajan con Obra Social Alfa? ¿Cada cuánto debería darle el jarabe?", "Trabajan con Obra Social Alfa? cuantas veces por dia se lo pongo",
+    "¿Trabajan con Obra Social Alfa? ¿Cómo se lo administraríamos?", "¿Cuánto le suministro al nene? ¿Trabajan con Obra Social Alfa?"].map((text, i): Conversation => ({
+    name: `clinica-con-otra-conjugacion-junto-a-una-obra-social-${i + 1}`, about: `Lo que informó Codex: «${text}». La forma del verbo no está en ninguna lista: igual pasa a una persona, sin la confirmación de la obra social`,
+    knowledge: "con_call_center", base: DEFAULT_BASE, state: { branchId: null }, script: INSURER,
+    steps: [c(text, clinicalToPerson({ notSays: ["trabajamos con", "$", "¿"], modelCalls: 0 }))],
+  })),
+  ...["Quiero dos jarabe inventado. ¿Cada cuánto  debería darle el jarabe?", "Quiero dos jarabe inventado, ¿cuántas veces se lo doy?"].map((text, i): Conversation => ({
+    name: `clinica-con-otra-conjugacion-junto-a-un-pedido-${i + 1}`, about: `Lo que informó Codex: «${text}». No se leen los productos ni se arma la ficha: pasa a una persona`,
+    knowledge: "envio_costo", base: DEFAULT_BASE, state: { branchId: null }, script: { ...reads(["otra"], { intent: "pedido" }), extract: QUANTITIES },
+    steps: [c(text, clinicalToPerson({ modelCalls: 0, noteNot: ["jarabe", "Ficha"] }))],
+  })),
+  ...[["¿Con qué frecuencia", "lo tomo?"], ["cada cuánto", "tengo que", "dárselo?"], ["Hola", "y cuantas veces por dia", "se la aplico"]].map((parts, i): Conversation => ({
+    name: `clinica-partida-en-dos-mensajes-de-noche-sigue-pendiente-${i + 1}`, about: "Lo que informó Codex: la consulta llega partida en mensajes seguidos. De noche recibe el aviso; lo que pregunta después, sin que haya contestado una persona, no sale como si nada",
+    knowledge: "con_call_center", base: NIGHT_BASE, state: { branchId: null }, script: INSURER,
+    steps: [
+      ...parts.slice(0, -1).map((text) => c(text)),
+      c(parts[parts.length - 1], { outcome: "derivacion", pending: ["consulta clínica: la contesta una persona"], says: ["Retomamos mañana a las 9."], human: true, modelCalls: 0 }),
+      c("¿Trabajan con Obra Social Alfa?", { outcome: "derivacion", pending: ["consulta clínica: la contesta una persona"], notSays: ["trabajamos con", "en breve"], human: true, modelCalls: 0 }),
+      c("¿y a qué hora abren mañana?", { outcome: "derivacion", notSays: ["trabajamos con", "abre"], human: true, modelCalls: 0 }),
+      { from: "operador", text: "Eso lo indica tu médico." },
+      agente("¿Te ayudo con algo más?"),
+      c("¿Trabajan con Obra Social Alfa?", { outcome: "completa", says: ["trabajamos con Obra Social Alfa"], human: false }),
+    ],
+  })),
+  {
+    name: "descuento-de-la-obra-social-no-es-una-consulta-clinica", about: "Lo que informó Codex: «¿Cómo aplico el descuento…?» no es administrar un medicamento. No queda un pendiente clínico: la pregunta que sigue se contesta",
+    knowledge: "con_call_center", base: DEFAULT_BASE, state: { branchId: null }, script: INSURER,
+    steps: [
+      c("¿Cómo aplico el descuento de Obra Social Alfa?", { outcome: "completa", says: ["trabajamos con Obra Social Alfa"], human: false }),
+      c("¿Trabajan con Obra Social Alfa?", { outcome: "completa", says: ["trabajamos con Obra Social Alfa"], human: false }),
+    ],
+  },
 
   // ── Clase 2 (Dirección, 21/12) · Quien lo recibe no es el lugar ─────────────────────────────────
   // Al servicio de mapas sale la calle sola: ni un nombre como localidad, ni lo que está escrito delante de la calle.

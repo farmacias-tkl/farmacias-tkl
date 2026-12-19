@@ -184,15 +184,22 @@ function menuGate(s: ConversationSnapshot): GateOutcome | null {
  */
 export function clinicalTurn(s: ConversationSnapshot): boolean {
   const visible = s.messages.filter((m) => !m.isInternalNote && (s.segmentStartAt === null || m.at >= s.segmentStartAt));
-  const turn: string[] = [];
-  for (let i = visible.length - 1; i >= 0 && visible[i].author === "customer"; i--) if (visible[i].text !== null) turn.unshift(visible[i].text as string);
-  if (turn.length > 0 && asksClinical(turn.join(" "))) return true;
   // Sigue pendiente hasta que contesta una persona (segunda pasada, 22/12). El aviso de fuera de horario, el cierre automático del menú
   // o cualquier otra cosa que le haya escrito el agente no contestan una consulta clínica: lo que el cliente escriba después, de otro
-  // tema, no sale como si nada. Cuenta cada mensaje del cliente en este tramo desde lo último que dijo un operador.
+  // tema, no sale como si nada. Cuenta todo lo que escribió el cliente en este tramo desde lo último que dijo un operador.
   let from = 0;
   visible.forEach((m, i) => { if (m.author === "operator") from = i + 1; });
-  return visible.slice(from).some((m) => m.author === "customer" && m.text !== null && asksClinical(m.text));
+  // Tanda por tanda, no mensaje por mensaje (tercera pasada, 23/12): la consulta puede llegar partida en mensajes seguidos («¿Con qué
+  // frecuencia» y «lo tomo?»), ahora o antes. Una tanda son los mensajes seguidos del cliente, hasta que escribe otro.
+  const runs: string[][] = [];
+  let open = false;
+  for (const m of visible.slice(from)) {
+    if (m.author !== "customer") { open = false; continue; }
+    if (m.text === null) continue;
+    if (!open) { runs.push([]); open = true; }
+    runs[runs.length - 1].push(m.text);
+  }
+  return runs.some((run) => asksClinical(run.join(" ")));
 }
 
 /**
