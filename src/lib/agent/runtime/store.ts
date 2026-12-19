@@ -1,0 +1,229 @@
+/**
+ * La base del agente conectado a la operación (19/12): el estado de cada conversación, su cola de
+ * trabajo y el registro de cada decisión. SQL directo sobre las tres tablas del gate
+ * prisma/gates/2026-12-19-agente-ia-conexion.sql.
+ *
+ * La cola es por conversación y tiene dos contadores: `dirtySeq` sube con cada mensaje nuevo del
+ * cliente y `doneSeq` dice hasta cuál se decidió. Hay trabajo si el primero es mayor. Quien decide
+ * toma un permiso (`leaseToken`) que vence solo: nunca hay dos decidiendo la misma conversación, y
+ * si uno se cae, otro la retoma cuando vence.
+ *
+ * Todo lo que se escribe al terminar un turno va en una transacción y lleva el permiso: quien lo
+ * perdió no escribe nada.
+ *
+ * Las columnas de fecha son "timestamp" sin zona y guardan UTC: la hora sale siempre del reloj de
+ * la base, pasada a UTC.
+ */
+import { utcTimestampParam } from "../../call-center/metrics/business-time";
+import type { RuntimeConversation, RuntimeMessage } from "./snapshot";
+
+/** Lo que este archivo usa de Prisma. */
+export interface RuntimeDb {
+  $queryRawUnsafe<T = unknown>(query: string, ...values: unknown[]): Promise<T>;
+  $executeRawUnsafe(query: string, ...values: unknown[]): Promise<number>;
+}
+export interface RuntimeRoot extends RuntimeDb {
+  $transaction<T>(fn: (tx: RuntimeDb) => Promise<T>): Promise<T>;
+}
+
+/** Con cuántas fallas técnicas seguidas una conversación deja de reintentarse hasta el próximo mensaje. */
+export const MAX_FAILURES = 3;
+/** Una conversación con más mensajes que esto no se decide (el mismo tope de la evaluación). */
+export const MAX_CONVERSATION_MESSAGES = 1000;
+
+const NOW = "timezone('utc', now())";
+const stamp = (d: Date | null) => (d === null ? null : utcTimestampParam(d));
+
+/** Otro tomó el permiso mientras se decidía: lo que se iba a escribir ya no vale. */
+export class LeaseLost extends Error { constructor() { super("LEASE_LOST"); this.name = "LeaseLost"; } }
+
+/** Llegó un mensaje nuevo del cliente: hay trabajo para el agente en esa conversación. */
+export async function markDirty(db: RuntimeDb, conversationId: string, inboxId: string | null): Promise<void> {
+  await db.$executeRawUnsafe(
+    `INSERT INTO "AgentConversationState" ("conversationId", "inboxId", "dirtySeq", "updatedAt") VALUES ($1, $2, 1, ${NOW})
+     ON CONFLICT ("conversationId") DO UPDATE SET "dirtySeq" = "AgentConversationState"."dirtySeq" + 1, "failures" = 0,
+       "inboxId" = COALESCE(EXCLUDED."inboxId", "AgentConversationState"."inboxId"), "updatedAt" = ${NOW}`,
+    conversationId, inboxId,
+  );
+}
+
+export interface Claimed {
+  dirtySeq: number;
+  stored: unknown;
+  segmentStartAt: Date | null;
+  lastTriggerMessageId: string | null;
+  inboxId: string | null;
+}
+
+/** Toma el permiso de una conversación con trabajo pendiente. `null`: no hay trabajo, o lo tiene otro. */
+export async function claim(db: RuntimeDb, conversationId: string, token: string, leaseMs: number): Promise<Claimed | null> {
+  const rows = await db.$queryRawUnsafe<Claimed[]>(
+    `UPDATE "AgentConversationState" SET "leaseToken" = $2, "leaseUntil" = ${NOW} + ($3::int * interval '1 millisecond'), "updatedAt" = ${NOW}
+     WHERE "conversationId" = $1 AND "dirtySeq" > "doneSeq" AND "failures" < ${MAX_FAILURES} AND ("leaseUntil" IS NULL OR "leaseUntil" < ${NOW})
+     RETURNING "dirtySeq", "stored", "segmentStartAt", "lastTriggerMessageId", "inboxId"`,
+    conversationId, token, leaseMs,
+  );
+  return rows[0] ?? null;
+}
+
+/** Extiende el permiso y vuelve a leer la cola y lo guardado. `null`: el permiso ya no es de quien llama. */
+export async function renew(db: RuntimeDb, conversationId: string, token: string, leaseMs: number): Promise<Claimed | null> {
+  const rows = await db.$queryRawUnsafe<Claimed[]>(
+    `UPDATE "AgentConversationState" SET "leaseUntil" = ${NOW} + ($3::int * interval '1 millisecond')
+     WHERE "conversationId" = $1 AND "leaseToken" = $2
+     RETURNING "dirtySeq", "stored", "segmentStartAt", "lastTriggerMessageId", "inboxId"`,
+    conversationId, token, leaseMs,
+  );
+  return rows[0] ?? null;
+}
+
+export async function release(db: RuntimeDb, conversationId: string, token: string): Promise<void> {
+  await db.$executeRawUnsafe(`UPDATE "AgentConversationState" SET "leaseToken" = NULL, "leaseUntil" = NULL WHERE "conversationId" = $1 AND "leaseToken" = $2`, conversationId, token);
+}
+
+/** La conversación como está ahora en la base. Solo lee. `null`: no existe, o tiene demasiados mensajes. */
+export async function loadConversation(db: RuntimeDb, conversationId: string): Promise<{ conversation: RuntimeConversation; messages: RuntimeMessage[] } | null> {
+  const found = await db.$queryRawUnsafe<Array<Omit<RuntimeConversation, "unconfirmedSend"> & { unconfirmed: boolean; total: number }>>(
+    `SELECT c.id, c.status::text AS status, c."externalAssigneeId", c."externalAssigneeType", c."externalLabels", cu."displayName", c."createdAt", st."inboxId",
+       re.at AS "reopenedAt",
+       (SELECT max(h."changedAt") FROM "ConversationStateHistory" h WHERE h."conversationId" = c.id AND h."toStatus" = 'RESUELTA' AND h."changedAt" <= re.at) AS "closedBeforeReopenAt",
+       EXISTS (SELECT 1 FROM "AgentAction" a WHERE a."conversationId" = c.id AND a.kind = 'respuesta' AND a.status IN ('prepared', 'uncertain')) AS unconfirmed,
+       (SELECT count(*)::int FROM "ConversationMessage" m WHERE m."conversationId" = c.id) AS total
+     FROM "Conversation" c
+     JOIN "Customer" cu ON cu.id = c."customerId"
+     LEFT JOIN "AgentConversationState" st ON st."conversationId" = c.id
+     LEFT JOIN LATERAL (SELECT max(h."changedAt") AS at FROM "ConversationStateHistory" h WHERE h."conversationId" = c.id AND h."fromStatus" = 'RESUELTA' AND h."toStatus" <> 'RESUELTA') re ON true
+     WHERE c.id = $1`,
+    conversationId,
+  );
+  const row = found[0];
+  if (row === undefined || row.total > MAX_CONVERSATION_MESSAGES) return null;
+  const messages = await db.$queryRawUnsafe<RuntimeMessage[]>(
+    `SELECT m.id, m.author::text AS author, m."isPrivate", m.body, m."sentAt", m."createdAt", m."externalSenderId",
+       COALESCE(m."mediaType", (SELECT f."mediaType" FROM "ConversationAttachment" f WHERE f."messageId" = m.id ORDER BY f.id LIMIT 1),
+         CASE WHEN m."mediaUrl" IS NOT NULL OR EXISTS (SELECT 1 FROM "ConversationAttachment" f WHERE f."messageId" = m.id) THEN '' END) AS "attachmentType"
+     FROM "ConversationMessage" m WHERE m."conversationId" = $1`,
+    conversationId,
+  );
+  const { unconfirmed, total: _total, ...conversation } = row;
+  return { conversation: { ...conversation, unconfirmedSend: unconfirmed }, messages };
+}
+
+export type TurnMode = "sombra" | "sugerencias" | "respuestas";
+export type TurnStatus = "DECIDIDO" | "REEMPLAZADO" | "DESCARTADO" | "FALLO";
+
+export interface TurnRecord {
+  id: string;
+  triggerMessageId: string;
+  segmentStartAt: Date | null;
+  mode: TurnMode;
+  status: TurnStatus;
+  action: string | null;
+  reason: string | null;
+  gate: number | null;
+  topic: string | null;
+  template: string | null;
+  needsHuman: boolean;
+  priority: boolean;
+  text: string | null;
+  note: string | null;
+  decision: unknown;
+  checkAction: string | null;
+  checkReason: string | null;
+  redecided: string | null;
+  agentVersion: string | null;
+  knowledgeVersion: number | null;
+  config: unknown;
+  failure: string | null;
+  ms: number;
+}
+
+const json = (value: unknown) => (value === null || value === undefined ? null : JSON.stringify(value));
+
+async function writeTurn(tx: RuntimeDb, conversationId: string, t: TurnRecord): Promise<void> {
+  // El mismo mensaje se decide una vez. Solo un fallo se puede reemplazar por el intento siguiente.
+  await tx.$executeRawUnsafe(
+    `INSERT INTO "AgentTurn" ("id", "conversationId", "triggerMessageId", "segmentStartAt", "mode", "status", "action", "reason", "gate", "topic", "template", "needsHuman", "priority",
+       "text", "note", "decision", "checkAction", "checkReason", "redecided", "agentVersion", "knowledgeVersion", "config", "failure", "ms", "createdAt")
+     VALUES ($1, $2, $3, $4::timestamp, $5, $6, $7, $8, $9::int, $10, $11, $12, $13, $14, $15, $16::jsonb, $17, $18, $19, $20, $21::int, $22::jsonb, $23, $24::int, ${NOW})
+     ON CONFLICT ("conversationId", "triggerMessageId") DO UPDATE SET
+       "segmentStartAt" = EXCLUDED."segmentStartAt", "mode" = EXCLUDED."mode", "status" = EXCLUDED."status", "action" = EXCLUDED."action", "reason" = EXCLUDED."reason", "gate" = EXCLUDED."gate",
+       "topic" = EXCLUDED."topic", "template" = EXCLUDED."template", "needsHuman" = EXCLUDED."needsHuman", "priority" = EXCLUDED."priority", "text" = EXCLUDED."text", "note" = EXCLUDED."note",
+       "decision" = EXCLUDED."decision", "checkAction" = EXCLUDED."checkAction", "checkReason" = EXCLUDED."checkReason", "redecided" = EXCLUDED."redecided", "agentVersion" = EXCLUDED."agentVersion",
+       "knowledgeVersion" = EXCLUDED."knowledgeVersion", "config" = EXCLUDED."config", "failure" = EXCLUDED."failure", "ms" = EXCLUDED."ms", "createdAt" = EXCLUDED."createdAt"
+     WHERE "AgentTurn"."status" = 'FALLO'`,
+    t.id, conversationId, t.triggerMessageId, stamp(t.segmentStartAt), t.mode, t.status, t.action, t.reason, t.gate, t.topic, t.template, t.needsHuman, t.priority,
+    t.text, t.note, json(t.decision), t.checkAction, t.checkReason, t.redecided, t.agentVersion, t.knowledgeVersion, json(t.config), t.failure, t.ms,
+  );
+}
+
+/**
+ * Cierra un turno: guarda el estado para el siguiente, marca la cola hasta `seq` y registra la
+ * decisión, todo junto. `behind`: mientras se decidía llegó otro mensaje, y hay que mirar de nuevo.
+ * Con `turn: null` no había nada que decidir (un evento repetido): solo avanza la cola.
+ */
+export async function finishTurn(db: RuntimeRoot, input: {
+  conversationId: string; token: string; seq: number; stored: unknown; segmentStartAt: Date | null; turn: TurnRecord | null;
+  /** La decisión anterior de esta corrida, si esta la reemplaza. */
+  supersedes?: string | null;
+}): Promise<{ behind: boolean }> {
+  return db.$transaction(async (tx) => {
+    const rows = await tx.$queryRawUnsafe<Array<{ dirtySeq: number }>>(
+      input.turn === null
+        ? `UPDATE "AgentConversationState" SET "doneSeq" = GREATEST("doneSeq", $3::int), "updatedAt" = ${NOW} WHERE "conversationId" = $1 AND "leaseToken" = $2 RETURNING "dirtySeq"`
+        : `UPDATE "AgentConversationState" SET "doneSeq" = GREATEST("doneSeq", $3::int), "stored" = $4::jsonb, "segmentStartAt" = $5::timestamp, "lastTriggerMessageId" = $6, "failures" = 0, "updatedAt" = ${NOW}
+           WHERE "conversationId" = $1 AND "leaseToken" = $2 RETURNING "dirtySeq"`,
+      ...(input.turn === null ? [input.conversationId, input.token, input.seq] : [input.conversationId, input.token, input.seq, json(input.stored), stamp(input.segmentStartAt), input.turn.triggerMessageId]),
+    );
+    if (rows.length === 0) throw new LeaseLost();
+    if (input.turn !== null) {
+      // La decisión anterior de esta misma corrida quedó vieja: llegó otro mensaje y se decidió de nuevo con todo.
+      if (input.supersedes != null) await tx.$executeRawUnsafe(`UPDATE "AgentTurn" SET "status" = 'REEMPLAZADO' WHERE "id" = $1 AND "status" = 'DECIDIDO'`, input.supersedes);
+      await writeTurn(tx, input.conversationId, input.turn);
+    }
+    return { behind: rows[0].dirtySeq > input.seq };
+  });
+}
+
+/**
+ * Un fallo técnico: queda registrado con un código fijo y la conversación sigue pendiente, para
+ * reintentarla. El estado guardado no cambia. A las MAX_FAILURES seguidas deja de tomarse.
+ */
+export async function failTurn(db: RuntimeRoot, input: { conversationId: string; token: string; turn: TurnRecord | null }): Promise<void> {
+  await db.$transaction(async (tx) => {
+    const rows = await tx.$queryRawUnsafe<unknown[]>(
+      `UPDATE "AgentConversationState" SET "failures" = "failures" + 1, "updatedAt" = ${NOW} WHERE "conversationId" = $1 AND "leaseToken" = $2 RETURNING "conversationId"`,
+      input.conversationId, input.token,
+    );
+    if (rows.length === 0) throw new LeaseLost();
+    if (input.turn !== null) await writeTurn(tx, input.conversationId, input.turn);
+  });
+}
+
+/** Las conversaciones con trabajo pendiente que nadie está decidiendo: las que quedaron por una caída. De la más vieja a la más nueva. */
+export async function pendingConversations(db: RuntimeDb, limit: number): Promise<string[]> {
+  const rows = await db.$queryRawUnsafe<Array<{ conversationId: string }>>(
+    `SELECT "conversationId" FROM "AgentConversationState"
+     WHERE "dirtySeq" > "doneSeq" AND "failures" < ${MAX_FAILURES} AND ("leaseUntil" IS NULL OR "leaseUntil" < ${NOW})
+     ORDER BY "updatedAt", "conversationId" LIMIT $1::int`,
+    limit,
+  );
+  return rows.map((r) => r.conversationId);
+}
+
+export const DELIVERY_STATUSES = ["sent", "delivered", "read", "failed"] as const;
+export type DeliveryStatus = (typeof DELIVERY_STATUSES)[number];
+/** Un estado de entrega no vuelve atrás: "entregado" no pisa a "leído", y nada pisa a un fallo ya sabido. */
+const RANK: Readonly<Record<string, number>> = { prepared: 0, uncertain: 0, sent: 1, delivered: 2, read: 3, failed: 4 };
+
+/**
+ * El proveedor avisó cómo quedó un mensaje. Solo toca los mensajes que publicó el agente
+ * (AgentAction); de cualquier otro no hay nada que actualizar. Devuelve cuántas filas cambió.
+ */
+export async function applyDelivery(db: RuntimeDb, providerMessageId: string, status: DeliveryStatus): Promise<number> {
+  const lower = Object.entries(RANK).filter(([, rank]) => rank < RANK[status]).map(([name]) => name);
+  return db.$executeRawUnsafe(
+    `UPDATE "AgentAction" SET "status" = $2, "updatedAt" = ${NOW} WHERE "providerMessageId" = $1 AND "status" = ANY($3::text[])`,
+    providerMessageId, status, lower,
+  );
+}
