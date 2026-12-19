@@ -66,13 +66,32 @@ momento de preguntar). Es la misma regla que frena la evaluación (`eval/assembl
   operador la pausa o la toma mientras se decide, la llamada siguiente no sale y la decisión queda
   descartada con el motivo (`PAUSED`, `HUMAN_ASSIGNED`). Con una persona asignada tampoco sale nada
   para leer un pedido. Si no se puede leer, no sale (`GONE`).
-- La ingesta no toma las etiquetas que vienen dentro de un mensaje (llegan con otro evento, que puede
-  venir después). Por eso el receptor le pasa al trabajador la pausa que traiga el propio evento
-  (`trigger.ts`, `pauseSeenIn`): ese mensaje queda visto como pausado, sin llamar al modelo, aunque
-  la base todavía no tenga la etiqueta.
+- La ingesta no toma las etiquetas ni el asignado que vienen dentro de un mensaje de una conversación
+  que ya existe: los guarda con el alta, el cambio de estado o la actualización de la conversación,
+  que son otros eventos y pueden llegar después. Verificado en el código de la ingesta
+  (`call-center/processor.ts`): lo que viene embebido en un mensaje se usa solo para crear una
+  conversación que faltaba. O sea que la base **no** garantiza tener la pausa cuando se anota el
+  trabajo de ese mensaje. Se cubre de tres maneras, las tres probadas:
+  1. **La corrida inmediata** recibe lo que traía el evento (la pausa, de la lista cruda entera, y si
+     tenía una persona asignada: `production.ts`, `SeenInEvent`). Ese mensaje queda registrado como
+     pausado o con una persona, sin llamar al modelo ni al mapa.
+  2. **El barrido**, que no recibe lo que traía el evento. Si la corrida inmediata no llegó a decidir,
+     el barrido retomaría el trabajo sin saber de la pausa. Por eso el aviso de ese mensaje, en la
+     misma sentencia que lo anota, lo deja **como ya visto** (`store.ts`, `markHeldByExternalId`):
+     quien lo tome después no tiene nada que decidir, y no sale ninguna llamada. Vale solo si ese
+     mensaje sigue siendo el último del cliente: una pausa que vino con un mensaje anterior no deja
+     visto el que entró después.
+  3. **Otro proceso que ya estaba decidiendo** esa conversación con lo de antes: el mismo aviso le
+     saca el permiso. Antes de cada salida al modelo o al mapa se comprueba que el permiso siga
+     siendo de quien decide (`heldBack` con su permiso): si no lo es, no sale nada más y no se guarda
+     nada. Una conversación que otro proceso tiene tomada, el barrido no la toca.
 - Lo que no se ve desde acá: una pausa que todavía no llegó a la plataforma por ningún evento, una
   salida que ya partió, y la que entra entre la última lectura y el registro de la decisión (queda
   registrada; no se publica nada). Para publicar, la consulta en vivo a Emozion es condición.
+- Borde conocido, aceptado en sombra: un mensaje que se decidió cuando la conversación figuraba
+  resuelta, y que Emozion reenvía con una pausa que solo viene en el reenvío, puede decidirse una vez
+  más desde el barrido si la corrida inmediata de ese reenvío no llega (la regla que vuelve a decidir
+  el mensaje que reabre pesa más que el visto). Lo cubre la consulta en vivo antes de publicar.
 
 La pantalla Operación muestra el estado de la prueba. Consecuencia a tener presente: cargar una versión
 del conocimiento que cambie la lista de obras sociales deja al agente sin mandar nada al modelo hasta
@@ -140,6 +159,34 @@ intentos por mensaje y el tope del workspace.
 Las llamadas hechas en sombra quedan marcadas `sombra` en el registro de consumo, separadas de las de
 Probar y de Evaluación.
 
+### El límite externo en la consola del proveedor (lo carga Dirección)
+
+Es la red de seguridad de todo lo anterior, y tiene un alcance que hay que conocer antes de activar:
+
+- **Es mensual, por mes calendario.** No hay límite diario ni por clave. Se puede poner a toda la
+  organización o a un workspace; una clave pertenece a un workspace.
+- **La plataforma usa una sola clave** (`ANTHROPIC_API_KEY`) para la operación del agente, para Probar
+  y para las evaluaciones. Las tres comparten el límite: si se alcanza, se cortan **las tres**, no solo
+  el agente. Con el agente en sombra el efecto visible es que deja de registrar decisiones (quedan como
+  fallo técnico, hasta 3 intentos por mensaje) y que Probar y las evaluaciones dan error.
+- **Qué pasa al alcanzarlo:** el proveedor rechaza cada pedido con un error 400 (`invalid_request_error`,
+  con un mensaje que dice que se alcanzó el límite fijado) hasta que Dirección lo suba o lo quite, o
+  hasta el cambio de mes. No es el error 429 de un límite de velocidad: no sirve esperar ni reintentar.
+- **Referencia acordada:** diciembre, lo gastado hasta el momento de cargarlo (se lee en la pantalla
+  de consumo de la consola) más USD 25; enero, USD 75 más lo que Dirección reserve para Probar y
+  evaluaciones. El tope interno sigue en USD 2 por día para la sombra con el motor actual.
+- **A confirmar por Dirección en la consola al cargarlo**, porque la documentación del proveedor no lo
+  dice: (a) en qué workspace está la clave de la plataforma — si es el workspace por defecto, la
+  documentación advierte que un límite puesto ahí puede no contar o no frenar todo el uso, y en ese
+  caso el límite que vale es el de la organización, que alcanza también a cualquier otro uso de esa
+  organización (la consola, otras claves); (b) que el uso puede pasarse algo del límite antes de que
+  corte (la documentación no dice cuánto tarda en aplicarse). Lo más acotado es una clave en un
+  workspace propio de la plataforma con su límite, y el de la organización por encima.
+- Para separar el corte del agente del de Probar y evaluaciones harían falta dos claves en dos
+  workspaces (cambio de variables en Vercel y de código: no está hecho ni pedido).
+
+Fuente: documentación del proveedor, «Rate limits → Spend limits» y «Workspaces», leída el 19/12/2026.
+
 ## Cómo se ejecuta
 
 1. Llega un mensaje del cliente → la ingesta lo guarda como siempre → se anota trabajo para esa
@@ -148,7 +195,8 @@ Probar y de Evaluación.
    que entró el pedido, no desde que terminó la ingesta.
 2. Cada 5 minutos, una tarea de GitHub Actions (`agent-runtime-sweep.yml`, secreto propio
    `AGENT_RUNTIME_SWEEP_SECRET`) pide el barrido: vacía el texto vencido —también con el agente
-   apagado—, busca mensajes del cliente que hayan quedado sin anotar y decide lo que quedó pendiente.
+   apagado—, recupera los avisos que se perdieron (ver abajo), busca mensajes del cliente que hayan
+   quedado sin anotar y decide lo que quedó pendiente.
    Una conversación que otro proceso está decidiendo no se toca y un mensaje ya decidido no se
    decide de nuevo, así que el barrido no duplica decisiones ni gasto. Sin el secreto cargado, la tarea
    termina sin hacer nada.
@@ -160,9 +208,43 @@ y cuando llega el cambio de estado se decide de nuevo, en la misma fila.
 
 La anotación es una sola escritura y la ingesta la espera antes de contestar (si no, la decisión
 posterior podría correr sin la fila). Si esa escritura falla, la ingesta no falla: el barrido encuentra
-el mensaje. Límite conocido: si se pierde el **primer** aviso de una conversación que el agente no
-conocía, no hay dónde buscarlo (la conversación guardada no trae el inbox) y entra con el mensaje
-siguiente.
+el mensaje.
+
+### El aviso que se pierde (`runtime/lost-notes.ts`)
+
+El aviso se anota después de que la ingesta procesó el mensaje. Si falla, o el proceso se corta justo
+ahí, una conversación que el agente ya conocía la encuentra el barrido mirando sus mensajes. Una que no
+conocía, no: el inbox viene solo en el evento, y el evento procesado se guarda sin su contenido.
+
+Por eso, con el agente prendido por la variable del servidor, el evento de un mensaje público del
+cliente lleva una **marca** hasta que su aviso quedó anotado:
+
+- **Qué guarda:** el identificador del inbox (solo si es un identificador técnico corto) y dos
+  sí/no: si el evento traía la pausa del operador y si traía una persona asignada. Nada más: ni el
+  texto, ni el contacto, ni las etiquetas, ni el nombre de nadie.
+- **Dónde:** dentro del contenido del evento (`WebhookEvent.payload`), que ya existía. No hay tablas
+  ni columnas nuevas y el SQL del gate no cambia. Al dar el evento por procesado, la ingesta vacía el
+  contenido como siempre y deja solo la marca.
+- **Cuándo se saca:** apenas el receptor anotó el trabajo (saca todas las de esa conversación). Si no
+  llegó, el barrido siguiente la encuentra, anota el trabajo y la saca. Una marca más vieja que el
+  plazo de la configuración (`maxAgeMinutes`) se saca sin anotar: ese mensaje ya no se decide. Con el
+  agente apagado por la configuración se sacan todas sin anotar. Si anotar falla, la marca queda para
+  la pasada siguiente.
+- **Apagado por la variable del servidor no existe:** el evento se guarda y se vacía exactamente como
+  antes (lo prueba `processor.smoke.ts`). Con la captura de diagnóstico prendida tampoco se marca.
+- **No duplica:** una marca recuperada dos veces, o un evento reenviado, anota trabajo de nuevo pero
+  el mensaje ya decidido no se decide otra vez ni gasta.
+- **Con pausa o persona en el evento perdido:** el aviso recuperado deja ese mensaje como ya visto
+  (igual que arriba): no sale ninguna llamada.
+- **El evento que destraba un mensaje pendiente y no trae el inbox** usa el de la marca de ese mensaje.
+- **No toca la bandeja ni las métricas:** no escribe en `Conversation`, `ConversationMessage` ni en el
+  historial; las métricas leen los eventos por cantidad y fecha, nunca por su contenido.
+- **Costo en la base:** por cada mensaje del cliente en sombra, dos sentencias chicas más (leer y
+  vaciar las marcas de esa conversación, por el índice de conversación). Por cada barrido, una lectura
+  de los eventos de mensajes procesados de las últimas 48 horas, por el índice de estado y fecha, con
+  un máximo de 200 marcas por pasada.
+- **Límite conocido:** si el barrido estuviera más de 48 horas sin correr, una marca de antes queda en
+  su evento hasta el próximo mensaje de esa conversación. No tiene datos del cliente.
 
 Una conversación que un operador tomó desde la bandeja de la plataforma cuenta como de una persona,
 aunque Emozion no lo sepa: el agente queda en silencio.
@@ -217,7 +299,19 @@ turnos se usa recién cuando el agente publique respuestas.
 - Las conversaciones no comparten estado.
 - El mensaje que reabre una conversación se decide con la conversación abierta, aunque se haya visto
   antes cuando figuraba resuelta.
-- Un mensaje cuyo aviso se perdió lo encuentra el barrido, y lo decide una sola vez.
+- Un mensaje cuyo aviso se perdió lo encuentra el barrido, y lo decide una sola vez. También el
+  primero de una conversación que el agente no conocía, con su inbox; recuperado dos veces no decide
+  ni gasta de nuevo; si anotar falla, queda para la pasada siguiente; en una conversación que se
+  resolvió y se reabrió se decide con la conversación abierta; apagado o vencido, la marca se saca
+  sin anotar.
+- Un mensaje que trae la pausa (o una persona asignada) cuando la base todavía no la tiene, con el
+  trabajo anotado y la corrida inmediata interrumpida antes de decidir: el barrido lo recupera y **no
+  sale ninguna llamada al modelo ni al mapa**. Lo mismo si la pausa vino con un mensaje vacío y el
+  mensaje con contenido anterior estaba sin decidir. La fila de la conversación, sus mensajes y su
+  historial quedan idénticos.
+- Si otro proceso estaba decidiendo esa conversación cuando llega el mensaje con la pausa, su salida
+  siguiente no sale y no guarda nada. Una conversación tomada por otro proceso, el barrido no la toca.
+- Una pausa que vino con un mensaje anterior no deja como visto el mensaje que entró después.
 - Lo que entró antes de la configuración vigente no se decide.
 - Las comprobaciones del encabezado del gate dan lo que dicen, antes y después de aplicarlo, y la
   vuelta atrás deja la base como estaba.
@@ -345,25 +439,23 @@ muestra o límites aceptados con una protección externa; no se publica nada:
 
 - **Consulta en vivo a Emozion antes de publicar** (etiquetas, asignado, último mensaje). Un
   `message_created` sobre una conversación que ya existe no actualiza en la base las etiquetas ni el
-  asignado que trae adentro. La pausa que venga en ese evento ya frena (ver arriba); el asignado
-  embebido y una pausa que todavía no llegó por ningún evento, no.
+  asignado que trae adentro. La pausa y la persona asignada que vengan en ese evento ya frenan, por
+  la corrida inmediata y por el barrido (ver arriba); una pausa que todavía no llegó por ningún
+  evento, no.
 - **Tope de gasto estricto.** Hoy la cuenta se hace antes de llamar y no hay una reserva guardada:
   varias conversaciones decidiéndose a la vez pueden pasar el tope, y una llamada que el proveedor
   aceptó y cuyo registro se perdió por una caída no queda contada. Hace falta una reserva guardada
   antes de cada salida, con su día (tabla o columnas nuevas: otro gate). Mientras tanto, el tope de
   gasto del workspace en la consola del proveedor es la protección. Una llamada sin anotar que se
   reintenta al día siguiente se cuenta en el día del reintento.
-- **Primer aviso perdido.** Si falla la anotación del primer mensaje de una conversación que el agente
-  no conocía, el barrido no la encuentra: el inbox viene solo en el evento, y el evento procesado se
-  guarda sin su contenido. Recuperarlo pide dejar el inbox en el evento hasta confirmar la anotación
-  (toca la ingesta y su limpieza; sin cambios de tablas).
 - **Reapertura.** Si se pierde el aviso de la reapertura, o falla la decisión con la conversación ya
   abierta, el mensaje que reabrió puede quedar sin decidir hasta el mensaje siguiente.
 - **El barrido y lo que no se puede decidir.** Un último mensaje vacío sin adjunto, o una conversación
   de más de 1.000 mensajes, vuelven a la cola en cada pasada hasta que vence el plazo (no gasta: no
   llama al modelo).
-- **Mensaje destrabado sin inbox.** Si el evento que destraba un mensaje pendiente no trae el inbox y
-  la conversación no tenía estado, ese mensaje queda como fuera de alcance.
+- **Mensaje destrabado sin inbox.** Resuelto con el agente prendido cuando entró el mensaje (usa el
+  inbox de su marca). Un mensaje que quedó pendiente con el agente apagado no tiene marca: si el
+  evento que lo destraba no trae el inbox y la conversación no tenía estado, queda fuera de alcance.
 - **Con una persona asignada**, decidir si el agente sigue leyendo el pedido para la nota (hoy no sale
   nada al modelo).
 - Conectar `message_updated` con las acciones publicadas.
