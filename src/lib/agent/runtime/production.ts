@@ -18,7 +18,8 @@
  * el agente siga prendido, antes de CADA salida al modelo o al mapa: si se marca una fuga o
  * Dirección apaga el agente entre una llamada y la siguiente, la siguiente no sale. Si no se puede
  * comprobar, tampoco. El mensaje queda registrado con el motivo. Es la misma regla que frena la
- * evaluación.
+ * evaluación. Antes de cada consulta al mapa se mira además que los usos del mapa sigan como cuando
+ * empezó la decisión: si Dirección apagó alguno en el medio, esa decisión no consulta más el mapa.
  */
 import type { AgentModel } from "../core/model";
 import type { GeoClient } from "../core/geo";
@@ -108,11 +109,25 @@ export function workerFor(conversationId: string, p: ProductionDeps): WorkerDeps
       return state === "ok";
     };
     const model = guardModel(inner, { now: p.now, deadline, callMaxMs: CALL_MAX_MS, recordFailed: () => recordFailed, allowed });
-    const maps = geoUsesOf(config, mode, ENGINE_READS_GEO_SWITCHES) !== null ? p.geo() : null;
+    const uses = geoUsesOf(config, mode, ENGINE_READS_GEO_SWITCHES);
+    const maps = uses !== null ? p.geo() : null;
+    // Los usos del mapa, como están ahora en la configuración vigente: si Dirección apagó alguno mientras esta
+    // decisión corría, ya no son los de este contexto. Si no se puede leer, se toma como que cambiaron.
+    const sameGeoUses = async (): Promise<boolean> => {
+      try {
+        const now = await currentMode(p);
+        if (now.mode === "apagado" || now.current?.config == null) return false;
+        const current = geoUsesOf(now.current.config, now.mode, ENGINE_READS_GEO_SWITCHES);
+        return current !== null && uses !== null && current.nearness === uses.nearness && current.zone === uses.zone && current.fare === uses.fare;
+      } catch { return false; }
+    };
+    // Antes de cada consulta al mapa: lo mismo que antes de cada llamada al modelo y, además, que los usos del mapa
+    // sigan como cuando empezó la decisión. El contexto no sabe para qué uso es cada consulta: si alguno cambió, no sale ninguna.
+    const mapAllowed = async (): Promise<boolean> => (await allowed()) && (await sameGeoUses());
     // Lo que no puede salir vuelve como una falla del servicio: el motor sigue sin el mapa.
     const geo: GeoClient | null = maps === null ? null : {
-      locate: async (place, around) => ((await allowed()) ? maps.locate(place, around) : { ok: false, reason: "error" }),
-      drivingKm: async (from, to) => ((await allowed()) ? maps.drivingKm(from, to) : null),
+      locate: async (place, around) => ((await mapAllowed()) ? maps.locate(place, around) : { ok: false, reason: "error" }),
+      drivingKm: async (from, to) => ((await mapAllowed()) ? maps.drivingKm(from, to) : null),
     };
     const style = config.replyStyle === "redactado" ? "redactado" as const : undefined;
     return {

@@ -928,6 +928,30 @@ async function main() {
       assert.equal((built as TurnContext).stopped(), "LEAK_GATE");
       await saveCfg(db, shadowConfig(), "u-1");
     });
+    await check("Dirección apaga un uso del mapa durante una decisión en curso: esa decisión no consulta más el mapa, y no queda descartada por eso", async () => {
+      const allOn = { nearness: true, zone: true, fare: true };
+      await saveCfg(db, shadowConfig({ geo: { ...DEFAULT_RUNTIME_CONFIG.geo, sombra: allOn } }), "u-1");
+      let located = 0;
+      const inner = { locate: async () => { located++; return { ok: false as const, reason: "not_found" as const }; }, drivingKm: async () => { located++; return 1; } };
+      const built = await workerFor("q7", production({ geo: () => inner })).context();
+      assert.ok(!("off" in built));
+      const geo = (built as TurnContext).deps.geo;
+      assert.ok(geo);
+      await geo.locate({ kind: "area", text: "Villa Ficticia" } as never);
+      assert.equal(located, 1);
+      // Una versión nueva que no cambia los usos del mapa no frena nada.
+      await saveCfg(db, shadowConfig({ dailyCapMicroUsd: 3_000_000, geo: { ...DEFAULT_RUNTIME_CONFIG.geo, sombra: allOn } }), "u-1");
+      await geo.locate({ kind: "area", text: "Villa Ficticia" } as never);
+      assert.equal(located, 2);
+      // Dirección apaga el costo del envío; la cercanía y la zona siguen prendidas.
+      await saveCfg(db, shadowConfig({ geo: { ...DEFAULT_RUNTIME_CONFIG.geo, sombra: { ...allOn, fare: false } } }), "u-1");
+      assert.deepEqual(await geo.locate({ kind: "area", text: "Villa Ficticia" } as never), { ok: false, reason: "error" });
+      assert.equal(await geo.drivingKm({ lat: 0, lng: 0 }, { lat: 0, lng: 0 }), null);
+      assert.equal(located, 2);
+      // Para el motor es el mapa que no respondió: sigue sin él. La revalidación final mira la decisión con la configuración nueva.
+      assert.equal((built as TurnContext).stopped(), null);
+      await saveCfg(db, shadowConfig(), "u-1");
+    });
     await check("con las piezas del servidor: en una base sin ninguna prueba de fuga, la compuerta bloquea", async () => {
       const { leakClearance } = await import("../../call-center/agent-runtime");
       assert.deepEqual(await leakClearance(db, "una-huella"), { ok: false });
