@@ -65,7 +65,7 @@ export const asksShippingCost = (text: string): boolean => SHIPPING_COST.test(te
 export const asksOnlyShippingCost = (text: string): boolean => SHIPPING_COST.test(text)
   && text.replace(SHIPPING_COST, " ").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().split(/[^a-z0-9]+/).every((w) => w === "" || FILLER.has(w));
 /** "¿Y cuánto sale?", sin decir qué: es el del envío solo si se venía hablando del envío. */
-const ONLY_PRICE = new RegExp(`^\\s*(?:y\\s+)?(?:(?:a\\s+)?cu[aá]n?to\\s+(?:me\\s+|nos\\s+)?${PRICE_VERB}|(?:q|qu[eé])\\s+(?:sale|salen|valen?|cuestan?|cobran))\\s*$`, "iu");
+const ONLY_PRICE = new RegExp(`^\\s*(?:y\\s+)?(?:(?:a\\s+)?cu[aá]n?to\\s+(?:me\\s+|nos\\s+)?${PRICE_VERB}|(?:q|qu[eé])\\s+(?:sale|salen|valen?|cuestan?|cobran|(?:costo|precio|valor)\\s+tienen?))\\s*$`, "iu");
 /** Si hacen envíos y a dónde. */
 const SHIPPING_REACH = word(
   `(?:hacen|tienen|hay|realizan|hac[eé]s|ten[eé]s) (?:el |un )?(?:${SHIPPING}|repartos?|entregas)(?: a domicilio)?`
@@ -231,3 +231,58 @@ export function isShippingCostFollowUp(s: ConversationSnapshot): boolean {
   }
   return cost;
 }
+
+/**
+ * «hacen envíos? cuando cobran?» (Dirección, 20/12): «cuando cobran» puede ser cuánto o cuándo. Se le
+ * pregunta qué quiso decir, una vez, con el texto aprobado; y lo que contesta después, aunque sea
+ * corto («el costo», «lo segundo»), se lee con esa pregunta. Todo sale de la conversación: el mensaje
+ * del agente con la pregunta y lo que el cliente escribió después. «cuánto cobran», «cuánto sale» o
+ * «qué costo tiene» son la pregunta por el costo y no pasan por acá.
+ */
+export const SHIPPING_WHEN_OR_COST_ASK = "¿Querés saber cuánto cuesta el envío o en qué momento se paga?";
+export const SHIPPING_WHEN_OR_COST_TEXT = `Sí, hacemos envíos a domicilio. ${SHIPPING_WHEN_OR_COST_ASK}`;
+export const SHIPPING_WHEN_OR_COST_GREETING = "¡Hola!";
+const AMBIGUOUS_WHEN = new RegExp(`^\\s*(?:y\\s+)?cu[aá]ndo\\s+(?:me\\s+|nos\\s+|lo\\s+|se\\s+)?cobr(?:an|a|[aá]s)(?:\\s+(?:el|los|por\\s+el|por\\s+los)\\s+${SHIPPING})?\\s*$`, "iu");
+const COST_ANSWER = word(`costos?|cu[aá]nto|precio|valor|tarifa|importe|sale|cuesta|lo primero|primero|la primera`);
+const PAYMENT_ANSWER = word("cu[aá]ndo|momento|pago|pagos|paga|pagan|pagar|pagarlo|abona|abonar|abono|lo segundo|segundo|la segunda");
+const GREETS = /^[\s¡!]*(?:hola+|holis|buenas|buen(?:os)?\s+d[ií]as?)(?!\p{L})/iu;
+/** Una respuesta a esa pregunta es corta: con más que esto es otra consulta. */
+const WHEN_OR_COST_ANSWER_MAX_WORDS = 10;
+
+export type WhenOrCost =
+  /** Hay que preguntarle qué quiso decir. `told`: ya se le dijo que hay envíos, va la pregunta sola. `greets`: saludó, y es lo primero que se le contesta. */
+  | { kind: "ask"; told: boolean; greets: boolean }
+  /** Contestó a la pregunta: era el costo, o el momento del pago. */
+  | { kind: "cost" } | { kind: "payment" };
+
+export function whenOrCostTurn(s: ConversationSnapshot): WhenOrCost | null {
+  let from = s.messages.length;
+  while (from > 0 && (s.messages[from - 1].author === "customer" || s.messages[from - 1].isInternalNote)) from--;
+  const turn = s.messages.slice(from).filter((m) => !m.isInternalNote);
+  if (turn.length === 0 || turn.some((m) => m.text === null || m.attachment !== null || bringsAddress(m.text))) return null;
+  const inSegment = (m: SnapshotMessage) => s.segmentStartAt === null || m.at >= s.segmentStartAt;
+  const before = s.messages.slice(0, from).filter((m) => !m.isInternalNote && inSegment(m));
+  const text = turn.map((m) => m.text as string).join("\n");
+  if (matterInText(text) !== null || insistsInText(text)) return null;
+  const asked = before.some((m) => m.author === "agent" && m.text !== null && m.text.includes(SHIPPING_WHEN_OR_COST_ASK));
+  if (asked) {
+    // Vale para lo que contesta enseguida: con otra cosa en el medio ya no es la respuesta a esa pregunta.
+    const previous = before[before.length - 1];
+    if (previous.author !== "agent" || previous.text === null || !previous.text.includes(SHIPPING_WHEN_OR_COST_ASK)) return null;
+    if (text.trim().split(/\s+/).length > WHEN_OR_COST_ANSWER_MAX_WORDS || text.split(SENTENCES).some((sentence) => AMBIGUOUS_WHEN.test(sentence))) return null;
+    const cost = COST_ANSWER.test(text), payment = PAYMENT_ANSWER.test(text);
+    return cost === payment ? null : cost ? { kind: "cost" } : { kind: "payment" };
+  }
+  let ambiguous = false, reach = false;
+  // "hacen envíos y cuando cobran?": las dos preguntas en una oración.
+  for (const sentence of text.split(SENTENCES).flatMap((part) => part.split(/,|\s+y\s+(?=cu[aá]ndo\s)/iu))) {
+    if (AMBIGUOUS_WHEN.test(sentence)) ambiguous = true;
+    else if (SHIPPING_REACH.test(sentence) && isGeneralSentence(sentence, false)) reach = true;
+    else if (!isFiller(sentence)) return null;
+  }
+  const told = before.some((m) => m.author === "agent" && m.text !== null && m.text.includes(SHIPPING_COVERAGE_START));
+  if (!ambiguous || (!reach && !told)) return null;
+  return { kind: "ask", told: told && !reach, greets: GREETS.test(text) && !before.some((m) => m.author === "agent") };
+}
+/** El texto de esa pregunta: el aprobado; con el saludo si saludó y es lo primero que se le contesta; y sin repetir que hay envíos si ya se le dijo. */
+export const whenOrCostText = (ask: { told: boolean; greets: boolean }): string => (ask.told ? SHIPPING_WHEN_OR_COST_ASK : `${ask.greets ? `${SHIPPING_WHEN_OR_COST_GREETING} ` : ""}${SHIPPING_WHEN_OR_COST_TEXT}`);

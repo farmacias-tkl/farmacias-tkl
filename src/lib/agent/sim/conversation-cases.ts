@@ -71,6 +71,10 @@ const fare = { knowledge: "envio_costo", base: DEFAULT_BASE, state: GEOREF, geo:
 const NO_PERSON_PROMISE = ["compañero", "en breve"];
 /** El aviso de que el chat está cerrado: no va cuando el agente resuelve solo o le falta un dato. */
 const NO_CLOSED_NOTICE = ["no estamos atendiendo", "Retomamos"];
+/** La pregunta de aclaración que aprobó Dirección (20/12) para «hacen envíos? cuando cobran?». */
+const WHEN_OR_COST = "¿Querés saber cuánto cuesta el envío o en qué momento se paga?";
+const asksWhenOrCost = (extra: Partial<TurnExpect> = {}): TurnExpect => ({ outcome: "aclaracion", resolved: ["si hacen envíos"], pending: ["«cuando cobran»: falta saber si es el costo o el momento del pago"],
+  says: [`¡Hola! Sí, hacemos envíos a domicilio. ${WHEN_OR_COST}`], notSays: [...NO_PERSON_PROMISE, "calle"], human: false, geoSent: [], modelCalls: 0, ...extra });
 /** Dice que hay envíos y pide lo que falta para decir el costo, una sola vez. */
 const asksAddress = (extra: Partial<TurnExpect> = {}): TurnExpect => ({ outcome: "aclaracion", resolved: ["si hacen envíos"], pending: ["costo del envío: falta la dirección"], says: ["hacemos envíos", "calle", "altura"], notSays: NO_PERSON_PROMISE, human: false, geoSent: [], ...extra });
 /** Pide la dirección sin volver a decir la cobertura, que ya se dijo. */
@@ -79,13 +83,9 @@ const tellsFare = (sent: string, extra: Partial<TurnExpect> = {}): TurnExpect =>
 const freeInCity = (extra: Partial<TurnExpect> = {}): TurnExpect => ({ outcome: "completa", resolved: ["costo del envío con el plan"], says: ["Recoleta", "sin cargo"], notSays: ["compañero"], redundant: ["calle", "esquina", "barrio o localidad"], human: false, geoSent: [], ...extra });
 
 const K = {
-  costAfterShipping: "Después de haber preguntado por envíos, la pregunta por el costo no se toma como la misma consulta: pasa a una persona sin texto (core/shipping.ts, isGeneralShippingTurn)",
-  ambiguousWhen: "«cuando cobran» se lee como una pregunta por el plazo y todo el turno pasa a una persona sin texto: no se contesta si hay envíos ni se pregunta qué quiso decir",
   productLost: "Después de una consulta de precio, «mandámelo» abre un pedido sin el producto del que se venía hablando, y lo vuelve a preguntar",
   insurerWithShipping: "Con una obra social y un envío en el mismo mensaje se pregunta la zona del envío, y el precio no queda identificado como pendiente ni marcado para una persona",
   elliptical: "Una pregunta que sigue a la anterior sin repetir «cuánto sale» no se toma como otra consulta de precio: pasa a una persona sin texto",
-  ambiguousAsCost: "En el modo Redactado «cuando cobran» se toma como la pregunta por el costo: dice que hay envíos y pide la dirección, sin preguntar qué quiso decir. Preguntarlo necesita un texto aprobado por Dirección",
-  marked: "El importe se dice, pero la conversación queda marcada para una persona por lo que se derivó antes en el mismo tramo",
 } as const;
 
 const AREA_AGAIN = ["Te deje RECOLETA", "ya te dije Recoleta"];
@@ -222,12 +222,64 @@ export const CONVERSATIONS: Conversation[] = [
 
   // ── 18/12-1 · El cliente aclara una pregunta de envío ──────────────────────────────────────────
   {
-    name: "aclara-el-costo-desde-el-primer-mensaje", priority: "18/12-1", about: "«hacen envios? cuando cobran?»: contesta que hay envíos y pregunta qué quiso decir; «Costo del envio» pide la dirección; con la dirección, el importe",
+    name: "aclara-el-costo-desde-el-primer-mensaje", priority: "18/12-1", about: "«hacen envios? cuando cobran?»: contesta que hay envíos y pregunta qué quiso decir, con el texto aprobado por Dirección (20/12); «Costo del envio» pide la dirección; con la dirección, el importe",
     ...fare,
     steps: [
-      c("hola, hacen envios? cuando cobran?", { outcome: "aclaracion", resolved: ["si hacen envíos"], pending: ["«cuando cobran»: falta saber si es el costo o el momento del pago"], says: ["hacemos envíos", "¿"], notSays: NO_PERSON_PROMISE, human: false, geoSent: [], known: { actual: K.ambiguousWhen, redactado: K.ambiguousAsCost } }),
-      c("Costo del envio", { outcome: "aclaracion", pending: ["costo del envío: falta la dirección"], says: ["calle", "altura"], notSays: NO_PERSON_PROMISE, human: false, geoSent: [], known: { actual: K.costAfterShipping } }),
-      c("Calle Inventada 1234", tellsFare("Calle Inventada 1234", { known: { actual: K.marked } })),
+      c("hola, hacen envios? cuando cobran?", asksWhenOrCost()),
+      c("Costo del envio", asksAddressOnly()),
+      c("Calle Inventada 1234", tellsFare("Calle Inventada 1234")),
+    ],
+  },
+  // La respuesta a esa pregunta, aunque sea corta, se lee con la pregunta: sale de la conversación, no de un estado guardado.
+  ...["el costo", "lo primero", "cuanto sale", "cuánto cuesta el envío"].map((answer, i): Conversation => ({
+    name: `cuando-cobran-contesta-el-costo-${i + 1}`, priority: "18/12-1", about: `Después de la pregunta aprobada, «${answer}» sigue con el costo: se pide la dirección sin repetir que hay envíos, y con la dirección va el importe`,
+    ...fare,
+    steps: [
+      c("hola, hacen envios? cuando cobran?", asksWhenOrCost()),
+      c(answer, asksAddressOnly({ modelCalls: 0 })),
+      c("Calle Inventada 1234", tellsFare("Calle Inventada 1234")),
+    ],
+  })),
+  ...["lo segundo", "cuando se paga", "el pago"].map((answer, i): Conversation => ({
+    name: `cuando-cobran-contesta-el-pago-${i + 1}`, priority: "18/12-1", about: `Después de la pregunta aprobada, «${answer}» es el momento del pago: no hay un dato cargado para eso, lo contesta una persona, y no se le pide la dirección`,
+    ...fare,
+    steps: [
+      c("hola, hacen envios? cuando cobran?", asksWhenOrCost()),
+      c(answer, { outcome: "derivacion", pending: ["momento del pago del envío: lo contesta una persona"], notSays: ["$", "calle", "altura", "¿Querés saber"], human: true, geoSent: [], modelCalls: 0 }),
+    ],
+  })),
+  ...["hola, hacen envios? cuanto cobran?", "hola, hacen envios? cuánto sale?", "hola, hacen envios? que costo tiene?"].map((asked, i): Conversation => ({
+    name: `cuanto-cobran-dicho-claro-no-pide-aclaracion-${i + 1}`, priority: "18/12-1", about: `«${asked}» es la pregunta por el costo, sin vueltas: se sigue con el cálculo, sin la pregunta de aclaración`,
+    ...fare,
+    steps: [
+      c(asked, asksAddress({ notSays: [...NO_PERSON_PROMISE, "¿Querés saber"], modelCalls: 0 })),
+      c("Calle Inventada 1234", tellsFare("Calle Inventada 1234")),
+    ],
+  })),
+  {
+    name: "cuando-cobran-despues-de-saber-que-hay-envios", priority: "18/12-1", about: "Ya se le dijo que hay envíos y pregunta «cuando cobran?»: va solo la pregunta de aclaración, sin el saludo ni repetir que hay envíos, y una sola vez",
+    ...fare,
+    steps: [
+      c("hacen envios?", asksAddress()),
+      c("cuando cobran?", { outcome: "aclaracion", pending: ["«cuando cobran»: falta saber si es el costo o el momento del pago"], says: [WHEN_OR_COST], notSays: [...NO_PERSON_PROMISE, "Hola", "hacemos envíos"], human: false, geoSent: [], modelCalls: 0 }),
+      c("cuanto sale", asksAddressOnly({ modelCalls: 0 })),
+      c("Calle Inventada 1234", tellsFare("Calle Inventada 1234")),
+    ],
+  },
+  {
+    name: "cuando-cobran-sin-saludo-y-fuera-de-horario", priority: "18/12-1", about: "Sin saludar no va el «¡Hola!»; con el chat cerrado la pregunta va igual, sin el aviso; y si era el pago, pasa a una persona sin «en breve»",
+    ...fare, base: NIGHT_BASE,
+    steps: [
+      c("hacen envios? cuando cobran?", asksWhenOrCost({ says: [`Sí, hacemos envíos a domicilio. ${WHEN_OR_COST}`], notSays: [...NO_PERSON_PROMISE, ...NO_CLOSED_NOTICE, "Hola", "calle"] })),
+      c("cuando se paga", { outcome: "derivacion", pending: ["momento del pago del envío: lo contesta una persona"], notSays: ["$", "calle", "en breve"], human: true, geoSent: [], modelCalls: 0 }),
+    ],
+  },
+  {
+    name: "cuando-cobran-sin-el-servicio-de-mapas", priority: "18/12-1", about: "Sin el cálculo del costo la pregunta de aclaración es la misma; si era el costo, va el texto de siempre: la dirección, y el costo lo confirma una persona",
+    knowledge: "envio_costo", base: DEFAULT_BASE, state: { branchId: null }, script: SHIPPING,
+    steps: [
+      c("hola, hacen envios? cuando cobran?", asksWhenOrCost({ geoSent: undefined })),
+      c("el costo", { outcome: "aclaracion", pending: ["costo del envío: falta la dirección, y lo confirma una persona"], says: ["hacemos envíos", "dirección", "te confirma el costo"], notSays: ["$", "¿Querés saber"], modelCalls: 0 }),
     ],
   },
   {

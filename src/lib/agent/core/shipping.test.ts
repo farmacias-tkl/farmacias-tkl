@@ -1,6 +1,6 @@
 /** Las consultas de envío (17/12): cuáles contesta el código y cuáles no. Datos inventados. */
 import assert from "node:assert/strict";
-import { answersShippingAddress, isGeneralShippingTurn, shippingInfoText, shippingReason } from "./shipping";
+import { answersShippingAddress, isGeneralShippingTurn, SHIPPING_WHEN_OR_COST_ASK, shippingInfoText, shippingReason, whenOrCostText, whenOrCostTurn } from "./shipping";
 import type { ConversationSnapshot } from "./types";
 
 let passed = 0;
@@ -60,6 +60,33 @@ test("el motivo lo da lo último que preguntó del envío", () => {
   assert.equal(shippingReason(["¿Hacen envíos?"]), "SHIPPING_COST");
   assert.equal(shippingReason(["¿A qué hora lo traen?"]), "SHIPPING_IN_PROGRESS");
   assert.equal(shippingReason(["Quiero un jarabe inventado a domicilio"]), "SHIPPING_QUERY");
+});
+
+test("«hacen envíos? cuando cobran?» (Dirección, 20/12): se pregunta qué quiso decir, con el texto aprobado y una sola vez", () => {
+  const first = whenOrCostTurn(snap("hola, hacen envios? cuando cobran?"));
+  assert.deepEqual(first, { kind: "ask", told: false, greets: true });
+  assert.equal(whenOrCostText({ told: false, greets: true }), "¡Hola! Sí, hacemos envíos a domicilio. ¿Querés saber cuánto cuesta el envío o en qué momento se paga?");
+  assert.equal(whenOrCostText({ told: false, greets: false }), "Sí, hacemos envíos a domicilio. ¿Querés saber cuánto cuesta el envío o en qué momento se paga?");
+  assert.equal(whenOrCostText({ told: true, greets: false }), SHIPPING_WHEN_OR_COST_ASK);
+  for (const said of [["¿Hacen envíos? ¿Cuándo cobran?"], ["Buenas, hacen envíos a domicilio?", "cuando cobran"], ["hacen envios y cuando cobran el envio?"]]) assert.equal(whenOrCostTurn(snap(...said))?.kind, "ask", said.join(" | "));
+  // Ya se le dijo que hay envíos: va la pregunta sola, sin saludo.
+  assert.deepEqual(whenOrCostTurn(snap("hola, hacen envios?", INFO, "cuando cobran?")), { kind: "ask", told: true, greets: false });
+  // Sin que se venga hablando del envío no se sabe de qué pregunta: no es esto.
+  assert.equal(whenOrCostTurn(snap("cuando cobran?")), null);
+  // Dicho claro, es la pregunta por el costo. Y con otra consulta al lado, tampoco es esto.
+  for (const said of ["hacen envios? cuanto cobran?", "hacen envios? cuánto sale?", "hacen envios? que costo tiene?", "hacen envios? cuando llega?", "hacen envios? cuando cobran? tienen ibuprofeno?", "hacen envios? cuando cobran la jubilación?"]) assert.equal(whenOrCostTurn(snap(said)), null, said);
+  // Una sola vez: si lo repite igual después de la pregunta, no se le pregunta de nuevo.
+  assert.equal(whenOrCostTurn(snap("hacen envios? cuando cobran?", { agent: whenOrCostText({ told: false, greets: false }) }, "cuando cobran?")), null);
+});
+
+test("lo que contesta a esa pregunta se lee con la pregunta, aunque sea corto", () => {
+  const asked = ["hola, hacen envios? cuando cobran?", { agent: whenOrCostText({ told: false, greets: true }) }] as const;
+  for (const said of ["el costo", "lo primero", "cuanto sale", "Cuánto cuesta el envío", "el precio", "costo", "cuanto cobran"]) assert.deepEqual(whenOrCostTurn(snap(...asked, said)), { kind: "cost" }, said);
+  for (const said of ["lo segundo", "cuando se paga", "el pago", "en qué momento se paga", "cuándo hay que pagar"]) assert.deepEqual(whenOrCostTurn(snap(...asked, said)), { kind: "payment" }, said);
+  // Las dos cosas, ninguna, otra consulta o una dirección: no se adivina.
+  for (const said of ["las dos cosas", "cuanto sale y cuando se paga", "gracias", "tienen ibuprofeno?", "Calle Inventada 1234"]) assert.equal(whenOrCostTurn(snap(...asked, said)), null, said);
+  // Con otra respuesta del agente en el medio ya no contesta a esa pregunta.
+  assert.equal(whenOrCostTurn(snap(...asked, "gracias", { agent: "De nada." }, "el costo")), null);
 });
 
 console.log(`\nshipping: ${passed} ok, ${failures.length} fail`);
