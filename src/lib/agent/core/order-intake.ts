@@ -163,8 +163,10 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
   const known = new Set(form.events);
   const result: IntakeResult = { form, events: [], notice: null, consumed: false, seededSummary: null, suggested: [], askPlace: null, modelUsage: [], leakCodes: [], replaced: null };
   // Por reloj no hay ningún mensaje nuevo que ubicar: no sale nada al servicio de mapas.
-  const geo = s.clock === true ? null : geoFor(s.config, deps.geo);
-  const places = geo === null ? [] : knownPlaces(knowledge);
+  // Cada uso con su interruptor (19/12): la sucursal más cercana para retirar, y la zona del envío.
+  const geo = s.clock === true ? null : geoFor(s.config, deps.geo, "nearness");
+  const zoneGeo = s.clock === true ? null : geoFor(s.config, deps.geo, "zone");
+  const places = geo === null && zoneGeo === null ? [] : knownPlaces(knowledge);
   const finish = (): IntakeResult => {
     result.events = form.events.filter((e) => !known.has(e));
     result.notice = eventsNotice(result.events);
@@ -374,8 +376,8 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
       // La zona, la distancia y la tarifa del envío, para la nota del operador. Solo con un pedido de envío
       // armado o una consulta por el costo del envío, y solo en la tanda que disparó esta vuelta: una vuelta, una búsqueda.
       // La consulta por el costo sin un pedido la ubica la decisión (18/12, decide.ts), que además le contesta: acá no, para no buscar dos veces.
-      if (geo !== null && knowledge !== null && readingLatest && form.mode.value === "delivery" && hasOrder(form) && (first || another || givesLocality)) {
-        const info = await deliveryFor(geo, place(), { zones: knowledge.deliveryZones?.() ?? [], doubtKm: knowledge.deliveryDoubtKm?.(), branchPoint: (id) => knowledge.branchPoint?.(id) ?? null, known: places });
+      if (zoneGeo !== null && knowledge !== null && readingLatest && form.mode.value === "delivery" && hasOrder(form) && (first || another || givesLocality)) {
+        const info = await deliveryFor(zoneGeo, place(), { zones: knowledge.deliveryZones?.() ?? [], doubtKm: knowledge.deliveryDoubtKm?.(), branchPoint: (id) => knowledge.branchPoint?.(id) ?? null, known: places });
         if (info !== null) form.delivery = { ...info, messageId: meta.messageId };
         if (info?.result === "ambigua" && !alreadyAsked("locality")) result.askPlace = "locality";
       }

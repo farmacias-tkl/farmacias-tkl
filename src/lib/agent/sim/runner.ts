@@ -53,6 +53,8 @@ export interface SimState {
   unconfirmedAgentSend?: boolean;
   /** El interruptor de la geolocalización. Por defecto, apagada. */
   geolocation?: GeoProvider;
+  /** Los tres interruptores de la geolocalización. Sin el campo, todo lo que hace `geolocation`. */
+  geoUses?: { nearness: boolean; zone: boolean; fare: boolean };
   /** Cómo contesta las consultas informativas. Sin el campo, como siempre. */
   replyStyle?: "redactado";
   contactNames?: string[];
@@ -172,7 +174,7 @@ export function buildSnapshot(messages: readonly SimMessage[], state: SimState, 
     segmentStartAt: segment === null ? null : at(segment),
     pending: { unconfirmedAgentSend: state.unconfirmedAgentSend === true, errorFlagged: state.errorFlagged === true },
     masterSwitch: state.masterSwitch ?? true,
-    config: { mode: state.mode ?? "reply", enabledTopics: [...(state.enabledTopics ?? DEFAULT_TOPICS)], scopes: [{ ...SCOPE }], prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS, ...(state.geolocation === undefined ? {} : { geolocation: state.geolocation }), ...(state.replyStyle === "redactado" ? { replyStyle: "redactado" as const } : {}) },
+    config: { mode: state.mode ?? "reply", enabledTopics: [...(state.enabledTopics ?? DEFAULT_TOPICS)], scopes: [{ ...SCOPE }], prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS, ...(state.geolocation === undefined ? {} : { geolocation: state.geolocation }), ...(state.geoUses === undefined ? {} : { geoUses: { ...state.geoUses } }), ...(state.replyStyle === "redactado" ? { replyStyle: "redactado" as const } : {}) },
     branchId: state.branchId === undefined ? null : state.branchId,
     orderMode: state.orderMode ?? null,
     contactNames: [...(state.contactNames ?? [])],

@@ -25,9 +25,14 @@ export function knownPlaces(knowledge: KnowledgeSource | null): string[] {
   return [...out];
 }
 
-/** El servicio de mapas, si la configuración eligió uno y se puede usar. */
-export function geoFor(config: { geolocation?: GeoProvider }, client: GeoClient | null | undefined): GeoClient | null {
-  return config.geolocation !== undefined && client ? client : null;
+/** Para qué se usa el servicio de mapas: la sucursal más cercana, la zona de un pedido con envío, o el cálculo del costo. */
+export type GeoUse = "nearness" | "zone" | "fare";
+type GeoConfig = { geolocation?: GeoProvider; geoUses?: Readonly<Record<GeoUse, boolean>> };
+/** ¿Ese uso del servicio de mapas está prendido? Sin `geoUses`, `geolocation` vale para los tres (19/12). */
+export const geoOn = (config: GeoConfig, use: GeoUse): boolean => config.geolocation !== undefined && (config.geoUses === undefined || config.geoUses[use] === true);
+/** El servicio de mapas para ese uso, si la configuración eligió uno, ese uso está prendido y se puede usar. */
+export function geoFor(config: GeoConfig, client: GeoClient | null | undefined, use: GeoUse): GeoClient | null {
+  return geoOn(config, use) && client ? client : null;
 }
 
 /** Ubica el lugar que nombra el mensaje. `null`: el mensaje no nombra un lugar (o no del tipo pedido) y no salió nada. */

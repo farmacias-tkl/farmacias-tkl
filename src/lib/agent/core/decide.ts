@@ -57,7 +57,7 @@ import { asksCap, asksCapClearly, asksClinical, COMPOUNDED_TEXT, insistsInText, 
 import { menuInCharge, runGates, windowClosed, type DeriveReason, type SilentReason } from "./gates";
 import { haversineKm, type GeoClient } from "./geo";
 import { areaKey, isCityLocality, isPublicPlace, samePlaceName, searchArea } from "./geo-areas";
-import { deliveryFor, geoFor, knownPlaces, locateMessage, nearestToMessage, type DeliveryInfo } from "./geo-locate";
+import { deliveryFor, geoFor, geoOn, knownPlaces, locateMessage, nearestToMessage, type DeliveryInfo } from "./geo-locate";
 import { areaSaid, destinationArea, withArea } from "./shipping-destination";
 import { fareOutcome, fareText, isCityZone, shippingPlace, toPersonText, SHIPPING_ASK_CROSS, SHIPPING_ASK_LOCALITY, SHIPPING_ASK_STREET, SHIPPING_ASK_STREET_AGAIN, SHIPPING_FREE_TEXT, type PersonWhy } from "./shipping-fare";
 import { PLACE_ASKS, answeredPlace, asksPlace, crossPlaces, placeAt, placeText, streetOf, type PlaceAsk, type PlaceText } from "./geo-place";
@@ -814,7 +814,7 @@ export function orderFareTurn(s: ConversationSnapshot, form: OrderForm | null): 
   return at !== -1 && !s.messages.slice(at + 1).some((m) => m.author === "customer" && !m.isInternalNote && m.text !== null && bringsAddress(m.text));
 }
 /** ¿El costo del envío lo calcula el código? Hace falta el servicio de mapas prendido y la hoja "Zonas de envío". */
-export const faresByCode = (s: ConversationSnapshot, knowledge: KnowledgeSource | null): boolean => s.config.geolocation !== undefined && knowledge !== null && (knowledge.deliveryZones?.() ?? []).length > 0;
+export const faresByCode = (s: ConversationSnapshot, knowledge: KnowledgeSource | null): boolean => geoOn(s.config, "fare") && knowledge !== null && (knowledge.deliveryZones?.() ?? []).length > 0;
 
 /**
  * En el modo redactado (17/12), una consulta de envío que no es de un pedido sigue: la contesta el
@@ -962,7 +962,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   const shippingPasses = redacted && gate.action === "derive" && gate.gate === 14 && redactedShipping(s, form);
   if (shippingPasses) Object.assign(base, { gate: 14, orderSummaryAllowed: s.segmentStartAt !== null });
   // El costo del envío calculado (18/12): con el servicio de mapas y la hoja "Zonas de envío", lo contesta el código en los dos modos.
-  const fareGeo = s.clock === true || insurerAside || !faresByCode(s, knowledgeOrNull) ? null : geoFor(s.config, deps.geo);
+  const fareGeo = s.clock === true || insurerAside || !faresByCode(s, knowledgeOrNull) ? null : geoFor(s.config, deps.geo, "fare");
   const fareAsked = gate.action === "derive" && gate.gate === 14 && gate.reason === "SHIPPING_COST" && fareGeo !== null && knowledgeOrNull !== null ? fareTurn(s, knowledgeOrNull, form) : null;
   // Con el plan y el barrio dichos no hace falta ubicar nada: va antes del cálculo, y no depende del servicio de mapas (19/12).
   const planArea = gate.action === "derive" && gate.gate === 14 && !insurerAside ? planAreaFor(s, knowledgeOrNull, form, fareGeo !== null) : null;
@@ -1409,7 +1409,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     const about = { topic: "sucursales" as const, intent: "consulta" as const, topicEnabled: enabledTopics.includes("sucursales") };
     const allowed = effectiveAction(mode, "sucursales", enabledTopics);
     if (allowed === null) return derive("TOPIC_NOT_DRAFTED", about);
-    const geo = geoFor(s.config, deps.geo);
+    const geo = geoFor(s.config, deps.geo, "nearness");
     const places = knownPlaces(knowledge);
     const said = (ids: readonly string[], text: (items: Array<{ name: string; address: string }>) => string): Decision | null => {
       const items = ids.map((id) => ({ name: Object.hasOwn(branchNames, id) ? String(branchNames[id]) : "", address: knowledge.branchAddress?.(id)?.address ?? "" }));
@@ -1618,7 +1618,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     let place: Place = service === null || branches === null ? { kind: "none" } : readPlace(answerText, branches, true);
     // Un lugar que la planilla no conoce (una dirección, un barrio sin sucursal, una referencia): la más cercana que tenga el servicio.
     // Si el servicio de mapas no lo ubica, vale la lectura de siempre.
-    const geo = geoFor(s.config, deps.geo);
+    const geo = geoFor(s.config, deps.geo, "nearness");
     if (geo !== null && service !== null && branches !== null && (place.kind === "elsewhere" || place.kind === "none")) {
       const offers = (b: KnownBranch) => service.services.filter((asked) => asked.rows.some((r) => r.branchId === b.id && r.available)).length;
       const all = branches.filter((b) => offers(b) === service.services.length);

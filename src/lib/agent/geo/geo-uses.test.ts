@@ -1,0 +1,105 @@
+/**
+ * Los tres interruptores de la geolocalización (19/12): cercanía de sucursales, zona de envío y
+ * cálculo del costo. Con uno apagado, ese uso se comporta como con la geolocalización apagada y
+ * los otros siguen. Simulador, sin red. Todos los datos son inventados.
+ *
+ *   npx tsx src/lib/agent/geo/geo-uses.test.ts
+ */
+import assert from "node:assert/strict";
+import { ASK_ADDRESS_TEXT, ASK_MODE_TEXT } from "../core/order-texts";
+import { withOrderForm } from "../core/order-agent";
+import { revalidate } from "../core/revalidate";
+import { KNOWLEDGE } from "../sim/cases";
+import { buildSnapshot, simulate, type SimMessage, type SimState } from "../sim/runner";
+import type { GeoScript } from "./scripted";
+
+let passed = 0;
+const failures: string[] = [];
+const pending: Promise<void>[] = [];
+function test(name: string, fn: () => Promise<void>) {
+  pending.push(fn().then(
+    () => { passed++; console.log(`  ✓ ${name}`); },
+    (e) => { failures.push(name); console.error(`  ✗ ${name}: ${e instanceof Error ? e.message : String(e)}`); },
+  ));
+}
+
+const BASE = { base: new Date("2026-12-15T15:00:00.000Z") };
+const GEO: GeoScript = {
+  places: { "Calle Inventada 1234": { ok: true, point: { lat: -34.605, lng: -58.405 }, precise: true, areas: ["Buenos Aires", "Comuna 2", "Ciudad Autónoma de Buenos Aires"] } },
+  km: { "-34.605,-58.405": 1.2 },
+};
+const c = (minute: number, text: string): SimMessage => ({ from: "cliente", minute, text });
+const agente = (minute: number, text: string): SimMessage => ({ from: "agente", minute, text });
+const ALL = { nearness: true, zone: true, fare: true };
+const state = (geoUses?: typeof ALL, on = true): SimState => ({ branchId: null, ...(on ? { geolocation: "georef" as const } : {}), ...(geoUses === undefined ? {} : { geoUses }) });
+const located = (r: { geoCalls: ReadonlyArray<{ kind: string }> }) => r.geoCalls.filter((call) => call.kind === "locate").length;
+
+const NEAR = [c(0, "que sucursal me queda cerca?"), agente(1, "Pasame una calle y altura, o una esquina, y te digo qué sucursal te queda más cerca."), c(2, "Calle Inventada 1234")];
+const FARE = [c(0, "¿Cuánto sale el envío a Calle Inventada 1234?")];
+const order = { extract: async () => ({ value: { items: [{ product: "jarabe inventado", quantity: "1" }] } }), classify: { value: { topic: null, intent: "otro", clear: false } } };
+const ORDER = [c(0, "Quiero un jarabe inventado"), agente(1, ASK_MODE_TEXT), c(2, "envío a domicilio"), agente(3, ASK_ADDRESS_TEXT), c(4, "Calle Inventada 1234")];
+const run = (messages: SimMessage[], s: SimState, script?: unknown) => simulate({ messages, state: s, geo: GEO, ...(script === undefined ? {} : { script: script as never }) }, KNOWLEDGE.envio_costo(), BASE);
+const same = (a: { decision: { action: string; reason: string; text: string | null } }, b: typeof a) => assert.deepEqual([a.decision.action, a.decision.reason, a.decision.text], [b.decision.action, b.decision.reason, b.decision.text]);
+
+test("sin el campo, o con los tres prendidos, todo sigue como con la geolocalización prendida", async () => {
+  for (const messages of [NEAR, FARE]) {
+    const before = await run(messages, state()), now = await run(messages, state(ALL));
+    same(now, before);
+    assert.ok(located(now) > 0);
+  }
+  assert.match((await run(FARE, state(ALL))).decision.text ?? "", /\$6\.000/);
+});
+
+test("sin la geolocalización, los interruptores no prenden nada", async () => {
+  for (const messages of [NEAR, FARE]) assert.equal(located(await run(messages, state(ALL, false))), 0);
+});
+
+test("cercanía apagada: la sucursal más cercana se contesta como sin mapas, y el costo del envío se sigue calculando", async () => {
+  const uses = { ...ALL, nearness: false };
+  const near = await run(NEAR, state(uses));
+  assert.equal(located(near), 0);
+  same(near, await run(NEAR, state(undefined, false)));
+  const first = await run([NEAR[0]], state(uses));
+  same(first, await run([NEAR[0]], state(undefined, false)));
+  assert.doesNotMatch(first.decision.text ?? "", /calle y altura/);
+  assert.match((await run(FARE, state(uses))).decision.text ?? "", /\$6\.000/);
+});
+
+test("costo apagado: la consulta por el costo queda como sin mapas (lo confirma una persona), y la cercanía sigue", async () => {
+  const uses = { ...ALL, fare: false };
+  const fare = await run(FARE, state(uses));
+  assert.equal(located(fare), 0);
+  same(fare, await run(FARE, state(undefined, false)));
+  assert.doesNotMatch(fare.decision.text ?? "", /\$/);
+  const general = await run([c(0, "¿Cuánto sale el envío?")], state(uses));
+  same(general, await run([c(0, "¿Cuánto sale el envío?")], state(undefined, false)));
+  assert.ok(located(await run(NEAR, state(uses))) > 0);
+});
+
+test("zona apagada: en un pedido con envío la dirección no se ubica ni queda la zona en la ficha; con la zona sola prendida, sí", async () => {
+  const off = await run(ORDER, state({ ...ALL, zone: false }), order);
+  assert.equal(located(off), 0);
+  assert.equal(off.order.form.delivery, undefined);
+  const only = await run(ORDER, state({ nearness: false, zone: true, fare: false }), order);
+  assert.equal(only.order.form.delivery?.zone, "CABA");
+});
+
+test("antes de enviar: si la cercanía se apagó después de pedirle la calle, se decide de nuevo", async () => {
+  const asked = await run([NEAR[0]], state(ALL));
+  assert.match(asked.decision.text ?? "", /calle y altura/);
+  const check = (s: SimState) => revalidate(asked.decision, withOrderForm(buildSnapshot([NEAR[0]], s, BASE.base), asked.order.form), { knowledge: KNOWLEDGE.envio_costo().source, branchNames: KNOWLEDGE.envio_costo().branchNames }, asked.order.form);
+  assert.equal(check(state(ALL)).action, "keep");
+  assert.equal(check(state({ ...ALL, nearness: false })).action, "recalculate");
+});
+
+test("antes de enviar: si el cálculo del costo se apagó después de decir el importe, se decide de nuevo", async () => {
+  const told = await run(FARE, state(ALL));
+  const check = (s: SimState) => revalidate(told.decision, withOrderForm(buildSnapshot(FARE, s, BASE.base), told.order.form), { knowledge: KNOWLEDGE.envio_costo().source, branchNames: KNOWLEDGE.envio_costo().branchNames }, told.order.form);
+  assert.equal(check(state(ALL)).action, "keep");
+  assert.equal(check(state({ ...ALL, fare: false })).action, "recalculate");
+});
+
+void Promise.all(pending).then(() => {
+  console.log(`\ngeo/geo-uses: ${passed} ok, ${failures.length} fail`);
+  if (failures.length) process.exit(1);
+});

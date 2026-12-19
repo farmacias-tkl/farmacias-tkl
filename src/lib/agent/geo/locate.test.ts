@@ -27,10 +27,10 @@ const sentTo = (calls: ReturnType<typeof scriptedGeoClient>["calls"]) => calls.f
 
 test("el interruptor: apagada o sin servicio de mapas, no hay a quién llamar", () => {
   const { client } = scriptedGeoClient({});
-  assert.equal(geoFor({}, client), null);
-  assert.equal(geoFor({ geolocation: undefined }, client), null);
-  assert.equal(geoFor({ geolocation: "georef" }, undefined), null);
-  assert.equal(geoFor({ geolocation: "georef" }, client), client);
+  assert.equal(geoFor({}, client, "nearness"), null);
+  assert.equal(geoFor({ geolocation: undefined }, client, "nearness"), null);
+  assert.equal(geoFor({ geolocation: "georef" }, undefined, "nearness"), null);
+  assert.equal(geoFor({ geolocation: "georef" }, client, "nearness"), client);
 });
 
 test("al servicio de mapas sale solo el lugar: ni el nombre, ni el teléfono, ni el DNI, ni el afiliado, ni el piso", async () => {
