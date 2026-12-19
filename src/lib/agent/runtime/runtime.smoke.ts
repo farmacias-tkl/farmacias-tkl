@@ -473,6 +473,30 @@ async function main() {
       const t = await turns("wc");
       assert.deepEqual(t.map((r) => [r.triggerMessageId, r.status]), [[first, "REEMPLAZADO"], [second, "DECIDIDO"]]);
     });
+    await check("el intento se cuenta contra el mensaje que la foto toma como disparador, no contra otro del cliente", async () => {
+      await open("wi");
+      const real = await say("wi", "CUSTOMER", 1, HOURS);
+      // Un mensaje del cliente vacío y sin adjunto, posterior: la foto no lo toma como disparador.
+      await say("wi", "CUSTOMER", 2, "", false);
+      let calls = 0;
+      await runConversation("wi", worker({ context: async () => { if (++calls > 2) throw new Error("x"); return context(); } }));
+      const s = (await q<{ a: string | null; f: number }>(`SELECT "attemptMessageId" AS a, failures AS f FROM "AgentConversationState" WHERE "conversationId" = 'wi'`))[0];
+      assert.equal(s.a, real); assert.equal(s.f, 1);
+      const t = await turns("wi");
+      assert.equal(t.length, 1); assert.equal(t[0].status, "FALLO"); assert.equal(t[0].triggerMessageId, real);
+      await x(`UPDATE "AgentConversationState" SET "doneSeq" = "dirtySeq" WHERE "conversationId" = 'wi'`);
+    });
+    await check("llega otro mensaje mientras decide y el proceso muere después de decidir de nuevo: el intento ya quedó contado contra el mensaje nuevo", async () => {
+      await open("wj");
+      await say("wj", "CUSTOMER", 1, HOURS);
+      const d = dying();
+      let b = "", checks = 0;
+      await runConversation("wj", worker({ db: d.db, afterDecide: async () => { if (++checks === 1) b = await say("wj", "CUSTOMER", 2, "¿y los sábados?"); else d.die(); } }));
+      assert.equal(checks, 2);
+      const s = (await q<{ a: string | null; f: number }>(`SELECT "attemptMessageId" AS a, failures AS f FROM "AgentConversationState" WHERE "conversationId" = 'wj'`))[0];
+      assert.equal(s.a, b); assert.equal(s.f, 1);
+      await x(`UPDATE "AgentConversationState" SET "doneSeq" = "dirtySeq", "leaseToken" = NULL, "leaseUntil" = NULL WHERE "conversationId" = 'wj'`);
+    });
     await check("si al decidir de nuevo la conversación ya no se puede leer, no sale otra llamada con la foto vieja", async () => {
       await open("wd");
       await say("wd", "CUSTOMER", 1, HOURS);
@@ -591,7 +615,8 @@ async function main() {
     const { DEFAULT_RUNTIME_CONFIG } = await import("./config");
     const { loadCurrentConfig, saveConfig, purgeTurnText, expiredTurnsWithText, recentTurns } = await import("./config-store");
     const { workerFor, sweep, runAfterMessage, currentMode } = await import("./production");
-    const { loadRuntimeSpend } = await import("./budget");
+    const { loadRuntimeSpend, runtimeBudget } = await import("./budget");
+    const { worstTurnMicroUsd } = await import("../try/budget");
     const { modelCallRecorder } = await import("../usage/record");
     const ON = { AGENT_RUNTIME_MODE: "sombra", VERCEL_ENV: "production", VERCEL_GIT_COMMIT_SHA: "abcdef1234567890" };
     const shadowConfig = (over: Record<string, unknown> = {}) => ({ ...DEFAULT_RUNTIME_CONFIG, mode: "sombra", topics: [...DEFAULT_TOPICS], scopes: [{ accountId: "22", inboxId: "53", channel: "whatsapp" }], maxAgeMinutes: 120, ...over });
@@ -690,15 +715,23 @@ async function main() {
       const number = (await loadCurrentConfig(db))!.number;
       // La configuración se guardó un minuto después de ese mensaje.
       await x(`UPDATE "AgentRuntimeConfig" SET "createdAt" = $1::timestamp WHERE number = $2`, iso(at(59)), number);
-      const before = modelCalls;
+      const sent = () => n(`SELECT count(*) AS n FROM "AgentModelCall" WHERE "conversationId" = 'wn'`);
       await runConversation("wn", workerFor("wn", production()));
       let t = await turns("wn");
-      assert.equal(t.length, 1); assert.equal(t[0].status, "DESCARTADO"); assert.equal(t[0].checkReason, "STALE"); assert.equal(modelCalls, before);
+      assert.equal(t.length, 1); assert.equal(t[0].status, "DESCARTADO"); assert.equal(t[0].checkReason, "STALE"); assert.equal(await sent(), 0);
       // El mensaje siguiente, que entra con esa configuración ya vigente, sí.
       await say("wn", "CUSTOMER", 60, "¿Y mañana a qué hora abren?");
       await runConversation("wn", workerFor("wn", production()));
       t = await turns("wn");
-      assert.equal(t.at(-1)?.status, "DECIDIDO");
+      assert.equal(t.at(-1)?.status, "DECIDIDO"); assert.ok((await sent()) > 0);
+      // Lo que cuenta es cuándo entró a la plataforma, no la hora que le puso Emozion: un mensaje enviado antes de
+      // guardar la configuración y recibido después se decide.
+      await open("wo");
+      await x(`INSERT INTO "ConversationMessage" (id, "conversationId", author, body, "sentAt", "createdAt") VALUES ('m-wo-tarde', 'wo', 'CUSTOMER', $1, $2::timestamp, $3::timestamp)`, HOURS, iso(at(58)), iso(at(60)));
+      await markDirty(db, "wo", "53");
+      await runConversation("wo", workerFor("wo", production()));
+      const late = await turns("wo");
+      assert.equal(late.length, 1); assert.equal(late[0].status, "DECIDIDO"); assert.equal(late[0].triggerMessageId, "m-wo-tarde");
       await x(`UPDATE "AgentRuntimeConfig" SET "createdAt" = $1::timestamp WHERE number = $2`, iso(at(-1440)), number);
     });
     await check("el tope de gasto cuenta lo registrado hoy, y una llamada sin costo informado cuenta por su máximo", async () => {
@@ -942,6 +975,60 @@ async function main() {
       const free = tapped(async () => {});
       await runAfterMessage("ext-q7f", production({ model: free.model }));
       assert.ok(free.out.calls > 0);
+      await saveCfg(db, shadowConfig(), "u-1");
+    });
+    await check("Dirección guarda otra configuración mientras se decide: la decisión tomada con la anterior no vale y no queda su texto", async () => {
+      // Con margen de sobra en el tope: lo que se prueba acá no es el tope.
+      const roomy = (over: Record<string, unknown> = {}) => shadowConfig({ dailyCapMicroUsd: 50_000_000, ...over });
+      await saveCfg(db, roomy(), "u-1");
+      await fresh("wp", 58);
+      let saved = false;
+      await runConversation("wp", { ...workerFor("wp", production()), afterDecide: async () => { if (saved) return; saved = true; await saveCfg(db, roomy({ retentionDays: 6 }), "u-1"); } });
+      const t = await turns("wp");
+      assert.equal(saved, true);
+      assert.equal(t.length, 1); assert.equal(`${t[0].status} ${t[0].checkReason}`, "DESCARTADO STALE"); assert.equal(t[0].text, null);
+      const s = await state("wp"); assert.equal(s.dirtySeq, s.doneSeq);
+      await saveCfg(db, shadowConfig(), "u-1");
+    });
+    await check("la configuración cambia justo antes de decidir de nuevo: el mensaje, que entró antes de la nueva, no se decide con ella", async () => {
+      await saveCfg(db, shadowConfig({ dailyCapMicroUsd: 50_000_000 }), "u-1");
+      await fresh("wq", 58);
+      const w = workerFor("wq", production());
+      const sent = () => n(`SELECT count(*) AS n FROM "AgentModelCall" WHERE "conversationId" = 'wq'`);
+      let asked = 0, added = false, atCheck = -1;
+      await runConversation("wq", {
+        ...w,
+        // Las preguntas por el contexto: al entrar, al decidir, al revalidar y, la cuarta, al decidir de nuevo.
+        context: async () => {
+          if (++asked === 4) {
+            const number = await saveConfig(db, shadowConfig({ dailyCapMicroUsd: 50_000_000, retentionDays: 6 }), "u-1");
+            await x(`UPDATE "AgentRuntimeConfig" SET "createdAt" = $1::timestamp WHERE number = $2`, iso(at(61)), number);
+          }
+          return w.context();
+        },
+        afterDecide: async () => { if (added) return; added = true; atCheck = await sent(); await say("wq", "CUSTOMER", 59, "¿y la Inventada B?"); },
+      });
+      assert.ok(asked >= 4, `preguntas por el contexto: ${asked}`); assert.ok(atCheck > 0, "la primera decisión llamó al modelo");
+      const t = await turns("wq");
+      assert.equal(t.length, 1); assert.equal(`${t[0].status} ${t[0].checkReason}`, "DESCARTADO STALE");
+      assert.equal(await sent(), atCheck);
+      await x(`UPDATE "AgentConversationState" SET "doneSeq" = "dirtySeq" WHERE "conversationId" = 'wq'`);
+      await saveCfg(db, shadowConfig(), "u-1");
+    });
+    await check("una llamada que no se pudo anotar y hay que decidir de nuevo: en ese turno no sale otra, y la que salió ya cuenta contra el tope para lo que sigue", async () => {
+      // El tope justo para una decisión más: después de una llamada sin anotar, que cuenta por su máximo, no entra otra.
+      const spent = runtimeBudget(await loadRuntimeSpend(db, clock), 0).spentMicroUsd;
+      await saveCfg(db, shadowConfig({ dailyCapMicroUsd: spent + worstTurnMicroUsd() }), "u-1");
+      await open("wr"); const first = await say("wr", "CUSTOMER", 58, PROMO);
+      const calls = tapped(async () => {});
+      let added = false, second = "";
+      await runConversation("wr", {
+        ...workerFor("wr", production({ model: calls.model, recorder: () => async () => { throw new Error("sin base"); } })),
+        afterDecide: async () => { if (added) return; added = true; second = await say("wr", "CUSTOMER", 59, "¿y con débito?"); },
+      });
+      assert.equal(calls.out.calls, 1);
+      const t = await q<{ triggerMessageId: string; status: string; checkReason: string | null; unrecordedCalls: number }>(`SELECT "triggerMessageId", status, "checkReason", "unrecordedCalls" FROM "AgentTurn" WHERE "conversationId" = 'wr' ORDER BY "createdAt", id`);
+      assert.deepEqual(t.map((r) => [r.triggerMessageId, r.status, r.checkReason, r.unrecordedCalls]), [[first, "DESCARTADO", "UNRECORDED", 1], [second, "DESCARTADO", "BUDGET", 0]]);
       await saveCfg(db, shadowConfig(), "u-1");
     });
     await check("una llamada al modelo que no se pudo registrar igual cuenta contra el tope del día, por su máximo, y la siguiente no sale", async () => {

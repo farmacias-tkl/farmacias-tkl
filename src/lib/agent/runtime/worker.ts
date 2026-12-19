@@ -19,7 +19,7 @@ import type { OrderForm } from "../core/order-form";
 import { revalidate, type Revalidation } from "../core/revalidate";
 import { runTurn as turnWithCheck } from "../core/turn";
 import type { ConversationSnapshot } from "../core/types";
-import { buildRuntimeSnapshot, type RuntimeSettings } from "./snapshot";
+import { buildRuntimeSnapshot, type RuntimeMessage, type RuntimeSettings } from "./snapshot";
 import { storedNote } from "./stored-note";
 import { failureCode } from "./failure-code";
 import { LeaseLost, MAX_FAILURES, beginAttempt, claim, decidedAsResolved, failTurn, finishTurn, loadConversation, release, renew, type RuntimeRoot, type TurnMode, type TurnRecord } from "./store";
@@ -117,13 +117,32 @@ const configOf = (s: ConversationSnapshot, configVersion: number | null) => ({
  * Por qué una conversación con trabajo no se decidió. `ATTEMPTS`: ese mensaje ya tuvo sus intentos
  * y ninguno terminó. `GONE`: al decidir de nuevo, la conversación ya no se pudo leer.
  */
-export type Skip = "STALE" | "BUDGET" | "SWITCHED_OFF" | "LEAK_GATE" | "LEAK_GATE_ERROR" | "ATTEMPTS" | "GONE" | "PAUSED" | "HUMAN_ASSIGNED";
+export type Skip = "STALE" | "BUDGET" | "SWITCHED_OFF" | "LEAK_GATE" | "LEAK_GATE_ERROR" | "ATTEMPTS" | "GONE" | "PAUSED" | "HUMAN_ASSIGNED" | "UNRECORDED";
 /** Después de estos no se sigue en la misma corrida: lo que quede pendiente lo toma la siguiente. */
 const STOPS: ReadonlySet<Skip> = new Set(["SWITCHED_OFF", "LEAK_GATE", "LEAK_GATE_ERROR"]);
 class Skipped extends Error { constructor(readonly why: Skip) { super(why); this.name = "Skipped"; } }
 
-/** El momento del mensaje que dispara el trabajo. */
+/** El momento del mensaje que dispara el trabajo, según Emozion. */
 const triggerAt = (s: ConversationSnapshot): Date | null => s.messages.find((m) => m.id === s.triggerMessageId)?.at ?? null;
+
+/**
+ * Un mensaje que no se decide con ese contexto: es viejo (quedó de una caída larga), o entró antes
+ * de que valiera la configuración con que se decide (lo que estaba de antes de prender el agente,
+ * o de cambiarle la configuración). La antigüedad se mide con la hora que le puso Emozion. Desde
+ * cuándo vale la configuración se compara con la hora en que el mensaje entró a la plataforma: un
+ * mensaje enviado un instante antes y recibido después sí se decide.
+ */
+function stale(c: TurnContext, s: ConversationSnapshot, rows: readonly RuntimeMessage[], now: Date): boolean {
+  const sent = triggerAt(s);
+  if (sent !== null && now.getTime() - sent.getTime() > c.maxAgeMs) return true;
+  if (c.notBefore == null) return false;
+  const entered = rows.find((m) => m.id === s.triggerMessageId)?.createdAt ?? sent;
+  return entered !== null && new Date(entered).getTime() < c.notBefore.getTime();
+}
+
+/** El último mensaje público del cliente con algo adentro: el mismo que la foto toma como disparador. Las filas vienen en orden. */
+const lastCustomer = (rows: readonly RuntimeMessage[]): string | null =>
+  [...rows].reverse().find((m) => m.author === "CUSTOMER" && !m.isPrivate && ((m.body ?? "").trim() !== "" || m.attachmentType !== null))?.id ?? null;
 
 function record(input: {
   unrecordedCalls: number; mode: TurnMode; snapshot: ConversationSnapshot; decision: Decision; note: string | null; check: Revalidation; redecided: string | null;
@@ -169,7 +188,7 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
       try {
         const loaded = await loadConversation(w.db, conversationId);
         // El último mensaje público del cliente: si el contexto no se puede armar, el fallo queda anotado contra ese mensaje.
-        trigger = [...(loaded?.messages ?? [])].reverse().find((m) => m.author === "CUSTOMER" && !m.isPrivate)?.id ?? null;
+        trigger = lastCustomer(loaded?.messages ?? []);
         attemptOn = trigger;
         const first = await w.context();
         // Se apagó: no se decide nada más. Lo pendiente queda anotado.
@@ -188,13 +207,13 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
           claimed = await renew(w.db, conversationId, token, LEASE_MS);
           continue;
         }
-        trigger = snapshot.triggerMessageId; segment = snapshot.segmentStartAt;
+        // De acá en más, el disparador es el de la foto: contra ese se cuentan el intento y un fallo.
+        trigger = snapshot.triggerMessageId; attemptOn = trigger; segment = snapshot.segmentStartAt;
         // Lo guardado vale solo para el mismo tramo: después de una reapertura la conversación empieza de nuevo.
         const sameSegment = claimed.segmentStartAt !== null && snapshot.segmentStartAt !== null && new Date(claimed.segmentStartAt).getTime() === snapshot.segmentStartAt.getTime();
         const prior: StoredState | null = first.carryState && sameSegment ? readStoredState(claimed.stored) : null;
         // Un mensaje viejo (quedó de antes de prender el agente, o de una caída larga) no se decide.
-        const at = triggerAt(snapshot);
-        if (at !== null && (w.now().getTime() - at.getTime() > first.maxAgeMs || (first.notBefore != null && at.getTime() < first.notBefore.getTime()))) throw new Skipped("STALE");
+        if (loaded !== null && stale(first, snapshot, loaded.messages, w.now())) throw new Skipped("STALE");
         // Sin la prueba de fuga aprobada y vigente no sale nada al modelo. Va antes del tope: no reserva gasto.
         const leak = await first.leakGate();
         if (leak !== "ok") throw new Skipped(leak);
@@ -211,6 +230,9 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
           decide: async (n) => {
             let shot = snapshot;
             if (n === 2) {
+              // Una llamada de esta corrida no se pudo anotar en el consumo: no sale otra sin dejar eso contado. El
+              // turno se cierra con esa cuenta, y lo que quede pendiente se decide después, con el tope ya al día.
+              if (unrecordedOf() > 0) throw new Skipped("UNRECORDED");
               const next = await w.context();
               if (isOff(next)) throw new Skipped("SWITCHED_OFF");
               // Decidir de nuevo vuelve a mandar la conversación al modelo y a gastar: la prueba de fuga y el tope se miran otra vez.
@@ -222,7 +244,17 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
               const again = await loadConversation(w.db, conversationId);
               const fresh = again === null ? null : shotOf(again, context.settings);
               // La conversación ya no se puede leer (no está, o pasó el máximo de mensajes): no se decide con la foto vieja.
-              if (fresh === null) throw new Skipped("GONE");
+              if (fresh === null || again === null) throw new Skipped("GONE");
+              // Si mientras tanto entró otro mensaje, la decisión nueva es sobre ese: el registro y el intento van contra él.
+              const moved = fresh.triggerMessageId !== trigger;
+              trigger = fresh.triggerMessageId; segment = fresh.segmentStartAt;
+              // La configuración pudo cambiar entre la revalidación y esta vuelta: lo que entró antes de la nueva no se decide con ella.
+              if (stale(next, fresh, again.messages, w.now())) throw new Skipped("STALE");
+              if (moved) {
+                // Antes de pagar por un mensaje distinto queda contado su intento: si el proceso muere acá, no vuelve con la tanda entera.
+                attemptOn = trigger;
+                if ((await beginAttempt(w.db, conversationId, token, attemptOn)) > MAX_FAILURES) throw new Skipped("ATTEMPTS");
+              }
               shot = fresh;
             }
             const result = await runTurn(shot, context.deps, prior);
@@ -237,6 +269,9 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
             const fresh = await w.context();
             // Se apagó mientras decidía: lo decidido no se ejecuta.
             if (isOff(fresh)) return { action: "discard", reason: "SWITCHED_OFF" } as unknown as Revalidation;
+            // Dirección guardó otra configuración mientras se decidía: lo decidido con la anterior no vale, y el
+            // mensaje entró antes de la nueva. No se guarda el texto ni se decide de nuevo.
+            if (fresh.configVersion !== context.configVersion) throw new Skipped("STALE");
             const again = await loadConversation(w.db, conversationId);
             const now = again === null ? null : shotOf(again, fresh.settings);
             // La conversación ya no está, o quedó sin nada del cliente: no se ejecuta nada.

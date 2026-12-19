@@ -219,7 +219,7 @@ export async function loadConversation(db: RuntimeDb, conversationId: string): P
     `SELECT m.id, m.author::text AS author, m."isPrivate", m.body, m."sentAt", m."createdAt", m."externalSenderId",
        COALESCE(m."mediaType", (SELECT f."mediaType" FROM "ConversationAttachment" f WHERE f."messageId" = m.id ORDER BY f.id LIMIT 1),
          CASE WHEN m."mediaUrl" IS NOT NULL OR EXISTS (SELECT 1 FROM "ConversationAttachment" f WHERE f."messageId" = m.id) THEN '' END) AS "attachmentType"
-     FROM "ConversationMessage" m WHERE m."conversationId" = $1 LIMIT ${MAX_CONVERSATION_MESSAGES + 1}`,
+     FROM "ConversationMessage" m WHERE m."conversationId" = $1 ORDER BY m."sentAt", m."createdAt", m.id LIMIT ${MAX_CONVERSATION_MESSAGES + 1}`,
     conversationId,
   );
   // Entre la cuenta y esta lectura pudo entrar un mensaje más: el tope vale para lo que se leyó.
