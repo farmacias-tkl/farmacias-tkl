@@ -598,7 +598,7 @@ const BENEFIT_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
  * persona con un texto que lo dice. Escrita de varias formas, en horario y fuera de horario, da lo mismo en los dos modos.
  */
 const PRICE_ASK = "¿De qué producto querés saber el precio?";
-const NIGHT_BASE = "2026-12-15T23:30:00.000Z";
+export const NIGHT_BASE = "2026-12-15T23:30:00.000Z";
 const NIGHT_NOTICE = " En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9. Dejanos tu consulta o tu pedido y te respondemos apenas volvamos.";
 const PRICE_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
   const base = { group: "consulta de precio", knowledge: "con_call_center", state: { ...A, ...mode }, script: takePlan };
@@ -666,7 +666,7 @@ const NEAR_TWO = "Cerca de Barrio Imaginario tenés TKL Ámbar (Calle Inventada 
  */
 /** Cómo puede decir el barrio: sin tilde, abreviado, con el nombre de todos los días. */
 const FARE_BARRIOS = ["Palermo", "palermo", "Recoleta", "nunez", "Nuñez", "V. Urquiza", "Pque Chacabuco", "Once", "Barrio Norte", "Retiro", "Capital", "cap fed"];
-const FARE_PLACES: GeoScript = {
+export const FARE_PLACES: GeoScript = {
   places: {
     ...GEO.places,
     "calle inventada 1234": GEO.places!["Calle Inventada 1234"],

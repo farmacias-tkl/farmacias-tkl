@@ -1,0 +1,346 @@
+/**
+ * El banco de conversaciones completas (19/12). TODO INVENTADO: sucursales, obras sociales,
+ * productos, calles y nombres no existen. Los barrios son los de la lista pública que ya usa el código.
+ *
+ * Están los ocho casos prioritarios (los cinco que salieron de Probar el 17/12 y los tres del
+ * 18/12) con sus variantes: otra forma de escribir, otro orden de los datos, fuera de horario, un
+ * cambio de tema, una corrección y la salida de una respuesta equivocada.
+ *
+ * Lo que cada turno espera está escrito desde lo que tiene que pasar, no desde lo que el agente
+ * hace hoy. Donde hoy no pasa, el turno lleva `known` con el motivo: es un pendiente a la vista.
+ *
+ * Qué prueba y qué no: el modelo es guionado. Un guion dice lo que entendería un modelo que
+ * entiende bien; con eso se prueba lo que hace el código después. Si un modelo de verdad entiende
+ * "cuato valen" no se prueba acá: queda para una corrida autorizada desde la plataforma.
+ */
+import type { ComposeInput, ExtractInput } from "../core/model";
+import { readSafeText } from "../core/pii-filter";
+import type { GeoScript } from "../geo/scripted";
+import type { Script } from "../model/scripted";
+import { DEFAULT_BASE, FARE_PLACES, NIGHT_BASE } from "./cases";
+import type { Conversation, ConversationStep, TurnExpect } from "./conversations";
+
+const CITY = ["Buenos Aires", "Comuna 2", "Ciudad Autónoma de Buenos Aires"];
+const NEAR_POINT = { ok: true as const, point: { lat: -34.605, lng: -58.405 }, precise: true, areas: CITY };
+/** Los lugares de los casos del costo de envío, y los que hacen falta cuando el barrio y la calle llegan en mensajes distintos. */
+const PLACES: GeoScript = {
+  places: {
+    ...FARE_PLACES.places,
+    "Inventados y Supuestas, Recoleta": NEAR_POINT,
+    "Calle Melliza 300, Belgrano": NEAR_POINT,
+    "Avenida Falsa 800, Villa Ficticia": FARE_PLACES.places!["Avenida Falsa 800"],
+  },
+  km: {},
+};
+
+const TOPIC_OF: Readonly<Record<string, string | null>> = { costo_envio: "envios", plazo_envio: "envios", precio: null, stock: null, condicion_venta: null, otra: null };
+const PRODUCTS = ["pastillas anticonceptivas", "jarabe inventado"];
+/**
+ * Lo que entendería un modelo que entiende bien: de qué son las consultas del turno. En el modo
+ * Actual es un solo tema (el primero); en el Redactado, cada consulta. La redacción usa los datos
+ * que le pasa el código, uno por oración, y deja sin contestar las consultas que no traen datos.
+ */
+const reads = (kinds: string[], extra: { contraceptive?: boolean; intent?: string; matter?: string | null } = {}): Script => {
+  const first = kinds[0] ?? "otra";
+  const topic = Object.hasOwn(TOPIC_OF, first) ? TOPIC_OF[first] : first;
+  const intent = extra.intent ?? "consulta";
+  return {
+    classify: { value: { topic, intent, clear: topic !== null, matter: extra.matter ?? null, ...(extra.contraceptive === undefined ? {} : { contraceptive: extra.contraceptive }) } },
+    understand: { value: { intent, matter: extra.matter ?? null, more: false, ...(extra.contraceptive === undefined ? {} : { contraceptive: extra.contraceptive }), queries: kinds.map((kind) => ({ kind, place: null, days: [], services: [], product: kind === "precio" || kind === "stock" })) } },
+    compose: (input: ComposeInput) => ({
+      sentences: input.facts.filter((f) => !f.id.startsWith("t")).map((f) => (f.whole ? { text: `{${f.id}}`, facts: [f.id] } : f.id.startsWith("z") ? { text: `Sí, hacemos envíos a domicilio en {${f.id}}.`, facts: [f.id] } : { text: `Sí, trabajamos con {${f.id}} {${f.id}_donde}.`, facts: [f.id] })),
+      unanswered: input.queries.filter((q) => !input.facts.some((f) => f.query === q.n)).map((q) => q.n),
+    }),
+    verify: { value: { supported: true } },
+    extract: (input: ExtractInput) => ({ items: input.messages.flatMap((m) => PRODUCTS.filter((p) => readSafeText(m.text).toLowerCase().includes(p))
+      .map((p) => ({ message: m.n, span: p, product: p, presentation: null, concentration: null, quantity: null, kind: "item", contraceptive: false }))) }),
+  };
+};
+const SHIPPING = reads(["envios", "costo_envio"]);
+const INSURER = reads(["obras_sociales"]);
+const PLAN = reads(["obras_sociales", "envios"], { contraceptive: true });
+
+const c = (text: string, expect?: TurnExpect, script?: Script): ConversationStep => ({ from: "cliente", text, ...(expect === undefined ? {} : { expect }), ...(script === undefined ? {} : { script }) });
+const agente = (text: string): ConversationStep => ({ from: "agente", text });
+
+const GEOREF = { branchId: null, geolocation: "georef" as const };
+/** Con el costo calculado por el código: las zonas, las tarifas, el plan con envío sin cargo en CABA y el horario del chat. */
+const fare = { knowledge: "envio_costo", base: DEFAULT_BASE, state: GEOREF, geo: PLACES, script: SHIPPING };
+
+// ── Lo que se espera, por tipo de turno ──────────────────────────────────────────────────────────
+const NO_PERSON_PROMISE = ["compañero", "en breve"];
+/** Dice que hay envíos y pide lo que falta para decir el costo, una sola vez. */
+const asksAddress = (extra: Partial<TurnExpect> = {}): TurnExpect => ({ outcome: "aclaracion", resolved: ["si hacen envíos"], pending: ["costo del envío: falta la dirección"], says: ["hacemos envíos", "calle", "altura"], notSays: NO_PERSON_PROMISE, human: false, geoSent: [], ...extra });
+/** Pide la dirección sin volver a decir la cobertura, que ya se dijo. */
+const asksAddressOnly = (extra: Partial<TurnExpect> = {}): TurnExpect => ({ outcome: "aclaracion", pending: ["costo del envío: falta la dirección"], says: ["calle", "altura"], redundant: ["hacemos envíos a domicilio en"], notSays: NO_PERSON_PROMISE, human: false, geoSent: [], ...extra });
+const tellsFare = (sent: string, extra: Partial<TurnExpect> = {}): TurnExpect => ({ outcome: "completa", resolved: ["costo del envío"], says: ["$6.000"], notSays: ["compañero"], human: false, geoSent: [sent], modelCalls: 0, ...extra });
+const freeInCity = (extra: Partial<TurnExpect> = {}): TurnExpect => ({ outcome: "completa", resolved: ["costo del envío con el plan"], says: ["Recoleta", "sin cargo"], notSays: ["compañero"], redundant: ["calle", "esquina", "barrio o localidad"], human: false, geoSent: [], ...extra });
+
+const K = {
+  costAfterShipping: "Después de haber preguntado por envíos, la pregunta por el costo no se toma como la misma consulta: pasa a una persona sin texto (core/shipping.ts, isGeneralShippingTurn)",
+  ambiguousWhen: "«cuando cobran» se lee como una pregunta por el plazo y todo el turno pasa a una persona sin texto: no se contesta si hay envíos ni se pregunta qué quiso decir",
+  written: "Escrita así, la pregunta por el costo no la reconocen las reglas por palabras, y todo el turno pasa a una persona sin texto",
+  planNeedsStreet: "Con el plan y el barrio dichos no alcanza para decir que es sin cargo: el beneficio se aplica recién con una calle y altura ubicada, y sin eso pasa a una persona (core/decide.ts, costo del envío)",
+  planLost: "Lo que dice del destino después de hablar del envío («estoy en…», «es para…») no se lee como parte de esa consulta",
+  productLost: "Después de una consulta de precio, «mandámelo» abre un pedido sin el producto del que se venía hablando, y lo vuelve a preguntar",
+  insurerWithShipping: "Con una obra social y un envío en el mismo mensaje se pregunta la zona del envío, y el precio no queda identificado como pendiente ni marcado para una persona",
+  elliptical: "Una pregunta que sigue a la anterior sin repetir «cuánto sale» no se toma como otra consulta de precio: pasa a una persona sin texto",
+  earlierArea: "El barrio dicho en un turno anterior no se suma a la calle: sale la calle sola al servicio de mapas (core/decide.ts, fareTurn)",
+  areaOffer: "Con el barrio en la pregunta se contestan todas las zonas y se pide la dirección: no se dice que a ese barrio hay envío",
+  closingPromises: "En el modo Redactado, con el costo calculado por el código, el cierre sigue diciendo «pasame tu dirección y un compañero te confirma el costo en breve» (core/redacted-closing.ts)",
+  marked: "El importe se dice, pero la conversación queda marcada para una persona por lo que se derivó antes en el mismo tramo",
+} as const;
+
+/** Con el costo escrito de una forma que las reglas no reconocen. En el modo Redactado lo entiende el modelo (acá, el guion), y falla otra cosa. */
+const WRITTEN = { actual: K.written, redactado: K.closingPromises };
+const AREA_AGAIN = ["Te deje RECOLETA", "ya te dije Recoleta"];
+
+export const CONVERSATIONS: Conversation[] = [
+  // ── 17/12-1 · Cercanía, y después una consulta nueva ───────────────────────────────────────────
+  {
+    name: "cercania-por-barrio-y-despues-obra-social", priority: "17/12-1", about: "Las sucursales de un barrio, sin decir cuál es la más cercana; la pregunta siguiente es otra consulta y se contesta",
+    knowledge: "envio_costo", base: DEFAULT_BASE, state: { branchId: null }, script: INSURER,
+    steps: [
+      c("Que sucursal tengo cerca de barrio imaginario?", { outcome: "completa", resolved: ["sucursales cerca"], says: ["Ámbar", "Jazmín"], notSays: ["la más cercana es", "compañero"], human: false, modelCalls: 0 }),
+      c("Atienden obra social alfa?", { outcome: "completa", resolved: ["obra social"], says: ["trabajamos con Obra Social Alfa", "Ámbar", "Jazmín", "Rosal", "Villa Ficticia"], notSays: ["Laurel", "compañero"], redundant: ["¿Por qué sucursal", "calle y altura"], human: false }),
+    ],
+  },
+  {
+    name: "cercania-con-calle-y-cambio-de-tema", priority: "17/12-1", about: "Sin barrio se pide la calle una vez; con la calle, la más cercana; después cambia de tema a los envíos",
+    ...fare,
+    steps: [
+      c("que sucursal me queda cerca?", { outcome: "aclaracion", pending: ["sucursales cerca: falta el lugar"], says: ["calle y altura"], notSays: ["compañero"], human: false, modelCalls: 0, geoSent: [] }),
+      c("Calle Inventada 1234", { outcome: "completa", resolved: ["sucursales cerca"], says: ["Ámbar"], redundant: ["calle y altura"], human: false, geoSent: ["Calle Inventada 1234"] }),
+      c("y hacen envios?", { outcome: "completa", resolved: ["si hacen envíos"], says: ["hacemos envíos"], notSays: NO_PERSON_PROMISE, human: false }),
+    ],
+  },
+
+  // ── 17/12-2 · El costo del envío, escrito de varias formas ─────────────────────────────────────
+  ...([
+    ["Hola, hacen envios? cuato valen?", WRITTEN], ["Hacen envíos? qué sale?", WRITTEN], ["qué costo tienen los envíos?", undefined], ["Costo del envio", undefined],
+  ] as Array<[string, TurnExpect["known"]]>).map(([text, known], i): Conversation => ({
+    name: `costo-de-envio-escrito-distinto-${i + 1}`, priority: "17/12-2", about: `«${text}»: dice el alcance, pide la dirección una vez y con la dirección dice el importe`,
+    ...fare,
+    steps: [
+      c(text, asksAddress(known === undefined ? {} : { known })),
+      c("Calle Inventada 1234", tellsFare("Calle Inventada 1234", known === undefined ? {} : { known: { actual: K.marked } })),
+    ],
+  })),
+  {
+    name: "costo-de-envio-en-dos-mensajes", priority: "17/12-2", about: "Primero si hacen envíos y después «q valen?»: la segunda pregunta sigue la consulta, sin repetir la cobertura; en la franja de duda pasa a una persona con un texto",
+    ...fare,
+    steps: [
+      c("hola hacen envios?", { outcome: "completa", resolved: ["si hacen envíos"], says: ["hacemos envíos"], notSays: NO_PERSON_PROMISE, human: false, geoSent: [] }),
+      c("q valen?", asksAddressOnly({ known: K.costAfterShipping })),
+      c("Calle Dudosa 4800", { outcome: "derivacion", pending: ["costo del envío: lo confirma una persona"], says: ["te lo confirma un compañero"], notSays: ["$"], human: true, geoSent: ["Calle Dudosa 4800"], note: ["franja de duda"] }),
+    ],
+  },
+  {
+    name: "costo-de-envio-fuera-de-horario", priority: "17/12-2", about: "Con el chat cerrado el importe se dice igual: no necesita a nadie",
+    ...fare, base: NIGHT_BASE,
+    steps: [
+      c("Hola, cuanto sale el envio?", asksAddress()),
+      c("Calle Inventada 1234", tellsFare("Calle Inventada 1234")),
+    ],
+  },
+
+  // ── 17/12-3 · Una consulta de precio no es un pedido ───────────────────────────────────────────
+  ...([["en-horario", DEFAULT_BASE, "en breve"]] as const).map(([when, base, says]): Conversation => ({
+    name: `precio-pregunta-el-producto-una-vez-${when}`, priority: "17/12-3", about: "Pregunta de qué producto una sola vez, pasa a una persona con un texto, y no abre un pedido",
+    knowledge: "envio_costo", base, state: { branchId: null }, script: reads(["precio"]),
+    steps: [
+      c("Necesito un precio", { outcome: "aclaracion", pending: ["precio: falta el producto"], says: ["de qué producto"], human: false, modelCalls: 0 }),
+      c("jarabe inventado 600", { outcome: "derivacion", pending: ["precio: lo confirma una persona"], says: ["precio", says], notSays: ["retirás", "enviamos", "dirección", "pago"], redundant: ["de qué producto"], human: true }),
+      c("Solo el precio", { outcome: "derivacion", pending: ["precio: lo confirma una persona"], says: ["precio"], notSays: ["retirás", "enviamos", "dirección", "pago"], redundant: ["de qué producto"], human: true }),
+    ],
+  })),
+  {
+    name: "precio-y-despues-lo-pide", priority: "17/12-3", about: "Después de la consulta de precio dice que lo quiere: se retoma el producto sin volver a preguntarlo",
+    knowledge: "envio_costo", base: DEFAULT_BASE, state: { branchId: null }, script: reads(["precio"], { intent: "pedido" }),
+    steps: [
+      c("cuanto sale el jarabe inventado?", { outcome: "derivacion", pending: ["precio: lo confirma una persona"], says: ["precio"], human: true }),
+      c("Bueno, mandámelo", { outcome: "aclaracion", pending: ["pedido: falta la dirección"], says: ["dirección"], redundant: ["qué producto", "qué necesitás", "retirás"], human: true, note: ["jarabe inventado"], known: K.productLost }),
+    ],
+  },
+
+  // ── 17/12-4 · Tres consultas en un mensaje ─────────────────────────────────────────────────────
+  {
+    name: "tres-consultas-en-un-mensaje", priority: "17/12-4", about: "Obra social, envíos y un precio juntos: contesta lo que tiene respaldo y deja a la vista solo lo pendiente",
+    knowledge: "envio_costo", base: DEFAULT_BASE, state: { branchId: null }, script: reads(["obras_sociales", "envios", "precio"]),
+    steps: [
+      c("¿Atienden Obra Social Alfa, hacen envíos y cuánto sale el jarabe inventado?", {
+        outcome: "parcial", resolved: ["obra social", "si hacen envíos"], pending: ["precio: lo confirma una persona"],
+        says: ["trabajamos con Obra Social Alfa", "hacemos envíos", "precio"], notSays: ["$"], human: true, known: K.insurerWithShipping,
+      }),
+    ],
+  },
+
+  // ── 17/12-5 · Fuera de horario, y cuando la redacción falla ────────────────────────────────────
+  {
+    name: "fuera-de-horario-el-aviso-no-tapa-la-consulta-siguiente", priority: "17/12-5", about: "Tres consultas de precio con el chat cerrado, la última sin repetir «cuánto sale»: cada una tiene su confirmación, y cuándo se retoma se dice las dos veces sin repetir el aviso entero",
+    knowledge: "envio_costo", base: NIGHT_BASE, state: { branchId: null }, script: reads(["precio"]),
+    steps: [
+      c("cuanto sale el jarabe inventado?", { outcome: "derivacion", pending: ["precio: lo confirma una persona"], says: ["precio de Jarabe inventado", "mañana"], notSays: ["en breve"], human: true }),
+      c("y cuanto sale la crema ficticia?", { outcome: "derivacion", pending: ["precio: lo confirma una persona"], says: ["precio", "mañana"], notSays: ["en breve", "Dejanos tu consulta"], human: true }),
+      c("y el jarabe ficticio?", { outcome: "derivacion", pending: ["precio: lo confirma una persona"], says: ["precio", "mañana"], notSays: ["en breve", "Dejanos tu consulta"], human: true, known: K.elliptical }),
+    ],
+  },
+  {
+    name: "redaccion-rechazada-se-redacta-de-nuevo", priority: "17/12-5", about: "El primer texto del modelo no pasa una regla; el segundo sí, y sale una sola respuesta", styles: ["redactado"],
+    knowledge: "con_call_center", base: DEFAULT_BASE, state: { branchId: null },
+    script: { ...SHIPPING, compose: (input: ComposeInput & { rejected?: unknown }) => ({ sentences: [{ text: "Sí, hacemos envíos a domicilio en {z1}.", facts: ["z1"] }, ...(input.rejected === undefined ? [{ text: "El costo depende de la zona.", facts: ["z1"] }] : [])], unanswered: [2] }) },
+    steps: [
+      c("hola, hacen envios? que valen?", { outcome: "parcial", resolved: ["si hacen envíos"], pending: ["costo del envío: falta la dirección"], says: ["hacemos envíos", "dirección"], notSays: ["depende de la zona"], human: false, modelCalls: 4 }),
+    ],
+  },
+  {
+    name: "modelo-caido-pasa-a-una-persona", priority: "17/12-5", about: "Si el modelo no contesta no sale nada inventado: la consulta queda para una persona",
+    knowledge: "envio_costo", base: DEFAULT_BASE, state: { branchId: null }, script: { classify: { failure: "error" }, understand: { failure: "error" } },
+    steps: [
+      c("¿Atienden Obra Social Alfa?", { outcome: "derivacion", pending: ["obra social: la contesta una persona"], human: true }),
+    ],
+  },
+
+  // ── 18/12-1 · El cliente aclara una pregunta de envío ──────────────────────────────────────────
+  {
+    name: "aclara-el-costo-desde-el-primer-mensaje", priority: "18/12-1", about: "«hacen envios? cuando cobran?»: contesta que hay envíos y pregunta qué quiso decir; «Costo del envio» pide la dirección; con la dirección, el importe",
+    ...fare,
+    steps: [
+      c("hola, hacen envios? cuando cobran?", { outcome: "aclaracion", resolved: ["si hacen envíos"], pending: ["«cuando cobran»: falta saber si es el costo o el momento del pago"], says: ["hacemos envíos", "¿"], notSays: NO_PERSON_PROMISE, human: false, geoSent: [], known: { actual: K.ambiguousWhen, redactado: K.closingPromises } }),
+      c("Costo del envio", { outcome: "aclaracion", pending: ["costo del envío: falta la dirección"], says: ["calle", "altura"], notSays: NO_PERSON_PROMISE, human: false, geoSent: [], known: { actual: K.costAfterShipping } }),
+      c("Calle Inventada 1234", tellsFare("Calle Inventada 1234", { known: { actual: K.marked } })),
+    ],
+  },
+  {
+    name: "aclara-el-costo-con-el-historial-de-la-captura", priority: "18/12-1", about: "Con la respuesta anterior tal como salió: «Costo del envio» aclara el motivo, se pide la dirección sin repetir la cobertura ni prometer una persona, y se dice el importe",
+    ...fare,
+    steps: [
+      c("hola, hacen envios? cuando cobran?"),
+      agente("Sí, hacemos envíos a domicilio en CABA y Villa Ficticia. Lo demás te lo confirma un compañero en breve."),
+      c("Costo del envio", asksAddressOnly({ known: K.costAfterShipping })),
+      c("Calle Inventada 1234", tellsFare("Calle Inventada 1234")),
+    ],
+  },
+  {
+    name: "aclara-el-costo-con-una-persona-atendiendo", priority: "18/12-1", about: "Si una persona tomó la conversación, el agente no le escribe al cliente",
+    ...fare,
+    steps: [
+      c("hola, hacen envios? cuando cobran?"),
+      agente("Sí, hacemos envíos a domicilio en CABA y Villa Ficticia. Lo demás te lo confirma un compañero en breve."),
+      { state: { assignee: "persona" } },
+      { from: "operador", text: "Hola, te ayudo con eso." },
+      c("Costo del envio", { outcome: "silencio", geoSent: [], modelCalls: 0 }),
+    ],
+  },
+
+  // ── 18/12-2 · El barrio llega antes que la esquina, y el plan ya define el costo ───────────────
+  {
+    name: "plan-con-envio-sin-cargo-alcanza-el-barrio", priority: "18/12-2", about: "Con el plan que tiene el envío sin cargo en toda CABA, el barrio alcanza: no hace falta la esquina ni el servicio de mapas",
+    ...fare, script: PLAN,
+    steps: [
+      c("Con Obra Social Alfa, las pastillas anticonceptivas tienen envío?", { outcome: "completa", resolved: ["obra social", "envío con el plan"], says: ["Alfa Plan Anticonceptivos", "sin cargo"], human: false, geoSent: [] }),
+      c("estoy en Recoleta", freeInCity({ known: { actual: K.planNeedsStreet, redactado: K.planLost } })),
+    ],
+  },
+  ...AREA_AGAIN.map((text, i): Conversation => ({
+    name: `plan-repite-el-barrio-${i + 1}`, priority: "18/12-2", about: `Con el historial de la captura, «${text}»: se reconoce el barrio que ya había dicho y se contesta que es sin cargo`,
+    ...fare, script: PLAN,
+    steps: [
+      c("Con Obra Social Alfa, las pastillas anticonceptivas tienen envío?"),
+      agente("Sí, trabajamos con Alfa Plan Anticonceptivos. El envío dentro de CABA es sin cargo. Un operador te confirma la cobertura de tu receta."),
+      c("estoy en Recoleta"),
+      agente("Para decirte el costo necesito la calle y la altura, o una esquina."),
+      c("Inventados y Supuestas"),
+      agente("¿En qué barrio o localidad queda? Así te digo el costo."),
+      c(text, freeInCity({ redundant: ["barrio o localidad", "entre qué calles"], geoNever: ["Te deje", "ya te dije", "Alfa", "anticonceptiv"], geoSent: undefined, known: K.planNeedsStreet })),
+    ],
+  })),
+  {
+    name: "sin-plan-barrio-y-despues-esquina", priority: "18/12-2", about: "Sin beneficio, primero el barrio y después la esquina: al servicio de mapas salen los dos datos del mismo envío",
+    ...fare,
+    steps: [
+      c("cuanto sale el envio?", asksAddress()),
+      c("Recoleta", { outcome: "aclaracion", pending: ["costo del envío: falta la calle"], says: ["calle"], notSays: ["compañero"], human: false, geoSent: [] }),
+      c("Inventados y Supuestas", tellsFare("Inventados y Supuestas, Recoleta", { redundant: ["barrio o localidad"], known: K.earlierArea })),
+    ],
+  },
+  {
+    name: "sin-plan-esquina-y-despues-barrio", priority: "18/12-2", about: "El otro orden: una calle que sola no alcanza, y después el barrio. Mismo destino y mismo importe",
+    ...fare,
+    steps: [
+      c("cuanto sale el envio?", asksAddress()),
+      c("Calle Melliza 300", { outcome: "aclaracion", pending: ["costo del envío: falta el barrio"], says: ["barrio o localidad"], notSays: ["compañero"], human: false, geoSent: ["Calle Melliza 300"] }),
+      c("Recoleta", tellsFare("Calle Melliza 300, Recoleta")),
+    ],
+  },
+  {
+    name: "plan-esta-en-un-barrio-pero-es-para-otra-localidad", priority: "18/12-2", about: "Dice dónde está pero el envío es para otro lado: el beneficio de CABA no se aplica",
+    ...fare, script: PLAN,
+    steps: [
+      c("Con Obra Social Alfa, las pastillas anticonceptivas tienen envío?", { outcome: "completa", says: ["sin cargo"], human: false }),
+      c("estoy en Recoleta pero es para Villa Ficticia", { outcome: "aclaracion", pending: ["costo del envío fuera de CABA: falta la dirección"], says: ["calle"], notSays: ["es sin cargo", "a Recoleta"], geoNever: ["Recoleta", "Alfa"], known: K.planLost }),
+    ],
+  },
+
+  // ── 18/12-3 · El barrio viene en la pregunta inicial, sin beneficio ────────────────────────────
+  {
+    name: "barrio-en-la-pregunta-y-despues-la-calle", priority: "18/12-3", about: "«estoy en Belgrano, hacen envios?»: sí a ese barrio y la oferta de calcular; con la calle, el barrio que ya dijo se usa sin volver a preguntarlo",
+    ...fare,
+    steps: [
+      c("hola, estoy en Belgrano, hacen envios?", { outcome: "completa", resolved: ["si hacen envíos a su barrio"], says: ["envíos a Belgrano"], notSays: NO_PERSON_PROMISE, human: false, geoSent: [], known: K.areaOffer }),
+      c("Calle Melliza 300", tellsFare("Calle Melliza 300, Belgrano", { redundant: ["barrio o localidad"], known: K.earlierArea })),
+    ],
+  },
+  {
+    name: "barrio-en-la-pregunta-con-el-texto-anterior", priority: "18/12-3", about: "Lo mismo después del texto que pedía la dirección: no depende de la frase del agente",
+    ...fare,
+    steps: [
+      c("hola, estoy en Belgrano, hacen envios?"),
+      agente("Sí, hacemos envíos a domicilio en CABA y Villa Ficticia. Pasame tu calle y altura, o una esquina, y te digo el costo."),
+      c("Calle Melliza 300", tellsFare("Calle Melliza 300, Belgrano", { redundant: ["barrio o localidad"], known: K.earlierArea })),
+    ],
+  },
+  {
+    name: "calle-y-barrio-en-el-mismo-mensaje", priority: "18/12-3", about: "Equivalencia: la calle y el barrio juntos dan el mismo destino y el mismo importe",
+    ...fare,
+    steps: [
+      c("hola, hacen envios?", { outcome: "completa", says: ["hacemos envíos"], notSays: NO_PERSON_PROMISE, human: false, geoSent: [] }),
+      c("Calle Melliza 300, Belgrano", tellsFare("Calle Melliza 300, Belgrano")),
+    ],
+  },
+  {
+    name: "barrio-en-la-pregunta-pero-el-envio-es-para-otro-lado", priority: "18/12-3", about: "Está en un barrio pero el envío va a otra localidad: el barrio no se arrastra, y la zona sin tarifa la confirma una persona",
+    ...fare,
+    steps: [
+      c("hola, estoy en Belgrano pero el envio es para Villa Ficticia, hacen envios?", { outcome: "completa", says: ["hacemos envíos"], notSays: ["envíos a Belgrano"], human: false, geoSent: [], known: { actual: K.written } }),
+      c("Avenida Falsa 800", { outcome: "derivacion", pending: ["costo del envío: zona sin tarifa"], says: ["te lo confirma un compañero"], notSays: ["$"], human: true, geoNever: ["Belgrano"] }),
+    ],
+  },
+  {
+    name: "barrio-en-la-pregunta-y-cambia-a-retiro", priority: "18/12-3", about: "Preguntó por el envío y decide retirar: se dejan de pedir datos de envío",
+    ...fare,
+    steps: [
+      c("hola, estoy en Belgrano, hacen envios?"),
+      agente("Sí, hacemos envíos a domicilio en CABA y Villa Ficticia. Pasame tu calle y altura, o una esquina, y te digo el costo."),
+      c("no, mejor paso a retirar. Que sucursal tengo cerca de barrio imaginario?", { outcome: "completa", resolved: ["sucursales cerca"], says: ["Ámbar", "Jazmín"], notSays: ["costo", "envío"], human: false, geoSent: [] }),
+    ],
+  },
+
+  // ── Contrastes: consultas parecidas que tienen que terminar distinto ───────────────────────────
+  {
+    name: "costo-del-envio-no-es-donde-esta-mi-envio", about: "«¿Cuánto sale el envío?» se contesta; «¿Dónde está mi envío?» es de una persona", ...fare,
+    steps: [
+      c("¿Cuánto sale el envío?", asksAddress()),
+      c("¿Dónde está mi pedido? Lo pedí ayer y no llegó", { outcome: "derivacion", pending: ["envío en curso: lo ve una persona"], notSays: ["calle y altura", "$"], human: true, geoSent: [] }, reads(["plazo_envio"])),
+    ],
+  },
+  {
+    name: "corrige-la-cantidad-y-pasa-a-retiro", about: "«Quiero dos» y después «mejor uno y lo retiro»: la ficha se corrige y no se piden más datos de envío",
+    knowledge: "envio_costo", base: DEFAULT_BASE, state: { branchId: null }, script: reads(["otra"], { intent: "pedido" }),
+    steps: [
+      c("Quiero dos jarabe inventado", { outcome: "aclaracion", pending: ["pedido: retiro o envío"], says: ["retirás"], human: false }),
+      c("con envío", { outcome: "aclaracion", pending: ["pedido: falta la dirección"], says: ["dirección"], human: false }),
+      c("Mejor uno y lo retiro", { outcome: "aclaracion", pending: ["pedido: en qué sucursal retira"], says: ["sucursal"], notSays: ["dirección", "costo del envío"], redundant: ["retirás o te lo enviamos"], note: ["jarabe inventado"] }),
+    ],
+  },
+];
