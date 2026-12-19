@@ -716,6 +716,10 @@ const FARE_ASK_LOCALITY = "¿En qué barrio o localidad queda? Así te digo el c
 const FARE_ASK_CROSS = "Hay más de un lugar con esa calle y altura. ¿Entre qué calles queda?";
 const FARE_ASK_AGAIN = "Para decirte el costo necesito la calle y la altura, o una esquina.";
 const FARE_LATER = " Te respondemos mañana desde las 9.";
+/** La consulta del costo, la dirección y el importe ya dicho. */
+const FARE_TOLD: SimMessage[] = [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Calle Inventada 1234"), agente(3, FARE_NEAR)];
+const COST_OF_WHAT = "¿Querés saber el precio de un producto o el costo del envío?";
+const HANDOFF_SAID = "Un compañero del equipo te responde en breve.";
 const FARE_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
   const base = { group: "costo de envío", knowledge: "envio_costo", state: { ...NO_BRANCH, ...mode, ...GEOREF_ON }, geo: FARE_PLACES, script: planReads(false) };
   const night = { ...base, base: NIGHT_BASE };
@@ -738,6 +742,33 @@ const FARE_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
     ...answers.map((text, i): SimCase => ({ ...base, name: `costo-envio-pasa-la-direccion-${i + 1}-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, text)], expect: tells(FARE_NEAR, { modelNeverSees: ["1234", "742", "1155550000", "Persona Inventada"] }) })),
     { ...base, name: `costo-envio-solo-sale-el-lugar-al-servicio-de-mapas-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Calle Inventada 1234, piso 3 B\nSoy Persona Inventada, tel 1155550000, DNI 30111222")],
       expect: tells(FARE_NEAR, { geoSent: ["Calle Inventada 1234"] }) },
+    // Precisión de Dirección: ya se le dijo el importe y pregunta otra vez cuánto sale, sin decir de qué. Puede ser el envío o un producto:
+    // se le pregunta, una sola vez, antes de pasar a una persona.
+    ...["¿Cuánto sale?", "y cuanto sale?", "cuanto es?", "Hola, ¿cuánto cuesta?", "¿Y el precio?", "q sale?"].map((text, i): SimCase => ({ ...base, name: `costo-envio-cuanto-sale-despues-del-importe-pregunta-de-que-${i + 1}-${style}`,
+      messages: [...FARE_TOLD, c(4, text)], expect: { ...asks(COST_OF_WHAT), gate: 14, geoSent: [] } })),
+    { ...night, name: `costo-envio-cuanto-sale-despues-del-importe-fuera-de-horario-pregunta-igual-${style}`, messages: [...FARE_TOLD, c(4, "¿Cuánto sale?")], expect: asks(COST_OF_WHAT) },
+    // La segunda vez sigue sin saberse: ahí sí pasa a una persona, sin preguntar de nuevo.
+    ...["¿cuánto sale?", "el precio", "eso, cuánto sale"].map((text, i): SimCase => ({ ...base, name: `costo-envio-cuanto-sale-sigue-sin-saberse-pasa-a-una-persona-${i + 1}-${style}`,
+      messages: [...FARE_TOLD, c(4, "¿Cuánto sale?"), agente(5, COST_OF_WHAT), c(6, text)], expect: { action: "derive", reason: "SHIPPING_COST", gate: 14, needsHuman: true, exactText: HANDOFF_SAID, modelCalls: 0 } })),
+    // Era el envío: el importe ya se le dijo y vuelve a preguntarlo, lo ve una persona (como cuando lo pregunta con todas las letras).
+    ...["el envío", "el del envio", "lo segundo", "el costo del envío", "cuánto sale el envío"].map((text, i): SimCase => ({ ...base, name: `costo-envio-cuanto-sale-era-el-envio-pasa-a-una-persona-${i + 1}-${style}`,
+      messages: [...FARE_TOLD, c(4, "¿Cuánto sale?"), agente(5, COST_OF_WHAT), c(6, text)], expect: { action: "derive", reason: "SHIPPING_COST", gate: 14, needsHuman: true, exactText: HANDOFF_SAID, modelCalls: 0 } })),
+    // Era un producto y no dice cuál: sigue como una consulta de precio, se le pregunta cuál.
+    ...["el producto", "de un producto", "lo primero", "el precio del producto"].map((text, i): SimCase => ({ ...base, name: `costo-envio-cuanto-sale-era-un-producto-pregunta-cual-${i + 1}-${style}`,
+      messages: [...FARE_TOLD, c(4, "¿Cuánto sale?"), agente(5, COST_OF_WHAT), c(6, text)], expect: { action: "reply", reason: "PRICE_ASKED", exactText: PRICE_ASK, needsHuman: false, modelCalls: 0 } })),
+    // Nombra el producto: el precio lo confirma una persona, con su texto. El nombre no se repite: esa lectura no pasó por el filtro.
+    ...["el jarabe inventado", "cuánto sale el jarabe inventado?", "el precio de la crema ficticia"].map((text, i): SimCase => ({ ...base, name: `costo-envio-cuanto-sale-era-un-producto-con-nombre-${i + 1}-${style}`,
+      messages: [...FARE_TOLD, c(4, "¿Cuánto sale?"), agente(5, COST_OF_WHAT), c(6, text)], expect: { action: "reply", reason: "PRICE_TO_PERSON", exactText: "Un compañero te confirma el precio en breve.", needsHuman: true, modelCalls: 0 } })),
+    { ...night, name: `costo-envio-cuanto-sale-era-un-producto-con-nombre-fuera-de-horario-${style}`, messages: [...FARE_TOLD, c(4, "¿Cuánto sale?"), agente(5, COST_OF_WHAT), c(6, "el jarabe inventado")],
+      expect: { action: "reply", reason: "PRICE_TO_PERSON", exactText: `Un compañero te confirma el precio.${NIGHT_NOTICE}`, needsHuman: true } },
+    { ...base, name: `costo-envio-cuanto-sale-contesta-de-que-producto-${style}`, messages: [...FARE_TOLD, c(4, "¿Cuánto sale?"), agente(5, COST_OF_WHAT), c(6, "el producto"), agente(7, PRICE_ASK), c(8, "el jarabe inventado")],
+      expect: { action: "reply", reason: "PRICE_TO_PERSON", exactText: "Un compañero te confirma el precio en breve.", needsHuman: true, modelCalls: 0 } },
+    // Lo que contesta no es ninguna de las dos cosas: no se adivina, pasa a una persona como siempre.
+    ...["gracias", "no, nada", "ninguno", "¿aceptan tarjeta?"].map((text, i): SimCase => ({ ...base, name: `costo-envio-cuanto-sale-contesta-otra-cosa-no-se-adivina-${i + 1}-${style}`,
+      messages: [...FARE_TOLD, c(4, "¿Cuánto sale?"), agente(5, COST_OF_WHAT), c(6, text)], expect: { action: "derive", reason: "SHIPPING_COST", gate: 14, needsHuman: true, textExcludes: ["precio", COST_OF_WHAT] } })),
+    // La pregunta se hace una vez por tramo, y solo si el importe es lo último que se le dijo.
+    { ...base, name: `costo-envio-cuanto-sale-no-pregunta-dos-veces-${style}`, messages: [...FARE_TOLD, c(4, "¿Cuánto sale?"), agente(5, COST_OF_WHAT), c(6, "el producto"), agente(7, PRICE_ASK), c(8, "el jarabe inventado"), agente(9, "Un compañero te confirma el precio en breve."), c(10, "¿cuánto sale?")],
+      expect: { action: "derive", reason: "SHIPPING_COST", gate: 14, needsHuman: true, textExcludes: [COST_OF_WHAT] } },
     // Fuera de horario se contesta lo mismo: el importe no necesita a nadie.
     { ...night, name: `costo-envio-fuera-de-horario-dice-el-importe-${style}`, messages: [c(0, "¿Cuánto sale el envío a Calle Inventada 1234?")], expect: tells(FARE_NEAR) },
     { ...night, name: `costo-envio-pasa-la-direccion-fuera-de-horario-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, `${FARE_INFO} En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9.`), c(2, "Calle Inventada 1234")], expect: tells(FARE_NEAR) },

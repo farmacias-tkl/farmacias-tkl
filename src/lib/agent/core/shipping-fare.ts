@@ -32,7 +32,10 @@ export const SHIPPING_ASK_LOCALITY = `${PLACE_ASKS.locality} Así te digo el cos
 /** Con el barrio o la localidad sigue habiendo más de una: una pregunta más concreta, una vez. Nombra "calle y altura": lo que conteste se reemplaza entero antes de llegar al modelo (pii-filter.ts). */
 export const SHIPPING_ASK_CROSS = "Hay más de un lugar con esa calle y altura. ¿Entre qué calles queda?";
 export const SHIPPING_FREE_TEXT = "El envío a esa dirección es sin cargo.";
-export const fareText = (fare: number): string => `El envío a esa dirección sale $${fare.toLocaleString("es-AR")}.`;
+const FARE_START = "El envío a esa dirección sale $";
+export const fareText = (fare: number): string => `${FARE_START}${fare.toLocaleString("es-AR")}.`;
+/** ¿Ese texto del agente le dice cuánto sale el envío a su dirección (un importe, o que es sin cargo)? */
+export const saysFare = (text: string | null): boolean => text !== null && (text.includes(FARE_START) || text.includes(SHIPPING_FREE_TEXT));
 /** Con estos empieza lo que el código le dice cuando el costo lo confirma una persona. */
 const TO_PERSON = "El costo del envío a esa dirección te lo confirma un compañero.";
 const OUTSIDE_TO_PERSON = "A esa dirección el envío te lo confirma un compañero.";

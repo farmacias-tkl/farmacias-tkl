@@ -72,7 +72,7 @@ import { isWaiting, nextOrderStep, WAIT_MINUTES, waitNoticeText, type OrderReaso
 import { hasOrder, isActive, planOf, setField, type OrderForm } from "./order-form";
 import { ASK_ADDRESS_TEXT, ASK_MODE_TEXT, outOfHoursLead } from "./order-texts";
 import { isContraceptivePlan, namesContraceptive, PLAN_PICKUP_END, withContraceptivePlan, withoutVariantBase } from "./plans";
-import { answersShippingAddress, asksShipping, asksOnlyShippingCost, asksShippingAddress, bringsAddress, DEFAULT_SHIPPING_ZONES, isGeneralShippingTurn, costAnswerAddress, isShippingCostFollowUp, whenOrCostText, whenOrCostTurn, NO_SHIPPING_DAYS_TEXT, planOrderShippingText, shippingInfoText, saysInProgress, shippingReason, shippingSaid, type ShippingReason } from "./shipping";
+import { answersShippingAddress, asksShipping, asksOnlyShippingCost, asksShippingAddress, bringsAddress, DEFAULT_SHIPPING_ZONES, isGeneralShippingTurn, costAnswerAddress, isShippingCostFollowUp, whenOrCostText, whenOrCostTurn, costOfWhatTurn, COST_OF_WHAT_ASK, NO_SHIPPING_DAYS_TEXT, planOrderShippingText, shippingInfoText, saysInProgress, shippingReason, shippingSaid, type ShippingReason } from "./shipping";
 import {
   INTENTS, MATTERS, QUERY_KINDS, TOPICS, type AgentModel, type ClassifyOutput, type Intent, type KnowledgeSource, type Matter, type ModelEntry, type ModelFailure, type ModelMessage, type ModelResult,
   type ModelUsage, type SelectFailure, type Topic,
@@ -719,6 +719,10 @@ export function shippingInfoFor(s: ConversationSnapshot, knowledge: KnowledgeSou
   const todayISO = arDay(now);
   const answered = (text: string) => { const days = specialDaysAsked(text, todayISO, special); return days.days.length > 0 && !days.other; };
   if (asksForProduct(s.messages, s.segmentStartAt) || orderedInSegment(s.messages, s.segmentStartAt)) return null;
+  // Ya se le dijo el importe y pregunta otra vez cuánto sale, sin decir de qué (precisión de Dirección): se le pregunta, una vez,
+  // antes de pasar a una persona. Lo que contesta a esa pregunta no es la consulta general.
+  const costOfWhat = costOfWhatTurn(s);
+  if (costOfWhat !== null) return costOfWhat.kind === "ask" ? COST_OF_WHAT_ASK : null;
   const callCenter = knowledge.callCenter?.(now) ?? null;
   const today = callCenter?.days.find((day) => day.offset === 0) ?? null;
   const todaySpecial = special.find((day) => day.date === todayISO);
@@ -1020,6 +1024,19 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   const whenOrCost = gate.action === "derive" && gate.gate === 14 && !insurerAside && (form === null || !hasOrder(form)) && (knowledgeOrNull === null || planInTalk(s, knowledgeOrNull, form) === null) ? whenOrCostTurn(s) : null;
   // Era el momento del pago: no hay un dato cargado para eso, lo contesta una persona.
   if (whenOrCost?.kind === "payment" && gate.action === "derive") return derive(gate.reason, { gate: 14, topic: "envios", intent: "consulta", topicEnabled: s.config.enabledTopics.includes("envios") });
+  // Ya se le dijo el importe, preguntó otra vez cuánto sale y a la pregunta de aclaración contestó que era un producto (precisión de Dirección):
+  // sigue como una consulta de precio. El nombre no se repite: lo que escribió no pasó todavía por el filtro.
+  const costOfWhat = gate.action === "derive" && gate.gate === 14 && !insurerAside && s.clock !== true && (form === null || !hasOrder(form))
+    && !asksForProduct(s.messages, s.segmentStartAt) && !orderedInSegment(s.messages, s.segmentStartAt) ? costOfWhatTurn(s) : null;
+  if (costOfWhat?.kind === "product") {
+    const allowed = identityAction(s.config.mode, s.config.enabledTopics);
+    const when = knowledgeOrNull === null ? ({ kind: "unknown" } as const) : answerWhen(knowledgeOrNull, now);
+    const noticeSaid = knowledgeOrNull !== null && noticeAlreadySaid(s, knowledgeOrNull, OUT_OF_HOURS_PREFIX, now);
+    if (allowed !== null) {
+      return costOfWhat.generic ? { ...base, gate: 14, action: allowed, reason: "PRICE_ASKED", template: "PRICE_ASK", text: PRICE_ASK_TEXT }
+        : { ...base, gate: 14, action: allowed, reason: "PRICE_TO_PERSON", needsHuman: true, template: "PRICE_TO_PERSON", text: priceToPersonText(null, when, noticeSaid) };
+    }
+  }
   const fareGeo = s.clock === true || insurerAside || !faresByCode(s, knowledgeOrNull) ? null : geoFor(s.config, deps.geo, "fare");
   const fareAsked = gate.action === "derive" && gate.gate === 14 && gate.reason === "SHIPPING_COST" && fareGeo !== null && knowledgeOrNull !== null ? fareTurn(s, knowledgeOrNull, form) : null;
   // Con el plan y el barrio dichos no hace falta ubicar nada: va antes del cálculo, y no depende del servicio de mapas (19/12).

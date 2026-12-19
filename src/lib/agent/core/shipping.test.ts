@@ -1,6 +1,8 @@
 /** Las consultas de envío (17/12): cuáles contesta el código y cuáles no. Datos inventados. */
 import assert from "node:assert/strict";
-import { answersShippingAddress, isGeneralShippingTurn, isShippingCostFollowUp, SHIPPING_WHEN_OR_COST_ASK, shippingInfoText, shippingReason, whenOrCostText, whenOrCostTurn } from "./shipping";
+import { answersShippingAddress, COST_OF_WHAT_ASK, costOfWhatTurn, isGeneralShippingTurn, isShippingCostFollowUp, SHIPPING_WHEN_OR_COST_ASK, shippingInfoText, shippingReason, whenOrCostText, whenOrCostTurn } from "./shipping";
+import { PRICE_ASK_TEXT } from "./price-inquiry";
+import { fareText, SHIPPING_FREE_TEXT } from "./shipping-fare";
 import type { ConversationSnapshot } from "./types";
 
 let passed = 0;
@@ -121,6 +123,44 @@ test("revisión de Codex: «¿y cuánto sale?» es el costo del envío solo si e
   // Tampoco con lo de un tramo que ya cerró.
   const reopened = snap("hacen envios?", INFO, "cuanto sale?");
   assert.equal(isShippingCostFollowUp({ ...reopened, segmentStartAt: reopened.messages[2].at }), false);
+});
+
+test("precisión de Dirección: con el importe ya dicho, «¿cuánto sale?» sin decir de qué se aclara una vez antes de pasar a una persona", () => {
+  const told = ["¿Cuánto sale el envío?", { agent: "Pasame tu calle y altura, o una esquina, y te digo el costo." }, "Calle Inventada 1234", { agent: fareText(6000) }];
+  const ASK = { agent: COST_OF_WHAT_ASK };
+  assert.equal(COST_OF_WHAT_ASK, "¿Querés saber el precio de un producto o el costo del envío?");
+  // Pregunta un importe y nada más, justo después del importe o de «es sin cargo».
+  for (const said of ["¿Cuánto sale?", "y cuanto sale?", "cuanto es?", "Hola, ¿cuánto cuesta?", "¿Y el precio?", "q sale?", "¿cuánto sale? gracias", "el costo", "qué precio tiene?"]) {
+    assert.deepEqual(costOfWhatTurn(snap(...told, said)), { kind: "ask" }, said);
+    assert.deepEqual(costOfWhatTurn(snap("¿Cuánto sale el envío a Calle Inventada 1234?", { agent: SHIPPING_FREE_TEXT }, said)), { kind: "ask" }, said);
+  }
+  // Dice de qué, trae otra cosa, o el importe no es lo último que se le dijo: no es esto.
+  for (const said of ["¿cuánto sale el envío?", "cuánto sale el jarabe inventado?", "¿cuánto me sale en total?", "¿cuánto sale? ¿aceptan tarjeta?", "gracias", "Calle Lejana 9000", "¿cuánto sale a Calle Lejana 9000?", "quiero hacer un reclamo, cuánto sale?"]) {
+    assert.equal(costOfWhatTurn(snap(...told, said)), null, said);
+  }
+  assert.equal(costOfWhatTurn(snap("¿Hacen envíos?", INFO, "¿Cuánto sale?")), null);
+  assert.equal(costOfWhatTurn(snap(...told, "gracias", { agent: "¡De nada!" }, "¿Cuánto sale?")), null);
+  assert.equal(costOfWhatTurn(snap("¿Cuánto sale?")), null);
+  // Lo que contesta enseguida se lee con la pregunta.
+  for (const said of ["el envío", "el del envio", "lo segundo", "el costo del envío", "cuánto sale el envío", "el delivery", "la segunda"]) assert.deepEqual(costOfWhatTurn(snap(...told, "¿Cuánto sale?", ASK, said)), { kind: "shipping" }, said);
+  for (const said of ["el producto", "de un producto", "lo primero", "el precio del producto", "un remedio", "Es el producto, gracias"]) assert.deepEqual(costOfWhatTurn(snap(...told, "¿Cuánto sale?", ASK, said)), { kind: "product", generic: true }, said);
+  for (const said of ["el jarabe inventado", "cuánto sale el jarabe inventado?", "el precio de la crema ficticia", "del jarabe inventado"]) assert.deepEqual(costOfWhatTurn(snap(...told, "¿Cuánto sale?", ASK, said)), { kind: "product", generic: false }, said);
+  // Repite la pregunta, no elige ninguna, o contesta otra cosa: no se adivina, y no se pregunta otra vez.
+  for (const said of ["¿cuánto sale?", "el precio", "eso, cuánto sale", "gracias", "no, nada", "ninguno", "¿aceptan tarjeta?", "ok", "quiero hacer un reclamo", "Calle Lejana 9000",
+    "mirá, en realidad te quería preguntar otra cosa que no tiene nada que ver con esto"]) assert.equal(costOfWhatTurn(snap(...told, "¿Cuánto sale?", ASK, said)), null, said);
+  // Vale para lo que contesta enseguida: con otra cosa en el medio ya no es la respuesta.
+  assert.equal(costOfWhatTurn(snap(...told, "¿Cuánto sale?", ASK, "gracias", { agent: "Un compañero del equipo te responde en breve." }, "el envío")), null);
+  // Dijo que era un producto, se le preguntó cuál, y lo nombra. Solo si esa pregunta vino de la aclaración.
+  const which = [...told, "¿Cuánto sale?", ASK, "el producto", { agent: PRICE_ASK_TEXT }];
+  assert.deepEqual(costOfWhatTurn(snap(...which, "el jarabe inventado")), { kind: "product", generic: false });
+  for (const said of ["¿cuánto sale?", "no sé", "gracias", "el envío", "¿aceptan tarjeta?"]) assert.equal(costOfWhatTurn(snap(...which, said)), null, said);
+  assert.equal(costOfWhatTurn(snap("necesito un precio", { agent: PRICE_ASK_TEXT }, "el jarabe inventado")), null);
+  // Una sola vez por tramo: lo de un tramo que cerró no cuenta, ni para preguntar de nuevo ni como respuesta.
+  const again = snap(...told, "¿Cuánto sale?", ASK, "el producto", { agent: PRICE_ASK_TEXT }, "el jarabe inventado", { agent: "Un compañero te confirma el precio en breve." }, "Calle Inventada 1234", { agent: fareText(6000) }, "¿cuánto sale?");
+  assert.equal(costOfWhatTurn(again), null);
+  assert.deepEqual(costOfWhatTurn({ ...again, segmentStartAt: again.messages[10].at }), { kind: "ask" });
+  const reopened = snap(...told, "¿Cuánto sale?", ASK, "el envío");
+  assert.equal(costOfWhatTurn({ ...reopened, segmentStartAt: reopened.messages[6].at }), null);
 });
 
 console.log(`\nshipping: ${passed} ok, ${failures.length} fail`);

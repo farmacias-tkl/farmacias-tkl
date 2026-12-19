@@ -20,6 +20,7 @@ import type { KnowledgeSource } from "./model";
 import { CHAT_WEEK_PREFIX, OUT_OF_HOURS_PREFIX, closedWaitText, isOpenAt } from "./call-center-hours";
 import { INSURER_UNDER_REVIEW_ORDER_TEXT, INSURER_UNDER_REVIEW_TEXT } from "./insurer-reply";
 import { SERVICE_PRODUCT_TEXT } from "./service-flow";
+import { costOfWhatTurn } from "./shipping";
 import { isWaiting, ORDER_TEXT_REASONS, waitNoticeText } from "./order-flow";
 import { hasOrder, type OrderForm } from "./order-form";
 import { withoutHandoff } from "./handoff";
@@ -144,6 +145,8 @@ export function revalidate(decision: Decision, whole: ConversationSnapshot, deps
       || (gate.reason === "ATTACHMENT" && decision.action === "reply" && ANSWERS.includes(decision.reason) && attachmentWithQuestion(s) && (form == null || !hasOrder(form)))
       // Y la respuesta a una consulta general de envío (17/12): sale con la 14 por detrás.
       || (gate.gate === 14 && decision.reason === "SHIPPING_INFO")
+      // Y la consulta de precio que sale de la pregunta «¿el precio de un producto o el costo del envío?» (precisión de Dirección).
+      || (gate.gate === 14 && (decision.template === "PRICE_ASK" || decision.template === "PRICE_TO_PERSON") && costOfWhatTurn(s)?.kind === "product")
       // Y el costo del envío calculado por el código (18/12): el importe, la pregunta por el lugar o el texto de que lo confirma una persona.
       || (gate.gate === 14 && byFare))
       // En el modo redactado la consulta de envío sigue, y lo que se decida sale con la 14 por detrás (o la 15, si frenó la obra social).

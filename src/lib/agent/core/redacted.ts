@@ -32,6 +32,7 @@ import {
 import { filterKnowledgeText, type PiiFilterConfig, type SafeText } from "./pii-filter";
 import { INSURER_DENIAL, MAX_DRAFT_CHARS, MAX_REPLY_CHARS } from "./post-rules";
 import { relevantPromotions } from "./promo-relevance";
+import { PRICE_ASK_TEXT } from "./price-inquiry";
 import { answerWhen, closingText } from "./redacted-closing";
 import { serviceAnswer, serviceKindOf, servicesOf } from "./service-flow";
 import { DEFAULT_SHIPPING_ZONES } from "./shipping";
@@ -45,7 +46,7 @@ const MAX_PROMOS = 3;
 /** Cuántas promociones se le pasan al modelo, si el cliente no nombró un producto. */
 const MAX_PROMOS_SENT = 40;
 
-export const PRICE_ASK_TEXT = "¿De qué producto querés saber el precio?";
+export { PRICE_ASK_TEXT };
 /** Habla de un precio: "quiero saber un precio" no es un pedido. */
 const SAYS_PRICE = /(?<!\p{L})(?:precios?|cu[aá]nto\s+(?:me\s+)?(?:sale|salen|cuesta|cuestan|est[aá]|vale|valen)|presupuesto|cotizaci[oó]n)(?!\p{L})/iu;
 export const asksPrice = (text: string): boolean => SAYS_PRICE.test(text);

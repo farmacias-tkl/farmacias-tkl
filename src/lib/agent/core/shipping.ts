@@ -18,7 +18,8 @@ import { isClosingOnly } from "./closing";
 import { placeText } from "./geo-place";
 import { isGreetingOnly } from "./greeting";
 import { planShippingText } from "./plans";
-import { asksFarePlace, SHIPPING_ASK_STREET } from "./shipping-fare";
+import { PRICE_ASK_TEXT, readPriceTurn } from "./price-inquiry";
+import { asksFarePlace, saysFare, SHIPPING_ASK_STREET } from "./shipping-fare";
 import { asksClinical, insistsInText, matterInText } from "./operator-matters";
 import { asksForProduct, compiled } from "./text-rules";
 import type { ConversationSnapshot, SnapshotMessage } from "./types";
@@ -301,6 +302,67 @@ function readAnswer(text: string): { cost: boolean; payment: boolean; address: s
 }
 /** La dirección que pasó junto con «el costo», como la escribió y sin la opción: es lo único de ese mensaje que puede salir al servicio de mapas. */
 export const costAnswerAddress = (s: ConversationSnapshot): string | null => (whenOrCostTurn(s)?.kind === "cost" ? readAnswer(lastRun(s).turn.map((m) => m.text as string).join("\n"))?.address ?? null : null);
+
+/**
+ * Ya se le dijo cuánto sale el envío a su dirección y pregunta otra vez cuánto sale, sin decir de qué
+ * (precisión de Dirección): puede ser el envío o un producto. Se le pregunta, una vez por tramo, antes de
+ * pasar a una persona. Lo que contesta enseguida se lee con esa pregunta: si era un producto, sigue como
+ * una consulta de precio. Si era el envío, si repite la pregunta o si contesta otra cosa, no se adivina:
+ * lo ve una persona. Todo sale de la conversación: lo que dijo el agente y lo que el cliente escribió después.
+ */
+export const COST_OF_WHAT_ASK = "¿Querés saber el precio de un producto o el costo del envío?";
+const BARE_COST_NOUN = /^\s*(?:y\s+)?(?:(?:el|su)\s+)?(?:precio|costo|valor|importe)\s*$/iu;
+/** «¿Cuánto sale?», «y cuánto es», «el precio»: pregunta un importe y no dice de qué. Lo que lo rodea es relleno. */
+function isBareCost(text: string): boolean {
+  const parts = text.split(SENTENCES).flatMap((sentence) => sentence.split(",")).filter((part) => !isFiller(part));
+  return parts.length > 0 && parts.every((part) => ONLY_PRICE.test(part) || BARE_COST_NOUN.test(part));
+}
+/** La respuesta a esa pregunta es corta: con más que esto es otra consulta. */
+const COST_OF_WHAT_ANSWER_MAX_WORDS = 12;
+/** «el producto», «de un producto», «lo primero»: era un producto, y no dice cuál. */
+const PRODUCT_ANSWER = /^(?:(?:el|del|de|un|de un|lo del|lo de|por el|por un|el de un|el del) )?(?:precio (?:del?|de un|de los) )?(?:productos?|remedios?|medicamentos?|articulos?)$|^(?:lo |el |la )?primer[oa](?: opcion)?$|^(?:la )?opcion (?:1|uno)$/;
+const SECOND_ANSWER = /^(?:lo |el |la )?segund[oa](?: opcion)?$|^(?:la )?opcion (?:2|dos)$/;
+/** «no», «nada», «ninguno», «gracias»: no eligió ninguna de las dos. */
+const NO_ANSWER = /^(?:no|nada|ningun[oa]?|tampoco|ya esta|listo|ok|dale|gracias)(?: |$)/;
+
+export type CostOfWhat =
+  /** Hay que preguntarle de qué quiere saber el importe. */
+  | { kind: "ask" }
+  /** Era un producto. `generic`: no dijo cuál. */
+  | { kind: "product"; generic: boolean }
+  /** Era el envío: el importe ya se le dijo. */
+  | { kind: "shipping" };
+
+export function costOfWhatTurn(s: ConversationSnapshot): CostOfWhat | null {
+  const { turn, before } = lastRun(s);
+  if (turn.length === 0 || turn.some((m) => m.text === null || m.attachment !== null)) return null;
+  const text = turn.map((m) => m.text as string).join("\n");
+  // Una dirección nueva, una consulta clínica, un reclamo o un asunto para una persona no son esto.
+  if (bringsAddress(text) || asksClinical(text) || matterInText(text) !== null || insistsInText(text)) return null;
+  const previous = before[before.length - 1];
+  if (previous === undefined || previous.author !== "agent" || previous.text === null) return null;
+  const bare = isBareCost(text);
+  const asked = before.some((m) => m.author === "agent" && m.text !== null && m.text.includes(COST_OF_WHAT_ASK));
+  // El importe es lo último que se le dijo, y en este tramo todavía no se le preguntó.
+  if (!asked) return bare && saysFare(previous.text) ? { kind: "ask" } : null;
+  if (text.trim().split(/\s+/).length > COST_OF_WHAT_ANSWER_MAX_WORDS) return null;
+  const named = (): boolean => {
+    const read = readPriceTurn(text, text, true);
+    return read !== null && !read.bare && !NO_ANSWER.test(answerCore(text)) && !isClosingOnly(text) && !isGreetingOnly(text);
+  };
+  // Dijo que era un producto, se le preguntó cuál, y lo nombra.
+  if (previous.text.includes(PRICE_ASK_TEXT)) {
+    const said = before.filter((m) => m.author !== "customer");
+    const earlier = said[said.length - 2];
+    return earlier !== undefined && earlier.author === "agent" && earlier.text !== null && earlier.text.includes(COST_OF_WHAT_ASK) && !bare && named() ? { kind: "product", generic: false } : null;
+  }
+  // Vale para lo que contesta enseguida: con otra cosa en el medio ya no es la respuesta a esa pregunta. Y si repite la pregunta, sigue sin saberse.
+  if (!previous.text.includes(COST_OF_WHAT_ASK) || bare) return null;
+  const core = answerCore(text);
+  if (SAYS_SHIPPING.test(text) || SECOND_ANSWER.test(core)) return { kind: "shipping" };
+  if (PRODUCT_ANSWER.test(core)) return { kind: "product", generic: true };
+  return named() ? { kind: "product", generic: false } : null;
+}
 
 export type WhenOrCost =
   /** Hay que preguntarle qué quiso decir. `told`: ya se le dijo que hay envíos, va la pregunta sola. `greets`: saludó, y es lo primero que se le contesta. */

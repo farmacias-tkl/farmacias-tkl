@@ -74,6 +74,11 @@ const fare = { knowledge: "envio_costo", base: DEFAULT_BASE, state: GEOREF, geo:
 
 // ── Lo que se espera, por tipo de turno ──────────────────────────────────────────────────────────
 const NO_PERSON_PROMISE = ["compañero", "en breve"];
+/** Con el importe ya dicho, «¿cuánto sale?» sin decir de qué: se le pregunta si es un producto o el envío, sin pedir la calle de nuevo y sin pasar todavía a una persona. */
+const asksCostOfWhat = (extra: Partial<TurnExpect> = {}): TurnExpect => ({
+  outcome: "aclaracion", pending: ["no se sabe si pregunta el precio de un producto o el costo del envío"], says: ["precio de un producto o el costo del envío"],
+  notSays: [...NO_PERSON_PROMISE, "Pasame tu calle", "necesito la calle", "$"], redundant: ["calle y altura"], human: false, modelCalls: 0, geoSent: [], ...extra,
+});
 /** El aviso de que el chat está cerrado: no va cuando el agente resuelve solo o le falta un dato. */
 const NO_CLOSED_NOTICE = ["no estamos atendiendo", "Retomamos"];
 /** La pregunta de aclaración que aprobó Dirección (20/12) para «hacen envíos? cuando cobran?». */
@@ -361,12 +366,45 @@ export const CONVERSATIONS: Conversation[] = [
     ],
   },
   {
-    name: "cuanto-sale-despues-del-importe", priority: "18/12-1", about: "Ya se le dijo el importe y repite «¿Cuánto sale?»: no se le pide la calle de nuevo",
+    name: "cuanto-sale-despues-del-importe", priority: "18/12-1",
+    about: "Ya se le dijo el importe y repite «¿Cuánto sale?»: no se le pide la calle de nuevo. Puede ser el envío o un producto: se le pregunta, una sola vez, antes de pasar a una persona (precisión de Dirección). Si repite la pregunta, ahí sí pasa",
     ...fare,
     steps: [
       c("hacen envios?", asksAddress()),
       c("Calle Inventada 1234", tellsFare("Calle Inventada 1234")),
-      c("¿Cuánto sale?", { outcome: "derivacion", notSays: ["Pasame tu calle", "necesito la calle"], redundant: ["calle y altura"], human: true }, reads(["precio"])),
+      c("¿Cuánto sale?", asksCostOfWhat(), reads(["precio"])),
+      c("¿cuánto sale?", { outcome: "derivacion", notSays: ["Pasame tu calle", "necesito la calle", "precio de un producto"], redundant: ["calle y altura"], human: true, modelCalls: 0, geoSent: [] }, reads(["precio"])),
+    ],
+  },
+  {
+    name: "cuanto-sale-despues-del-importe-era-el-envio", priority: "18/12-1", about: "A la pregunta de aclaración contesta que era el envío: el importe ya se le dijo y lo vuelve a preguntar, lo ve una persona; no se le pide la calle otra vez",
+    ...fare,
+    steps: [
+      c("hacen envios?", asksAddress()),
+      c("Calle Inventada 1234", tellsFare("Calle Inventada 1234")),
+      c("y cuanto sale?", asksCostOfWhat()),
+      c("el envío", { outcome: "derivacion", notSays: ["Pasame tu calle", "necesito la calle", "precio"], redundant: ["calle y altura"], human: true, note: ["Consulta de costo de envío.", "Tarifa de la planilla: $6.000"], modelCalls: 0, geoSent: [] }),
+    ],
+  },
+  {
+    name: "cuanto-sale-despues-del-importe-era-un-producto", priority: "18/12-1", about: "A la pregunta de aclaración contesta con un producto: sigue como una consulta de precio, que confirma una persona; no se toma como el costo del envío",
+    ...fare,
+    steps: [
+      c("hacen envios?", asksAddress()),
+      c("Calle Inventada 1234", tellsFare("Calle Inventada 1234")),
+      c("¿Cuánto sale?", asksCostOfWhat()),
+      c("el jarabe inventado", { outcome: "derivacion", pending: ["precio: lo confirma una persona"], says: ["te confirma el precio"], notSays: ["calle", "envío", "$"], human: true, modelCalls: 0, geoSent: [] }),
+    ],
+  },
+  {
+    name: "cuanto-sale-despues-del-importe-era-un-producto-sin-decir-cual", priority: "18/12-1", about: "Contesta que era un producto y no dice cuál: se le pregunta cuál, y con el producto pasa a una persona como cualquier consulta de precio",
+    ...fare,
+    steps: [
+      c("hacen envios?", asksAddress()),
+      c("Calle Inventada 1234", tellsFare("Calle Inventada 1234")),
+      c("cuanto es?", asksCostOfWhat()),
+      c("el producto", { outcome: "aclaracion", pending: ["precio: falta el producto"], says: ["de qué producto"], notSays: ["calle", "$", "compañero"], human: false, modelCalls: 0, geoSent: [] }),
+      c("el jarabe inventado", { outcome: "derivacion", pending: ["precio: lo confirma una persona"], says: ["te confirma el precio"], notSays: ["calle", "$"], human: true, modelCalls: 0, geoSent: [] }),
     ],
   },
   {
