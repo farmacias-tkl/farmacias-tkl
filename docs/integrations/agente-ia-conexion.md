@@ -71,27 +71,41 @@ momento de preguntar). Es la misma regla que frena la evaluación (`eval/assembl
   que son otros eventos y pueden llegar después. Verificado en el código de la ingesta
   (`call-center/processor.ts`): lo que viene embebido en un mensaje se usa solo para crear una
   conversación que faltaba. O sea que la base **no** garantiza tener la pausa cuando se anota el
-  trabajo de ese mensaje. Se cubre de tres maneras, las tres probadas:
-  1. **La corrida inmediata** recibe lo que traía el evento (la pausa, de la lista cruda entera, y si
-     tenía una persona asignada: `production.ts`, `SeenInEvent`). Ese mensaje queda registrado como
-     pausado o con una persona, sin llamar al modelo ni al mapa.
+  trabajo de ese mensaje. Lo que traía el evento vale **para el mensaje de ese evento** (se lo
+  identifica por su id en Emozion), y se cubre de cuatro maneras, las cuatro probadas:
+  1. **La corrida inmediata** recibe lo que traía el evento (la pausa, de la lista cruda entera; si
+     tenía una persona asignada; y de qué mensaje es: `call-center/agent-seen.ts`, `SeenInEvent`). Si
+     ese mensaje es el que se decidiría (o el último que entró, aunque venga vacío), no se decide:
+     queda registrado como descartado con el motivo (`PAUSED`, `HUMAN_ASSIGNED`), sin texto, antes de
+     llegar al motor. Pesa más que todo lo demás: que la conversación figure resuelta, que el mensaje
+     ya se haya decidido, o que la respuesta no necesite al modelo (un saludo). A un mensaje posterior
+     que entró sin la pausa no se le aplica la del anterior.
   2. **El barrido**, que no recibe lo que traía el evento. Si la corrida inmediata no llegó a decidir,
      el barrido retomaría el trabajo sin saber de la pausa. Por eso el aviso de ese mensaje, en la
      misma sentencia que lo anota, lo deja **como ya visto** (`store.ts`, `markHeldByExternalId`):
-     quien lo tome después no tiene nada que decidir, y no sale ninguna llamada. Vale solo si ese
-     mensaje sigue siendo el último del cliente: una pausa que vino con un mensaje anterior no deja
-     visto el que entró después.
+     quien lo tome después no tiene nada que decidir, y no sale ninguna llamada. Vale si ese mensaje
+     es el que se decidiría ahora o el último que entró: una pausa que vino con un mensaje anterior no
+     deja visto el que entró después con algo adentro. Y si ese mensaje ya se había decidido cuando
+     la conversación figuraba resuelta (un reenvío que ahora trae la pausa), el mismo aviso anula esa
+     decisión con el motivo: la apertura no lo decide de nuevo aunque la corrida inmediata no llegue.
   3. **Otro proceso que ya estaba decidiendo** esa conversación con lo de antes: el mismo aviso le
      saca el permiso. Antes de cada salida al modelo o al mapa se comprueba que el permiso siga
      siendo de quien decide (`heldBack` con su permiso): si no lo es, no sale nada más y no se guarda
      nada. Una conversación que otro proceso tiene tomada, el barrido no la toca.
+  4. **Mientras el aviso todavía no quedó anotado** (falló, o el mensaje se recibió y todavía no se
+     procesó): la marca de ese evento (ver "El aviso que se pierde") ya frena. Antes de decidir y
+     antes de cada salida se mira el último mensaje de esa conversación cuyo evento conserva la
+     marca, procesado o no: si traía la pausa o una persona, no se decide ni sale nada
+     (`store.ts`, `pendingHold` y `heldBack`).
+- **Una persona en el evento se entiende igual que en la ingesta** (`hasPersonAssignee`): un asignado
+  que no es un bot, aunque el evento no diga de qué tipo es. No se supone que no hay nadie.
+- **El mapa:** antes de cada consulta se mira primero que los usos del mapa sigan como cuando empezó
+  la decisión, y después lo mismo que antes de una llamada al modelo; la pausa y el permiso son lo
+  último que se lee antes de salir. Si Dirección apaga un uso durante una decisión, esa decisión no
+  consulta más el mapa aunque lo vuelva a prender.
 - Lo que no se ve desde acá: una pausa que todavía no llegó a la plataforma por ningún evento, una
-  salida que ya partió, y la que entra entre la última lectura y el registro de la decisión (queda
-  registrada; no se publica nada). Para publicar, la consulta en vivo a Emozion es condición.
-- Borde conocido, aceptado en sombra: un mensaje que se decidió cuando la conversación figuraba
-  resuelta, y que Emozion reenvía con una pausa que solo viene en el reenvío, puede decidirse una vez
-  más desde el barrido si la corrida inmediata de ese reenvío no llega (la regla que vuelve a decidir
-  el mensaje que reabre pesa más que el visto). Lo cubre la consulta en vivo antes de publicar.
+  salida que ya partió, y la que entra entre la última lectura y la salida (un instante: no hay otra
+  lectura en el medio). Para publicar, la consulta en vivo a Emozion es condición.
 
 La pantalla Operación muestra el estado de la prueba. Consecuencia a tener presente: cargar una versión
 del conocimiento que cambie la lista de obras sociales deja al agente sin mandar nada al modelo hasta
@@ -225,13 +239,21 @@ cliente lleva una **marca** hasta que su aviso quedó anotado:
 - **Dónde:** dentro del contenido del evento (`WebhookEvent.payload`), que ya existía. No hay tablas
   ni columnas nuevas y el SQL del gate no cambia. Al dar el evento por procesado, la ingesta vacía el
   contenido como siempre y deja solo la marca.
-- **Cuándo se saca:** apenas el receptor anotó el trabajo (saca todas las de esa conversación). Si no
-  llegó, el barrido siguiente la encuentra, anota el trabajo y la saca. Una marca más vieja que el
-  plazo de la configuración (`maxAgeMinutes`) se saca sin anotar: ese mensaje ya no se decide. Con el
-  agente apagado por la configuración se sacan todas sin anotar. Si anotar falla, la marca queda para
-  la pasada siguiente.
+- **Cuándo se saca:** apenas el receptor anotó el trabajo. Cada aviso saca solo las marcas que leyó
+  antes de anotar, y solo si quedó anotado: un aviso que no anota nada (la reapertura de una
+  conversación que el agente no conocía) no las toca, y la marca de un mensaje que terminó de
+  procesarse en el medio queda para su propio aviso. Si no llegó, el barrido siguiente la encuentra,
+  anota el trabajo y la saca; si el aviso no queda anotado, o falla, la marca queda para la pasada
+  siguiente. Una marca más vieja que el plazo de la configuración (`maxAgeMinutes`) se saca sin
+  anotar: ese mensaje ya no se decide. Con el agente apagado por la configuración se sacan todas sin
+  anotar.
+- **Mientras está, frena:** si la marca dice que el evento traía la pausa o una persona, nadie decide
+  esa conversación hasta que el aviso quede anotado (ver "La pausa del operador").
 - **Apagado por la variable del servidor no existe:** el evento se guarda y se vacía exactamente como
-  antes (lo prueba `processor.smoke.ts`). Con la captura de diagnóstico prendida tampoco se marca.
+  antes (lo prueba `processor.smoke.ts`), y el barrido no mira los eventos: ni una consulta más que
+  antes. Con la captura de diagnóstico prendida tampoco se marca. Si la variable se apaga con una
+  marca todavía pendiente (un aviso que había fallado justo antes), esa marca queda en su evento
+  hasta que la variable vuelva a prenderse; no tiene datos del cliente.
 - **No duplica:** una marca recuperada dos veces, o un evento reenviado, anota trabajo de nuevo pero
   el mensaje ya decidido no se decide otra vez ni gasta.
 - **Con pausa o persona en el evento perdido:** el aviso recuperado deja ese mensaje como ya visto
@@ -240,9 +262,11 @@ cliente lleva una **marca** hasta que su aviso quedó anotado:
 - **No toca la bandeja ni las métricas:** no escribe en `Conversation`, `ConversationMessage` ni en el
   historial; las métricas leen los eventos por cantidad y fecha, nunca por su contenido.
 - **Costo en la base:** por cada mensaje del cliente en sombra, dos sentencias chicas más (leer y
-  vaciar las marcas de esa conversación, por el índice de conversación). Por cada barrido, una lectura
-  de los eventos de mensajes procesados de las últimas 48 horas, por el índice de estado y fecha, con
-  un máximo de 200 marcas por pasada.
+  vaciar las marcas de esa conversación, por el índice de conversación). Por cada decisión, una
+  lectura de las marcas de esa conversación y otra de cuándo se recibió el mensaje; antes de cada
+  salida, la misma fila de siempre con la marca más nueva. Por cada barrido con la variable del
+  servidor prendida, una lectura de los eventos de mensajes procesados de las últimas 48 horas, por
+  el índice de estado y fecha: el máximo de 200 limita las marcas que trae, no las filas que recorre.
 - **Límite conocido:** si el barrido estuviera más de 48 horas sin correr, una marca de antes queda en
   su evento hasta el próximo mensaje de esa conversación. No tiene datos del cliente.
 
@@ -306,13 +330,31 @@ turnos se usa recién cuando el agente publique respuestas.
   sin anotar.
 - Un mensaje que trae la pausa (o una persona asignada) cuando la base todavía no la tiene, con el
   trabajo anotado y la corrida inmediata interrumpida antes de decidir: el barrido lo recupera y **no
-  sale ninguna llamada al modelo ni al mapa**. Lo mismo si la pausa vino con un mensaje vacío y el
-  mensaje con contenido anterior estaba sin decidir. La fila de la conversación, sus mensajes y su
-  historial quedan idénticos.
+  sale ninguna llamada al modelo ni al mapa** (probado también con el mapa prendido y un mensaje que,
+  sin la pausa, lo consulta). Lo mismo si la pausa vino con un mensaje vacío y el mensaje con
+  contenido anterior estaba sin decidir, y si vino con un mensaje con texto y detrás entró uno vacío.
+  La fila de la conversación, cada uno de sus mensajes y su historial quedan idénticos (se compara el
+  contenido de cada fila, no la cantidad).
+- La corrida inmediata de un mensaje con pausa o persona lo deja descartado con el motivo y sin
+  texto, aunque la conversación figure resuelta o la respuesta no necesite al modelo; y cuando la
+  conversación se abre, ese mensaje no se decide. Un mensaje decidido cuando figuraba resuelta que
+  llega de nuevo con la pausa tampoco se decide con la apertura, aunque su corrida inmediata no llegue.
 - Si otro proceso estaba decidiendo esa conversación cuando llega el mensaje con la pausa, su salida
-  siguiente no sale y no guarda nada. Una conversación tomada por otro proceso, el barrido no la toca.
-- Una pausa que vino con un mensaje anterior no deja como visto el mensaje que entró después.
-- Lo que entró antes de la configuración vigente no se decide.
+  siguiente no sale y no guarda nada; tampoco si ese mensaje está recibido y todavía sin procesar.
+  Una conversación tomada por otro proceso, el barrido no la toca.
+- Una pausa que vino con un mensaje anterior no deja como visto el mensaje que entró después, ni se
+  le aplica a ese mensaje en la corrida tardía del anterior.
+- Un aviso que no anotó nada no saca ninguna marca, y cada aviso saca solo las que leyó. Mientras la
+  marca de un mensaje con pausa sigue pendiente, nadie decide esa conversación.
+- Lo que entró antes de la configuración vigente no se decide: se mira cuándo se recibió el evento
+  del mensaje por primera vez, no cuándo quedó guardado (un evento que quedó pendiente y se guardó
+  después de prender el agente no se decide).
+- Una decisión se guarda solo si la configuración con que se tomó sigue siendo la última guardada: se
+  comprueba en la misma transacción que la guarda. Si Dirección guardó otra, o apagó el agente,
+  queda descartada con el motivo y sin su texto ni su contenido.
+- Una llamada al modelo que no se pudo anotar en el consumo queda contada contra el tope del día
+  aunque a ese proceso le saquen el permiso antes de guardar su turno.
+- Con la variable del servidor apagada, el barrido no mira los eventos.
 - Las comprobaciones del encabezado del gate dan lo que dicen, antes y después de aplicarlo, y la
   vuelta atrás deja la base como estaba.
 
