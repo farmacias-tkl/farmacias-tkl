@@ -2430,6 +2430,8 @@ model AgentTurn {
   actions          AgentAction[]
 
   @@unique([conversationId, triggerMessageId])
+  /// Para que una acción pueda referirse a la decisión con su conversación y su modo.
+  @@unique([id, conversationId, mode])
   @@index([createdAt])
   @@index([mode, createdAt])
 }
@@ -2439,7 +2441,9 @@ model AgentTurn {
 model AgentAction {
   id                String    @id
   turnId            String
-  turn              AgentTurn @relation(fields: [turnId], references: [id], onDelete: Cascade)
+  /// La decisión de la que sale, que tiene que ser de la misma conversación y del mismo modo:
+  /// una acción no puede colgar de una decisión de sombra ni de otra conversación.
+  turn              AgentTurn @relation(fields: [turnId, conversationId, mode], references: [id, conversationId, mode], onDelete: Cascade, onUpdate: NoAction)
   conversationId    String
   /// respuesta | nota | etiqueta
   kind              String

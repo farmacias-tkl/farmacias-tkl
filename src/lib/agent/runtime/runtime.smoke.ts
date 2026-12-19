@@ -64,6 +64,14 @@ const run = (cmd: string) => execSync(cmd, { env, encoding: "utf8", stdio: ["ign
 function statements(sql: string): string[] {
   return sql.split(/\r?\n/).filter((l) => !l.trim().startsWith("--")).join("\n").split(";").map((s) => s.trim()).filter(Boolean);
 }
+/** Las comprobaciones de solo lectura que el encabezado del gate manda correr, con el resultado que tienen que dar. */
+function headerChecks(title: string): Array<{ sql: string; expected: number }> {
+  const lines = fs.readFileSync(GATE, "utf8").split(/\r?\n/);
+  const from = lines.findIndex((l) => l.startsWith(`-- ${title}`));
+  if (from < 0) return [];
+  const body = lines.slice(from + 1, lines.findIndex((l, i) => i > from && l.trim() === "--")).map((l) => l.replace(/^--\s?/, "")).join("\n");
+  return [...body.matchAll(/(SELECT[\s\S]*?);\s*-- (\d+)/g)].map((m) => ({ sql: m[1].replace(/\s+/g, " "), expected: Number(m[2]) }));
+}
 function rollbackStatements(): string[] {
   const lines = fs.readFileSync(GATE, "utf8").split(/\r?\n/);
   const from = lines.findIndex((l) => l.startsWith("-- Vuelta atrás"));
@@ -167,12 +175,29 @@ async function main() {
     const stmts = statements(fs.readFileSync(GATE, "utf8"));
     await check(`el gate solo crea (${stmts.length} sentencias)`, async () => {
       assert.equal(stmts[0], "BEGIN"); assert.equal(stmts.at(-1), "COMMIT");
-      for (const s of stmts.slice(1, -1)) assert.match(s, /^(CREATE TABLE "Agent|CREATE (UNIQUE )?INDEX "Agent|ALTER TABLE "Agent\w+" ADD CONSTRAINT)/, s.slice(0, 80));
-      const scanned = stmts.join("\n").replace(/ON (DELETE|UPDATE) (RESTRICT|CASCADE)/g, "");
+      // Lo primero: si otra operación tiene tomada una tabla, el gate se corta enseguida en vez de dejar esperando a la ingesta.
+      assert.match(stmts[1], /^SET LOCAL lock_timeout = '\d+s'$/);
+      for (const s of stmts.slice(2, -1)) assert.match(s, /^(CREATE TABLE "Agent|CREATE (UNIQUE )?INDEX "Agent|ALTER TABLE "Agent\w+" ADD CONSTRAINT)/, s.slice(0, 80));
+      const scanned = stmts.join("\n").replace(/ON (DELETE|UPDATE) (RESTRICT|CASCADE|NO ACTION)/g, "");
       assert.equal(/\b(DROP|DELETE|UPDATE|TRUNCATE|RENAME|INSERT)\b|ALTER TABLE "(?!Agent)/i.test(scanned), false);
+      // La única sentencia que toca una tabla existente es la referencia a "Conversation", y va última: el bloqueo dura lo mínimo.
+      const touching = stmts.filter((s) => /"Conversation"/.test(s));
+      assert.equal(touching.length, 1); assert.equal(stmts.at(-2), touching[0]);
+    });
+    const beforeChecks = headerChecks("Comprobación antes de aplicar");
+    const afterChecks = headerChecks("Comprobación después de aplicar");
+    await check(`las comprobaciones del encabezado, antes de aplicar (${beforeChecks.length}), dan lo que dicen`, async () => {
+      assert.ok(beforeChecks.length >= 1);
+      for (const c of beforeChecks) assert.equal(await n(`SELECT (${c.sql})::bigint AS n`), c.expected, c.sql);
     });
     try { await db.$transaction(async (tx) => { for (const s of stmts.slice(1, -1)) await tx.$executeRawUnsafe(s); }, { timeout: 60_000 }); }
     catch (e) { abort(`no se pudo aplicar el gate en la base local: ${e instanceof Error ? e.message.slice(0, 300) : e}`); }
+    await check(`las comprobaciones del encabezado, después de aplicar (${afterChecks.length}), dan lo que dicen`, async () => {
+      assert.ok(afterChecks.length >= 6);
+      for (const c of afterChecks) assert.equal(await n(`SELECT (${c.sql})::bigint AS n`), c.expected, c.sql);
+      // Y antes de aplicar esas mismas no daban eso: sirven para saber si el gate quedó.
+      assert.ok(afterChecks.some((c) => /pg_constraint/.test(c.sql) && c.expected > 0));
+    });
     await check("migrate diff (base con el gate → schema.prisma): sin diferencias", async () => {
       const out = run(`npx prisma migrate diff --from-url "${TEST_URL}" --to-schema-datamodel prisma/schema.prisma --script`);
       assert.deepEqual(statements(out), [], out.slice(0, 500));
@@ -961,9 +986,12 @@ async function main() {
       assert.equal(await n(`SELECT count(*) AS n FROM "AgentAction"`), 0);
       assert.equal(await n(`SELECT count(*) AS n FROM "AgentTurn" WHERE mode <> 'sombra'`), 0);
     });
-    const turnId = (await turns("a"))[0].id;
-    const action = (id: string, kind: string, mode: string, status = "prepared") =>
-      x(`INSERT INTO "AgentAction" (id, "turnId", "conversationId", kind, mode, "dedupeKey", status) VALUES ($1, $2, 'a', $3, $4, $1, $5)`, id, turnId, kind, mode, status);
+    // Una decisión por modo en la conversación "a": la de sombra que dejó la prueba, y dos puestas a mano (esos modos todavía no existen en el código).
+    const shadowTurn = (await turns("a"))[0].id;
+    for (const mode of ["sugerencias", "respuestas"]) await x(`INSERT INTO "AgentTurn" (id, "conversationId", "triggerMessageId", mode, status) VALUES ($1, 'a', $2, $3, 'DECIDIDO')`, `t-${mode}`, `m-a-mano-${mode}`, mode);
+    const turnOf: Record<string, string> = { sombra: shadowTurn, sugerencias: "t-sugerencias", respuestas: "t-respuestas" };
+    const action = (id: string, kind: string, mode: string, status = "prepared", over: { turnId?: string; conversationId?: string } = {}) =>
+      x(`INSERT INTO "AgentAction" (id, "turnId", "conversationId", kind, mode, "dedupeKey", status) VALUES ($1, $2, $6, $3, $4, $1, $5)`, id, over.turnId ?? turnOf[mode], kind, mode, status, over.conversationId ?? "a");
     await check("la base rechaza una acción en modo sombra, y una respuesta al cliente fuera del modo de respuestas", async () => {
       await assert.rejects(action("x1", "nota", "sombra"), /AgentAction_mode_check/);
       await assert.rejects(action("x2", "respuesta", "sombra"), /AgentAction_(mode|kind)_check/);
@@ -971,9 +999,17 @@ async function main() {
       await assert.rejects(action("x4", "nota", "sugerencias", "inventado"), /AgentAction_status_check/);
       assert.equal(await n(`SELECT count(*) AS n FROM "AgentAction"`), 0);
     });
+    await check("la base rechaza una acción que apunta a una decisión de otro modo o de otra conversación: nada se publica colgado de una decisión de sombra", async () => {
+      // Una nota o una respuesta colgada de la decisión de sombra, diciendo ser de un modo que publica.
+      await assert.rejects(action("x5", "nota", "sugerencias", "prepared", { turnId: shadowTurn }), /AgentAction_turnId_conversationId_mode_fkey|23503|[Ff]oreign/);
+      await assert.rejects(action("x6", "respuesta", "respuestas", "prepared", { turnId: shadowTurn }), /AgentAction_turnId_conversationId_mode_fkey|23503|[Ff]oreign/);
+      // Una acción de otra conversación colgada de una decisión de esta.
+      await assert.rejects(action("x7", "nota", "sugerencias", "prepared", { conversationId: "k" }), /AgentAction_turnId_conversationId_mode_fkey|23503|[Ff]oreign/);
+      assert.equal(await n(`SELECT count(*) AS n FROM "AgentAction"`), 0);
+    });
     await check("la misma acción no se registra dos veces", async () => {
       await action("ok1", "nota", "sugerencias");
-      await assert.rejects(x(`INSERT INTO "AgentAction" (id, "turnId", "conversationId", kind, mode, "dedupeKey", status) VALUES ('ok1-bis', $1, 'a', 'nota', 'sugerencias', 'ok1', 'prepared')`, turnId), /dedupeKey|Unique|23505/i);
+      await assert.rejects(x(`INSERT INTO "AgentAction" (id, "turnId", "conversationId", kind, mode, "dedupeKey", status) VALUES ('ok1-bis', 't-sugerencias', 'a', 'nota', 'sugerencias', 'ok1', 'prepared')`), /dedupeKey|Unique|23505/i);
     });
     await check("un envío del agente sin confirmar frena el turno siguiente", async () => {
       await action("ok2", "respuesta", "respuestas", "uncertain");
