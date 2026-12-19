@@ -43,7 +43,8 @@ export async function configPost(deps: ConfigPostDeps): Promise<ConfigPostResult
     if (!saved.ok) return { status: 403, body: { error: "Solo Dirección puede cambiar la configuración del agente." } };
     return { status: 200, body: { data: { number: saved.number, mode: config.mode } } };
   } catch (e) {
-    console.error("[agent/runtime-config]", failureCode(e));
+    const code = failureCode(e);
+    console.error("[agent/runtime-config]", code);
     return { status: 500, body: { error: "No se pudo guardar. No cambió nada." } };
   }
 }

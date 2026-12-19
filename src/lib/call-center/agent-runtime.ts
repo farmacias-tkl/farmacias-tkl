@@ -53,7 +53,10 @@ export function productionDeps(prisma: PrismaClient, enteredAt: Date): Productio
 /** Después de guardar un mensaje del cliente: decide esa conversación. Nunca tira: un error del agente no es un error de la ingesta. */
 export async function decideAfterMessage(prisma: PrismaClient, externalConversationId: string, enteredAt: Date): Promise<void> {
   try { await runAfterMessage(externalConversationId, productionDeps(prisma, enteredAt)); }
-  catch (e) { console.error("[agent-runtime]", failureCode(e)); }
+  catch (e) {
+    const code = failureCode(e);
+    console.error("[agent-runtime]", code);
+  }
 }
 
 export const sweepPending = (prisma: PrismaClient, enteredAt: Date, limit: number) => sweep(productionDeps(prisma, enteredAt), { limit });

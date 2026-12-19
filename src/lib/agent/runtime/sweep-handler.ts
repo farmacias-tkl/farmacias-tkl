@@ -35,7 +35,8 @@ export async function handleSweep(req: { authorization: string | null }, deps: {
     const r = await deps.sweep(SWEEP_LIMIT);
     return { status: 200, body: { status: r.mode === "apagado" ? "off" : "ok", pending: r.pending, ran: r.ran, turns: r.turns, failed: r.failed, purged: r.purged } };
   } catch (e) {
-    console.error("[sync/agent-runtime-sweep]", failureCode(e));
+    const code = failureCode(e);
+    console.error("[sync/agent-runtime-sweep]", code);
     return { status: 500, body: { status: "error" } };
   }
 }
