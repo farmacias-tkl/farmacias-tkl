@@ -61,6 +61,8 @@ const QUANTITIES = (input: ExtractInput) => ({ items: input.messages.flatMap((m)
   const text = readSafeText(m.text).toLowerCase();
   return ["jarabe inventado", "crema inventada"].flatMap((p) => { const found = new RegExp(`(dos|una|un) ${p}`).exec(text); return found === null ? [] : [{ message: m.n, span: found[0], product: p, presentation: null, concentration: null, quantity: found[1], kind: "item", contraceptive: false }]; });
 }) });
+/** El modelo lee una corrección de cantidad en el último mensaje: sin producto, o con el que se le pase. */
+const corrects = (product: string | null, quantity: string, span: string) => (input: ExtractInput) => ({ items: [{ message: input.messages[input.messages.length - 1].n, span, product, presentation: null, concentration: null, quantity, kind: "correction", contraceptive: false }] });
 const SHIPPING = reads(["envios", "costo_envio"]);
 const INSURER = reads(["obras_sociales"]);
 const PLAN = reads(["obras_sociales", "envios"], { contraceptive: true });
@@ -684,6 +686,36 @@ export const CONVERSATIONS: Conversation[] = [
       c("Quiero dos jarabe inventado y una crema inventada", { outcome: "aclaracion", says: ["retirás"], human: false, note: ["jarabe inventado", "cantidad: dos", "crema inventada", "cantidad: una"] }),
       c("con envío", { outcome: "aclaracion", says: ["dirección"], human: false }),
       c("Mejor uno y lo retiro", { outcome: "aclaracion", says: ["sucursal"], notSays: ["dirección"], note: ["cantidad: dos", "cantidad: una", "un cambio, que el agente no pudo leer"], noteNot: ["cantidad: uno"] }),
+    ],
+  },
+  // Precisión de Dirección: la corrección de «mejor uno y lo retiro» se mantiene, y con varios productos una cantidad dicha sola no se le pone a ninguno.
+  ...[["que sean tres", "tres"], ["perdón, tres", "tres"], ["al final uno nomás", "uno"], ["Mejor uno", "uno"]].map(([said, quantity], i): Conversation => ({
+    name: `corrige-la-cantidad-con-un-producto-${i + 1}`, about: `Con un solo producto en el pedido, la cantidad dicha sola es de ese: «${said}»`,
+    knowledge: "envio_costo", base: DEFAULT_BASE, state: { branchId: null }, script: { ...reads(["otra"], { intent: "pedido" }), extract: QUANTITIES },
+    steps: [
+      c("Quiero dos jarabe inventado", { outcome: "aclaracion", says: ["retirás"], human: false, note: ["cantidad: dos"] }),
+      c(said, { outcome: "aclaracion", says: ["retirás"], human: false, note: ["jarabe inventado", `cantidad: ${quantity}`], noteNot: ["cantidad: dos", "no pudo leer"] }),
+    ],
+  })),
+  ...([[null, "sin decir de cuál"], ["jarabe inventado", "y el modelo le pone un producto que el cliente no escribió"]] as const).map(([product, how], i): Conversation => ({
+    name: `corrige-la-cantidad-con-dos-productos-para-retirar-${i + 1}`,
+    about: `Con dos productos y el pedido para retirar, «mejor uno» llega al modelo, ${how}: no se toca ninguna cantidad y queda para que el operador lea la conversación`,
+    knowledge: "envio_costo", base: DEFAULT_BASE, state: { branchId: null }, script: { ...reads(["otra"], { intent: "pedido" }), extract: QUANTITIES },
+    steps: [
+      c("Quiero dos jarabe inventado y una crema inventada", { outcome: "aclaracion", says: ["retirás"], human: false, note: ["jarabe inventado", "cantidad: dos", "crema inventada", "cantidad: una"] }),
+      c("lo retiro", { outcome: "aclaracion", says: ["sucursal"], human: false, note: ["cantidad: dos", "cantidad: una"] }),
+      c("Mejor uno", { outcome: "aclaracion", says: ["sucursal"], note: ["cantidad: dos", "cantidad: una", "un cambio, que el agente no pudo leer"], noteNot: ["cantidad: uno"] },
+        { ...reads(["otra"], { intent: "pedido" }), extract: corrects(product, "uno", "Mejor uno") }),
+    ],
+  })),
+  {
+    name: "corrige-la-cantidad-con-dos-productos-diciendo-de-cual", about: "Con dos productos, si dice de cuál es la cantidad no hay duda: cambia esa y la otra queda como estaba",
+    knowledge: "envio_costo", base: DEFAULT_BASE, state: { branchId: null }, script: { ...reads(["otra"], { intent: "pedido" }), extract: QUANTITIES },
+    steps: [
+      c("Quiero dos jarabe inventado y una crema inventada", { outcome: "aclaracion", says: ["retirás"], human: false, note: ["cantidad: dos", "cantidad: una"] }),
+      c("lo retiro", { outcome: "aclaracion", says: ["sucursal"], human: false }),
+      c("mejor tres jarabe inventado", { outcome: "aclaracion", says: ["sucursal"], note: ["jarabe inventado", "cantidad: tres", "crema inventada", "cantidad: una"], noteNot: ["cantidad: dos"] },
+        { ...reads(["otra"], { intent: "pedido" }), extract: corrects("jarabe inventado", "tres", "tres jarabe inventado") }),
     ],
   },
   {
