@@ -774,6 +774,23 @@ const FARE_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
     { ...base, name: `clinica-ya-contestada-por-una-persona-el-envio-sigue-${style}`, messages: [c(0, "¿Qué dosis tomo?"), operador(1, "Eso lo indica tu médico."), agente(2, "¿Te ayudo con algo más?"), c(3, "¿Cuánto sale el envío a Calle Inventada 1234?")], expect: tells(FARE_NEAR, { geoRoutes: 1 }) },
     // Y una consulta de envío con otra pregunta que no es clínica sigue como siempre: el importe, y la otra pregunta queda para una persona.
     { ...base, name: `clinica-no-es-preguntar-con-que-se-paga-${style}`, messages: [c(0, "¿Cuánto sale el envío a Calle Inventada 1234? ¿Puedo pagar con tarjeta?")], expect: tells(FARE_NEAR, { geoRoutes: 1, needsHuman: true }) },
+    // Clase 2 (Dirección, 21/12): quien lo recibe no es el lugar. El caso de la revisión («El envío es para Pilar. Es mi hermana.») y la misma
+    // clase dicha en otro mensaje, antes, después o todo junto, con y sin una respuesta en el medio: al servicio de mapas sale la calle sola.
+    ...[
+      [c(0, "hacen envios?"), agente(1, FARE_INFO), c(2, "El envío es para Pilar. Es mi hermana."), agente(3, FARE_ASK_AGAIN), c(4, "Avenida Falsa 800")],
+      [c(0, "hacen envios?"), agente(1, FARE_INFO), c(2, "El envío es para Pilar"), c(3, "Es mi hermana"), agente(4, FARE_ASK_AGAIN), c(5, "Avenida Falsa 800")],
+      [c(0, "hacen envios?"), agente(1, FARE_INFO), c(2, "El envío es para Pilar"), agente(3, FARE_ASK_AGAIN), c(4, "Es mi hermana. Avenida Falsa 800")],
+      [c(0, "hacen envios? es para mi hermana"), agente(1, FARE_INFO), c(2, "El envío es para Pilar"), agente(3, FARE_ASK_AGAIN), c(4, "Avenida Falsa 800")],
+      [c(0, "hacen envios?"), agente(1, FARE_INFO), c(2, "El envío es para Pilar"), c(3, "Es mi hermana"), c(4, "Avenida Falsa 800")],
+      [c(0, "hacen envios?"), agente(1, FARE_INFO), c(2, "Es para Pilar\nella lo recibe"), agente(3, FARE_ASK_AGAIN), c(4, "Avenida Falsa 800")],
+      [c(0, "Cuanto sale el envio? Es para Pilar. Es mi hermana. Avenida Falsa 800")],
+    ].map((messages, i): SimCase => ({ ...base, name: `destinatario-no-es-la-localidad-${i + 1}-${style}`, messages, expect: person("En Villa Ficticia el costo te lo confirma un compañero.", { geoSent: ["Avenida Falsa 800"] }) })),
+    // Quien lo recibe, escrito delante de la calle: sale la calle desde donde empieza.
+    ...["Recibe Persona Inventada en Calle Inventada 1234", "Lo recibe mi hermana en Calle Inventada 1234", "Es para mi hermana Pilar que vive en Calle Inventada 1234", "Es mi hermana. Calle Inventada 1234", "Persona Inventada Calle Inventada 1234"]
+      .map((text, i): SimCase => ({ ...base, name: `destinatario-delante-de-la-calle-${i + 1}-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, text)], expect: tells(FARE_NEAR, { geoSent: ["Calle Inventada 1234"], modelNeverSees: ["1234"] }) })),
+    // Dónde está esa persona, dicho como un lugar, sí es el destino.
+    { ...base, name: `destinatario-que-vive-en-la-localidad-${style}`, messages: [c(0, "hacen envios?"), agente(1, FARE_INFO), c(2, "Es para mi hermana que vive en Villa Ficticia"), agente(3, FARE_ASK_AGAIN), c(4, "Avenida Falsa 800")],
+      expect: person("En Villa Ficticia el costo te lo confirma un compañero.", { geoSent: ["Avenida Falsa 800, Villa Ficticia"] }) },
     // Precisión de Dirección: el «¡Hola!» de la pregunta de aclaración va solo si el cliente saludó, una sola vez, al inicio de la conversación.
     // Acá se decide un solo turno, sin nada guardado de turnos anteriores: lo que ya se le dijo sale de los mensajes de la foto.
     ...["hola, hacen envios? cuando cobran?", "Buenas! hacen envíos? cuando cobran?", "Buen día, ¿hacen envíos? ¿Cuándo cobran?"].map((text, i): SimCase => ({ ...base, name: `cuando-cobran-saluda-al-inicio-lleva-el-hola-${i + 1}-${style}`,

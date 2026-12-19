@@ -75,6 +75,30 @@ test("el lugar: piso, departamento, nombre, teléfono, documento o afiliado no s
   }
 });
 
+test("clase 2 (Dirección, 21/12): quien lo recibe no es parte del lugar; la calle empieza donde empieza, y lo de antes no sale", () => {
+  const street = { text: "Calle Inventada 1234", kind: "address" as const };
+  // Antes de la calle, en el mismo tramo: quién lo recibe, otra oración, un parentesco.
+  for (const text of [
+    "Recibe Persona Inventada en Calle Inventada 1234", "Lo recibe mi hermana en Calle Inventada 1234", "Persona Inventada Calle Inventada 1234", "para Pilar Calle Inventada 1234",
+    "mi hermana Pilar vive en Calle Inventada 1234", "ella vive en Calle Inventada 1234", "Es mi hermana. Calle Inventada 1234", "Es mi hermana! Calle Inventada 1234", "Se llama Pilar. Vive en Calle Inventada 1234",
+    "se lo dejan a Persona Inventada en Calle Inventada 1234", "Hola te paso la dirección de mi hermana Pilar que ahora vive en Calle Inventada 1234", "Es para Pilar - Calle Inventada 1234",
+  ]) assert.deepEqual(placeText(text), street, text);
+  assert.deepEqual(placeText("Lo recibe Persona Inventada en Corrientes 1234"), { text: "Corrientes 1234", kind: "address" });
+  // Sin nada que diga dónde empieza la calle, y con alguien nombrado: no se puede separar, y no sale nada.
+  for (const text of ["Lo recibe mi hermana Pilar Corrientes 1234", "mi hermana Pilar Corrientes 1234", "Recibe Persona Inventada Corrientes 1234", "la señora Pilar Corrientes 1234"]) assert.equal(placeText(text), null, text);
+  // La casa de alguien no es una referencia que se pueda ubicar.
+  for (const text of ["estoy en casa de Pilar Inventada", "vivo en lo de mi hermana", "en la casa de mi mamá", "cerca de la casa de mi tía Pilar"]) assert.equal(placeText(text), null, text);
+  // Lo que ya salía bien sigue igual: una calle con nombre de persona, una abreviatura con punto, "en" al empezar, un parentesco sin artículo en el nombre de la calle.
+  assert.deepEqual(placeText("Juana Inventada 1234"), { text: "Juana Inventada 1234", kind: "address" });
+  assert.deepEqual(placeText("Av. Gral. Inventado 1234"), { text: "Av. Gral. Inventado 1234", kind: "address" });
+  assert.deepEqual(placeText("vivo en Entre Supuestos 1234"), { text: "Entre Supuestos 1234", kind: "address" });
+  assert.deepEqual(placeText("Padre Inventado 1234"), { text: "Padre Inventado 1234", kind: "address" });
+  assert.deepEqual(placeText("9 de Julio 1234"), { text: "9 de Julio 1234", kind: "address" });
+  assert.deepEqual(placeText("Calle Inventada 1234 en Villa Ficticia", ["Villa Ficticia"]), { text: "Calle Inventada 1234, Villa Ficticia", kind: "address", locality: "Villa Ficticia" });
+  assert.deepEqual(placeText("Calle Inventada 1234, Pilar"), { text: "Calle Inventada 1234, Pilar", kind: "address", locality: "Pilar" });
+  assert.deepEqual(placeText("estoy cerca del Hospital Inventado"), { text: "Hospital Inventado", kind: "area" });
+});
+
 test("distancia en línea recta y sucursal más cercana; con otra casi igual de cerca van las dos", () => {
   const a = { lat: -34.6, lng: -58.4 };
   assert.ok(Math.abs(haversineKm(a, { lat: -34.6, lng: -58.5 }) - 9.15) < 0.1);

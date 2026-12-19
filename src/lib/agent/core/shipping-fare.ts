@@ -96,8 +96,8 @@ export function fareOutcome(info: DeliveryInfo | null, ctx: { plan: boolean; cit
 
 /** El punto de una abreviatura ("V. Urquiza", "Cap. Fed.") no termina la oración. */
 const SENTENCES = /[?¿!¡\n]+|(?<!(?<![\p{L}\d])(?:v|va|pque|pq|pto|gral|grl|cap|fed|av|avda|sta|sto|dr))\.(?=\s|$)/iu;
-/** Lo que sigue a "envío a", "llegan hasta", "es para": ahí está el lugar. */
-const TO = /(?<!\p{L})(?:env[ií]os?|delivery|domicilio|llegan|llegar|env[ií]an|enviar|mandan|mandar|llevan|llevar|entregan|entregar|reparten|estoy|estamos|vivo|vivimos)\s+(?:a|al|hasta|en)\s+(.+)$/iu;
+/** Lo que sigue a "envío a", "llegan hasta", "vivo en", "vive en" (quien lo recibe): ahí está el lugar. */
+const TO = /(?<!\p{L})(?:env[ií]os?|delivery|domicilio|llegan|llegar|env[ií]an|enviar|mandan|mandar|llevan|llevar|entregan|entregar|reparten|estoy|estamos|vivo|vivimos|vive|viven)\s+(?:a|al|hasta|en)\s+(.+)$/iu;
 /** "Es para…", "envío para…": puede seguir un producto ("para ibuprofeno 600"). Vale solo si lo que sigue empieza como una calle. */
 const FOR = /(?<!\p{L})(?:para|por)\s+((?:la\s+)?(?:calle|avenida|avda?\.?|av\.?|pasaje|pje\.?|boulevard|bulevar|bv\.?|diagonal|diag\.?)\s+.+)$/iu;
 /** Una oración que habla de un envío "para" o "de" algo, o que nombra una presentación: lo que trae es un producto, no una dirección. */

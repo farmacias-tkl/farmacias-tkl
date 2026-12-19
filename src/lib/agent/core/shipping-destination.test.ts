@@ -78,5 +78,32 @@ test("revisión de Codex: una corrección del destino reemplaza al anterior, y v
   for (const text of ["es para un jarabe inventado de 200 ml", "es para hoy", "va a ser para la tarde", "es para mañana"]) assert.equal(destinationArea(["estoy en Recoleta", text], KNOWN), "Recoleta", text);
 });
 
+test("clase 2 (Dirección, 21/12): quien lo recibe no es el lugar, lo diga donde lo diga: en otra oración, en otra línea, en otro mensaje, antes o después", () => {
+  const unknown = { area: null, elsewhere: true };
+  // El caso de la revisión, y la misma clase con otra puntuación y otro orden.
+  for (const text of [
+    "El envío es para Pilar. Es mi hermana.", "El envío es para Pilar! es mi hermana", "es para Pilar\nmi hermana", "es para Pilar\nes mi hermana", "Es para Pilar (mi hermana)", "Es para Flores - mi mamá",
+    "Mi hermana está enferma. El envío es para Pilar", "Es para Pilar. Ella lo recibe a la tarde", "el pedido es para Flores. Se llama así mi tía", "El envío sería a Pilar. Es una amiga", "mejor para Pilar, que es mi vecina",
+    "Es para Pilar, lo recibe el encargado",
+  ]) assert.deepEqual(areaSaid(text, KNOWN), unknown, text);
+  // En otro mensaje, después o antes: lo que se sabía del destino deja de valer, y no vuelve a lo que había dicho de sí mismo.
+  assert.equal(destinationArea(["El envío es para Pilar", "es mi hermana"], KNOWN), null);
+  assert.equal(destinationArea(["estoy en Recoleta", "El envío es para Pilar", "Es mi hermana. Avenida Falsa 800"], KNOWN), null);
+  assert.equal(destinationArea(["hacen envios? es para mi hermana", "El envío es para Pilar"], KNOWN), null);
+  assert.equal(destinationArea(["es para mi mamá", "Flores"], KNOWN), null);
+  // Dónde está esa persona, dicho como un lugar («vive en», «está en», «queda en»), sí es el destino.
+  assert.deepEqual(areaSaid("es para mi hermana que vive en Villa Ficticia", KNOWN), { area: "Villa Ficticia", elsewhere: true });
+  assert.deepEqual(areaSaid("Es para Pilar, vive en Belgrano", KNOWN), { area: "Belgrano", elsewhere: true });
+  assert.deepEqual(areaSaid("El envío es para mi mamá. Está en Recoleta", KNOWN), { area: "Recoleta", elsewhere: true });
+  assert.equal(destinationArea(["es para mi hermana", "ella vive en Villa Ficticia"], KNOWN), "Villa Ficticia");
+  assert.equal(destinationArea(["es para mi hermana", "estoy en Recoleta"], KNOWN), "Recoleta");
+  assert.equal(destinationArea(["es para mi hermana", "¿hacen envíos a Villa Ficticia?"], KNOWN), "Villa Ficticia");
+  // Donde está quien escribe no es a dónde va, si dijo que es para otra persona.
+  assert.deepEqual(areaSaid("estoy en Recoleta, pero es para mi hermana", KNOWN), unknown);
+  // Sin nadie nombrado, «es para…» sigue siendo el lugar.
+  assert.deepEqual(areaSaid("El envío es para Pilar", KNOWN), { area: "Pilar", elsewhere: true });
+  assert.equal(destinationArea(["hacen envios?", "es para Flores"], KNOWN), "Flores");
+});
+
 console.log(`\nshipping-destination: ${passed} ok, ${failures.length} fail`);
 if (failures.length) process.exit(1);

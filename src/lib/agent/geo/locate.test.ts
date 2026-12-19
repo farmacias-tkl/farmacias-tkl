@@ -56,6 +56,21 @@ test("al servicio de mapas sale solo el lugar: ni el nombre, ni el teléfono, ni
   }
 });
 
+test("clase 2 (Dirección, 21/12): quien lo recibe no sale al servicio de mapas, ni delante de la calle ni como referencia", async () => {
+  for (const message of ["Recibe Persona Inventada en Calle Inventada 1234", "Lo recibe mi hermana Pilar en Calle Inventada 1234", "Es mi hermana. Calle Inventada 1234", "para Pilar Calle Inventada 1234", "Persona Inventada Calle Inventada 1234"]) {
+    const { client, calls } = scriptedGeoClient({ places: { "Calle Inventada 1234": HOME } });
+    const found = await locateMessage(client, message);
+    assert.deepEqual(sentTo(calls), ["Calle Inventada 1234"], message);
+    assert.equal(found?.ok, true);
+  }
+  // Sin por dónde separar la calle de la persona, o con la casa de alguien como referencia: no sale nada.
+  for (const message of ["Lo recibe mi hermana Pilar Corrientes 1234", "estoy en casa de Pilar Inventada", "es para Pilar, mi hermana"]) {
+    const { client, calls } = scriptedGeoClient({});
+    assert.equal(await locateMessage(client, message), null, message);
+    assert.deepEqual(calls, [], message);
+  }
+});
+
 test("el envío: de la respuesta quedan la zona, la sucursal de salida, la distancia y la tarifa; las coordenadas del cliente no", async () => {
   const { client, calls } = scriptedGeoClient({ places: { "Calle Inventada 1234": HOME }, km: { "-34.61,-58.41": 3.24 } });
   const info = await deliveryFor(client, "Calle Inventada 1234, piso 3", KNOWLEDGE);

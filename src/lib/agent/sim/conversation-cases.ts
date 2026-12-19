@@ -750,6 +750,81 @@ export const CONVERSATIONS: Conversation[] = [
     ],
   })),
 
+  // ── Clase 2 (Dirección, 21/12) · Quien lo recibe no es el lugar ─────────────────────────────────
+  // Al servicio de mapas sale la calle sola: ni un nombre como localidad, ni lo que está escrito delante de la calle.
+  ...[
+    [["El envío es para Pilar. Es mi hermana."], ["Avenida Falsa 800"]],
+    [["El envío es para Pilar", "Es mi hermana"], ["Avenida Falsa 800"]],
+    [["El envío es para Pilar"], ["Es mi hermana. Avenida Falsa 800"]],
+    [["Es para Pilar"], ["ella lo recibe", "Avenida Falsa 800"]],
+  ].map(([first, second], i): Conversation => ({
+    name: `destinatario-no-es-la-localidad-${i + 1}`, about: "Lo que informó Codex («El envío es para Pilar. Es mi hermana.») y la misma clase en otro mensaje o en otro turno: es quien lo recibe, y la calle sale sola al servicio de mapas",
+    ...fare,
+    steps: [
+      c("hacen envios?", asksAddress()),
+      ...first.slice(0, -1).map((text) => c(text)),
+      c(first[first.length - 1], { outcome: "aclaracion", says: ["calle"], notSays: ["$", "Pilar", "sin cargo"], human: false, geoSent: [] }),
+      ...second.slice(0, -1).map((text) => c(text)),
+      c(second[second.length - 1], { outcome: "derivacion", notSays: ["$", "Pilar"], geoSent: ["Avenida Falsa 800"], geoNever: ["Pilar", "hermana"] }),
+    ],
+  })),
+  {
+    name: "destinatario-dicho-antes-que-el-nombre", about: "Primero dice que es para la hermana y después «es para Pilar»: sigue siendo quien lo recibe",
+    ...fare,
+    steps: [
+      c("hacen envios? es para mi hermana", asksAddress()),
+      c("El envío es para Pilar", { outcome: "aclaracion", says: ["calle"], notSays: ["$", "Pilar"], human: false, geoSent: [] }),
+      c("Avenida Falsa 800", { outcome: "derivacion", notSays: ["$"], geoSent: ["Avenida Falsa 800"], geoNever: ["Pilar"] }),
+    ],
+  },
+  ...[["Es para Flores. Es mi hermana."], ["Es para Flores", "es mi hermana"], ["Es para Flores, ella está en cama"]].map((said, i): Conversation => ({
+    name: `destinatario-con-el-plan-${i + 1}`, about: "Con el plan, «Es para Flores. Es mi hermana.» no confirma el envío sin cargo a Flores, y la calle que pasa después se ubica en el mapa sin ese nombre",
+    ...fare, script: PLAN,
+    steps: [
+      c("Con Obra Social Alfa, las pastillas anticonceptivas tienen envío?", { outcome: "completa", says: ["sin cargo"], human: false }),
+      ...said.slice(0, -1).map((text) => c(text)),
+      c(said[said.length - 1], { outcome: "aclaracion", says: ["calle"], notSays: ["es sin cargo", "a Flores"], geoSent: [] }),
+      c("Avenida Falsa 800", { outcome: "derivacion", notSays: ["sin cargo", "$", "Flores"], geoSent: ["Avenida Falsa 800"], geoNever: ["Flores"], human: true }),
+    ],
+  })),
+  ...["Recibe Persona Inventada en Calle Inventada 1234", "Es para mi hermana Pilar que vive en Calle Inventada 1234", "Es mi hermana. Calle Inventada 1234"].map((text, i): Conversation => ({
+    name: `destinatario-delante-de-la-calle-${i + 1}`, about: `«${text}»: al servicio de mapas sale la calle desde donde empieza, sin quien lo recibe`,
+    ...fare,
+    steps: [
+      c("¿Cuánto sale el envío?", asksAddress()),
+      c(text, tellsFare("Calle Inventada 1234", { geoNever: ["Persona", "Pilar", "hermana", "Recibe"] })),
+    ],
+  })),
+  ...["Persona Inventada Calle Inventada 1234", "Lo recibe mi hermana Pilar en Calle Inventada 1234"].map((text, i): Conversation => ({
+    name: `destinatario-en-la-cercania-${i + 1}`, about: `Para la sucursal más cercana, «${text}»: sale la calle sola`,
+    ...fare,
+    steps: [
+      c("que sucursal me queda cerca?", { outcome: "aclaracion", says: ["calle y altura"], human: false, geoSent: [] }),
+      c(text, { outcome: "completa", resolved: ["sucursales cerca"], says: ["Ámbar"], human: false, geoSent: ["Calle Inventada 1234"], geoNever: ["Persona", "Pilar", "hermana"] }),
+    ],
+  })),
+  {
+    name: "destinatario-en-la-pregunta-de-cercania", about: "La pregunta por la sucursal más cercana nombra a la hermana y su calle: sale la calle sola",
+    ...fare,
+    steps: [c("que sucursal queda cerca de lo de mi hermana Pilar en Calle Inventada 1234", { outcome: "completa", says: ["Ámbar"], human: false, geoSent: ["Calle Inventada 1234"], geoNever: ["Pilar", "hermana"] })],
+  },
+  {
+    name: "destinatario-sin-donde-separar-la-calle", about: "Para la sucursal más cercana, un nombre pegado a la calle sin nada que diga dónde empieza: no sale nada al servicio de mapas",
+    ...fare,
+    steps: [
+      c("que sucursal me queda cerca?", { outcome: "aclaracion", says: ["calle y altura"], human: false, geoSent: [] }),
+      c("Lo recibe mi hermana Pilar Corrientes 1234", { outcome: "derivacion", human: true, geoSent: [], notSays: ["más cercana"] }),
+    ],
+  },
+  ...["Lo recibe mi hermana Pilar en Calle Inventada 1234", "Es para Pilar. Es mi hermana. Calle Inventada 1234"].map((text, i): Conversation => ({
+    name: `destinatario-en-un-pedido-con-envio-${i + 1}`, about: `En un pedido con envío, «${text}»: para la zona sale la calle sola, y la ficha no repite el nombre`,
+    knowledge: "envio_costo", base: DEFAULT_BASE, state: GEOREF, geo: PLACES, script: { ...reads(["otra"], { intent: "pedido" }), extract: QUANTITIES },
+    steps: [
+      c("Quiero dos jarabe inventado con envío a domicilio", { outcome: "aclaracion", says: ["dirección"], geoSent: [] }),
+      c(text, { outcome: "aclaracion", geoSent: ["Calle Inventada 1234"], geoNever: ["Pilar", "hermana"], note: ["zona CABA"], noteNot: ["Pilar"] }),
+    ],
+  })),
+
   // ── Contrastes: consultas parecidas que tienen que terminar distinto ───────────────────────────
   {
     name: "costo-del-envio-no-es-donde-esta-mi-envio", about: "«¿Cuánto sale el envío?» se contesta; «¿Dónde está mi envío?» es de una persona", ...fare,

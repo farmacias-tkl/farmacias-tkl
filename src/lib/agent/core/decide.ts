@@ -60,7 +60,7 @@ import { areaKey, isCityLocality, isPublicPlace, samePlaceName, searchArea } fro
 import { deliveryFor, deliveryNow, geoFor, geoOn, knownPlaces, locateMessage, nearestToMessage, type DeliveryInfo } from "./geo-locate";
 import { areaSaid, destinationArea, withArea } from "./shipping-destination";
 import { fareOutcome, fareText, isCityZone, shippingPlace, toPersonText, SHIPPING_ASK_CROSS, SHIPPING_ASK_LOCALITY, SHIPPING_ASK_STREET, SHIPPING_ASK_STREET_AGAIN, SHIPPING_FREE_TEXT, type PersonWhy } from "./shipping-fare";
-import { PLACE_ASKS, answeredPlace, asksPlace, crossPlaces, placeAt, placeText, streetOf, type PlaceAsk, type PlaceText } from "./geo-place";
+import { PLACE_ASKS, answeredPlace, asksPlace, crossPlaces, placeAt, namesRecipient, placeText, streetOf, type PlaceAsk, type PlaceText } from "./geo-place";
 import { ALSO_NEAR_KM, NEAR_ASK_AREA_TEXT, NEAR_ASK_TEXT, NEAR_OFFER_TEXT, asksNearness, knownPlaceIn, looksLikeStreet, nearPlaceText, nearestText, placePartOf } from "./nearness";
 import { ASK_DELIVERY_ZONE_START, SAYS_DELIVERY, zoneNamedIn } from "./delivery-zone";
 import { specialDaysAsked, specialShippingText } from "./special-shipping";
@@ -682,7 +682,8 @@ function areaTurn(s: ConversationSnapshot, knowledge: KnowledgeSource, form: Ord
     const area = place.locality !== undefined ? areaSaid(place.locality, places).area : destinationArea(destinationTexts(s, knowledge), places);
     return area === null ? null : { area, elsewhere: false, waiting, address: true };
   }
-  const said = areaSaid(text, places);
+  // Si en este tramo nombró a quien lo recibe, «es para Pilar» no es el barrio: el control es el de la memoria del destino.
+  const said = areaSaid(text, places, destinationTexts(s, knowledge).some(namesRecipient));
   return said.area === null && !said.elsewhere ? null : { ...said, waiting, address: false };
 }
 /**

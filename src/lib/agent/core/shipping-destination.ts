@@ -8,9 +8,15 @@
  *
  * Solo salen nombres de la lista pública o de la planilla, escritos como están ahí: nunca un texto
  * libre del cliente. PURO.
+ *
+ * Quien lo recibe no es el destino (Dirección, 21/12). "Es para Pilar" y "sería a Flores" pueden nombrar
+ * un lugar o a una persona: valen como lugar solo si en lo que el cliente escribió del envío no nombra
+ * a nadie que lo reciba ("es mi hermana", "ella", "lo recibe…"), lo diga antes o después, en la misma
+ * oración o en otro mensaje. Dónde está esa persona, dicho como un lugar ("vive en…"), sí es el destino.
+ * El control de "nombra a alguien" es uno solo, el de geo-place.ts.
  */
 import { areaKey, publicPlaceName } from "./geo-areas";
-import { placeText, type PlaceText } from "./geo-place";
+import { namesRecipient, placeText, type PlaceText } from "./geo-place";
 import { shippingPlace } from "./shipping-fare";
 
 /** "…pero es para Villa Ficticia", "el envío sería a Munro": el envío va a otro lado que donde está. */
@@ -29,17 +35,21 @@ const areaOf = (place: PlaceText | null, known: readonly string[]): string | nul
 const LEAD = /^\s*(?:(?:perd[oó]n(?:ame|á)?|no|ah|uy|disculp[aáe]n?|bueno|igual|al final|en realidad)[\s,.:]+)*/iu;
 /** "Mejor en Villa Ficticia", "mejor a Munro": la corrección dicha sin verbo. */
 const BETTER = /^mejor\s+(?:es\s+|ser[ií]a\s+)?(?:en|para|a)\s+([^,.;?!¿¡\n]+)/iu;
-/** Quien lo recibe, no un lugar: "…, mi hermana", "que es mi mamá", "mi hermana Pilar". */
-const PERSON = /(?<!\p{L})(?:mi|mis|una?|su|la|el|lo de)\s+(?:herman[oa]s?|mam[aá]|madre|pap[aá]|padre|hij[oa]s?|abuel[oa]s?|t[ií][oa]s?|espos[oa]|marido|mujer|novi[oa]|pareja|suegr[oa]|amig[oa]s?|vecin[oa]s?|prim[oa]s?|jef[ae]|sobrin[oa]s?|niet[oa]s?|cu[nñ]ad[oa]|compa[nñ]er[oa]|se[nñ]ora?|familiar|conocid[oa])(?!\p{L})/iu;
+/** Dónde está quien lo recibe, dicho como un lugar: "vive en…", "está en…", "queda en…". */
+const LIVES = /(?<!\p{L})(?:viven?|est[aá]n?|quedan?)\s+(?:en|por)\s+([^,.;?!¿¡\n]+)/iu;
+const livesIn = (text: string, known: readonly string[]): string | null => { const m = LIVES.exec(text); return m === null ? null : areaOf(placeText(m[1], known), known); };
+const plain = (text: string): string => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/[\s.!]+$/, "").trim();
 
 /**
  * El barrio o la localidad que nombra ese mensaje del cliente para el envío. `elsewhere`: dijo a
  * dónde va el envío ("pero es para…", "Es para…", "mejor en…"); si ese lado no se reconoce, o es
  * quien lo recibe y no un lugar, `area` es `null` y lo que había dicho antes deja de valer.
- * Se lee línea por línea hasta el final: vale lo último que dijo.
+ * Se lee línea por línea hasta el final: vale lo último que dijo. `recipient`: en otro mensaje del envío nombró a quien lo recibe.
  */
-export function areaSaid(text: string, known: readonly string[] = []): { area: string | null; elsewhere: boolean } {
+export function areaSaid(text: string, known: readonly string[] = [], recipient = false): { area: string | null; elsewhere: boolean } {
   let said: { area: string | null; elsewhere: boolean } = { area: null, elsewhere: false };
+  // Sobre todo lo que escribió, no sobre la oración: "Es para Pilar. Es mi hermana." nombra a una persona.
+  const person = recipient || namesRecipient(text);
   for (const raw of text.split(/\n+/).map((part) => part.trim()).filter((part) => part !== "")) {
     const corrects = (LEAD.exec(raw)?.[0] ?? "").trim() !== "";
     const line = raw.replace(LEAD, "");
@@ -50,16 +60,22 @@ export function areaSaid(text: string, known: readonly string[] = []): { area: s
       const marked = /(?<!\p{L})(?:pero|aunque|env[ií]o|pedido)(?!\p{L})/iu.test(line.slice(0, other.index + other[0].length - other[other.length - 1].length));
       const starts = other.index === 0;
       if (marked || starts) {
-        // "para Pilar, mi hermana", "para mi hermana": es quien lo recibe. No se sabe a dónde va.
-        const person = PERSON.test(name) || (/^\s*(?:,|que\s)/u.test(rest) && PERSON.test(rest.slice(0, 40)));
-        const area = person ? null : areaOf(placeText(name, known), known);
+        // "para mi hermana", "para Pilar, mi hermana": es quien lo recibe.
+        const own = namesRecipient(name) || (/^\s*(?:,|que\s)/u.test(rest) && namesRecipient(rest.slice(0, 40)));
+        // "Mejor en Munro" dice un lugar. "Para Pilar" y "a Pilar" pueden ser un lugar o una persona: con alguien nombrado, no es el lugar.
+        const whom = own || (person && !/^mejor\s+(?:es\s+|ser[ií]a\s+)?en\s/iu.test(other[0]));
+        // El destino es donde está esa persona, si lo dice como un lugar ("que vive en Munro"); si no, no se sabe a dónde va.
+        const area = whom ? livesIn(line.slice(other.index + other[0].length - other[other.length - 1].length), known) : areaOf(placeText(name, known), known);
         // Al empezar la línea, sin nada que lo marque, lo que no se reconoce cuenta como un lugar solo si está escrito como un nombre ("Es para Pueblo Desconocido").
         // "es para hoy", "es para un jarabe de 200 ml" no dicen nada del destino.
-        if (area !== null || person || marked || corrects || (/^\p{Lu}/u.test(name) && name.split(/\s+/).length <= 3 && !/\d/.test(name))) { said = { area, elsewhere: true }; continue; }
+        if (area !== null || own || marked || corrects || (/^\p{Lu}/u.test(name) && name.split(/\s+/).length <= 3 && !/\d/.test(name))) { said = { area, elsewhere: true }; continue; }
       }
     }
     const again = AGAIN.exec(line);
-    const area = areaOf(shippingPlace(line, known), known) ?? (again === null ? null : areaOf(placeText(again[1], known), known));
+    const place = shippingPlace(line, known);
+    // Un nombre solo ("Pilar"), con alguien nombrado, puede ser el de esa persona: no dice el destino. Dónde está ("vive en…"), sí.
+    const alone = person && place !== null && plain(place.text) === plain(line);
+    const area = alone ? null : areaOf(place, known) ?? (again === null ? null : areaOf(placeText(again[1], known), known)) ?? (person ? livesIn(line, known) : null);
     // Una corrección a un lugar que no se reconoce ("perdón, es en Pueblo Desconocido") también deja sin efecto lo anterior.
     if (area !== null) said = { area, elsewhere: false };
     else if (corrects && again !== null && shippingPlace(line, known)?.kind !== "address") said = { area: null, elsewhere: true };
@@ -70,8 +86,10 @@ export function areaSaid(text: string, known: readonly string[] = []): { area: s
 /** El último barrio o localidad que dijo para el envío, entre esos mensajes del cliente (del más viejo al más nuevo). */
 export function destinationArea(texts: readonly string[], known: readonly string[] = []): string | null {
   let area: string | null = null;
+  // Si en algún mensaje del envío nombró a quien lo recibe, vale para todos: "es para Pilar" y, después o antes, "es mi hermana".
+  const recipient = texts.some(namesRecipient);
   for (const text of texts) {
-    const said = areaSaid(text, known);
+    const said = areaSaid(text, known, recipient);
     if (said.elsewhere || said.area !== null) area = said.area;
   }
   return area;

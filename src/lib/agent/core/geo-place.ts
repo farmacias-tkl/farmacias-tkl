@@ -5,6 +5,10 @@
  * o un punto de referencia. El nombre, el teléfono, el documento, el número de afiliado, el
  * piso y el departamento no salen. Si no se puede separar el lugar de lo demás, no sale nada.
  *
+ * Quien lo recibe no es el lugar (Dirección, 21/12). La calle empieza donde empieza: después de la
+ * oración anterior, en "calle" o "avenida", o después de "en". Lo que hay antes ("Lo recibe mi
+ * hermana en…") no sale; y si no hay por dónde separarlo y nombra a alguien, no sale nada.
+ *
  * No usa el detector de direcciones del filtro de datos personales: es otro módulo, y el
  * filtro (y la huella de la prueba de fuga) no cambian con este.
  */
@@ -31,6 +35,16 @@ const fold = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLo
 /** Un tramo que habla de la persona y no del lugar. */
 const PERSONAL = /(?<![a-z])(?:me llamo|mi nombre|a nombre de|nombre|apellido|tel|telefono|cel|celular|whatsapp|wsp|dni|documento|cuit|cuil|afiliad[oa]|credencial|carnet|socio|mail|email|correo|timbre|piso|depto|dpto|dto|departamento|planta baja|pb|torre|oficina)(?![a-z])/;
 const STARTS_PERSONAL = /^(?:soy(?! de )|habla|te escribe)(?![a-z])/;
+/** Habla de quien lo recibe: un parentesco con su artículo ("mi hermana", "la señora"), "se llama", "vive", "lo recibe", "ella", "él". */
+const KIN = "herman[oa]s?|mama|madre|papa|padre|hij[oa]s?|abuel[oa]s?|ti[oa]s?|espos[oa]|marido|mujer|novi[oa]|pareja|suegr[oa]|amig[oa]s?|vecin[oa]s?|prim[oa]s?|jef[ae]|sobrin[oa]s?|niet[oa]s?|cunad[oa]|companer[oa]|senora?|familiar|conocid[oa]";
+const RECIPIENT = new RegExp(`(?<![a-z])(?:(?:mi|mis|una?|sus?|la|el|lo de) (?:${KIN})|se llama|viven?|recib(?:e|en|ira|iran)|ella)(?![a-z])`);
+/**
+ * ¿Ese texto nombra a una persona que recibe, y no (solo) un lugar? Es el único control de "destinatario o ubicación": lo usan
+ * este módulo, para lo que sale al servicio de mapas, y la memoria del destino del envío (shipping-destination.ts).
+ */
+export const namesRecipient = (text: string): boolean => RECIPIENT.test(fold(text).replace(/\s+/g, " ")) || /(?<!\p{L})él(?!\p{L})/iu.test(text);
+/** "Casa de Pilar", "lo de Pilar": la casa de alguien, no una referencia que se pueda ubicar. */
+const HOME_OF = /^(?:la )?(?:casa|lo) de(?![a-z])/;
 /** Un tipo de lugar: con una de estas palabras, lo que se nombra es una referencia y no una persona. */
 const PLACE_WORDS = "hospital|clinica|sanatorio|plaza|plazoleta|estacion|barrio|villa|parque|shopping|terminal|universidad|facultad|club|cancha|estadio|puente|rotonda|cementerio|municipalidad|iglesia|parroquia|escuela|colegio|mercado|supermercado|centro|aeropuerto|puerto|obelisco|peaje";
 const HAS_PLACE_WORD = new RegExp(`(?<![a-z])(?:${PLACE_WORDS})(?![a-z])`);
@@ -54,6 +68,32 @@ const UNIT_WORD = new RegExp(`^(?:${UNITS})$`);
 const STREET_NUMBER = /^((?:[\p{L}\d.°º]+\s+){0,5}?[\p{L}.]{3,}(?:\s+[\p{L}.]+){0,4})\s+(?:n(?:ro|°|º)?\.?\s*)?(\d{1,5})(?!\d)/u;
 const CORNER = /^(.+?)\s+(?:y|esquina|esq\.?)\s+(.+)$/u;
 const WORDS_ONLY = /^[\p{L}.]+(?:\s+[\p{L}.]+){0,3}$/u;
+const STREET_TYPE = /^(?:calle|avenida|avda?|av|pasaje|pje|boulevard|bulevar|bv|diagonal|diag)\.?$/;
+/** Dónde puede empezar una calle dentro de un tramo: después de una oración que termina, en "calle", "avenida"…, o después de "en". */
+function streetStarts(rest: string): number[] {
+  const tokens = [...rest.matchAll(/\S+/g)], out: number[] = [];
+  for (let i = 1; i < tokens.length; i++) {
+    const before = fold(tokens[i - 1][0]);
+    // "Gral.", "Sta.", "Av." son abreviaturas: el punto no termina la oración.
+    if (/^[a-z]{5,}\.$/.test(before) || /[!¡)]$/.test(before) || before === "en" || STREET_TYPE.test(fold(tokens[i][0]))) out.push(tokens[i].index as number);
+  }
+  return out;
+}
+/** La calle y la altura de ese tramo, desde donde empieza la calle. `end`: hasta dónde llega en el tramo. */
+function streetIn(rest: string): { name: string; number: string; end: number } | null {
+  const starts = [0, ...streetStarts(rest)];
+  let found: { at: number; m: RegExpExecArray } | null = null;
+  for (const at of starts) { const m = STREET_NUMBER.exec(rest.slice(at)); if (m) { found = { at, m }; break; } }
+  if (found === null) return null;
+  const end = found.at + found.m[0].length;
+  // De los comienzos posibles que llegan a esa misma altura, el último: lo de antes no es parte de la calle.
+  for (const at of starts) {
+    if (at <= found.at || at >= end) continue;
+    const m = STREET_NUMBER.exec(rest.slice(at));
+    if (m && at + m[0].length === end) found = { at, m };
+  }
+  return { name: found.m[1], number: found.m[2], end };
+}
 
 /** El tramo sin lo que lo introduce ("vivo en", "mandalo a"). Dice además si alguna de esas entradas habla de un lugar. */
 function withoutLead(segment: string): { rest: string; where: boolean } {
@@ -132,26 +172,30 @@ export function placeText(message: string, known: readonly string[] = []): Place
     if (corner) {
       const city = THEN_CITY.exec(corner[2]);
       const second = (city ? city[1] : corner[2]).trim();
-      const left = cornerSide(corner[1]), right = cornerSide(second);
-      if (left.ok && right.ok && (left.named || right.named || /^calle(?![a-z])/.test(fold(rest)))) { found = withLocality(`${corner[1].trim()} y ${second}`.replace(/\s+/g, " "), city ? "CABA" : "", i + 1); break; }
+      // La primera calle, desde donde empieza: lo de antes ("lo recibe mi hermana en…") no sale.
+      const first = corner[1].slice(streetStarts(corner[1]).pop() ?? 0).trim();
+      const left = cornerSide(first), right = cornerSide(second);
+      if (left.ok && right.ok && !namesRecipient(first) && !namesRecipient(second) && (left.named || right.named || /^calle(?![a-z])/.test(fold(first)))) { found = withLocality(`${first} y ${second}`.replace(/\s+/g, " "), city ? "CABA" : "", i + 1); break; }
     }
-    const street = STREET_NUMBER.exec(rest);
+    const street = streetIn(rest);
     // Calle y altura: lo que sigue a la altura (piso, departamento, un teléfono) se corta.
-    if (street && !PERSONAL.test(fold(street[1])) && !STARTS_PERSONAL.test(fold(segment)) && isStreet(street[1])) {
-      const tail = rest.slice(street[0].length);
+    if (street && !PERSONAL.test(fold(street.name)) && !STARTS_PERSONAL.test(fold(segment)) && isStreet(street.name)) {
+      const tail = rest.slice(street.end);
       const after = fold(tail);
       // "600 mg" o "x 40": es un producto.
-      if (UNIT_AFTER.test(after) || UNIT_WORD.test(wordsOf(street[1]).pop() ?? "")) continue;
+      if (UNIT_AFTER.test(after) || UNIT_WORD.test(wordsOf(street.name).pop() ?? "")) continue;
+      // Nombra a alguien y no hay por dónde separar la calle: no sale.
+      if (namesRecipient(street.name)) return null;
       // Una altura y enseguida otra calle con número: no se sabe si es una esquina o una dirección.
       if (/^\s+(?:y|esquina|esq\.?)\s+\d/.test(after)) return null;
       // La localidad, si viene enseguida y es una de las conocidas.
-      found = withLocality(`${street[1].trim()} ${street[2]}`.replace(/\s+/g, " "), tail, i + 1);
+      found = withLocality(`${street.name.trim()} ${street.number}`.replace(/\s+/g, " "), tail, i + 1);
       break;
     }
     if (personal(segment)) continue;
     // Un barrio o una referencia. Un nombre suelto puede ser el de una persona: sale solo si la planilla
-    // lo conoce, si dice dónde ("vivo en…", "cerca de…") o si nombra un tipo de lugar ("Hospital…").
-    if (isName(rest) && (isKnown(rest) || where || HAS_PLACE_WORD.test(fold(rest)))) found = { text: rest.trim(), kind: "area" };
+    // lo conoce, si dice dónde ("vivo en…", "cerca de…") o si nombra un tipo de lugar ("Hospital…"). La casa de alguien no.
+    if (isName(rest) && (isKnown(rest) || ((where || HAS_PLACE_WORD.test(fold(rest))) && !namesRecipient(rest) && !HOME_OF.test(fold(rest))))) found = { text: rest.trim(), kind: "area" };
   }
   if (found === null) return null;
   const text = found.text.replace(/\s+/g, " ").trim();
@@ -182,7 +226,8 @@ export function answeredPlace(answer: string, before: string, known: readonly st
   const prior = placeText(before, known);
   // Un nombre que no se reconoce y no dice que sea un lugar puede ser el de una persona: no sale.
   // "Retiro", "Once": el barrio solo si es todo lo que dijo o dice dónde ("en Retiro"). "Yo retiro" es otra cosa.
-  const isPlace = isPublicPlace(locality) || (isCityLocality(locality) && (where || fold(first.trim().replace(/[\s.]+$/, "")) === fold(locality))) || known.some((k) => areaKey(k) === areaKey(locality)) || where || STARTS_PLACE_WORD.test(fold(locality));
+  const isPlace = isPublicPlace(locality) || (isCityLocality(locality) && (where || fold(first.trim().replace(/[\s.]+$/, "")) === fold(locality))) || known.some((k) => areaKey(k) === areaKey(locality))
+    || ((where || STARTS_PLACE_WORD.test(fold(locality))) && !namesRecipient(locality) && !HOME_OF.test(fold(locality)));
   if (!isPlace) return prior?.kind === "address" ? { text: streetOf(prior), kind: "address", unsure: true } : own;
   return prior?.kind === "address" ? { text: `${streetOf(prior)}, ${locality}`, kind: "address", locality } : { text: locality, kind: "area" };
 }
