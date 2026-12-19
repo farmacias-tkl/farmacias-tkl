@@ -22,6 +22,10 @@
  *      (un adjunto con una pregunta que el agente sabe responder: decide.ts)
  *  14  consulta de envío que depende del recorrido .......... derivar la respuesta al cliente
  *
+ * El control clínico (Dirección, 21/12) va sobre el turno completo y antes de cualquier recorrido que pueda cotizar, pedir una dirección o
+ * contestar una consulta comercial: con una consulta clínica en lo que el cliente escribió y nadie le contestó (`clinicalTurn`), la 14 no
+ * entra, y decide.ts la pasa a una persona antes de mirar nada más. Se evalúa una sola vez, acá, y vale igual al revisar antes de enviar.
+ *
  * La 14 frena solo la respuesta visible. "Quiero X a domicilio" es un pedido normal: su resumen
  * interno para el operador se arma igual. Por eso su resultado lo dice (`orderSummaryAllowed`),
  * y por eso va después de la 11: un pedido que cerró su recorrido por el menú ya salió por ahí.
@@ -41,7 +45,7 @@ import { scopeKey } from "../channel/types";
 import {
   MENU_LEAVE_ORDER_OPTIONS, MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION, PAUSE_LABEL, PAYMENT_LINK_REGEX, prescriptionLinkRegex, prescriptionMentionRegex,
 } from "./gate-patterns";
-import { talksPayment } from "./operator-matters";
+import { asksClinical, talksPayment } from "./operator-matters";
 import { answersShippingAddress, asksShipping, isShippingCostFollowUp, shippingReason, whenOrCostTurn, shippingSaid, type ShippingReason } from "./shipping";
 import { claimSignals, compiled, hasClaim, isInsisting, isMenuClosing, isUrgent, type ClaimSignals } from "./text-rules";
 import type { ConversationSnapshot, SnapshotMessage } from "./types";
@@ -174,6 +178,18 @@ function menuGate(s: ConversationSnapshot): GateOutcome | null {
 }
 
 /**
+ * ¿Hay una consulta clínica en el turno? El turno es todo lo que el cliente escribió en este tramo desde lo último que se le contestó: en
+ * uno o en varios mensajes seguidos, en cualquier orden y junto con lo que sea (una dirección, la respuesta a una pregunta, otra consulta).
+ * El aviso de que le responde una persona no contesta nada, y quien llama ya lo sacó de la foto. Lo de un tramo anterior no cuenta.
+ */
+export function clinicalTurn(s: ConversationSnapshot): boolean {
+  const visible = s.messages.filter((m) => !m.isInternalNote && (s.segmentStartAt === null || m.at >= s.segmentStartAt));
+  const turn: string[] = [];
+  for (let i = visible.length - 1; i >= 0 && visible[i].author === "customer"; i--) if (visible[i].text !== null) turn.unshift(visible[i].text as string);
+  return turn.length > 0 && asksClinical(turn.join(" "));
+}
+
+/**
  * `attachmentAside`: no frena por el adjunto (compuerta 13). Lo usa decide.ts para ver si la pregunta
  * que vino con el adjunto tiene respuesta; el adjunto queda marcado para el operador igual.
  */
@@ -231,6 +247,8 @@ export function runGates(s: ConversationSnapshot, attachmentAside = false): Gate
   const current = customer.filter(inSegment);
   if (current.some((m) => m.text !== null && prescription.some((rx) => rx.test(m.text as string)))) return { action: "derive", gate: 13, reason: "PRESCRIPTION_LINK" };
   if (!attachmentAside && current.some((m) => m.attachment !== null)) return { action: "derive", gate: 13, reason: "ATTACHMENT" };
+  // Una consulta clínica en el turno no entra a la 14: no se cotiza, no se pide la dirección ni se contesta por el envío. La deriva decide.ts.
+  if (clinicalTurn(s)) return { action: "pass" };
   // 14. Todo lo que el cliente escribió en el tramo, como el reclamo: una consulta de envío a la
   // que el agente ya contestó "te derivo" sigue siendo de una persona ("¿y el envío?"). Si el agente
   // ya le contestó la consulta general y le pidió la dirección (17/12), cuenta lo que escribió después.

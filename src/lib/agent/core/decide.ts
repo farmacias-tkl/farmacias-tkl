@@ -54,7 +54,7 @@ import { ORDER_HOURS_PREFIX, OUT_OF_HOURS_PREFIX, answersLaterText, chatDayText,
 import { asksAddress, asksSeveralBranches, branchAddressText, mentionsBranch, withoutStreetWord } from "./branch-address";
 import { relevantPromotions } from "./promo-relevance";
 import { asksCap, asksCapClearly, asksClinical, COMPOUNDED_TEXT, insistsInText, MATTER_RULES, matterAction, matterInText, PAYMENT_RECEIPT_TEXT, saysCancellation, type MatterReason, type MatterTemplate } from "./operator-matters";
-import { menuInCharge, runGates, windowClosed, type DeriveReason, type SilentReason } from "./gates";
+import { clinicalTurn, menuInCharge, runGates, windowClosed, type DeriveReason, type GateOutcome, type SilentReason } from "./gates";
 import { haversineKm, type GeoClient } from "./geo";
 import { areaKey, isCityLocality, isPublicPlace, samePlaceName, searchArea } from "./geo-areas";
 import { deliveryFor, deliveryNow, geoFor, geoOn, knownPlaces, locateMessage, nearestToMessage, type DeliveryInfo } from "./geo-locate";
@@ -991,6 +991,20 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     const ask = s.status === "pending" || windowClosed(s) || lastPublic?.author === "agent" ? null : orderStep({ gate: gate.gate, orderSummary: closed.orderSummary, orderSummaryAllowed: true });
     return ask !== null && ask.reason === "ORDER_QUESTION" ? ask : closed;
   }
+  /** Lo que frenó una compuerta pasa a una persona con su motivo. */
+  const deriveByGate = (gate: Extract<GateOutcome, { action: "derive" }>, modelUsage: ModelUsage[] = []): Decision => derive(gate.reason, {
+    modelUsage,
+    gate: gate.gate,
+    // Un reclamo, una urgencia, un cliente que insiste o un pago mientras el menú sigue a cargo: prioridad para el operador.
+    priority: gate.reason === "CLAIM" || gate.reason === "URGENT" || gate.reason === "INSISTING" || gate.reason === "PAYMENT_IN_MENU",
+    claim: "claim" in gate ? gate.claim : null,
+    // La 14 no frena el resumen interno. Si hay un pedido que resumir lo decide el 7b; sin tramo conocido no hay resumen.
+    orderSummaryAllowed: "orderSummaryAllowed" in gate && s.segmentStartAt !== null,
+  });
+  // El control clínico (Dirección, 21/12): sobre el turno completo, una sola vez y antes de cualquier recorrido que pueda cotizar, pedir una
+  // dirección, seguir la toma de un pedido o contestar una consulta comercial. Con una consulta clínica en el turno, todo pasa a una persona:
+  // si además frenó una compuerta (una receta, un adjunto, un reclamo), con ese motivo. Un pedido escrito suelto conserva su resumen interno.
+  if (clinicalTurn(s)) return gate.action === "derive" ? deriveByGate(gate) : derive("CLINICAL_QUESTION", { orderSummaryAllowed: looseOrderSummaryAllowed(s) });
   if (gate.action === "derive" && (gate.gate === 13 || gate.gate === 14) && order?.consumed === true && !turnAsks && (gate.gate === 14 || form?.prescription.received === true)
     // "cuanto sale el envio", sin signo, es la pregunta por el costo y no la respuesta a lo que se le preguntó (18/12).
     && !(gate.gate === 14 && faresByCode(s, knowledgeOrNull) && orderFareTurn(s, form))) {
@@ -1148,17 +1162,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     }
     asideUsage = answer.modelUsage;
   }
-  if (gate.action === "derive" && !shippingPasses && !insurerAside) {
-    return derive(gate.reason, {
-      modelUsage: asideUsage,
-      gate: gate.gate,
-      // Un reclamo, una urgencia, un cliente que insiste o un pago mientras el menú sigue a cargo: prioridad para el operador.
-      priority: gate.reason === "CLAIM" || gate.reason === "URGENT" || gate.reason === "INSISTING" || gate.reason === "PAYMENT_IN_MENU",
-      claim: "claim" in gate ? gate.claim : null,
-      // La 14 no frena el resumen interno. Si hay un pedido que resumir lo decide el 7b; sin tramo conocido no hay resumen.
-      orderSummaryAllowed: "orderSummaryAllowed" in gate && s.segmentStartAt !== null,
-    });
-  }
+  if (gate.action === "derive" && !shippingPasses && !insurerAside) return deriveByGate(gate, asideUsage);
 
   // Un pedido escrito suelto ("quiero un ibuprofeno") lleva resumen, responda lo que responda el agente.
   if (looseOrderSummaryAllowed(s)) base.orderSummaryAllowed = true;

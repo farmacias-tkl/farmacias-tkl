@@ -81,6 +81,10 @@ const asksCostOfWhat = (extra: Partial<TurnExpect> = {}): TurnExpect => ({
   outcome: "aclaracion", pending: ["no se sabe si pregunta el precio de un producto o el costo del envío"], says: ["precio de un producto o el costo del envío"],
   notSays: [...NO_PERSON_PROMISE, "Pasame tu calle", "necesito la calle", "$"], redundant: ["calle y altura"], human: false, modelCalls: 0, geoSent: [], ...extra,
 });
+/** Una consulta clínica en el turno: pasa a una persona, sin importe, sin gratuidad, sin otra pregunta y sin consultar el mapa. */
+const clinicalToPerson = (extra: Partial<TurnExpect> = {}): TurnExpect => ({
+  outcome: "derivacion", pending: ["consulta clínica: la contesta una persona"], notSays: ["$", "sin cargo", "calle", "altura", "barrio o localidad", "hacemos envíos", "¿"], human: true, geoSent: [], ...extra,
+});
 /** El aviso de que el chat está cerrado: no va cuando el agente resuelve solo o le falta un dato. */
 const NO_CLOSED_NOTICE = ["no estamos atendiendo", "Retomamos"];
 /** La pregunta de aclaración que aprobó Dirección (20/12) para «hacen envíos? cuando cobran?». */
@@ -689,6 +693,62 @@ export const CONVERSATIONS: Conversation[] = [
       c("no, mejor paso a retirar. Que sucursal tengo cerca de barrio imaginario?", { outcome: "completa", resolved: ["sucursales cerca"], says: ["Ámbar", "Jazmín"], notSays: ["costo", "envío"], human: false, geoSent: [] }),
     ],
   },
+
+  // ── Clase 1 (Dirección, 21/12) · El control clínico va sobre el turno completo ──────────────────
+  // Antes de cualquier recorrido que pueda cotizar, pedir una dirección, seguir un pedido o contestar una consulta comercial.
+  {
+    name: "clinica-con-el-costo-despues-de-cuando-cobran", about: "Lo que informó Codex: contesta a la pregunta de aclaración con la dirección y una consulta de dosis. No se cotiza: pasa a una persona",
+    ...fare,
+    steps: [
+      c("hola, hacen envios? cuando cobran?", asksWhenOrCost()),
+      c("El costo del envío a Calle Inventada 1234. ¿Qué dosis tomo?", clinicalToPerson()),
+    ],
+  },
+  {
+    name: "clinica-con-el-costo-despues-de-producto-o-envio", about: "Lo que informó Codex: después de «¿un producto o el envío?», la dirección con una consulta de dosis pasa a una persona, sin el importe otra vez",
+    ...fare,
+    steps: [
+      c("¿Cuánto sale el envío?", asksAddress()),
+      c("Calle Inventada 1234", tellsFare("Calle Inventada 1234")),
+      c("¿Cuánto sale?", asksCostOfWhat()),
+      c("El costo del envío a Calle Inventada 1234. ¿Qué dosis tomo?", clinicalToPerson()),
+    ],
+  },
+  ...[["Calle Inventada 1234. Qué dosis tomo"], ["qué dosis tomo?", "Calle Inventada 1234"], ["Calle Inventada 1234", "ah, y cada cuánto se toma?"]].map((said, i): Conversation => ({
+    name: `clinica-al-pasar-la-direccion-${i + 1}`, about: "Se le pidió la dirección y la pasa con una consulta clínica, en el mismo mensaje o en dos seguidos, en cualquier orden: pasa a una persona, sin importe y sin el mapa",
+    ...fare,
+    steps: [
+      c("¿Cuánto sale el envío?", asksAddress()),
+      ...said.slice(0, -1).map((text) => c(text)),
+      c(said[said.length - 1], clinicalToPerson()),
+    ],
+  })),
+  {
+    name: "clinica-derivada-y-despues-la-direccion", about: "La consulta clínica ya pasó a una persona y todavía nadie le contestó: la dirección que manda después no se cotiza, la conversación sigue siendo de una persona",
+    ...fare,
+    steps: [
+      c("¿Cuánto sale el envío?", asksAddress()),
+      c("¿Se puede tomar con alcohol?", clinicalToPerson()),
+      c("Calle Inventada 1234", clinicalToPerson()),
+    ],
+  },
+  {
+    name: "clinica-con-el-plan-y-el-barrio", about: "Con el plan, el barrio con una consulta clínica no confirma el envío sin cargo: pasa a una persona",
+    ...fare, script: PLAN,
+    steps: [
+      c("Con Obra Social Alfa, las pastillas anticonceptivas tienen envío?", { outcome: "completa", says: ["sin cargo"], human: false }),
+      c("estoy en Recoleta, tienen efectos secundarios?", clinicalToPerson()),
+    ],
+  },
+  ...[["Quiero dos jarabe inventado con envío a domicilio", "Calle Inventada 1234. Decime la dosis"], ["Quiero dos jarabe inventado con envío a domicilio", "Calle Inventada 1234", "para mañana, y cada cuánto se toma"]].map((said, i): Conversation => ({
+    name: `clinica-en-un-pedido-con-envio-${i + 1}`, about: "En un pedido con envío, lo que contesta trae una consulta clínica: no sigue la toma del pedido con otra pregunta, pasa a una persona con la ficha como está",
+    knowledge: "envio_costo", base: DEFAULT_BASE, state: { branchId: null }, script: { ...reads(["otra"], { intent: "pedido" }), extract: QUANTITIES },
+    steps: [
+      c(said[0], { outcome: "aclaracion", says: ["dirección"], note: ["jarabe inventado", "cantidad: dos"] }),
+      ...said.slice(1, -1).map((text) => c(text, { outcome: "aclaracion", says: ["¿"] })),
+      c(said[said.length - 1], clinicalToPerson({ geoSent: undefined, note: ["jarabe inventado", "cantidad: dos"] })),
+    ],
+  })),
 
   // ── Contrastes: consultas parecidas que tienen que terminar distinto ───────────────────────────
   {

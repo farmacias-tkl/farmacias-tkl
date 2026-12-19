@@ -728,6 +728,8 @@ const FARE_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
   const tells = (exactText: string, extra: Partial<SimCase["expect"]> = {}) => ({ action: "reply" as const, reason: "SHIPPING_FARE" as const, topic: "envios", gate: 14, exactText, needsHuman: false, modelCalls: 0, modelNeverSees: ["1234", "742", "9000"], ...extra });
   const person = (exactText: string, extra: Partial<SimCase["expect"]> = {}) => ({ action: "reply" as const, reason: "SHIPPING_COST" as const, topic: "envios", gate: 14, exactText, needsHuman: true, modelCalls: 0, ...extra });
   const asks = (exactText: string) => ({ action: "reply" as const, reason: "SHIPPING_INFO" as const, topic: "envios", exactText, needsHuman: false, modelCalls: 0 });
+  /** Una consulta clínica en el turno: pasa a una persona. Ni importe, ni gratuidad, ni otra pregunta, ni el mapa. */
+  const clinical = { action: "derive" as const, reason: "CLINICAL_QUESTION" as const, needsHuman: true, textExcludes: ["$", "sin cargo", "calle", "barrio", "?", "hacemos envíos"], geoSent: [] as string[] };
   const general = ["¿Hacen envíos?", "hacen envios?", "Hola, ¿cuánto sale el envío?", "cuanto sale el envio", "Buenas, queria saber cuanto cobran el envio a domicilio", "¿Hacen envíos? ¿Cuánto valen?"];
   const withAddress = ["¿Cuánto sale el envío a Calle Inventada 1234?", "cuanto sale el envio a Calle Inventada 1234", "Hola, cuánto me sale el envío? Estoy en Calle Inventada 1234", "hacen envios hasta Calle Inventada 1234??",
     "Quería saber el costo del envío. Es para Calle Inventada 1234, 3 B", "cuanto cobran el envio? vivo en Calle Inventada 1234", "cuanto sale el envio a calle inventada 1234", "¿Cuánto sale el envío a Los Inventados 742?"];
@@ -744,6 +746,34 @@ const FARE_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
     ...answers.map((text, i): SimCase => ({ ...base, name: `costo-envio-pasa-la-direccion-${i + 1}-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, text)], expect: tells(FARE_NEAR, { modelNeverSees: ["1234", "742", "1155550000", "Persona Inventada"] }) })),
     { ...base, name: `costo-envio-solo-sale-el-lugar-al-servicio-de-mapas-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Calle Inventada 1234, piso 3 B\nSoy Persona Inventada, tel 1155550000, DNI 30111222")],
       expect: tells(FARE_NEAR, { geoSent: ["Calle Inventada 1234"] }) },
+    // Clase 1 (Dirección, 21/12): el control clínico va sobre el turno completo, antes de cualquier recorrido que pueda cotizar, pedir una
+    // dirección o contestar una consulta comercial. Una consulta clínica combinada pasa a una persona: no se cotiza, no se pide otro dato y
+    // no se consulta el mapa. Acá se decide un solo turno, sin nada guardado: lo anterior sale de los mensajes de la foto.
+    // Los dos casos que informó Codex: después de «¿cuánto cuesta el envío o en qué momento se paga?» y después de «¿un producto o el envío?».
+    { ...base, name: `clinica-con-el-costo-despues-de-cuando-cobran-${style}`, messages: [c(0, "hola, hacen envios? cuando cobran?"), agente(1, `¡Hola! ${WHEN_OR_COST_ASK}`), c(2, "El costo del envío a Calle Inventada 1234. ¿Qué dosis tomo?")], expect: clinical },
+    { ...base, name: `clinica-con-el-costo-despues-de-producto-o-envio-${style}`, messages: [...FARE_TOLD, c(4, "¿Cuánto sale?"), agente(5, COST_OF_WHAT), c(6, "El costo del envío a Calle Inventada 1234. ¿Qué dosis tomo?")], expect: clinical },
+    // La misma clase por los otros recorridos de entrada. En el primer mensaje, con la dirección y la consulta clínica en cualquier orden y con cualquier puntuación.
+    ...["¿Cuánto sale el envío a Calle Inventada 1234? ¿Se puede tomar con alcohol?", "Qué dosis tomo? Y cuánto sale el envío a Calle Inventada 1234", "cuanto sale el envio a Calle Inventada 1234 y cada cuantas horas se toma",
+      "Hola, ¿hacen envíos? Estoy en Calle Inventada 1234. Además quería saber si tiene contraindicaciones", "¿Hacen envíos? ¿Qué me recomendás para la tos?", "hola, hacen envios? cuando cobran? que dosis tomo?"]
+      .map((text, i): SimCase => ({ ...base, name: `clinica-con-la-consulta-de-envio-en-un-mensaje-${i + 1}-${style}`, messages: [c(0, text)], expect: clinical })),
+    // Cuando contesta al pedido de la dirección.
+    ...["Calle Inventada 1234. Qué dosis tomo", "qué dosis tomo? Calle Inventada 1234", "Calle Inventada 1234, se puede tomar con alcohol", "Inventados y Supuestas\n¿tiene efectos secundarios?", "es Calle Inventada 1234 (cada cuánto se toma?)"]
+      .map((text, i): SimCase => ({ ...base, name: `clinica-al-pasar-la-direccion-${i + 1}-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, text)], expect: clinical })),
+    // En mensajes seguidos, sin respuesta en el medio, en los dos órdenes; y con el aviso de que le contesta una persona en el medio, que no contesta nada.
+    { ...base, name: `clinica-y-la-direccion-en-mensajes-seguidos-1-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "¿Cada cuántas horas se toma?"), c(3, "Calle Inventada 1234")], expect: clinical },
+    { ...base, name: `clinica-y-la-direccion-en-mensajes-seguidos-2-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Calle Inventada 1234"), c(3, "¿Cada cuántas horas se toma?")], expect: clinical },
+    { ...base, name: `clinica-y-la-direccion-con-el-aviso-en-el-medio-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "¿Cada cuántas horas se toma?"), agente(3, HANDOFF_SAID), c(4, "Calle Inventada 1234")], expect: clinical },
+    // Después de las dos preguntas de aclaración, con la respuesta y la consulta clínica juntas.
+    ...[["el costo. Y la dosis?"], ["el costo", "que dosis tomo"], ["lo primero, y cada cuánto se toma?"]].map((said, i): SimCase => ({ ...base, name: `clinica-al-contestar-cuando-cobran-${i + 1}-${style}`,
+      messages: [c(0, "hacen envios? cuando cobran?"), agente(1, WHEN_OR_COST_ASK), ...said.map((text, n) => c(2 + n, text))], expect: clinical })),
+    ...[["el envío, y qué dosis tomo?"], ["el del envío", "tiene contraindicaciones?"], ["el jarabe inventado, sirve para la tos?"], ["¿Cuánto sale? ¿Y cada cuánto se toma?"]].map((said, i): SimCase => ({ ...base, name: `clinica-al-contestar-producto-o-envio-${i + 1}-${style}`,
+      messages: [...FARE_TOLD, c(4, "¿Cuánto sale?"), agente(5, COST_OF_WHAT), ...said.map((text, n) => c(6 + n, text))], expect: clinical })),
+    // Fuera de horario es lo mismo: pasa a una persona, con el aviso de cuándo se retoma y sin el importe.
+    { ...night, name: `clinica-con-el-costo-fuera-de-horario-${style}`, messages: [c(0, "¿Cuánto sale el envío a Calle Inventada 1234? ¿Qué dosis tomo?")], expect: { ...clinical, textIncludes: ["Retomamos"] } },
+    // Lo que ya quedó atrás no frena: a la consulta clínica le contestó una persona del equipo, y la consulta de envío que sigue es otra.
+    { ...base, name: `clinica-ya-contestada-por-una-persona-el-envio-sigue-${style}`, messages: [c(0, "¿Qué dosis tomo?"), operador(1, "Eso lo indica tu médico."), agente(2, "¿Te ayudo con algo más?"), c(3, "¿Cuánto sale el envío a Calle Inventada 1234?")], expect: tells(FARE_NEAR, { geoRoutes: 1 }) },
+    // Y una consulta de envío con otra pregunta que no es clínica sigue como siempre: el importe, y la otra pregunta queda para una persona.
+    { ...base, name: `clinica-no-es-preguntar-con-que-se-paga-${style}`, messages: [c(0, "¿Cuánto sale el envío a Calle Inventada 1234? ¿Puedo pagar con tarjeta?")], expect: tells(FARE_NEAR, { geoRoutes: 1, needsHuman: true }) },
     // Precisión de Dirección: el «¡Hola!» de la pregunta de aclaración va solo si el cliente saludó, una sola vez, al inicio de la conversación.
     // Acá se decide un solo turno, sin nada guardado de turnos anteriores: lo que ya se le dijo sale de los mensajes de la foto.
     ...["hola, hacen envios? cuando cobran?", "Buenas! hacen envíos? cuando cobran?", "Buen día, ¿hacen envíos? ¿Cuándo cobran?"].map((text, i): SimCase => ({ ...base, name: `cuando-cobran-saluda-al-inicio-lleva-el-hola-${i + 1}-${style}`,
