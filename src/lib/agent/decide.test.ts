@@ -1593,6 +1593,14 @@ test("segunda vuelta (A3): una cancelación negada no es una cancelación, y el 
   assert.deepEqual([short(cap.decision), cap.decision.text], ["derive:INSURER_CAP", null]);
 });
 
+test("clase 1, segunda pasada (22/12): la dosis, la frecuencia o cómo se toma un medicamento es una consulta clínica con cualquier tiempo del verbo, con otras palabras en el medio y con espacios de más", async () => {
+  for (const text of ["¿Cada cuánto debería tomar el jarabe?", "¿Cada cuánto  se toma el jarabe?", "cada   cuánto lo tomaba", "cada cuánto tendría que tomarlo", "¿Cuántas veces por día lo tengo que tomar?", "cuantas veces al dia se aplica",
+    "¿con qué frecuencia se toma?", "¿Cómo lo tomo?", "como se toma el jarabe", "¿Cuándo la tengo que tomar, antes de comer?", "hasta cuándo tengo que tomarla", "¿Debería tomarlo con la comida?", "¿hay que tomarlo en ayunas?",
+    "por cuántos días lo tomo", "qué  dosis tomo", "¿Trabajan con Obra Social Alfa? ¿Cada cuánto debería tomar el jarabe?"]) assert.equal(asksClinical(text), true, text);
+  for (const text of ["¿Cuándo me toman el pedido?", "¿Cómo tomo un turno?", "¿Toman tarjeta?", "¿Cuándo toman la presión?", "¿Cada cuánto hacen aplicaciones de vacunas?", "¿Aplican inyecciones?", "¿Tengo que tomar un turno?",
+    "¿Cómo hago para tomar un turno?", "¿Hacen toma de presión?", "¿cuándo toman pedidos por acá?", "Quiero un jarabe para la tos"]) assert.equal(asksClinical(text), false, text);
+});
+
 test("clase 1 (Dirección, 21/12): «cada cuánto se toma» es una consulta clínica, con o sin las horas; cada cuánto pasa otra cosa, no", async () => {
   for (const text of ["cada cuánto se toma", "¿Cada cuanto lo tomo?", "cada cuánto tiempo se toma?", "y cada cuánto se lo doy al nene", "cada cuanto hay que aplicarla", "cada cuántas horas", "cada cuantos dias se aplica", "cada cuánto me lo pongo"]) assert.equal(asksClinical(text), true, text);
   for (const text of ["cada cuánto reponen stock", "cada cuánto pasa el cadete", "¿cada cuánto hacen envíos?", "cada cuánto cambian las promos"]) assert.equal(asksClinical(text), false, text);

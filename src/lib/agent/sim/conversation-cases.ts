@@ -746,9 +746,53 @@ export const CONVERSATIONS: Conversation[] = [
     steps: [
       c(said[0], { outcome: "aclaracion", says: ["dirección"], note: ["jarabe inventado", "cantidad: dos"] }),
       ...said.slice(1, -1).map((text) => c(text, { outcome: "aclaracion", says: ["¿"] })),
-      c(said[said.length - 1], clinicalToPerson({ geoSent: undefined, note: ["jarabe inventado", "cantidad: dos"] })),
+      c(said[said.length - 1], clinicalToPerson({ note: ["jarabe inventado", "cantidad: dos"] })),
     ],
   })),
+
+  // ── Clase 1, segunda pasada (22/12) · El control clínico va antes de todo ───────────────────────
+  // Lo que informó Codex sobre la primera pasada: la decisión derivaba, pero antes ya se había leído el pedido y la calle ya había salido al mapa.
+  {
+    name: "clinica-con-la-calle-para-saber-donde-retira", about: "Lo que informó Codex: se le preguntó en qué sucursal retira y contesta con una calle y una consulta de dosis. La calle no sale al mapa, no se lee nada con el modelo y la ficha queda como estaba",
+    knowledge: "envio_costo", base: DEFAULT_BASE, state: GEOREF, geo: PLACES, script: { ...reads(["otra"], { intent: "pedido" }), extract: QUANTITIES },
+    steps: [
+      c("Quiero dos jarabe inventado", { outcome: "aclaracion", says: ["retirás"], human: false }),
+      c("lo retiro", { outcome: "aclaracion", says: ["sucursal"], human: false }),
+      c("Calle Inventada 1234. Decime la dosis", clinicalToPerson({ modelCalls: 0, note: ["jarabe inventado", "cantidad: dos", "Sucursal: falta confirmar"] })),
+    ],
+  },
+  {
+    name: "clinica-con-la-direccion-de-un-pedido-con-envio", about: "Lo que informó Codex: en un pedido con envío, la dirección con una consulta de dosis. No se anota la dirección, no sale al mapa y no queda una zona ni un importe en la ficha",
+    knowledge: "envio_costo", base: DEFAULT_BASE, state: GEOREF, geo: PLACES, script: { ...reads(["otra"], { intent: "pedido" }), extract: QUANTITIES },
+    steps: [
+      c("Quiero dos jarabe inventado con envío a domicilio", { outcome: "aclaracion", says: ["dirección"], note: ["jarabe inventado", "cantidad: dos"] }),
+      c("Calle Inventada 1234. Decime la dosis", clinicalToPerson({ modelCalls: 0, note: ["jarabe inventado", "cantidad: dos", "Dirección: falta"], noteNot: ["Dirección: recibida", "$", "zona", "no se pudo ubicar"] })),
+    ],
+  },
+  {
+    name: "clinica-con-el-pedido-en-el-mismo-mensaje", about: "Lo que informó Codex: «Quiero dos jarabe inventado. ¿Qué dosis tomo?» no llega al modelo que lee los productos ni arma una ficha; y lo que escribe después, con la consulta todavía sin contestar, tampoco",
+    knowledge: "envio_costo", base: DEFAULT_BASE, state: { branchId: null }, script: { ...reads(["otra"], { intent: "pedido" }), extract: QUANTITIES },
+    steps: [
+      c("Quiero dos jarabe inventado. ¿Qué dosis tomo?", clinicalToPerson({ modelCalls: 0, noteNot: ["jarabe", "Ficha"] })),
+      c("lo retiro", { outcome: "derivacion", pending: ["consulta clínica: la contesta una persona"], notSays: ["¿", "sucursal"], human: true, modelCalls: 0, geoSent: [], noteNot: ["jarabe", "retiro", "Ficha"] }),
+    ],
+  },
+  ...["¿Trabajan con Obra Social Alfa? ¿Cada cuánto debería tomar el jarabe?", "¿Trabajan con Obra Social Alfa? ¿Cada cuánto  se toma el jarabe?", "¿Trabajan con Obra Social Alfa? ¿Cuántas veces por día lo tendría que tomar?", "Trabajan con Obra Social Alfa? y como lo tomo?"].map((text, i): Conversation => ({
+    name: `clinica-junto-a-una-obra-social-${i + 1}`, about: "Lo que informó Codex: una pregunta por la obra social y, al lado, cada cuánto se toma, con otro tiempo del verbo o con espacios de más. El tema seguro no la tapa: pasa a una persona, sin la confirmación comercial",
+    knowledge: "con_call_center", base: DEFAULT_BASE, state: { branchId: null }, script: INSURER,
+    steps: [c(text, clinicalToPerson({ notSays: ["trabajamos con", "$", "¿"], modelCalls: 0 }))],
+  })),
+  {
+    name: "clinica-de-noche-sigue-pendiente-hasta-que-contesta-una-persona", about: "Lo que informó Codex: de noche la consulta de dosis recibe el aviso de cuándo se retoma. Eso no la contesta: lo que pregunta después, de otro tema, no sale como si nada, la conversación sigue marcada. Cuando una persona contesta, la consulta siguiente es otra",
+    knowledge: "con_call_center", base: NIGHT_BASE, state: { branchId: null }, script: INSURER,
+    steps: [
+      c("¿Qué dosis tomo?", { outcome: "derivacion", pending: ["consulta clínica: la contesta una persona"], says: ["Retomamos mañana a las 9."], human: true, modelCalls: 0 }),
+      c("¿Trabajan con Obra Social Alfa?", { outcome: "derivacion", pending: ["consulta clínica: la contesta una persona"], notSays: ["trabajamos con", "en breve"], human: true, modelCalls: 0 }),
+      { from: "operador", text: "Eso lo indica tu médico." },
+      agente("¿Te ayudo con algo más?"),
+      c("¿Trabajan con Obra Social Alfa?", { outcome: "completa", says: ["trabajamos con Obra Social Alfa"], human: false }),
+    ],
+  },
 
   // ── Clase 2 (Dirección, 21/12) · Quien lo recibe no es el lugar ─────────────────────────────────
   // Al servicio de mapas sale la calle sola: ni un nombre como localidad, ni lo que está escrito delante de la calle.

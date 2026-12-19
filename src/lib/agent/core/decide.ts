@@ -1028,6 +1028,9 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     // Con el menú otra vez con la palabra, o con la ventana de 24 horas cerrada, no se le escribe.
     // Tampoco si lo último que se dijo es del agente: sin un mensaje nuevo del cliente no se avanza ni se repregunta.
     const lastPublic = [...s.messages].reverse().find((m) => !m.isInternalNote);
+    // Con una consulta clínica sin contestar en lo que el cliente escribió (segunda pasada, 22/12), tampoco: el resumen se arma igual
+    // y la conversación queda para una persona, sin la pregunta por la presentación ni la promoción.
+    if (clinicalTurn(s)) return { ...closed, needsHuman: true };
     const ask = s.status === "pending" || windowClosed(s) || lastPublic?.author === "agent" ? null : orderStep({ gate: gate.gate, orderSummary: closed.orderSummary, orderSummaryAllowed: true });
     return ask !== null && ask.reason === "ORDER_QUESTION" ? ask : closed;
   }

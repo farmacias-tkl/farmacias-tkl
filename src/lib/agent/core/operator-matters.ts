@@ -93,8 +93,26 @@ const CLINICAL = word(
   + "|cada cu[aá]nt[oa]s? (?:horas|d[ií]as)|cada cu[aá]nt[oa]s?(?: tiempo)? (?:(?:se|lo|la|los|las|le|les|me|te) ){0,2}(?:(?:hay|tengo|ten[eé]s|tiene) que |debo |puedo )?(?:(?:tom|aplic|pon|coloc|inyect|us)[a-záéíóúñ]*|da|doy|damos|dar|darle)"
   + "|cu[aá]nt[oa]s? (?:gotas|comprimidos|pastillas|ml|mg) (?:tomo|le doy|se toman?|tengo que|debo|por)"
   + "|dosis|efectos? (?:secundarios?|adversos?|colaterales?)|contraindicad[oa]s?|contraindicaci[oó]n(?:es)?|interact[uú]a|(?:sirve|es bueno|es buena|sirven) para");
-/** ¿Ese texto hace una consulta clínica, por palabras? */
-export const asksClinical = (text: string): boolean => CLINICAL.test(text);
+/**
+ * La regla general (segunda pasada, 22/12): la lista de arriba conoce frases, y por eso se le escapaba la misma consulta dicha con otro
+ * tiempo del verbo o con una palabra en el medio («¿cada cuánto debería tomar el jarabe?»). Acá se mira la cláusula entera, sin tildes
+ * y con un solo espacio: es clínica si pregunta por la dosis, la frecuencia o la forma de administrar algo y, en la misma cláusula, hay
+ * un verbo de tomarlo o aplicarlo en cualquier tiempo. «Toman», «aplican» son de la farmacia («¿toman tarjeta?», «¿aplican
+ * inyecciones?»): cuentan solo con «se» («¿cada cuánto se toman?»). Y tomar un pedido, un turno o la presión no es tomar un medicamento.
+ */
+const ENDINGS = "(?:o|as|a|amos|e|es|emos|aba|abas|abamos|aria|arias|ariamos|are|aras|ara|aremos|ar|ando|ado|ada)";
+const NOT_A_MEDICINE = "(?! (?:de |(?:el|la|los|las|un|una|unos|unas|mi|tu|su|mis|tus|sus|algun|otro) )?(?:pedidos?|encargos?|turnos?|tarjetas?|presion|colectivo|taxi|subte|tren|nota|datos|orden|ordenes|recetas?|muestras?|efectivo|transferencias?|debito|credito|obras?|prepagas?|vacunas?)(?![a-z]))";
+const TAKES = `(?<![a-z])(?:(?:(?:tom|inyect|administr|suministr)${ENDINGS}|aplic(?:o|as|a|amos|aba|abas|aria|arias|are|ara|ar|ando|ado|ada)|apliqu(?:e|es|emos))(?:l[aeo]s?|me|te|se|nos){0,2}|se (?:tom|aplic|inyect|administr|suministr)an)(?![a-z])${NOT_A_MEDICINE}`;
+const DOSE_OR_FREQUENCY = "(?<![a-z])(?:cada cuant[oa]s?|cuantas veces|con que frecuencia|cuant[oa]s? (?:gotas|comprimidos|pastillas|capsulas|cucharadas|ml|mg|miligramos|dias|horas|tiempo)|por cuant[oa]s? (?:dias|horas|tiempo)|durante cuant[oa]s? (?:dias|horas|tiempo)|que cantidad|cuanta cantidad|hasta cuando|en ayunas|antes o despues de comer|con (?:la |las )?comidas?)(?![a-z])";
+const HOW_OR_WHEN = "(?<![a-z])(?:como|cuando|a que hora)(?: (?:se|lo|la|los|las|le|les|me|te|debo|deberia|debe|tengo que|tendria que|hay que|habria que|puedo|conviene)){0,4} ";
+const SHOULD = "(?<![a-z])(?:debo|debe|deberia|deberiamos|tengo que|tiene que|tendria que|hay que|habria que|conviene|convendria|es seguro|sigo|seguir|dejo de|dejar de)(?: (?:se|lo|la|los|las|le|les|me|te|que|yo)){0,2} ";
+const TAKING = `(?:tom|aplic|inyect|administr|suministr)(?:ar|ando)(?:l[aeo]s?|me|te|se|nos){0,2}(?![a-z])${NOT_A_MEDICINE}`;
+const GENERAL_CLINICAL = [new RegExp(`${HOW_OR_WHEN}${TAKES}`), new RegExp(`${SHOULD}${TAKING}`)];
+const [HAS_DOSE, HAS_TAKES] = [new RegExp(DOSE_OR_FREQUENCY), new RegExp(TAKES)];
+const plainClause = (text: string): string => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/\s+/g, " ").trim();
+const clinicalClause = (clause: string): boolean => (HAS_DOSE.test(clause) && HAS_TAKES.test(clause)) || GENERAL_CLINICAL.some((rx) => rx.test(clause));
+/** ¿Ese texto hace una consulta clínica, por palabras? Los espacios de más no cambian nada. */
+export const asksClinical = (text: string): boolean => CLINICAL.test(text.replace(/\s+/g, " ")) || plainClause(text).split(/[.?!;:]+/).some(clinicalClause);
 /** ¿Ese texto pide cancelar, por palabras? Aunque nombre además otro asunto. */
 export const saysCancellation = (text: string): boolean => MATTER_WORDS.some(([matter, rx]) => matter === "cancelacion" && rx.test(text));
 

@@ -1089,7 +1089,8 @@ const OUT_OF_HOURS_RULE_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase
   const base = { group: "fuera de horario: regla general", knowledge: "con_call_center", base: NIGHT, state: { ...A, ...mode } };
   const says = (reason: NonNullable<SimCase["expect"]["reason"]>, exactText: string) => ({ action: "reply" as const, reason, exactText, needsHuman: true });
   const covered = style === "actual" ? "INSURER_ACCEPTED" : "REDACTED";
-  const told = [c(0, "¿Qué dosis tomo del jarabe?"), agente(1, NIGHT_FULL_NOTICE)];
+  // El aviso ya dicho, por un mensaje que no deja nada pendiente: una consulta clínica sin contestar por una persona sigue pendiente (segunda pasada, 22/12).
+  const told = [c(0, "hola"), agente(1, NIGHT_FULL_NOTICE)];
   /** Lo que entiende el modelo, en los dos modos: un asunto, una consulta por la obra social o una por el horario. */
   const about = (name: string) => ({ classify: matter(name), understand: { value: { intent: "otro", matter: name, more: false, queries: [] } } });
   const magistral = { script: about("magistral"), messages: [c(0, "¿Hacen preparados magistrales?")] }, paid = { script: about("pago_realizado") }, insurer = { script: planReads(false) };
@@ -2095,6 +2096,14 @@ export const CASES: readonly SimCase[] = [
   // ── Aclarar presentación y tipo de producto (13/12) ─────────────────────────────────
   { name: "aclaracion-pedido-del-menu-pregunta-la-presentacion-con-su-promocion", group: "aclaraciones", knowledge: "con_aclaraciones", state: DELIVERY, script: TAKE,
     messages: menuDelivery("1 analgesico inventado 400 1 venda inventada"), expect: { action: "reply", reason: "ORDER_QUESTION", gate: 11, needsHuman: true, textIncludes: [ASK_ANALGESIC], textExcludes: ["venda", "ancho"], modelCalls: 1, order: { status: "lista", items: ["analgesico inventado 400 | ?", "venda inventada | ?"], noteIncludes: ["presentación: a confirmar", "tipo: a confirmar · ancho: a confirmar"] } } },
+  // Clase 1, segunda pasada (22/12). Lo que informó Codex: en el menú, junto con la modalidad, una consulta de dosis; el menú cierra el pedido.
+  // El agente no pregunta la presentación ni ofrece la promoción: el resumen se arma igual y la conversación queda para una persona.
+  { name: "aclaracion-con-una-consulta-clinica-en-el-menu-no-pregunta", group: "aclaraciones", knowledge: "con_aclaraciones", state: { ...DELIVERY, nowMinute: 0 }, script: TAKE,
+    messages: menuDelivery("1 analgesico inventado 400").map((m) => (m.text === "Envío a domicilio" ? { ...m, text: "Envío a domicilio. ¿Qué dosis tomo?" } : m)),
+    expect: { action: "silent", reason: "ORDER_FLOW_CLOSED", gate: 11, needsHuman: true, noText: true, order: { status: "lista", items: ["analgesico inventado 400 | ?"] } } },
+  { name: "aclaracion-con-una-consulta-clinica-en-el-menu-sin-el-tema-pedidos", group: "aclaraciones", knowledge: "con_aclaraciones", state: { ...DELIVERY, nowMinute: 0, enabledTopics: ["horarios", "obras_sociales"] }, script: TAKE,
+    messages: menuDelivery("1 analgesico inventado 400").map((m) => (m.text === "Envío a domicilio" ? { ...m, text: "Envío a domicilio. ¿Qué dosis tomo?" } : m)),
+    expect: { action: "silent", reason: "ORDER_FLOW_CLOSED", gate: 11, needsHuman: true, noText: true, modelCalls: 0, order: "none" } },
   { name: "aclaracion-la-segunda-pregunta-va-despues-de-la-primera", group: "aclaraciones", knowledge: "con_aclaraciones", state: DELIVERY, script: TAKE,
     messages: [...menuDelivery("1 analgesico inventado 400 1 venda inventada"), agente(0, ASK_ANALGESIC), c(1, "el de 20")], expect: { action: "reply", reason: "ORDER_QUESTION", needsHuman: true, textIncludes: [ASK_BANDAGE_TYPE], textExcludes: ["ancho", "2x1"], order: { status: "lista", noteIncludes: ["1. analgesico inventado 400 · presentación: x20"] } } },
   { name: "aclaracion-segundo-dato-del-mismo-producto", group: "aclaraciones", knowledge: "con_aclaraciones", state: DELIVERY, script: TAKE,

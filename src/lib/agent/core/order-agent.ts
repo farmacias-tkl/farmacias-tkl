@@ -22,7 +22,8 @@ import type { LeakCode } from "./final-check";
 import type { ModelUsage } from "./model";
 import type { PiiCounts } from "./pii-filter";
 import { hasOrder, isActive, renderFormNote, renderShippingNote, type FormEvent, type OrderForm } from "./order-form";
-import { advanceOrderForm, idleIntake } from "./order-intake";
+import { advanceOrderForm, heldIntake, idleIntake } from "./order-intake";
+import { clinicalTurn } from "./gates";
 import { takesOrders } from "./operator-matters";
 import type { OrderSummaryResult } from "./order-summary";
 import type { ConversationSnapshot } from "./types";
@@ -67,7 +68,12 @@ export async function decideWithOrder(whole: ConversationSnapshot, deps: DecideD
   // "pedidos y pagos" fuera del alcance no hay toma: no se llama al modelo para leer productos, no se arma una ficha ni una
   // nota, no se reanuda una ficha guardada y no sale nada al servicio de mapas para seguir un pedido. Se decide sin ficha.
   const takes = takesOrders(s.config);
-  const intake = takes ? await advanceOrderForm(prior, s, deps) : idleIntake(s);
+  // El control clínico va antes de la toma (segunda pasada, 22/12): si lo último que escribió el cliente es parte de un turno con una
+  // consulta clínica, no se anota una dirección, no se leen productos y no sale nada al mapa. La ficha queda como estaba. El cierre
+  // del menú sí se lee (es el resumen para el operador): ahí lo último no es del cliente, y la pregunta que seguiría la frena decide.ts.
+  const lastPublic = [...s.messages].reverse().find((m) => !m.isInternalNote);
+  const held = takes && lastPublic?.author === "customer" && clinicalTurn(s);
+  const intake = !takes ? idleIntake(s) : held ? heldIntake(prior, s) : await advanceOrderForm(prior, s, deps);
   const form = intake.form;
   const made = takes ? await decideWithForm(withOrderForm(whole, form), deps, { form, consumed: intake.consumed, suggested: intake.suggested, askPlace: intake.askPlace }) : await decideWithForm(whole, deps, null);
   // Si al decidir se abrió el pedido ("quiero hacer un pedido para retirar en X"), la sucursal y la

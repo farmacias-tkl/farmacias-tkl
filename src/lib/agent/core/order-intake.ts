@@ -144,6 +144,16 @@ export function idleIntake(s: ConversationSnapshot): IntakeResult {
   return { form: emptyForm(conversationKey(s), segmentMs(s) ?? 0), events: [], notice: null, consumed: false, seededSummary: null, suggested: [], askPlace: null, modelUsage: [], leakCodes: [], replaced: null };
 }
 
+/**
+ * La ficha como estaba, sin leer lo nuevo (un turno con una consulta clínica): no se anota nada, no sale nada al modelo ni al servicio
+ * de mapas, y el cursor no avanza. Lo que el cliente escribió se lee cuando el turno deje de ser de una persona.
+ */
+export function heldIntake(prior: OrderForm | null, s: ConversationSnapshot): IntakeResult {
+  const key = conversationKey(s), start = segmentMs(s);
+  const form = prior !== null && prior.conversationKey === key && (start === null || prior.segmentStartAt === start) ? clone(prior) : emptyForm(key, start ?? 0);
+  return { form, events: [], notice: null, consumed: form.turnConsumed, seededSummary: null, suggested: [], askPlace: null, modelUsage: [], leakCodes: [], replaced: null };
+}
+
 export async function advanceOrderForm(prior: OrderForm | null, s: ConversationSnapshot, deps: IntakeDeps): Promise<IntakeResult> {
   const key = conversationKey(s);
   const start = segmentMs(s);
