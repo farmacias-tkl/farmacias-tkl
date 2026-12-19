@@ -937,4 +937,27 @@ export const CONVERSATIONS: Conversation[] = [
       c("mejor uno de estos días paso", { outcome: "aclaracion", note: ["cantidad: dos"], noteNot: ["cantidad: uno", "cantidad: una"] }),
     ],
   },
+  // ── Regla general de fuera de horario (Dirección, 21/12) ──────────────────────────────────────────
+  // Lo que se le contesta y deja algo para una persona dice cuándo se retoma la atención: una vez el aviso, después cuándo se le responde, y una pregunta al cliente queda sola.
+  {
+    name: "fuera-de-horario-general-a-lo-largo-de-una-conversacion", about: "Un martes a las 20:30: el magistral lleva el aviso, el comprobante que se pide después ya no lo repite, la consulta clínica dice cuándo se le responde; y a la mañana siguiente, con el chat atendiendo, nada de eso (el magistral ya explicado no se explica de nuevo: pasa con el aviso de siempre)",
+    knowledge: "con_call_center", base: NIGHT_BASE, state: { branchId: null },
+    steps: [
+      c("¿Hacen preparados magistrales?", { outcome: "derivacion", pending: ["preparado magistral: lo presupuesta el laboratorio"], says: ["pasa a nuestro laboratorio", "En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9."], notSays: ["Dejanos tu consulta", "en breve"], human: true }, reads(["otra"], { intent: "otro", matter: "magistral" })),
+      c("Listo, ya pagué", { outcome: "aclaracion", says: ["¿Me pasás el comprobante del pago?"], notSays: ["no estamos atendiendo", "Retomamos", "Te respondemos"], human: true }, reads(["otra"], { intent: "otro", matter: "pago_realizado" })),
+      c("¿Qué dosis tomo del jarabe?", { outcome: "derivacion", pending: ["consulta clínica: la contesta una persona"], says: ["Te respondemos mañana desde las 9."], notSays: ["no estamos atendiendo"], human: true }),
+      { wait: 800 },
+      { reopen: true },
+      c("Hola, ¿hacen preparados magistrales?", { outcome: "derivacion", pending: ["preparado magistral: lo presupuesta el laboratorio"], says: ["te responde en breve"], notSays: ["no estamos atendiendo", "Retomamos", "Te respondemos", "mañana"], human: true }, reads(["otra"], { intent: "otro", matter: "magistral" })),
+    ],
+  },
+  {
+    name: "fuera-de-horario-general-con-el-mensaje-partido-en-dos", about: "La consulta llega en dos mensajes seguidos: una sola respuesta, con el aviso una sola vez",
+    knowledge: "con_call_center", base: NIGHT_BASE, state: { branchId: null }, script: reads(["otra"], { intent: "otro", matter: "magistral" }),
+    steps: [
+      c("Hola, una consulta"),
+      c("¿Hacen preparados magistrales?", { outcome: "derivacion", pending: ["preparado magistral: lo presupuesta el laboratorio"], says: ["pasa a nuestro laboratorio y te avisamos con el presupuesto. En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9."], notSays: ["Dejanos tu consulta", "Te respondemos"], human: true }),
+      c("¿Y para una crema también?", { outcome: "derivacion", says: ["Te respondemos mañana desde las 9."], notSays: ["no estamos atendiendo"], human: true }),
+    ],
+  },
 ];

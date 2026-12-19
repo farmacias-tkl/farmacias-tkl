@@ -50,7 +50,7 @@ import { GREETING_TEXT, isGreetingOnly } from "./greeting";
 import { branchLabel, dateSaid, hoursText, hoursWeekText, joinHoursTexts, namesOnlyBranch, openElsewhereText, type HoursDay } from "./hours-text";
 import { othersInZone } from "./branch-list";
 import { asksWhichOpen, openBranchesOn } from "./open-branches";
-import { ORDER_HOURS_PREFIX, OUT_OF_HOURS_PREFIX, answersLaterText, chatDayText, chatWeekText, closedWaitText, isOpenAt, nextOpening, openNowText, orderHoursText, outOfHoursText, resumesAfterNoShippingDay, resumesText, type CallCenterDay } from "./call-center-hours";
+import { ORDER_HOURS_PREFIX, OUT_OF_HOURS_PREFIX, answersLaterText, chatDayText, chatWeekText, closedWaitText, isOpenAt, nextOpening, openNowText, orderHoursText, outOfHoursText, resumesAfterNoShippingDay, resumesText, saysWhenResumes, type CallCenterDay } from "./call-center-hours";
 import { asksAddress, asksSeveralBranches, branchAddressText, mentionsBranch, withoutStreetWord } from "./branch-address";
 import { relevantPromotions } from "./promo-relevance";
 import { asksCap, asksCapClearly, asksClinical, COMPOUNDED_TEXT, insistsInText, MATTER_RULES, matterAction, matterInText, PAYMENT_RECEIPT_TEXT, saysCancellation, type MatterReason, type MatterTemplate } from "./operator-matters";
@@ -382,8 +382,36 @@ export async function decideWithForm(whole: ConversationSnapshot, deps: DecideDe
   }
   d = withSpecialShipping(d, s, deps, order?.form ?? null);
   d = withBenefitNotice(d, s, deps, order?.form ?? null);
+  const closed = outOfHoursFor(d, whole, deps);
+  if (closed !== null) d = { ...d, text: closed };
   const notice = hoursNoticeFor(d, whole, deps);
   return notice === null ? d : { ...d, ...notice };
+}
+
+/**
+ * La regla general de fuera de horario (Dirección, 21/12). Todo texto que se le manda al cliente y deja algo para
+ * una persona —la cobertura de una receta, un preparado magistral, un comprobante, un adjunto, un cambio en un
+ * pedido ya pasado— dice cuándo se retoma la atención, con el calendario de ese momento (feriados, fines de semana,
+ * el cambio de fecha a la medianoche). Es un solo lugar para todos los recorridos: mira la decisión ya armada, no
+ * qué recorrido la armó. Lo que ya lo dice por su cuenta (el precio o el costo que confirma una persona, las
+ * preguntas del pedido, el aviso de la espera) queda como está.
+ *
+ * Sin repetir: el aviso va una vez por cierre. Con el aviso ya dicho, una afirmación dice cuándo se le responde
+ * («Te respondemos mañana desde las 9.») y una pregunta al cliente queda sola. Si el texto termina en una pregunta,
+ * el aviso va adelante y la pregunta queda al final, como en la toma del pedido.
+ *
+ * Devuelve el texto que le corresponde a esa decisión en ese instante, o `null` si no hay nada que agregar. La
+ * revalidación la llama igual antes de enviar: si falta el aviso, se decide de nuevo.
+ */
+export function outOfHoursFor(d: Decision, s: ConversationSnapshot, deps: Pick<DecideDeps, "knowledge" | "branchNames">): string | null {
+  if (d.text === null || !d.needsHuman || d.action === "silent" || deps.knowledge === null || saysWhenResumes(d.text)) return null;
+  const now = new Date(s.now);
+  const when = answerWhen(deps.knowledge, now);
+  if (when.kind !== "closed") return null;
+  const said = noticeAlreadySaid(s, deps.knowledge, OUT_OF_HOURS_PREFIX, now), asks = /\?\s*$/.test(d.text);
+  if (said && asks) return null;
+  const text = said ? `${d.text} ${answersLaterText(when.resumes)}` : asks ? `${outOfHoursLead(when.resumes)} ${d.text}` : `${d.text} ${outOfHoursLead(when.resumes)}`;
+  return text.length > MAX_REPLY_CHARS || leakCodes(text).length > 0 ? null : text;
 }
 
 /**

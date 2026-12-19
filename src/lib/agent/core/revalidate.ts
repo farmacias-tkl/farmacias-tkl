@@ -14,10 +14,10 @@
  * PURO.
  */
 import { fareText } from "./shipping-fare";
-import { ANSWERS, attachmentWithQuestion, conversationKey, fareTurn, faresByCode, orderFareTurn, insurerShippingTurn, redactedShipping, effectiveAction, effectiveBranchId, hoursNoticeFor, identityAction, shippingInfoFor, lastCustomerMessageId, lastPublicMessage, looseOrderSummaryAllowed, segmentMs, type Decision } from "./decide";
+import { ANSWERS, attachmentWithQuestion, conversationKey, fareTurn, faresByCode, orderFareTurn, insurerShippingTurn, redactedShipping, effectiveAction, effectiveBranchId, hoursNoticeFor, outOfHoursFor, identityAction, shippingInfoFor, lastCustomerMessageId, lastPublicMessage, looseOrderSummaryAllowed, segmentMs, type Decision } from "./decide";
 import { runGates, windowClosed, type SilentReason } from "./gates";
 import type { KnowledgeSource } from "./model";
-import { CHAT_WEEK_PREFIX, OUT_OF_HOURS_PREFIX, closedWaitText, isOpenAt } from "./call-center-hours";
+import { CHAT_WEEK_PREFIX, OUT_OF_HOURS_PREFIX, closedWaitText, isOpenAt, saysResumes, saysWhenResumes } from "./call-center-hours";
 import { INSURER_UNDER_REVIEW_ORDER_TEXT, INSURER_UNDER_REVIEW_TEXT } from "./insurer-reply";
 import { SERVICE_PRODUCT_TEXT } from "./service-flow";
 import { costOfWhatTurn } from "./shipping";
@@ -81,6 +81,14 @@ export function revalidate(decision: Decision, whole: ConversationSnapshot, deps
     const callCenter = deps.knowledge?.callCenter?.(new Date(s.now)) ?? null;
     const text = decision.text;
     if (![SERVICE_PRODUCT_TEXT, INSURER_UNDER_REVIEW_TEXT, INSURER_UNDER_REVIEW_ORDER_TEXT].some((fixed) => text.endsWith(closedWaitText(fixed, callCenter)))) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
+  }
+  // La regla general de fuera de horario (Dirección, 21/12), para cualquier texto y cualquier recorrido. Lo que dice de cuándo se
+  // retoma la atención tiene que ser lo que corresponde al instante en que se manda: «mañana a las 9» decidido a las 23:52 ya no
+  // vale a las 00:02, ni con el chat atendiendo. Y si deja algo para una persona y le falta el aviso (se decidió en horario), se decide de nuevo.
+  if (decision.text !== null && deps.knowledge !== null && deps.knowledge !== undefined) {
+    const when = answerWhen(deps.knowledge, new Date(s.now));
+    if (saysWhenResumes(decision.text) && !(when.kind === "closed" && saysResumes(decision.text, when.resumes))) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
+    if (outOfHoursFor(decision, whole, deps) !== null) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
   }
   // El horario del chat dicho por un día ("hoy", "mañana", "el lunes") es de la fecha en que se decidió: si cambió el día, se arma de nuevo.
   if (decision.template === "CHAT_HOURS" && decision.text !== null && arDay(decision.decidedAt) !== arDay(s.now) && !decision.text.includes(CHAT_WEEK_PREFIX)) {

@@ -138,6 +138,30 @@ test("18/12 · el importe del envío vale para la planilla, el día y el servici
   }
 });
 
+test("regla general de fuera de horario · en todos los recorridos, «mañana a las 9» decidido a las 23:52 se mantiene a las 23:58 y no vale a las 00:02", async () => {
+  // El caso de la revisión de Codex, para todo caso del conjunto que de noche dice cuándo se retoma: el precio o el costo que confirma
+  // una persona, la consulta de envío, el cierre redactado, el aviso de una derivación, las preguntas del pedido, el magistral, la cobertura.
+  const reasons = new Set<string>();
+  let checked = 0;
+  for (const k of CASES) {
+    if (k.base === undefined || !/T23:30:00/.test(k.base) || !k.base.startsWith("2026-12-15") || k.state?.nowMinute !== undefined) continue;
+    // Martes 22:52 de Argentina: con la hora que suma el simulador, se decide a las 23:52.
+    const late = new Date("2026-12-16T01:52:00.000Z");
+    const { source, branchNames } = KNOWLEDGE[k.knowledge ?? "muestra"]();
+    const result = await simulate(k, KNOWLEDGE[k.knowledge ?? "muestra"](), { base: late });
+    const d = result.decision;
+    if (d.text === null || d.action === "silent" || !/mañana (?:a|desde) las 9/.test(d.text)) continue;
+    const snapshot = withOrderForm(buildSnapshot(k.messages, k.state ?? {}, late), result.order.form);
+    const at = (minutes: number) => revalidate(d, { ...snapshot, now: new Date(new Date(snapshot.now).getTime() + minutes * 60_000) }, { knowledge: source, branchNames }, result.order.form);
+    // El aviso de la espera depende de los minutos que pasaron: lo que importa acá es el cambio de fecha.
+    if (d.reason !== "WAIT_NOTICE") assert.equal(at(6).action, "keep", `${k.name}: a las 23:58 ${at(6).reason}`);
+    assert.notEqual(at(10).action, "keep", `${k.name}: a las 00:02 se mantuvo «${d.text}»`);
+    reasons.add(`${d.action} ${d.template ?? d.reason}`);
+    checked++;
+  }
+  assert.ok(checked >= 40 && reasons.size >= 8, `${checked} casos, ${[...reasons].join(", ")}`);
+});
+
 test("18/12 · el texto de que el costo lo confirma una persona se arma de nuevo si el chat cerró", async () => {
   const k = CASES.find((x) => x.name === "costo-envio-en-la-franja-de-duda-pasa-a-una-persona-actual")!;
   const result = await runCase(k);

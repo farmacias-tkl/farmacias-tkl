@@ -1068,6 +1068,65 @@ const RETRY_CASES: SimCase[] = (() => {
     { ...base, name: "reintento-el-segundo-tampoco-pasa-fuera-de-horario", base: NIGHT_BASE, script: twice([zones, { text: "¿A qué zona sería?", facts: ["z1"] }]), messages: [c(0, written[0])], expect: { action: "derive", reason: "DRAFT_REJECTED", needsHuman: true, textIncludes: ["mañana"], modelCalls: 3 } },
   ];
 })();
+/**
+ * La regla general de fuera de horario (Dirección, 21/12): todo lo que se le contesta al cliente y deja algo
+ * para una persona (la cobertura de una receta, un preparado magistral, un comprobante, un adjunto, un cambio en
+ * un pedido ya pasado) dice cuándo se retoma la atención, con el calendario de ese momento. El aviso va una vez
+ * por cierre; después, una afirmación dice cuándo se le responde y una pregunta al cliente queda como está.
+ */
+const OUT_OF_HOURS_RULE_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
+  const LEAD = "En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9.";
+  const LATER = "Te respondemos mañana desde las 9.";
+  const base = { group: "fuera de horario: regla general", knowledge: "con_call_center", base: NIGHT, state: { ...A, ...mode } };
+  const says = (reason: NonNullable<SimCase["expect"]["reason"]>, exactText: string) => ({ action: "reply" as const, reason, exactText, needsHuman: true });
+  const covered = style === "actual" ? "INSURER_ACCEPTED" : "REDACTED";
+  const told = [c(0, "¿Qué dosis tomo del jarabe?"), agente(1, NIGHT_FULL_NOTICE)];
+  /** Lo que entiende el modelo, en los dos modos: un asunto, una consulta por la obra social o una por el horario. */
+  const about = (name: string) => ({ classify: matter(name), understand: { value: { intent: "otro", matter: name, more: false, queries: [] } } });
+  const magistral = { script: about("magistral"), messages: [c(0, "¿Hacen preparados magistrales?")] }, paid = { script: about("pago_realizado") }, insurer = { script: planReads(false) };
+  const COVERAGE = "Sí, trabajamos con Obra Social Alfa. Un operador te confirma la cobertura de tu receta.";
+  return [
+    // El caso de la revisión de Codex: un martes a las 20:30.
+    { ...base, name: `fuera-de-horario-general-magistral-${style}`, ...magistral, expect: says("COMPOUNDED", `${COMPOUNDED} ${LEAD}`) },
+    { ...base, name: `fuera-de-horario-general-magistral-en-horario-queda-igual-${style}`, base: undefined, ...magistral, expect: says("COMPOUNDED", COMPOUNDED) },
+    { ...base, name: `fuera-de-horario-general-magistral-sin-la-hoja-queda-igual-${style}`, knowledge: "muestra", ...magistral, expect: says("COMPOUNDED", COMPOUNDED) },
+    { ...base, name: `fuera-de-horario-general-magistral-sin-saber-cuando-retoma-queda-igual-${style}`, knowledge: "call_center_solo_el_martes", ...magistral, expect: says("COMPOUNDED", COMPOUNDED) },
+    // El aviso ya dicho en este cierre: no se repite, y no queda sin saber cuándo.
+    { ...base, name: `fuera-de-horario-general-magistral-con-el-aviso-ya-dicho-${style}`, script: about("magistral"), messages: [...told, c(2, "¿Hacen preparados magistrales?")], expect: says("COMPOUNDED", `${COMPOUNDED} ${LATER}`) },
+    // El calendario de ese momento: la víspera de un feriado, un sábado a la tarde, y pasada la medianoche.
+    { ...base, name: `fuera-de-horario-general-magistral-la-vispera-de-un-feriado-${style}`, base: "2026-12-24T23:30:00.000Z", ...magistral,
+      expect: says("COMPOUNDED", `${COMPOUNDED} En este momento no estamos atendiendo por este chat. Retomamos el sábado a las 8.`) },
+    { ...base, name: `fuera-de-horario-general-magistral-un-feriado-${style}`, base: "2026-12-25T15:00:00.000Z", ...magistral,
+      expect: says("COMPOUNDED", `${COMPOUNDED} En este momento no estamos atendiendo por este chat. Retomamos mañana a las 8.`) },
+    { ...base, name: `fuera-de-horario-general-magistral-un-sabado-a-la-tarde-${style}`, base: "2026-12-19T18:00:00.000Z", ...magistral,
+      expect: says("COMPOUNDED", `${COMPOUNDED} En este momento no estamos atendiendo por este chat. Retomamos el lunes a las 9.`) },
+    { ...base, name: `fuera-de-horario-general-magistral-pasada-la-medianoche-${style}`, base: "2026-12-16T03:30:00.000Z", ...magistral,
+      expect: says("COMPOUNDED", `${COMPOUNDED} En este momento no estamos atendiendo por este chat. Retomamos hoy a las 9.`) },
+    // La cobertura de una receta, para enviar y para retirar.
+    { ...base, name: `fuera-de-horario-general-cobertura-con-envio-${style}`, ...insurer, state: { ...A, ...mode, orderMode: "delivery" }, messages: [c(0, "¿Trabajan con Obra Social Alfa?")], expect: says(covered, `${COVERAGE} ${LEAD}`) },
+    { ...base, name: `fuera-de-horario-general-cobertura-con-envio-en-horario-queda-igual-${style}`, base: undefined, ...insurer, state: { ...A, ...mode, orderMode: "delivery" }, messages: [c(0, "¿Trabajan con Obra Social Alfa?")], expect: says(covered, COVERAGE) },
+    { ...base, name: `fuera-de-horario-general-cobertura-con-el-aviso-ya-dicho-${style}`, ...insurer, state: { ...A, ...mode, orderMode: "delivery" }, messages: [...told, c(2, "¿Trabajan con Obra Social Alfa?")], expect: says(covered, `${COVERAGE} ${LATER}`) },
+    { ...base, name: `fuera-de-horario-general-cobertura-para-retirar-${style}`, ...insurer, state: { ...mode, branchId: null, orderMode: "pickup" },
+      messages: [c(0, "¿Trabajan con Obra Social Alfa?"), agente(1, ASK_AB), c(2, "en Inventada B")],
+      expect: says(covered, `Sí, en TKL Inventada B trabajamos con Obra Social Alfa. Un operador te confirma la cobertura de tu receta. ${LEAD}`) },
+    // El comprobante: es una pregunta al cliente. El aviso va adelante y la pregunta queda al final; ya dicho, la pregunta sola.
+    { ...base, name: `fuera-de-horario-general-comprobante-${style}`, ...paid, messages: [c(0, "Listo, ya pagué")], expect: says("PAYMENT_REPORTED", `${LEAD} ${ASK_RECEIPT}`) },
+    { ...base, name: `fuera-de-horario-general-comprobante-otra-forma-${style}`, ...paid, state: { ...NO_BRANCH, ...mode }, messages: [c(0, "Ya hice la transferencia")], expect: says("PAYMENT_REPORTED", `${LEAD} ${ASK_RECEIPT}`) },
+    { ...base, name: `fuera-de-horario-general-comprobante-en-horario-queda-igual-${style}`, base: undefined, ...paid, messages: [c(0, "Listo, ya pagué")], expect: says("PAYMENT_REPORTED", ASK_RECEIPT) },
+    { ...base, name: `fuera-de-horario-general-comprobante-con-el-aviso-ya-dicho-${style}`, ...paid, messages: [...told, c(2, "Listo, ya pagué")], expect: says("PAYMENT_REPORTED", ASK_RECEIPT) },
+    // Un adjunto con una pregunta: la pregunta se contesta, y el adjunto lo mira una persona cuando se retome. (En el modo redactado un adjunto pasa entero a una persona, con el aviso de siempre.)
+    ...(style !== "actual" ? [] : [{ ...base, name: "fuera-de-horario-general-adjunto-con-pregunta", script: HOURS_SCRIPT, messages: [c(0, HOURS_QUESTION, { attachment: "image" as const })],
+      expect: { action: "reply" as const, reason: "ANSWERED_BY_CODE" as const, gate: 13, topic: "horarios", needsHuman: true, textIncludes: [` ${LEAD}`], textExcludes: ["Dejanos tu consulta"] } },
+      // Lo que no deja nada para una persona no lleva el aviso.
+      { ...base, name: "fuera-de-horario-general-una-respuesta-completa-no-lleva-el-aviso", script: HOURS_SCRIPT, messages: [c(0, HOURS_QUESTION)],
+        expect: { action: "reply" as const, reason: "ANSWERED_BY_CODE" as const, topic: "horarios", needsHuman: false, textExcludes: ["no estamos atendiendo", "Retomamos", "Te respondemos"] } }]),
+    // Un cambio en un pedido ya pasado.
+    { ...base, name: `fuera-de-horario-general-cambio-en-un-pedido-ya-pasado-${style}`, state: { ...NO_BRANCH, ...mode }, script: TAKE, messages: [...RETIRO_JARABE, agente(7, ORDER_TAKEN_TEXT), c(9, "agregame una crema inventada")],
+      expect: says("ORDER_UPDATED", `${ORDER_UPDATED_TEXT} ${LEAD}`) },
+    // Las derivaciones sin texto propio ya lo decían: llevan el aviso entero.
+    { ...base, name: `fuera-de-horario-general-una-derivacion-sin-texto-lleva-el-aviso-entero-${style}`, messages: [c(0, "¿Qué dosis tomo del jarabe?")], expect: { action: "derive", reason: "CLINICAL_QUESTION", needsHuman: true, exactText: NIGHT_FULL_NOTICE } },
+  ];
+});
 export const CASES: readonly SimCase[] = [
   // ── Compuertas ──────────────────────────────────────────────────────────────────────
   { name: "compuerta-1-interruptor-apagado", group: "compuertas", state: { ...A, masterSwitch: false }, messages: [c(0, HOURS_QUESTION)],
@@ -2504,4 +2563,5 @@ export const CASES: readonly SimCase[] = [
   ...NEAR_CASES,
   ...FARE_CASES,
   ...RETRY_CASES,
+  ...OUT_OF_HOURS_RULE_CASES,
 ];
