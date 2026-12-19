@@ -113,7 +113,7 @@ test("la pausa que viene en el propio evento se toma tal cual: solo la etiqueta 
 
 test("si falla la anotación del trabajo, el webhook imprime un código de la lista cerrada del agente, no el nombre del error", () => {
   const code = fs.readFileSync(path.join(DIR, "..", "..", "..", "app", "api", "call-center", "emozion", "webhook", "[secret]", "route.ts"), "utf8");
-  const from = code.indexOf("noteAgentWork(prisma");
+  const from = code.indexOf("noteEventWork(prisma");
   const block = code.slice(from, code.indexOf("agent note failed", from) + 120);
   assert.ok(from > 0 && block.includes("agent note failed"));
   assert.match(block, /const code = failureCode\(e\);/);

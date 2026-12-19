@@ -85,8 +85,11 @@ const isOff = (c: TurnContext | Off): c is Off => "off" in c;
 
 export interface WorkerDeps {
   db: RuntimeRoot;
-  /** El contexto de ahora. Se pide antes de decidir y otra vez antes de revalidar. */
-  context(): Promise<TurnContext | Off>;
+  /**
+   * El contexto de ahora. Se pide antes de decidir y otra vez antes de revalidar. Con el permiso
+   * tomado se le pasa, para que cada salida compruebe que sigue siendo de esta corrida.
+   */
+  context(lease?: { token: string }): Promise<TurnContext | Off>;
   now(): Date;
   agentVersion: string | null;
   /** Hasta cuándo puede empezar una decisión nueva. Lo que no entra queda pendiente para la corrida siguiente. */
@@ -96,6 +99,12 @@ export interface WorkerDeps {
    * la base (la pausa del operador): se suman a las de la conversación al armar cada foto.
    */
   eventLabels?: readonly string[];
+  /**
+   * El evento que disparó esta corrida traía la pausa del operador o una persona asignada. El aviso
+   * ya dejó ese mensaje como visto (para quien lo tome sin saberlo); esta corrida, que sí lo sabe,
+   * lo decide igual para dejar registrado por qué no se contestó.
+   */
+  seenHeld?: boolean;
   /** Solo para las pruebas: corre justo después de decidir y antes de guardar. */
   afterDecide?(): Promise<void>;
 }
@@ -190,14 +199,14 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
         // El último mensaje público del cliente: si el contexto no se puede armar, el fallo queda anotado contra ese mensaje.
         trigger = lastCustomer(loaded?.messages ?? []);
         attemptOn = trigger;
-        const first = await w.context();
+        const first = await w.context({ token });
         // Se apagó: no se decide nada más. Lo pendiente queda anotado.
         if (isOff(first)) break;
         mode = first.mode;
         const snapshot = loaded === null ? null : shotOf(loaded, first.settings);
         // Ese mensaje ya se decidió (un evento repetido)... salvo que se haya decidido cuando la conversación todavía
         // figuraba resuelta y ahora esté abierta: el mensaje que reabre puede llegar antes que el cambio de estado.
-        const repeated = snapshot !== null && snapshot.triggerMessageId === claimed.lastTriggerMessageId
+        const repeated = snapshot !== null && w.seenHeld !== true && snapshot.triggerMessageId === claimed.lastTriggerMessageId
           && !(snapshot.status !== "resolved" && await decidedAsResolved(w.db, conversationId, snapshot.triggerMessageId));
         // Nada que decidir: la conversación no está, el cliente no escribió, o ese mensaje ya se decidió.
         if (snapshot === null || repeated) {
@@ -233,7 +242,7 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
               // Una llamada de esta corrida no se pudo anotar en el consumo: no sale otra sin dejar eso contado. El
               // turno se cierra con esa cuenta, y lo que quede pendiente se decide después, con el tope ya al día.
               if (unrecordedOf() > 0) throw new Skipped("UNRECORDED");
-              const next = await w.context();
+              const next = await w.context({ token });
               if (isOff(next)) throw new Skipped("SWITCHED_OFF");
               // Decidir de nuevo vuelve a mandar la conversación al modelo y a gastar: la prueba de fuga y el tope se miran otra vez.
               const leakNow = await next.leakGate();
@@ -266,7 +275,7 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
           },
           check: async (decision, form: OrderForm | null) => {
             await w.afterDecide?.();
-            const fresh = await w.context();
+            const fresh = await w.context({ token });
             // Se apagó mientras decidía: lo decidido no se ejecuta.
             if (isOff(fresh)) return { action: "discard", reason: "SWITCHED_OFF" } as unknown as Revalidation;
             // Dirección guardó otra configuración mientras se decidía: lo decidido con la anterior no vale, y el

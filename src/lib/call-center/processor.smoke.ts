@@ -202,6 +202,36 @@ async function main() {
       assert.ok(mPriv); assert.equal(mPriv!.author, "OPERATOR"); assert.equal(mPriv!.isPrivate, true);
     });
 
+    // 2b. La marca del agente (lost-notes.ts): es lo único que queda del contenido al procesar; el dominio queda igual.
+    await check("2b. un mensaje del cliente con la marca del agente: al procesarlo queda solo la marca, y el mensaje se guarda igual que sin ella", async () => {
+      const { withAgentMarker } = await import("../agent/runtime/lost-notes");
+      const MARKER = { inbox: "53", paused: true, human: false };
+      const b = buildFromRaw(rawMsg({ convId: CONV, msgId: 25003340, sourceId: "wamid-marca", mt: "incoming", content: "texto inventado con marca", senderId: 555, senderType: null }));
+      const marked = await prisma.webhookEvent.create({
+        data: { source: "EMOZION", eventType: b.eventType, accountId: 22, externalConversationId: b.externalConversationId, externalMessageId: b.externalMessageId, payload: withAgentMarker(b.payload, MARKER), status: "RECEIVED", attempts: 0 },
+        select: { id: true },
+      });
+      const before = await prisma.conversation.findUnique({ where: { externalConversationId: String(CONV) } });
+      assert.equal((await processWebhookEvent(marked.id)).status, "PROCESSED");
+      const we = await prisma.webhookEvent.findUnique({ where: { id: marked.id } });
+      assert.deepEqual(we!.payload, { agentPending: MARKER });
+      assert.equal(/texto inventado|phone|Cliente/.test(JSON.stringify(we!.payload)), false);
+      const m = await prisma.conversationMessage.findUnique({ where: { externalMessageId: "wamid-marca" } });
+      assert.ok(m); assert.equal(m!.author, "CUSTOMER"); assert.equal(m!.body, "texto inventado con marca");
+      // La conversación queda como la deja cualquier mensaje del cliente: la marca no agrega etiquetas ni cambia el estado ni el asignado.
+      const after = await prisma.conversation.findUnique({ where: { externalConversationId: String(CONV) } });
+      assert.deepEqual(after!.externalLabels, before!.externalLabels); assert.equal(after!.status, before!.status); assert.equal(after!.externalAssigneeId, before!.externalAssigneeId);
+      // Un mensaje que queda pendiente (llegó antes que su conversación) conserva todo su contenido, con la marca adentro.
+      const early = buildFromRaw(rawMsg({ convId: 39555, msgId: 25003341, sourceId: "wamid-marca-2", mt: "incoming", content: "texto pendiente", senderId: 555, senderType: null, embedConv: false }));
+      const pendingEv = await prisma.webhookEvent.create({
+        data: { source: "EMOZION", eventType: early.eventType, accountId: 22, externalConversationId: "39555", externalMessageId: early.externalMessageId, payload: withAgentMarker(early.payload, MARKER), status: "RECEIVED", attempts: 0 },
+        select: { id: true },
+      });
+      assert.equal((await processWebhookEvent(pendingEv.id)).status, "ERROR");
+      const kept = (await prisma.webhookEvent.findUnique({ where: { id: pendingEv.id } }))!.payload as Record<string, unknown>;
+      assert.deepEqual(kept.agentPending, MARKER); assert.ok(kept.message, "conserva el contenido para el reintento");
+    });
+
     // 3. idempotencia (repetido secuencial + concurrente)
     await check("3. message_created idempotente (repetido + concurrente)", async () => {
       const dup = await fromRaw(rawMsg({ convId: CONV, msgId: 25003330, sourceId: "wamid-1", mt: "incoming", content: "hola, consulta", senderId: 555, senderType: null }));

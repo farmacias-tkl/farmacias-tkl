@@ -11,6 +11,7 @@ import { safeErrorCode } from "./safe-error";
 import { loadClosureLabels, loadSystemAccounts } from "./closure-labels";
 import type { NormalizedConversation, NormalizedMessage, NormalizedStatusEvent, NormalizedUpdateEvent } from "./emozion-types";
 import { DELIVERY_STATUSES } from "../agent/runtime/store";
+import { keptAgentMarker } from "../agent/runtime/lost-notes";
 
 /**
  * Processor del webhook Emozion (Sprint 4B, commit 4/4). Toma un WebhookEvent (RECEIVED),
@@ -302,7 +303,9 @@ export async function processWebhookEvent(webhookEventId: string): Promise<Proce
       data: {
         status: "PROCESSED",
         processedAt: new Date(),
-        payload: Prisma.JsonNull, // minimización: el dato ya vive en el dominio
+        // Minimización: el dato ya vive en el dominio. Del contenido queda, como mucho, la marca del agente (el inbox y
+        // si traía la pausa o una persona: lost-notes.ts), hasta que su aviso quedó anotado. Apagado, no hay marca.
+        payload: keptAgentMarker(ev.payload) ?? Prisma.JsonNull,
         // B6.3-C2: origen transitorio anulado en el MISMO update. DbNull (SQL NULL), NO JsonNull:
         // los barridos e invariantes usan `IS NULL`.
         transientSourceUrls: Prisma.DbNull,

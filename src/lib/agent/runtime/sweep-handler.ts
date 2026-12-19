@@ -33,7 +33,7 @@ export async function handleSweep(req: { authorization: string | null }, deps: {
   if (!verifyBearer(req.authorization, secret)) return { status: 401, body: null };
   try {
     const r = await deps.sweep(SWEEP_LIMIT);
-    return { status: 200, body: { status: r.mode === "apagado" ? "off" : "ok", pending: r.pending, ran: r.ran, turns: r.turns, failed: r.failed, purged: r.purged } };
+    return { status: 200, body: { status: r.mode === "apagado" ? "off" : "ok", pending: r.pending, ran: r.ran, turns: r.turns, failed: r.failed, purged: r.purged, recovered: r.recovered } };
   } catch (e) {
     const code = failureCode(e);
     console.error("[sync/agent-runtime-sweep]", code);

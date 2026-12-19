@@ -24,7 +24,11 @@
  * La pausa del operador (la etiqueta `ia_pausa`) y una persona asignada frenan igual: se leen de la
  * base antes de CADA salida al modelo o al mapa, no solo al empezar. Con una persona asignada no
  * sale nada, tampoco para leer un pedido. Y si el mensaje que disparó la decisión ya traía la
- * pausa y la base todavía no la tiene (el aviso de la etiqueta llega aparte), vale la del mensaje.
+ * pausa o una persona asignada y la base todavía no lo tiene (el aviso llega aparte), vale lo del
+ * mensaje: la corrida inmediata lo recibe (SeenInEvent), y para la que no lo recibe (el barrido,
+ * si la inmediata no llegó) el aviso ya dejó ese mensaje como visto (store.ts, markHeldByExternalId).
+ * Además, antes de cada salida se mira que el permiso siga siendo de quien decide: si un mensaje
+ * que llegó con la pausa se lo sacó, o lo tomó otro, no sale nada más.
  * Lo que no se ve desde acá es una pausa que todavía no llegó a la plataforma por ningún evento:
  * eso lo cubre la consulta en vivo a Emozion, que es condición para publicar.
  */
@@ -38,8 +42,9 @@ import { EMOZION_ACCOUNT_ID, effectiveMode, engineConfig, geoUsesOf, retentionDa
 import { loadCurrentConfig, purgeTurnText } from "./config-store";
 import { ENGINE_READS_GEO_SWITCHES } from "./engine-geo";
 import { guardModel } from "./guard";
+import { recoverLostNotes } from "./lost-notes";
 import type { RuntimeRoot } from "./store";
-import { heldBack, isMissingAgentTables, pendingConversations, requeueUnnoted } from "./store";
+import { hasPause, heldBack, isMissingAgentTables, pendingConversations, requeueUnnoted } from "./store";
 import { runtimeMode } from "./trigger";
 import { runConversation, type LeakState, type Off, type Stop, type TurnContext, type WorkerDeps, type WorkerOutcome } from "./worker";
 
@@ -83,12 +88,14 @@ export async function currentMode(p: Pick<ProductionDeps, "db" | "env">): Promis
   return { mode: effectiveMode(envMode, current?.config ?? null), current };
 }
 
-/** Lo que traía el propio evento que disparó la decisión y puede no estar todavía en la base: la etiqueta de pausa. */
-export interface SeenInEvent { labels?: readonly string[] }
+/** Lo que traía el propio evento que disparó la decisión y puede no estar todavía en la base: la etiqueta de pausa, y si tenía una persona asignada. */
+export interface SeenInEvent { labels?: readonly string[]; human?: boolean }
 
 export function workerFor(conversationId: string, p: ProductionDeps, seen?: SeenInEvent): WorkerDeps {
   const deadline = new Date(p.enteredAt.getTime() + RUN_BUDGET_MS);
-  const context = async (): Promise<TurnContext | Off> => {
+  // Lo que frena por lo que traía el evento, aunque la base todavía no lo tenga.
+  const seenHeld: Stop | null = hasPause(seen?.labels) ? "PAUSED" : seen?.human === true ? "HUMAN_ASSIGNED" : null;
+  const context = async (lease?: { token: string }): Promise<TurnContext | Off> => {
     const { mode, current } = await currentMode(p);
     const config = current?.config ?? null;
     if (mode === "apagado" || current === null || config === null) return OFF;
@@ -115,9 +122,11 @@ export function workerFor(conversationId: string, p: ProductionDeps, seen?: Seen
     const allowed = async (): Promise<boolean> => {
       if (stopped !== null) return false;
       let state: Stop | "ok" = await leakGate();
-      // Y que la conversación siga siendo del agente: si el operador la pausó o la tomó una persona mientras se
-      // decidía, no sale nada más. Si no se puede leer, tampoco.
-      if (state === "ok") { try { state = (await heldBack(p.db, conversationId, config.agentSenderId)) ?? "ok"; } catch { state = "GONE"; } }
+      // Lo que traía el evento que disparó esta corrida: vale aunque la base todavía no lo tenga.
+      if (state === "ok" && seenHeld !== null) state = seenHeld;
+      // Y que la conversación siga siendo del agente y de esta corrida: si el operador la pausó, la tomó una persona
+      // o el permiso ya no es de quien decide, no sale nada más. Si no se puede leer, tampoco.
+      if (state === "ok") { try { state = (await heldBack(p.db, conversationId, config.agentSenderId, lease?.token)) ?? "ok"; } catch { state = "GONE"; } }
       if (state !== "ok") stopped = state;
       return state === "ok";
     };
@@ -167,7 +176,10 @@ export function workerFor(conversationId: string, p: ProductionDeps, seen?: Seen
   const sha = p.env.VERCEL_GIT_COMMIT_SHA;
   // Una decisión empieza solo si le quedan, al menos, dos llamadas enteras de margen: no se decide a medias.
   const startBy = new Date(deadline.getTime() - 2 * CALL_MAX_MS);
-  return { db: p.db, context, now: p.now, deadline: startBy, agentVersion: typeof sha === "string" && /^[0-9a-f]{7,40}$/.test(sha) ? sha.slice(0, 12) : null, ...(seen?.labels?.length ? { eventLabels: [...seen.labels] } : {}) };
+  return {
+    db: p.db, context, now: p.now, deadline: startBy, agentVersion: typeof sha === "string" && /^[0-9a-f]{7,40}$/.test(sha) ? sha.slice(0, 12) : null,
+    ...(seen?.labels?.length ? { eventLabels: [...seen.labels] } : {}), ...(seenHeld !== null ? { seenHeld: true } : {}),
+  };
 }
 
 /** Llegó un mensaje del cliente a esa conversación (ya anotado): se decide ahora. Apagado, no hace nada. */
@@ -178,9 +190,12 @@ export async function runAfterMessage(externalConversationId: string, p: Product
   return runConversation(rows[0].id, workerFor(rows[0].id, p, seen));
 }
 
-export interface SweepResult { mode: ConfigMode; pending: number; ran: number; turns: number; failed: number; purged: number }
+/** `recovered`: avisos de mensajes del cliente que se habían perdido y esta pasada anotó (lost-notes.ts). */
+export interface SweepResult { mode: ConfigMode; pending: number; ran: number; turns: number; failed: number; purged: number; recovered: number }
 
-const NOTHING: SweepResult = { mode: "apagado", pending: 0, ran: 0, turns: 0, failed: 0, purged: 0 };
+const NOTHING: SweepResult = { mode: "apagado", pending: 0, ran: 0, turns: 0, failed: 0, purged: 0, recovered: 0 };
+/** Cuántas marcas mira una pasada, como mucho. */
+const MARKERS_PER_SWEEP = 200;
 
 /**
  * Vacía el texto vencido. No depende de que el agente esté prendido: apagarlo —por la variable del
@@ -203,8 +218,9 @@ async function purgeExpired(p: Pick<ProductionDeps, "db" | "now">): Promise<{ pu
 }
 
 /**
- * El barrido periódico: vacía el texto vencido y decide lo que quedó pendiente (un proceso que se
- * cayó, un pico de mensajes, un aviso que se perdió entre la ingesta y la cola). Una conversación que otro está decidiendo no se toca, y un mensaje ya
+ * El barrido periódico: vacía el texto vencido, recupera los avisos que se perdieron (también el
+ * primero de una conversación que el agente no conocía) y decide lo que quedó pendiente (un proceso
+ * que se cayó, un pico de mensajes, un aviso que se perdió entre la ingesta y la cola). Una conversación que otro está decidiendo no se toca, y un mensaje ya
  * decidido no se decide de nuevo: el barrido no duplica decisiones ni gasto. El texto vencido se
  * vacía también con el agente apagado, por la variable del servidor o por la configuración.
  * Fuera del despliegue de producción no se toca la base.
@@ -215,6 +231,11 @@ export async function sweep(p: ProductionDeps, options: { limit: number }): Prom
   if (cleaned === null) return NOTHING;
   const { purged, current } = cleaned;
   const mode = effectiveMode(runtimeMode(p.env), current?.config ?? null);
+  // Los avisos que se perdieron entre la ingesta y la cola: se anotan los que están dentro del plazo. Apagado no se
+  // anota nada, pero la marca no queda guardada. Si esto falla, el barrido sigue: lo intenta la pasada siguiente.
+  let recovered = 0;
+  try { recovered = (await recoverLostNotes(p.db, { maxAgeMinutes: mode === "apagado" || !current?.config ? null : current.config.maxAgeMinutes, limit: MARKERS_PER_SWEEP })).noted; }
+  catch { console.error("[agent-runtime] no se pudieron mirar los avisos perdidos"); }
   if (mode === "apagado") return { ...NOTHING, purged };
   const deadline = p.enteredAt.getTime() + RUN_BUDGET_MS - 2 * CALL_MAX_MS;
   // Un mensaje del cliente cuyo aviso se perdió entre la ingesta y la cola: se encuentra acá.
@@ -227,5 +248,5 @@ export async function sweep(p: ProductionDeps, options: { limit: number }): Prom
     if (!outcome.ran) { if (outcome.reason === "off") break; continue; }
     ran++; turns += outcome.turns; if (outcome.failed) failed++;
   }
-  return { mode, pending: ids.length, ran, turns, failed, purged };
+  return { mode, pending: ids.length, ran, turns, failed, purged, recovered };
 }

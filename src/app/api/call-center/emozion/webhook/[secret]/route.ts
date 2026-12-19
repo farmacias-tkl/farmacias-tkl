@@ -25,6 +25,7 @@ import {
   normalizeMessageUpdate,
   inboxExternalId,
   conversationExternalId,
+  normalizeExternalAssigneeType,
   SUPPORTED_EVENTS,
 } from "@/lib/call-center/emozion-mappers";
 import { processWebhookEvent, retryPendingEvents } from "@/lib/call-center/processor";
@@ -37,7 +38,8 @@ import {
 // r2-config (no r2): el webhook NO debe cargar @aws-sdk/client-s3 (B6.3-C2c).
 import { getR2Config } from "@/lib/integrations/r2-config";
 import { safeErrorCode } from "@/lib/call-center/safe-error";
-import { EMOZION_ACCOUNT_ID, agentWorkOf, noteAgentWork, pauseSeenIn, runtimeMode } from "@/lib/agent/runtime/trigger";
+import { EMOZION_ACCOUNT_ID, agentWorkOf, pauseSeenIn, runtimeMode } from "@/lib/agent/runtime/trigger";
+import { agentMarkerOf, noteEventWork, withAgentMarker } from "@/lib/agent/runtime/lost-notes";
 import { failureCode } from "@/lib/agent/runtime/failure-code";
 import { afterResponse } from "@/lib/after-response";
 
@@ -251,9 +253,21 @@ export async function POST(req: NextRequest, { params }: { params: { secret: str
     payload = buildDebugCapture(raw, env);
   }
 
+  // El agente (apagado por defecto). Lo que este evento trae y la ingesta no toma de un mensaje: la pausa del
+  // operador (de la lista cruda, entera: la ingesta la recorta a un máximo y la pausa podría quedar afuera) y si
+  // tiene una persona asignada. La base puede no tenerlo todavía.
+  const rawLabels = env.conversation?.labels;
+  const seenInEvent = { labels: pauseSeenIn(Array.isArray(rawLabels) ? (rawLabels as string[]) : null), human: normalizeExternalAssigneeType(env.conversation) === "USER" };
+  // Con el agente prendido por la variable del servidor, un mensaje público del cliente lleva en su evento una marca
+  // (el inbox y esas dos cosas; nada más) hasta que su aviso quedó anotado: si el aviso se pierde, lo encuentra el
+  // barrido (lost-notes.ts). Apagado, o con la captura de diagnóstico, el evento se guarda como siempre.
+  const marker = status === "RECEIVED" && !debugCaptureOn
+    ? agentMarkerOf({ mode: runtimeMode(process.env), eventType, customerMessage, inboxId: inboxExternalId(env.conversation, env.message), paused: seenInEvent.labels.length > 0, human: seenInEvent.human })
+    : null;
+
   // FALLBACK SEGURO: si no hubo payload mínimo normalizado, NO se guarda el body crudo.
   // Solo metadata + status IGNORED/ERROR. Las Dates del normalizado se serializan a ISO.
-  const payloadJson = payload ? JSON.parse(JSON.stringify(payload)) : undefined;
+  const payloadJson = payload ? JSON.parse(JSON.stringify(withAgentMarker(payload, marker))) : undefined;
 
   // B6.3-C2 — ORIGEN TRANSITORIO de adjuntos: SOLO con captura "on" EFECTIVA (copia lista),
   // status RECEIVED, message_created, debug apagado y con adjuntos. Va en su PROPIA columna en el
@@ -326,16 +340,16 @@ export async function POST(req: NextRequest, { params }: { params: { secret: str
       const work = result.status === "PROCESSED" ? agentWorkOf({ eventType, customerMessage, openStatus, recovered }) : null;
       if (work !== null && externalConversationId) {
         try {
-          const noted = await noteAgentWork(prisma, { mode: runtimeMode(process.env), work, externalConversationId, inboxId: inboxExternalId(env.conversation, env.message) });
+          // Si el propio mensaje del cliente traía la pausa o una persona, el aviso lo deja como ya visto: el barrido,
+          // que no recibe lo que traía el evento, no lo decide si la corrida inmediata no llega.
+          const held = customerMessage && (seenInEvent.labels.length > 0 || seenInEvent.human) ? { externalMessageId } : null;
+          // Anota el trabajo y saca la marca del evento. Si falla, la marca queda y lo encuentra el barrido.
+          const noted = await noteEventWork(prisma, { mode: runtimeMode(process.env), work, externalConversationId, inboxId: inboxExternalId(env.conversation, env.message), held });
           // Se decide después de contestarle a Emozion: la respuesta de este pedido no espera al modelo.
           // Si esta corrida no llega, lo toma el barrido periódico.
           if (noted) {
             const conversation = externalConversationId;
-            // La pausa del operador que venga en este mismo evento: la base puede no tenerla todavía.
-            const raw = env.conversation?.labels;
-            // La lista cruda del evento, entera: la ingesta la recorta a un máximo y la pausa podría quedar afuera.
-            const seen = { labels: pauseSeenIn(Array.isArray(raw) ? (raw as string[]) : null) };
-            afterResponse(import("@/lib/call-center/agent-runtime").then((m) => m.decideAfterMessage(prisma, conversation, enteredAt, seen)));
+            afterResponse(import("@/lib/call-center/agent-runtime").then((m) => m.decideAfterMessage(prisma, conversation, enteredAt, seenInEvent)));
           }
         } catch (e) {
           // El código sale de la lista cerrada del agente: el nombre de un error lo arma quien lo tira.

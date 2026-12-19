@@ -76,6 +76,41 @@ export async function markDirtyByExternalId(db: RuntimeDb, externalConversationI
   return changed > 0;
 }
 
+/** Un mensaje con algo adentro (texto o adjunto): lo que la foto toma como disparador (snapshot.ts). */
+const HAS_CONTENT = `(m.body ~ '\\S' OR m."mediaType" IS NOT NULL OR m."mediaUrl" IS NOT NULL OR EXISTS (SELECT 1 FROM "ConversationAttachment" f WHERE f."messageId" = m.id))`;
+const LAST_CUSTOMER = `m.author = 'CUSTOMER' AND NOT m."isPrivate" ORDER BY m."sentAt" DESC, m."createdAt" DESC, m.id DESC LIMIT 1`;
+
+/**
+ * Anota el trabajo de un mensaje cuyo evento traía la pausa del operador o una persona asignada.
+ * La ingesta no toma eso de un mensaje, y la base puede no tenerlo todavía: si la corrida inmediata
+ * (que sí recibe lo que traía el evento) no llega a decidir, el barrido retomaría el trabajo sin
+ * saberlo. Por eso el aviso mismo, en una sola sentencia, deja ese mensaje como ya visto: quien
+ * tome el trabajo sin lo que traía el evento no tiene nada que decidir. Y le saca el permiso a quien
+ * estuviera decidiendo esa conversación con lo de antes: su próxima salida no sale (heldBack) y no
+ * guarda nada.
+ *
+ * Vale solo si ese mensaje sigue siendo el último del cliente: una pausa que vino con un mensaje
+ * anterior no deja visto el que entró después (ese trae la suya). Si no, es un aviso común.
+ */
+export async function markHeldByExternalId(db: RuntimeDb, externalConversationId: string, inboxId: string | null, externalMessageId: string | null): Promise<boolean> {
+  const changed = await db.$executeRawUnsafe(
+    `WITH conv AS (SELECT c.id FROM "Conversation" c WHERE c."externalConversationId" = $1),
+       last_any AS (SELECT m."externalMessageId" AS ext FROM "ConversationMessage" m JOIN conv ON m."conversationId" = conv.id WHERE ${LAST_CUSTOMER}),
+       last_content AS (SELECT m.id FROM "ConversationMessage" m JOIN conv ON m."conversationId" = conv.id WHERE ${HAS_CONTENT} AND ${LAST_CUSTOMER}),
+       seen AS (SELECT lc.id FROM last_content lc WHERE (SELECT ext FROM last_any) = $3::text)
+     INSERT INTO "AgentConversationState" ("conversationId", "inboxId", "dirtySeq", "lastTriggerMessageId", "updatedAt")
+     SELECT conv.id, $2, 1, (SELECT id FROM seen), ${NOW} FROM conv
+     ON CONFLICT ("conversationId") DO UPDATE SET "dirtySeq" = "AgentConversationState"."dirtySeq" + 1,
+       "inboxId" = COALESCE(EXCLUDED."inboxId", "AgentConversationState"."inboxId"),
+       "lastTriggerMessageId" = COALESCE(EXCLUDED."lastTriggerMessageId", "AgentConversationState"."lastTriggerMessageId"),
+       "leaseToken" = CASE WHEN EXCLUDED."lastTriggerMessageId" IS NULL THEN "AgentConversationState"."leaseToken" END,
+       "leaseUntil" = CASE WHEN EXCLUDED."lastTriggerMessageId" IS NULL THEN "AgentConversationState"."leaseUntil" END,
+       "updatedAt" = ${NOW}`,
+    externalConversationId, inboxId, externalMessageId,
+  );
+  return changed > 0;
+}
+
 /**
  * La conversación se abrió: vuelve a la cola, solo si el agente ya la conocía. No crea nada.
  * Devuelve si quedó anotado.
@@ -117,14 +152,18 @@ export async function requeueUnnoted(db: RuntimeDb, maxAgeMinutes: number): Prom
 
 /**
  * ¿Algo frena ahora las salidas de esa conversación? `PAUSED`: tiene la etiqueta de pausa.
- * `HUMAN_ASSIGNED`: la tiene una persona. `GONE`: ya no está. Lee una sola fila, por su clave: se
- * pregunta antes de cada salida al modelo o al mapa.
+ * `HUMAN_ASSIGNED`: la tiene una persona. `GONE`: ya no está, o (si se pasa el permiso de quien
+ * pregunta) el permiso ya no es suyo: otro tomó la conversación, o un mensaje que llegó con la
+ * pausa se lo sacó. Lee una sola fila, por su clave: se pregunta antes de cada salida al modelo o
+ * al mapa.
  */
-export async function heldBack(db: RuntimeDb, conversationId: string, agentSenderId: string | null): Promise<"PAUSED" | "HUMAN_ASSIGNED" | "GONE" | null> {
-  const rows = await db.$queryRawUnsafe<Array<Pick<RuntimeConversation, "status" | "externalAssigneeId" | "externalAssigneeType" | "assignedToUserId" | "externalLabels">>>(
-    `SELECT status::text AS status, "externalAssigneeId", "externalAssigneeType", "assignedToUserId", "externalLabels" FROM "Conversation" WHERE id = $1`, conversationId);
+export async function heldBack(db: RuntimeDb, conversationId: string, agentSenderId: string | null, token?: string | null): Promise<"PAUSED" | "HUMAN_ASSIGNED" | "GONE" | null> {
+  const rows = await db.$queryRawUnsafe<Array<Pick<RuntimeConversation, "status" | "externalAssigneeId" | "externalAssigneeType" | "assignedToUserId" | "externalLabels"> & { leaseToken: string | null }>>(
+    `SELECT c.status::text AS status, c."externalAssigneeId", c."externalAssigneeType", c."assignedToUserId", c."externalLabels", st."leaseToken"
+     FROM "Conversation" c LEFT JOIN "AgentConversationState" st ON st."conversationId" = c.id WHERE c.id = $1`, conversationId);
   const row = rows[0];
   if (row === undefined) return "GONE";
+  if (token != null && row.leaseToken !== token) return "GONE";
   if (hasPause(row.externalLabels)) return "PAUSED";
   return assigneeOf(row, agentSenderId).kind === "human" ? "HUMAN_ASSIGNED" : null;
 }

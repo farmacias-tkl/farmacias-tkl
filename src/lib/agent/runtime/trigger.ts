@@ -14,7 +14,7 @@
  * respuestas) todavía no existen: pedirlos por la variable es quedar apagado.
  */
 import { PAUSE_LABEL } from "../core/gate-patterns";
-import { hasPause, isMissingAgentTables, markDirtyByExternalId, markDirtyKnownByExternalId, type RuntimeDb } from "./store";
+import { hasPause, isMissingAgentTables, markDirtyByExternalId, markDirtyKnownByExternalId, markHeldByExternalId, type RuntimeDb } from "./store";
 
 export type RuntimeMode = "apagado" | "sombra";
 
@@ -52,14 +52,21 @@ export function agentWorkOf(e: { eventType: string; customerMessage: boolean; op
 }
 
 /**
+ * El evento de ese mensaje traía la pausa del operador o una persona asignada, y la base puede no
+ * tenerlo todavía: el aviso deja ese mensaje como ya visto (store.ts, markHeldByExternalId).
+ */
+export interface HeldInEvent { externalMessageId: string | null }
+
+/**
  * Deja anotado el trabajo. Devuelve si quedó anotado. Una reapertura solo vuelve a poner en la
  * cola una conversación que el agente ya conocía: no crea nada. Con el gate sin aplicar no hay
  * dónde anotar, y no es un error.
  */
-export async function noteAgentWork(db: RuntimeDb, input: { mode: RuntimeMode; work: AgentWork; externalConversationId: string; inboxId: string | null }): Promise<boolean> {
+export async function noteAgentWork(db: RuntimeDb, input: { mode: RuntimeMode; work: AgentWork; externalConversationId: string; inboxId: string | null; held?: HeldInEvent | null }): Promise<boolean> {
   if (input.mode !== "sombra" || input.work === null) return false;
   try {
-    return input.work === "reopening" ? await markDirtyKnownByExternalId(db, input.externalConversationId) : await markDirtyByExternalId(db, input.externalConversationId, input.inboxId);
+    if (input.work === "reopening") return await markDirtyKnownByExternalId(db, input.externalConversationId);
+    return input.held != null ? await markHeldByExternalId(db, input.externalConversationId, input.inboxId, input.held.externalMessageId) : await markDirtyByExternalId(db, input.externalConversationId, input.inboxId);
   } catch (e) { if (isMissingAgentTables(e)) return false; throw e; }
 }
 
