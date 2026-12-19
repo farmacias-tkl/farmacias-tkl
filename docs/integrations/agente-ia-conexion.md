@@ -31,7 +31,11 @@ la vez quedan en fila, y el registro de auditoría lleva como modo anterior el d
 inmediatamente anterior.
 
 Una versión vale para los mensajes que entran **después** de guardarla: prender el agente, o cambiarle
-la configuración, no lo hace decidir lo que ya estaba en la conversación.
+la configuración, no lo hace decidir lo que ya estaba en la conversación. Se mide con la hora en que el
+mensaje entró a la plataforma, no con la que le puso Emozion. Si Dirección guarda otra versión mientras
+una decisión está en curso, esa decisión no vale (`STALE`): no se guarda su texto ni se decide de nuevo.
+Y si la versión nueva apaga un uso del mapa, la decisión en curso no consulta más el mapa desde ese
+momento.
 
 La cuenta de Emozion no se configura: es la única que acepta la ingesta (`EMOZION_ACCOUNT_ID`). Una
 configuración que nombre otra cuenta, o el mismo inbox en dos canales, no se guarda.
@@ -53,6 +57,22 @@ momento de preguntar). Es la misma regla que frena la evaluación (`eval/assembl
   `runtime/production.ts`). Si en el medio de una decisión Dirección apaga el agente o se marca una
   fuga, la llamada siguiente no sale y esa decisión queda descartada con el motivo (`SWITCHED_OFF`,
   `LEAK_GATE`, `LEAK_GATE_ERROR`).
+
+## La pausa del operador y una persona asignada
+
+- Una conversación con la etiqueta `ia_pausa`, o que tiene una persona (asignada en Emozion, o tomada
+  desde la bandeja de la plataforma, aunque en Emozion siga figurando un bot), no sale al modelo ni al
+  mapa. Se lee de la base **antes de cada salida**, no solo al empezar (`store.ts`, `heldBack`): si el
+  operador la pausa o la toma mientras se decide, la llamada siguiente no sale y la decisión queda
+  descartada con el motivo (`PAUSED`, `HUMAN_ASSIGNED`). Con una persona asignada tampoco sale nada
+  para leer un pedido. Si no se puede leer, no sale (`GONE`).
+- La ingesta no toma las etiquetas que vienen dentro de un mensaje (llegan con otro evento, que puede
+  venir después). Por eso el receptor le pasa al trabajador la pausa que traiga el propio evento
+  (`trigger.ts`, `pauseSeenIn`): ese mensaje queda visto como pausado, sin llamar al modelo, aunque
+  la base todavía no tenga la etiqueta.
+- Lo que no se ve desde acá: una pausa que todavía no llegó a la plataforma por ningún evento, una
+  salida que ya partió, y la que entra entre la última lectura y el registro de la decisión (queda
+  registrada; no se publica nada). Para publicar, la consulta en vivo a Emozion es condición.
 
 La pantalla Operación muestra el estado de la prueba. Consecuencia a tener presente: cargar una versión
 del conocimiento que cambie la lista de obras sociales deja al agente sin mandar nada al modelo hasta
@@ -214,17 +234,98 @@ turnos se usa recién cuando el agente publique respuestas.
 
 ## Aplicar el gate (lo hace Dirección, con respaldo)
 
+El archivo revisado es `prisma/gates/2026-12-19-agente-ia-conexion.sql` tal como está en el
+repositorio (fin de línea LF, 9.875 bytes), con SHA-256
+`0ebaacbef382c914f7bb1d038d9670ba0f0f862d4370133a250d465d0a3278c8`. Si el archivo que se va a pegar
+no da esa huella, no es el revisado (`git show <commit>:prisma/gates/2026-12-19-agente-ia-conexion.sql | sha256sum`).
+
 1. Respaldo de la base (una branch en Neon).
-2. Correr la comprobación «antes de aplicar» del encabezado del archivo.
-3. Ejecutar `prisma/gates/2026-12-19-agente-ia-conexion.sql` completo (es una transacción; solo crea
-   tablas, índices y restricciones nuevas). Espera como mucho 5 segundos por un bloqueo: si no lo
-   consigue se corta entero, sin dejar nada a medias, y se vuelve a correr. Lo único que toca una tabla
-   existente es la referencia a `Conversation`, que va última.
-4. Correr las comprobaciones «después de aplicar» del encabezado.
-5. Dejar el registro en AuditLog.
-6. Vuelta atrás: la sentencia del encabezado (borra solo las cuatro tablas nuevas).
+2. Con `AGENT_RUNTIME_MODE` sin cargar en Vercel: así las cuatro tablas quedan vacías hasta que
+   Dirección guarde la primera configuración. (Con la variable ya en `sombra` y este código
+   desplegado, un mensaje que entre justo después puede dejar una fila en la cola,
+   `AgentConversationState`, aunque no haya configuración; no se decide ni se publica nada.)
+3. Comprobar que el esquema es el esperado: `SELECT current_schema();` tiene que dar `public`.
+4. Correr la comprobación «antes de aplicar» del encabezado del archivo (en el editor de Neon, sin
+   los dos guiones del principio).
+5. Ejecutar el archivo completo, de una vez (es una transacción; solo crea tablas, índices y
+   restricciones nuevas). Lo único que toca una tabla existente es la referencia a `Conversation`,
+   que va última: necesita un bloqueo breve sobre esa tabla, y mientras lo espera o lo tiene, una
+   escritura de la ingesta sobre `Conversation` puede quedar esperando detrás. El gate espera como
+   mucho 5 segundos **por cada bloqueo**: si no lo consigue se corta entero, sin dejar nada a
+   medias, y se vuelve a correr (si el editor quedó con la transacción fallida, antes `ROLLBACK;`).
+6. Correr las comprobaciones «después de aplicar» del encabezado y la comprobación exacta de abajo.
+7. Dejar el registro en AuditLog.
 
 El código puede desplegarse antes o después del gate: apagado no usa las tablas.
+
+### Comprobación exacta después de aplicar
+
+Los conteos del encabezado dicen cuántas restricciones hay, no cuáles. Esta consulta (solo lectura)
+lista las claves, las referencias, las restricciones `CHECK` y los índices de las cuatro tablas con su
+definición. Tiene que devolver exactamente las 25 líneas de abajo, en cualquier orden. La prueba local
+(`runtime.smoke.ts`) corre esta misma consulta sobre una base con el gate aplicado y la compara con
+esta lista.
+
+```sql
+SELECT 'R ' || conrelid::regclass::text || ' ' || conname || ' ' || convalidated::text || ' ' || pg_get_constraintdef(oid) AS linea
+FROM pg_constraint
+WHERE contype IN ('c', 'f', 'p') AND conrelid IN ('"AgentConversationState"'::regclass, '"AgentTurn"'::regclass, '"AgentAction"'::regclass, '"AgentRuntimeConfig"'::regclass)
+UNION ALL
+SELECT 'I ' || indrelid::regclass::text || ' ' || pg_get_indexdef(indexrelid)
+FROM pg_index
+WHERE indrelid IN ('"AgentConversationState"'::regclass, '"AgentTurn"'::regclass, '"AgentAction"'::regclass, '"AgentRuntimeConfig"'::regclass)
+ORDER BY 1;
+```
+
+```text
+I "AgentAction" CREATE INDEX "AgentAction_conversationId_status_idx" ON public."AgentAction" USING btree ("conversationId", status)
+I "AgentAction" CREATE INDEX "AgentAction_providerMessageId_idx" ON public."AgentAction" USING btree ("providerMessageId")
+I "AgentAction" CREATE UNIQUE INDEX "AgentAction_dedupeKey_key" ON public."AgentAction" USING btree ("dedupeKey")
+I "AgentAction" CREATE UNIQUE INDEX "AgentAction_pkey" ON public."AgentAction" USING btree (id)
+I "AgentConversationState" CREATE INDEX "AgentConversationState_leaseUntil_idx" ON public."AgentConversationState" USING btree ("leaseUntil")
+I "AgentConversationState" CREATE UNIQUE INDEX "AgentConversationState_pkey" ON public."AgentConversationState" USING btree ("conversationId")
+I "AgentRuntimeConfig" CREATE UNIQUE INDEX "AgentRuntimeConfig_pkey" ON public."AgentRuntimeConfig" USING btree (number)
+I "AgentTurn" CREATE INDEX "AgentTurn_createdAt_idx" ON public."AgentTurn" USING btree ("createdAt")
+I "AgentTurn" CREATE INDEX "AgentTurn_mode_createdAt_idx" ON public."AgentTurn" USING btree (mode, "createdAt")
+I "AgentTurn" CREATE UNIQUE INDEX "AgentTurn_conversationId_triggerMessageId_key" ON public."AgentTurn" USING btree ("conversationId", "triggerMessageId")
+I "AgentTurn" CREATE UNIQUE INDEX "AgentTurn_id_conversationId_mode_key" ON public."AgentTurn" USING btree (id, "conversationId", mode)
+I "AgentTurn" CREATE UNIQUE INDEX "AgentTurn_pkey" ON public."AgentTurn" USING btree (id)
+R "AgentAction" AgentAction_kind_check true CHECK (((kind = ANY (ARRAY['nota'::text, 'etiqueta'::text])) OR ((kind = 'respuesta'::text) AND (mode = 'respuestas'::text))))
+R "AgentAction" AgentAction_mode_check true CHECK ((mode = ANY (ARRAY['sugerencias'::text, 'respuestas'::text])))
+R "AgentAction" AgentAction_pkey true PRIMARY KEY (id)
+R "AgentAction" AgentAction_status_check true CHECK ((status = ANY (ARRAY['prepared'::text, 'sent'::text, 'delivered'::text, 'read'::text, 'failed'::text, 'uncertain'::text])))
+R "AgentAction" AgentAction_turnId_conversationId_mode_fkey true FOREIGN KEY ("turnId", "conversationId", mode) REFERENCES "AgentTurn"(id, "conversationId", mode) ON DELETE CASCADE
+R "AgentConversationState" AgentConversationState_conversationId_fkey true FOREIGN KEY ("conversationId") REFERENCES "Conversation"(id) ON UPDATE CASCADE ON DELETE CASCADE
+R "AgentConversationState" AgentConversationState_pkey true PRIMARY KEY ("conversationId")
+R "AgentConversationState" AgentConversationState_seq_check true CHECK ((("doneSeq" >= 0) AND ("doneSeq" <= "dirtySeq")))
+R "AgentRuntimeConfig" AgentRuntimeConfig_pkey true PRIMARY KEY (number)
+R "AgentTurn" AgentTurn_conversationId_fkey true FOREIGN KEY ("conversationId") REFERENCES "AgentConversationState"("conversationId") ON UPDATE CASCADE ON DELETE CASCADE
+R "AgentTurn" AgentTurn_mode_check true CHECK ((mode = ANY (ARRAY['sombra'::text, 'sugerencias'::text, 'respuestas'::text])))
+R "AgentTurn" AgentTurn_pkey true PRIMARY KEY (id)
+R "AgentTurn" AgentTurn_status_check true CHECK ((status = ANY (ARRAY['DECIDIDO'::text, 'REEMPLAZADO'::text, 'DESCARTADO'::text, 'FALLO'::text])))
+```
+
+### Vuelta atrás
+
+Borra las cuatro tablas nuevas y lo registrado en ellas (la cola, las decisiones y las versiones de la
+configuración); nada más. Con el agente apagado, la ingesta sigue igual y el barrido tolera que no
+estén. Conviene correrla con el mismo límite de espera que el gate, porque al quitar la referencia
+también necesita un bloqueo sobre `Conversation`:
+
+```sql
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+DROP TABLE "AgentAction", "AgentTurn", "AgentConversationState", "AgentRuntimeConfig";
+COMMIT;
+```
+
+### Lo que queda guardado, con precisión
+
+Ninguna tabla copia el texto de un mensaje del cliente como un campo. Lo que el agente habría
+contestado, su nota y la decisión sí pueden reproducir partes de lo que el cliente escribió (un
+producto, una calle en una respuesta sobre el envío). Vencido el plazo, la pantalla deja de mostrarlo
+en el momento; el borrado físico lo hace el barrido siguiente (cada 5 minutos). Si el barrido no
+corre, el texto sigue guardado, sin mostrarse, hasta que corra.
 
 ## Variables y secretos nuevos (los carga Dirección; nunca en el repo)
 
@@ -239,11 +340,30 @@ Publicar: notas internas y respuestas, el adaptador de Emozion, las etiquetas `i
 de envíos inciertos y la identificación del bot del agente en las métricas del tablero (hoy sus
 mensajes llegarían como del menú; en sombra no hay ninguno).
 
-Condiciones para publicar que salen de la revisión de Codex y no hacen falta en sombra:
+Condiciones para publicar que salen de la revisión de Codex. En sombra son omisiones conocidas de la
+muestra o límites aceptados con una protección externa; no se publica nada:
 
-- Antes de publicar, mirar la conversación en vivo en Emozion (etiquetas y asignado). Hoy un
-  `message_created` sobre una conversación que ya existe no actualiza las etiquetas ni el asignado que
-  trae adentro: una pausa (`ia_pausa`) puesta justo antes puede no estar todavía en la base cuando se
-  decide. En sombra solo afecta a lo que queda registrado.
-- Contar como reservadas en el tope de gasto las decisiones en curso.
+- **Consulta en vivo a Emozion antes de publicar** (etiquetas, asignado, último mensaje). Un
+  `message_created` sobre una conversación que ya existe no actualiza en la base las etiquetas ni el
+  asignado que trae adentro. La pausa que venga en ese evento ya frena (ver arriba); el asignado
+  embebido y una pausa que todavía no llegó por ningún evento, no.
+- **Tope de gasto estricto.** Hoy la cuenta se hace antes de llamar y no hay una reserva guardada:
+  varias conversaciones decidiéndose a la vez pueden pasar el tope, y una llamada que el proveedor
+  aceptó y cuyo registro se perdió por una caída no queda contada. Hace falta una reserva guardada
+  antes de cada salida, con su día (tabla o columnas nuevas: otro gate). Mientras tanto, el tope de
+  gasto del workspace en la consola del proveedor es la protección. Una llamada sin anotar que se
+  reintenta al día siguiente se cuenta en el día del reintento.
+- **Primer aviso perdido.** Si falla la anotación del primer mensaje de una conversación que el agente
+  no conocía, el barrido no la encuentra: el inbox viene solo en el evento, y el evento procesado se
+  guarda sin su contenido. Recuperarlo pide dejar el inbox en el evento hasta confirmar la anotación
+  (toca la ingesta y su limpieza; sin cambios de tablas).
+- **Reapertura.** Si se pierde el aviso de la reapertura, o falla la decisión con la conversación ya
+  abierta, el mensaje que reabrió puede quedar sin decidir hasta el mensaje siguiente.
+- **El barrido y lo que no se puede decidir.** Un último mensaje vacío sin adjunto, o una conversación
+  de más de 1.000 mensajes, vuelven a la cola en cada pasada hasta que vence el plazo (no gasta: no
+  llama al modelo).
+- **Mensaje destrabado sin inbox.** Si el evento que destraba un mensaje pendiente no trae el inbox y
+  la conversación no tenía estado, ese mensaje queda como fuera de alcance.
+- **Con una persona asignada**, decidir si el agente sigue leyendo el pedido para la nota (hoy no sale
+  nada al modelo).
 - Conectar `message_updated` con las acciones publicadas.

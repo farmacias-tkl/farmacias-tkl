@@ -17,6 +17,7 @@
  */
 import assert from "node:assert/strict";
 import { execSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -197,6 +198,22 @@ async function main() {
       for (const c of afterChecks) assert.equal(await n(`SELECT (${c.sql})::bigint AS n`), c.expected, c.sql);
       // Y antes de aplicar esas mismas no daban eso: sirven para saber si el gate quedó.
       assert.ok(afterChecks.some((c) => /pg_constraint/.test(c.sql) && c.expected > 0));
+    });
+    await check("la comprobación exacta del documento (claves, referencias, restricciones e índices con su definición) da las líneas que el documento dice", async () => {
+      const doc = fs.readFileSync("docs/integrations/agente-ia-conexion.md", "utf8").replace(/\r\n/g, "\n");
+      const section = doc.slice(doc.indexOf("### Comprobación exacta después de aplicar"));
+      const sql = /```sql\n([\s\S]*?)```/.exec(section)?.[1].trim().replace(/;$/, "");
+      const expected = /```text\n([\s\S]*?)```/.exec(section)?.[1].trim().split("\n");
+      assert.ok(sql && expected);
+      assert.equal(expected.length, 25);
+      const got = (await q<{ linea: string }>(sql)).map((r) => r.linea);
+      assert.deepEqual([...got].sort(), [...expected].sort());
+      // Y distingue lo que los conteos del encabezado no: una restricción cambiada por otra que no frena nada.
+      assert.ok(expected.some((l) => l.includes(`AgentAction_kind_check true CHECK`) && l.includes(`'respuesta'`)));
+      assert.ok(expected.some((l) => l.includes(`FOREIGN KEY ("turnId", "conversationId", mode) REFERENCES "AgentTurn"(id, "conversationId", mode)`)));
+      // El documento nombra la huella del archivo que se revisó: es la de este archivo.
+      const sha = createHash("sha256").update(execSync(`git show HEAD:${GATE}`)).digest("hex");
+      assert.ok(doc.includes(sha), `el documento no nombra la huella del gate (${sha})`);
     });
     await check("migrate diff (base con el gate → schema.prisma): sin diferencias", async () => {
       const out = run(`npx prisma migrate diff --from-url "${TEST_URL}" --to-schema-datamodel prisma/schema.prisma --script`);
