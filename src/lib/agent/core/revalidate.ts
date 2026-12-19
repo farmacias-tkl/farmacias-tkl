@@ -17,7 +17,9 @@ import { fareText } from "./shipping-fare";
 import { ANSWERS, attachmentWithQuestion, conversationKey, fareTurn, faresByCode, orderFareTurn, insurerShippingTurn, redactedShipping, effectiveAction, effectiveBranchId, hoursNoticeFor, identityAction, shippingInfoFor, lastCustomerMessageId, lastPublicMessage, looseOrderSummaryAllowed, segmentMs, type Decision } from "./decide";
 import { runGates, windowClosed, type SilentReason } from "./gates";
 import type { KnowledgeSource } from "./model";
-import { CHAT_WEEK_PREFIX, OUT_OF_HOURS_PREFIX, isOpenAt } from "./call-center-hours";
+import { CHAT_WEEK_PREFIX, OUT_OF_HOURS_PREFIX, closedWaitText, isOpenAt } from "./call-center-hours";
+import { INSURER_UNDER_REVIEW_ORDER_TEXT, INSURER_UNDER_REVIEW_TEXT } from "./insurer-reply";
+import { SERVICE_PRODUCT_TEXT } from "./service-flow";
 import { isWaiting, ORDER_TEXT_REASONS, waitNoticeText } from "./order-flow";
 import { hasOrder, type OrderForm } from "./order-form";
 import { withoutHandoff } from "./handoff";
@@ -71,6 +73,13 @@ export function revalidate(decision: Decision, whole: ConversationSnapshot, deps
     if (identityAction(s.config.mode, s.config.enabledTopics) !== "reply") return { action: "recalculate", reason: "MODE_NO_LONGER_ALLOWS" };
     const still = hoursNoticeFor({ ...decision, text: null, template: null }, whole, deps);
     if (still === null || still.text !== decision.text) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
+  }
+  // Los avisos fijos de una derivación que dicen cuándo le responden (precisión de Dirección): «en breve» o «a la brevedad» no salen con el
+  // chat cerrado, ni «apenas retomemos, mañana a las 9» con el chat atendiendo o al otro día. Tiene que ser el texto del horario de ahora.
+  if (decision.action === "derive" && decision.text !== null && (decision.template === "SERVICE_PRODUCT" || decision.template === "INSURER_UNDER_REVIEW" || decision.template === "INSURER_UNDER_REVIEW_ORDER")) {
+    const callCenter = deps.knowledge?.callCenter?.(new Date(s.now)) ?? null;
+    const text = decision.text;
+    if (![SERVICE_PRODUCT_TEXT, INSURER_UNDER_REVIEW_TEXT, INSURER_UNDER_REVIEW_ORDER_TEXT].some((fixed) => text.endsWith(closedWaitText(fixed, callCenter)))) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
   }
   // El horario del chat dicho por un día ("hoy", "mañana", "el lunes") es de la fecha en que se decidió: si cambió el día, se arma de nuevo.
   if (decision.template === "CHAT_HOURS" && decision.text !== null && arDay(decision.decidedAt) !== arDay(s.now) && !decision.text.includes(CHAT_WEEK_PREFIX)) {

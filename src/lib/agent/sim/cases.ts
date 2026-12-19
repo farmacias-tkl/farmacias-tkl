@@ -54,6 +54,8 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
     content.atencionCallCenter = [...[1, 2, 3, 4, 5].map((dia) => ({ dia, franjas: [{ from: "09:00", to: "19:00" }] })), { dia: 6, franjas: [{ from: "08:00", to: "13:00" }] }, { dia: 7, franjas: [] }, { dia: 8, franjas: [] }];
     content.horarioPedidos = [{ branchId: BRANCH_B, franjas: [{ from: "09:30", to: "18:00" }] }];
   }),
+  /** La hoja del Call Center con el martes cargado y nada más: de noche se sabe que está cerrado, y no cuándo se retoma. */
+  call_center_solo_el_martes: () => variant((content) => { content.atencionCallCenter = [{ dia: 2, franjas: [{ from: "09:00", to: "19:00" }] }]; }),
   /** Con la hoja "Envíos en días especiales": el 24 y el 31 se entrega hasta las 14, y el sábado 26 no hay envíos. */
   envios_especiales: () => variant((content) => {
     content.atencionCallCenter = [...[1, 2, 3, 4, 5].map((dia) => ({ dia, franjas: [{ from: "09:00", to: "19:00" }] })), { dia: 6, franjas: [{ from: "08:00", to: "13:00" }] }, { dia: 7, franjas: [] }, { dia: 8, franjas: [] }];
@@ -388,6 +390,9 @@ const SHIPPING_TEXT = "Sí, hacemos envíos a domicilio en CABA, Munro y San Mig
 /** El mismo, con el chat cerrado: sin «en breve». */
 const SHIPPING_TEXT_CLOSED = SHIPPING_TEXT.replace(" en breve.", ".");
 const GREETING = "¡Hola! ¿En qué te puedo ayudar?";
+/** Un martes a las 20:30 de Argentina: el chat cerró a las 19 y retoma el miércoles a las 9. */
+const NIGHT = "2026-12-15T23:30:00.000Z";
+const NIGHT_FULL_NOTICE = "En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9. Dejanos tu consulta o tu pedido y te respondemos apenas volvamos.";
 /** La prueba del 17/12: el 25 está a más de una semana. */
 const FERIADOS_BASE = "2026-12-17T15:00:00.000Z";
 const OPEN_25 = "El viernes 25 de diciembre, feriado, abren estas sucursales. En CABA: Ámbar y Jazmín, de 9 a 21. En Provincia: Rosal (Pueblo Inventado), de 9 a 13. Las demás están cerradas. Ese día no hay envíos.";
@@ -999,6 +1004,34 @@ export const CASES: readonly SimCase[] = [
   { name: "envio-pasa-la-direccion-fuera-de-horario-no-repite-el-aviso", group: "envios", knowledge: "con_call_center", base: "2026-12-15T23:30:00.000Z", state: A,
     messages: [c(0, "¿Hacen envíos?"), agente(1, `${SHIPPING_TEXT} En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9.`), c(2, "Los Inventados 742, Munro")],
     expect: { action: "derive", reason: "SHIPPING_COST", exactText: "Te respondemos mañana desde las 9.", priority: false } },
+  // Precisión de Dirección: fuera de horario, cuando hace falta una persona se dice cuándo se retoma la atención, sin prometer una respuesta inmediata.
+  // La consulta general de envío con el aviso ya dicho: no lo repite, y dice cuándo se le responde.
+  { name: "envio-fuera-de-horario-con-el-aviso-ya-dicho-dice-cuando-responde", group: "envios", knowledge: "con_call_center", base: NIGHT, state: A,
+    messages: [c(0, "¿Me recomendás algo para la tos?"), agente(1, NIGHT_FULL_NOTICE), c(2, "¿Hacen envíos?")],
+    expect: { action: "reply", reason: "SHIPPING_INFO", exactText: `${SHIPPING_TEXT_CLOSED} Te respondemos mañana desde las 9.` } },
+  // Cerrado y sin el dato de cuándo se retoma: ni «en breve» ni una hora.
+  { name: "envio-fuera-de-horario-sin-saber-cuando-retoma-no-dice-una-hora", group: "envios", knowledge: "call_center_solo_el_martes", base: NIGHT, state: A, messages: [c(0, "¿Hacen envíos?")],
+    expect: { action: "reply", reason: "SHIPPING_INFO", exactText: SHIPPING_TEXT_CLOSED } },
+  // Los dos avisos fijos que prometían una respuesta inmediata: con el chat cerrado dicen cuándo se retoma.
+  { name: "servicio-producto-puntual-fuera-de-horario-dice-cuando-retoma", group: "call_center", knowledge: "con_call_center", base: NIGHT, script: { classify: classify(null, "otro") }, messages: [c(0, "lo compré en otro lado, ¿me lo aplican?")],
+    expect: { action: "derive", reason: "SERVICE_PRODUCT_ASKED", needsHuman: true, exactText: "Un compañero del equipo te confirma apenas retomemos, mañana a las 9." } },
+  { name: "servicio-producto-puntual-en-horario-como-siempre", group: "call_center", knowledge: "con_call_center", script: { classify: classify(null, "otro") }, messages: [c(0, "lo compré en otro lado, ¿me lo aplican?")],
+    expect: { action: "derive", reason: "SERVICE_PRODUCT_ASKED", needsHuman: true, exactText: SERVICE_PRODUCT_TEXT } },
+  { name: "servicio-producto-puntual-fuera-de-horario-sin-saber-cuando-retoma", group: "call_center", knowledge: "call_center_solo_el_martes", base: NIGHT, script: { classify: classify(null, "otro") }, messages: [c(0, "lo compré en otro lado, ¿me lo aplican?")],
+    expect: { action: "derive", reason: "SERVICE_PRODUCT_ASKED", needsHuman: true, exactText: "Un compañero del equipo te confirma." } },
+  // Ese aviso se da una vez, lo haya dicho de día o de noche: la misma pregunta otra vez pasa sin repetirlo.
+  { name: "servicio-producto-puntual-fuera-de-horario-no-lo-repite", group: "call_center", knowledge: "con_call_center", base: NIGHT, script: { classify: classify(null, "otro") },
+    messages: [c(0, "lo compré en otro lado, ¿me lo aplican?"), agente(1, "Un compañero del equipo te confirma apenas retomemos, mañana a las 9."), c(2, "¿me lo aplican o no?")],
+    expect: { action: "derive", reason: "SERVICE_PRODUCT_ASKED", needsHuman: true, textExcludes: ["te confirma"] } },
+  { name: "obra-social-fuera-de-la-lista-fuera-de-horario-dice-cuando-retoma", group: "call_center", knowledge: "con_call_center", base: NIGHT, state: A, messages: [c(0, "¿Trabajan con la obra social Nebulosa?")],
+    expect: { action: "derive", reason: "INSURER_NOT_LISTED", gate: 15, exactText: "Gracias por tu consulta. Vamos a revisar si podemos atender tu obra social y te respondemos apenas retomemos, mañana a las 9." } },
+  { name: "obra-social-fuera-de-la-lista-con-un-pedido-fuera-de-horario-dice-cuando-retoma", group: "call_center", knowledge: "con_call_center", base: NIGHT, state: { ...A, orderMode: "pickup" }, messages: [c(0, "¿Trabajan con la obra social Nebulosa?")],
+    expect: { action: "derive", reason: "INSURER_NOT_LISTED", gate: 15, exactText: "Gracias por tu pedido. Vamos a revisar si podemos atender tu obra social y te respondemos apenas retomemos, mañana a las 9." } },
+  { name: "obra-social-fuera-de-la-lista-fuera-de-horario-sin-saber-cuando-retoma", group: "call_center", knowledge: "call_center_solo_el_martes", base: NIGHT, state: A, messages: [c(0, "¿Trabajan con la obra social Nebulosa?")],
+    expect: { action: "derive", reason: "INSURER_NOT_LISTED", gate: 15, exactText: "Gracias por tu consulta. Vamos a revisar si podemos atender tu obra social y te respondemos." } },
+  { name: "obra-social-fuera-de-la-lista-fuera-de-horario-no-lo-repite", group: "call_center", knowledge: "con_call_center", base: NIGHT, state: A,
+    messages: [c(0, "¿Trabajan con la obra social Nebulosa?"), agente(1, "Gracias por tu consulta. Vamos a revisar si podemos atender tu obra social y te respondemos apenas retomemos, mañana a las 9."), c(2, "¿Y con Nebulosa entonces?")],
+    expect: { action: "derive", reason: "INSURER_NOT_LISTED", gate: 15, textExcludes: ["Vamos a revisar", "a la brevedad", "en breve"] } },
   // Probar 17/12, caso 4: fuera de horario nunca queda sin texto. El aviso completo una vez; después, cuándo se le responde.
   { name: "fuera-de-horario-ya-avisado-dice-cuando-responde", group: "call_center", knowledge: "con_call_center", base: "2026-12-15T23:30:00.000Z", state: A,
     messages: [c(0, "¿Me recomendás algo para la tos?"), agente(1, "En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9. Dejanos tu consulta o tu pedido y te respondemos apenas volvamos."), c(2, "¿Y algo para la fiebre?")],

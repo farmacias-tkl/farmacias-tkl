@@ -57,7 +57,9 @@ export type InsurerOutcome =
   | { ok: true; template: Exclude<InsurerTemplate, "INSURER_UNDER_REVIEW" | "INSURER_UNDER_REVIEW_ORDER">; text: string; branchIds: string[]; named: string[]; all: boolean }
   | { ok: false; reason: InsurerDeriveReason };
 
-const UNDER_REVIEW = "Vamos a revisar si podemos atender tu obra social y te respondemos a la brevedad.";
+/** Con esto sigue el aviso de revisión, en horario y fuera de horario: sirve para no repetirlo. */
+export const INSURER_UNDER_REVIEW_START = "Vamos a revisar si podemos atender tu obra social y te respondemos";
+const UNDER_REVIEW = `${INSURER_UNDER_REVIEW_START} a la brevedad.`;
 /** Consulta sin pedido. */
 export const INSURER_UNDER_REVIEW_TEXT = `Gracias por tu consulta. ${UNDER_REVIEW}`;
 /** El cliente está haciendo un pedido, para retirar o con envío. */

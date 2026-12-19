@@ -50,7 +50,7 @@ import { GREETING_TEXT, isGreetingOnly } from "./greeting";
 import { branchLabel, dateSaid, hoursText, hoursWeekText, joinHoursTexts, namesOnlyBranch, openElsewhereText, type HoursDay } from "./hours-text";
 import { othersInZone } from "./branch-list";
 import { asksWhichOpen, openBranchesOn } from "./open-branches";
-import { ORDER_HOURS_PREFIX, OUT_OF_HOURS_PREFIX, answersLaterText, chatDayText, chatWeekText, isOpenAt, nextOpening, openNowText, orderHoursText, outOfHoursText, resumesAfterNoShippingDay, resumesText, type CallCenterDay } from "./call-center-hours";
+import { ORDER_HOURS_PREFIX, OUT_OF_HOURS_PREFIX, answersLaterText, chatDayText, chatWeekText, closedWaitText, isOpenAt, nextOpening, openNowText, orderHoursText, outOfHoursText, resumesAfterNoShippingDay, resumesText, type CallCenterDay } from "./call-center-hours";
 import { asksAddress, asksSeveralBranches, branchAddressText, mentionsBranch, withoutStreetWord } from "./branch-address";
 import { relevantPromotions } from "./promo-relevance";
 import { asksCap, asksCapClearly, asksClinical, COMPOUNDED_TEXT, insistsInText, MATTER_RULES, matterAction, matterInText, PAYMENT_RECEIPT_TEXT, saysCancellation, type MatterReason, type MatterTemplate } from "./operator-matters";
@@ -84,13 +84,13 @@ import {
 } from "./pii-filter";
 import { joinKey } from "../channel/types";
 import { MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION } from "./gate-patterns";
-import { INSURER_UNDER_REVIEW_ORDER_TEXT, INSURER_UNDER_REVIEW_TEXT, STATES_AN_AMOUNT, insurerOutcome, isPlainName, planBranches, type InsurerMode, type InsurerOutcome, type InsurerTemplate } from "./insurer-reply";
+import { INSURER_UNDER_REVIEW_ORDER_TEXT, INSURER_UNDER_REVIEW_START, INSURER_UNDER_REVIEW_TEXT, STATES_AN_AMOUNT, insurerOutcome, isPlainName, planBranches, type InsurerMode, type InsurerOutcome, type InsurerTemplate } from "./insurer-reply";
 import { checkDraft, INSURER_DENIAL, MAX_REPLY_CHARS, type PostRule } from "./post-rules";
 import type { RedactedRule } from "./facts";
 import { asksPrice, dayOptions, PRICE_ASK_TEXT, readQueries, redactedReply, type Query, type RedactedInfo } from "./redacted";
 import { asksForProduct, orderedInSegment, type ClaimSignals } from "./text-rules";
 import { ASSISTANT_IDENTITY_PREFIX, ASSISTANT_IDENTITY_TEXT, asksIdentity, dropClosingQuestion, isIdentityQuestion, statesIdentity } from "./tone-rules";
-import { askServicePlaceText, SERVICE_ASK_TEXT, SERVICE_PRODUCT_TEXT, asksIfDone, asksPaperwork, asksSpecificApplication, readPlace, readServiceDialog, serviceAnswer, serviceConditions, servicesAsked, servicesOf, type Place, type ServicesAsked } from "./service-flow";
+import { askServicePlaceText, SERVICE_ASK_TEXT, SERVICE_PRODUCT_START, SERVICE_PRODUCT_TEXT, asksIfDone, asksPaperwork, asksSpecificApplication, readPlace, readServiceDialog, serviceAnswer, serviceConditions, servicesAsked, servicesOf, type Place, type ServicesAsked } from "./service-flow";
 import { GENERAL_APPLICATIONS, placeOptions, readNamedPlace, serviceOptions, withoutDiscarded, type NamedPlace, type PlaceOption, type ServiceOption } from "./choices";
 import type { AgentMode, ConversationSnapshot, OrderMode, SnapshotMessage } from "./types";
 
@@ -756,9 +756,10 @@ export function shippingInfoFor(s: ConversationSnapshot, knowledge: KnowledgeSou
   // Lo de hoy, salvo que ya lo haya dicho por el día que preguntó.
   if (todayNotice !== null && (todaySpecial === undefined || days.days.length === 0)) parts.push(todayNotice);
   // Con el costo calculado por el código falta solo un dato y no hace falta nadie: se pide sin anunciar que el chat está cerrado (19/12). El aviso va si después lo tiene que confirmar una persona.
-  if (!(byCode && loaded.length > 0) && closed && callCenter !== null && !noticeAlreadySaid(s, knowledge, OUT_OF_HOURS_PREFIX, now)) {
+  if (!(byCode && loaded.length > 0) && closed && callCenter !== null) {
     const resumes = resumesText(callCenter.days, callCenter.time);
-    if (resumes !== null) parts.push(outOfHoursLead(resumes));
+    // Con el aviso ya dicho no se repite, y tampoco queda sin saber cuándo: va cuándo se le responde (precisión de Dirección).
+    if (resumes !== null) parts.push(noticeAlreadySaid(s, knowledge, OUT_OF_HOURS_PREFIX, now) ? answersLaterText(resumes) : outOfHoursLead(resumes));
   }
   const text = parts.join(" ");
   return text.length > MAX_REPLY_CHARS || leakCodes(text).length > 0 || mentionsContact(text, [...(s.contactNames ?? [])]) ? null : text;
@@ -1218,15 +1219,17 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   const handoff = { needsHuman: orderInProgress };
   // El aviso se da una vez: si ya está en la conversación, deriva sin repetirlo. Se mira la
   // conversación entera, como al buscar qué nombró: lo de un tramo anterior ya tuvo su aviso.
-  const notices: readonly string[] = [INSURER_UNDER_REVIEW_TEXT, INSURER_UNDER_REVIEW_ORDER_TEXT];
+  // Se reconoce por cómo empieza: con el chat cerrado termina con cuándo se retoma.
+  const notices: readonly string[] = [INSURER_UNDER_REVIEW_START];
   const alreadyNotified = publicMessages.some((m) => m.author === "agent" && m.text !== null && notices.some((n) => (m.text as string).includes(n)));
-  const notice = (text: string) => (mayReplyInsurer && !alreadyNotified ? withIdentity(text) : null);
+  // Con el chat cerrado no promete una respuesta «a la brevedad»: dice cuándo se retoma (precisión de Dirección).
+  const notice = (text: string) => (mayReplyInsurer && !alreadyNotified ? withIdentity(closedWaitText(text, knowledgeOrNull?.callCenter?.(new Date(s.now)) ?? null)) : null);
   // Lo último que hay es la respuesta del agente y el cliente no escribió después: no hay nada
   // que contestar. Sin esto, una segunda corrida sobre la misma conversación respondería otra vez.
   // Si lo último es el aviso de revisión, sigue: el pase a una persona tiene que quedar hecho.
   const lastAgentText = lastReply !== -1 && publicMessages[lastReply].author === "agent" ? publicMessages[lastReply].text ?? "" : null;
   // Lo mismo con el aviso del producto puntual de servicios: se deriva otra vez, sin repetir el texto.
-  if (lastAgentText !== null && sinceLastReply.length === 0 && lastAgentText.includes(SERVICE_PRODUCT_TEXT)) return derive("SERVICE_PRODUCT_ASKED", { topic: "servicios" });
+  if (lastAgentText !== null && sinceLastReply.length === 0 && lastAgentText.includes(SERVICE_PRODUCT_START)) return derive("SERVICE_PRODUCT_ASKED", { topic: "servicios" });
   if (lastAgentText !== null && sinceLastReply.length === 0 && !notices.some((n) => lastAgentText.includes(n))) {
     return { ...base, action: "silent", reason: "NO_CUSTOMER_MESSAGE" };
   }
@@ -1246,7 +1249,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   const afterAgent = lastReply !== -1 && publicMessages[lastReply].author === "agent" && (segmentStart === null || publicMessages[lastReply].at.getTime() >= segmentStart);
   // Tampoco si el agente dejó algo pendiente en este tramo (el presupuesto del magistral, el comprobante, una obra social en revisión).
   const leftPending = publicMessages.some((m) => m.author === "agent" && m.text !== null && (segmentStart === null || m.at.getTime() >= segmentStart)
-    && [COMPOUNDED_TEXT, PAYMENT_RECEIPT_TEXT, SERVICE_PRODUCT_TEXT, ...notices].some((t) => (m.text as string).includes(t)));
+    && [COMPOUNDED_TEXT, PAYMENT_RECEIPT_TEXT, SERVICE_PRODUCT_START, ...notices].some((t) => (m.text as string).includes(t)));
   if (afterAgent && !answersQuestion && !orderInProgress && !leftPending && !operatorAttended
     && sinceLastReply.length > 0 && sinceLastReply.every((m) => m.text !== null && m.attachment === null && isClosingOnly(m.text))) {
     if (publicMessages.some((m) => m.author === "agent" && m.text !== null && m.text.includes(FAREWELL_START))) return { ...base, action: "silent", reason: "FAREWELL_ALREADY_SAID" };
@@ -1836,8 +1839,9 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   // Servicios (14/12): pregunta si le aplican un medicamento o producto puntual ("¿me aplican X?",
   // "lo compré en otro lado, ¿me lo aplican?"). No lo contesta el agente: un texto fijo, una vez, y pasa a una persona.
   if ((topic === "servicios" || topic === null) && matter === null && asksSpecificApplication(turnQuery, topic === "servicios" && c.clear)) {
-    const said = publicMessages.some((m) => m.author === "agent" && m.text !== null && m.text.includes(SERVICE_PRODUCT_TEXT));
-    const text = effectiveAction(mode, "servicios", enabledTopics) === "reply" && !said ? withIdentity(SERVICE_PRODUCT_TEXT) : null;
+    const said = publicMessages.some((m) => m.author === "agent" && m.text !== null && m.text.includes(SERVICE_PRODUCT_START));
+    // Con el chat cerrado no promete «en breve»: dice cuándo se retoma (precisión de Dirección).
+    const text = effectiveAction(mode, "servicios", enabledTopics) === "reply" && !said ? withIdentity(closedWaitText(SERVICE_PRODUCT_TEXT, knowledgeOrNull?.callCenter?.(new Date(s.now)) ?? null)) : null;
     return derive("SERVICE_PRODUCT_ASKED", { ...known, topic: "servicios", topicEnabled: enabledTopics.includes("servicios"), template: text === null ? null : "SERVICE_PRODUCT", text });
   }
   if (redacted) {

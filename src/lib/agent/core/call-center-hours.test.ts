@@ -4,7 +4,7 @@
  *   npx tsx src/lib/agent/core/call-center-hours.test.ts
  */
 import assert from "node:assert/strict";
-import { chatDayText, chatWeekText, isOpenAt, nextOpening, orderHoursText, openNowText, outOfHoursText, resumesAfterNoShippingDay, resumesText, OUT_OF_HOURS_PREFIX, type CallCenterDay } from "./call-center-hours";
+import { chatDayText, chatWeekText, closedWaitText, isOpenAt, nextOpening, orderHoursText, openNowText, outOfHoursText, resumesAfterNoShippingDay, resumesText, OUT_OF_HOURS_PREFIX, type CallCenterDay } from "./call-center-hours";
 
 let passed = 0;
 const failures: string[] = [];
@@ -82,6 +82,26 @@ test("cuándo retoma: hoy más tarde, mañana, o el próximo día que atiende", 
   assert.equal(resumesText(days(2, [], [1]), "20:30"), null);
   // Ningún día de los próximos atiende.
   assert.equal(resumesText(days(1).map((d) => ({ ...d, ranges: [] })), "10:00"), null);
+});
+
+test("precisión de Dirección · un aviso que promete una respuesta inmediata, con el chat cerrado dice cuándo se retoma", () => {
+  const soon = "Un compañero del equipo te confirma en breve.", brief = "Vamos a revisar y te respondemos a la brevedad.";
+  // Atendiendo, queda como está.
+  assert.equal(closedWaitText(soon, { days: days(2), time: "10:00" }), soon);
+  // Cerrado: de noche, un sábado a la tarde, un domingo.
+  assert.equal(closedWaitText(soon, { days: days(2), time: "20:30" }), "Un compañero del equipo te confirma apenas retomemos, mañana a las 9.");
+  assert.equal(closedWaitText(brief, { days: days(6), time: "15:00" }), "Vamos a revisar y te respondemos apenas retomemos, el lunes a las 9.");
+  assert.equal(closedWaitText(soon, { days: days(7), time: "11:00" }), "Un compañero del equipo te confirma apenas retomemos, mañana a las 9.");
+  // Antes de abrir: hoy mismo.
+  assert.equal(closedWaitText(soon, { days: days(2), time: "08:10" }), "Un compañero del equipo te confirma apenas retomemos, hoy a las 9.");
+  // Cerrado y sin el dato de cuándo se retoma: ni la promesa ni una hora.
+  assert.equal(closedWaitText(soon, { days: days(2, [], [1]), time: "20:30" }), "Un compañero del equipo te confirma.");
+  assert.equal(closedWaitText(brief, { days: days(2, [], [1]), time: "20:30" }), "Vamos a revisar y te respondemos.");
+  // Sin la hoja, o sin el dato de hoy, no se sabe si está atendiendo: queda como está.
+  assert.equal(closedWaitText(soon, null), soon);
+  assert.equal(closedWaitText(soon, { days: days(2, [], [0]), time: "20:30" }), soon);
+  // Un texto que no promete nada no cambia.
+  assert.equal(closedWaitText("¿Me pasás el comprobante del pago?", { days: days(2), time: "20:30" }), "¿Me pasás el comprobante del pago?");
 });
 
 test("los avisos", () => {
