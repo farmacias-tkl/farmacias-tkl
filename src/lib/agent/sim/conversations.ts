@@ -27,7 +27,7 @@ import type { AttachmentKind } from "../core/types";
 import { scriptedGeoClient, type GeoScript } from "../geo/scripted";
 import { rulesModel } from "../model/rules";
 import { scriptedModel, type Script } from "../model/scripted";
-import { runTurn, type StoredState } from "../runtime/turn";
+import { readStoredState, runTurn, type StoredState } from "../runtime/turn";
 import { buildSnapshot, type SimKnowledge, type SimMessage, type SimState } from "./runner";
 
 /** Cómo tiene que terminar un turno. */
@@ -195,8 +195,10 @@ export async function runConversation(conversation: Conversation, knowledge: Sim
     } });
     const maps = conversation.geo ? scriptedGeoClient(conversation.geo) : null;
     const snapshot = buildSnapshot(messages, { ...state, nowMinute: at }, base);
-    // Lo guardado pasa por un JSON, como va a pasar por la base.
-    const turn = await runTurn(snapshot, { model: counted, knowledge: knowledge.source, branchNames: { ...knowledge.branchNames }, ...(maps === null ? {} : { geo: maps.client }) }, stored === null ? null : JSON.parse(JSON.stringify(stored)) as StoredState);
+    // Lo guardado pasa por un JSON y por la lectura del estado, como va a pasar por la base. Una ficha que el motor dejó tiene que volver a entrar.
+    const back = stored === null ? null : readStoredState(JSON.parse(JSON.stringify(stored)));
+    if (stored !== null && back === null) throw new Error(`${conversation.name}: el estado guardado no vuelve a entrar (turno ${turns.length + 1})`);
+    const turn = await runTurn(snapshot, { model: counted, knowledge: knowledge.source, branchNames: { ...knowledge.branchNames }, ...(maps === null ? {} : { geo: maps.client }) }, back);
     stored = turn.stored;
     // Una derivación puede llevar un aviso para el cliente ("Un compañero te responde…", el de fuera de horario): también le llega, se revisa antes de enviar y queda en el historial.
     const reply = (turn.decision.action === "reply" || turn.decision.action === "derive") && turn.decision.text !== null ? turn.decision.text : null;

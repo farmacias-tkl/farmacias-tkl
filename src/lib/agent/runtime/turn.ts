@@ -18,7 +18,7 @@
  */
 import type { Decision, DecideDeps } from "../core/decide";
 import { decideWithOrder, type OrderOutcome } from "../core/order-agent";
-import type { OrderForm } from "../core/order-form";
+import { parseOrderForm, type OrderForm } from "../core/order-form";
 import type { ConversationSnapshot } from "../core/types";
 
 /** Sube cuando cambia la forma de lo guardado. Un estado de otra versión no se usa. */
@@ -46,11 +46,13 @@ const isObject = (value: unknown): value is Record<string, unknown> => typeof va
 /**
  * El estado como salió de la base. `null` si no tiene la forma o es de otra versión: entonces el
  * turno se decide leyendo la conversación entera, que es más lento pero no inventa nada.
+ * La ficha tiene que tener exactamente la forma de una ficha (`parseOrderForm`): una dañada tampoco se usa.
  */
 export function readStoredState(value: unknown): StoredState | null {
   if (!isObject(value) || value.v !== STORED_STATE_VERSION || !("form" in value) || !("context" in value)) return null;
-  if (value.form !== null && !isObject(value.form)) return null;
-  return { v: STORED_STATE_VERSION, form: value.form as OrderForm | null, context: value.context };
+  const form = value.form === null ? null : parseOrderForm(value.form);
+  if (value.form !== null && form === null) return null;
+  return { v: STORED_STATE_VERSION, form, context: value.context };
 }
 
 /**
