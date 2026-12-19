@@ -155,6 +155,24 @@ test("si el cliente tira, es un error: no se propaga ni se guarda el mensaje", a
   assert.deepEqual(r, { ok: false, failure: "error", usage: null });
 });
 
+test("una respuesta que no informa cuánto consumió queda sin costo estimado, no con costo cero", async () => {
+  const value = { topic: "horarios", intent: "consulta", clear: true, matter: null, contraceptive: false };
+  const recorded = async (res: ParseResponse) => {
+    const calls: Array<{ tokensUnknown?: boolean; inputTokens: number }> = [];
+    await anthropicModel({ conversationId: null, record: async (call) => { calls.push(call); }, client: fakeClient(() => res).client }).classify({ messages: safeMessages("¿A qué hora cierran?"), topics: TOPICS });
+    assert.equal(calls.length, 1);
+    return calls[0];
+  };
+  // Con el consumo informado, se anota tal cual.
+  const known = await recorded(response(value));
+  assert.equal(known.tokensUnknown, undefined); assert.equal(known.inputTokens, 120);
+  // Sin el bloque de consumo, o con algo que no es un número: la llamada se hizo y se pagó, pero no se sabe cuánto.
+  for (const usage of [undefined, null, {}, { input_tokens: "muchos", output_tokens: 30 }, { input_tokens: 120 }, { input_tokens: -1, output_tokens: 30 }]) {
+    const call = await recorded({ parsed_output: value, stop_reason: "end_turn", usage } as never);
+    assert.equal(call.tokensUnknown, true, JSON.stringify(usage));
+  }
+});
+
 test("un texto que no salió del filtro no se puede mandar", async () => {
   const { client, requests } = fakeClient(() => response({ supported: true }));
   await assert.rejects(async () => anthropicModel({ ...NO_LOG, client }).verify({ text: { text: "sin filtrar" } as never, entries: [] }), /no salió del filtro/);
