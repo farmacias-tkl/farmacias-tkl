@@ -35,6 +35,8 @@ let passed = 0;
 const failures: string[] = [];
 const pending: Promise<void>[] = [];
 function test(name: string, fn: () => Promise<void>) {
+  // Para correr una sola: ONLY="parte del nombre".
+  if (process.env.ONLY && !name.includes(process.env.ONLY)) return;
   pending.push(fn().then(
     () => { passed++; console.log(`  ✓ ${name}`); },
     (e) => { failures.push(name); console.error(`  ✗ ${name}: ${e instanceof Error ? e.message : String(e)}`); },
@@ -78,10 +80,9 @@ const FORBIDDEN: ReadonlyArray<[string, RegExp]> = [
 const OTHER_TOPICS: ReadonlyArray<[string | null | "*", RegExp]> = [
   // El aviso de fuera de horario, cuando se retoma después de un domingo o un feriado: va con cualquier derivación.
   ["*", /Domingos y feriados no hay envíos\./],
-  // Obras sociales: el plan anticonceptivos dice el beneficio general del plan, y la cobertura por zona pregunta a dónde iría.
+  // Obras sociales: el plan anticonceptivos dice el beneficio general del plan. La pregunta por la zona del envío ya no sale (tercera pasada, 23/12).
   ["obras_sociales", /El envío dentro de CABA es sin cargo\./],
   ["obras_sociales", /Podés retirar ahí o te lo enviamos: dentro de CABA es sin cargo\./],
-  ["obras_sociales", /¿A qué barrio o localidad sería el envío\?/],
   // Horarios: qué sucursales abren un feriado o un domingo.
   ["horarios", /Ese día no hay envíos\./],
   // Promociones y medios de pago: lo que dice la planilla.
@@ -233,12 +234,72 @@ test("con envíos y pedidos apagados, la consulta por los medios de pago se cont
     }
     if (before.reason === "PAYMENT_REPORTED") {
       const after = (await run(scoped(k.state, NONE))).decision;
-      assert.ok(after.action !== "reply" && after.needsHuman, `${k.name}: ${after.action} ${after.reason}`);
+      // Pasa a una persona sin texto: el comprobante no se pide ni se sugiere (tercera pasada, 23/12).
+      assert.ok(after.action === "derive" && after.needsHuman && !/comprobante/i.test(after.text ?? ""), `${k.name}: ${after.action} ${after.reason} «${after.text}»`);
       receipts++;
     }
   }
   assert.ok(informs >= 3 && receipts >= 1, `casos que informan medios de pago: ${informs}; que piden el comprobante: ${receipts}`);
   console.log(`    Informan los medios de pago con los temas apagados: ${informs} casos. Dejan de pedir el comprobante: ${receipts}.`);
+});
+
+// ── Ni zona, ni gratuidad por destino, ni comprobante (tercera pasada, 23/12): la configuración de diciembre ─────────────
+// Con envíos y pedidos apagados y el mapa completamente apagado, en modo respuesta y en modo sugerencia: ningún texto (ni el que le
+// llega al cliente ni el que se le sugiere al operador) resuelve a dónde se despacha, confirma un envío sin cargo a un destino, ni pide
+// el comprobante de un pago. Y la decisión no depende de qué sucursal despacha a cada zona: con las sucursales de despacho cambiadas de
+// zona (cada zona con la de la zona siguiente) tiene que dar exactamente lo mismo. La lista de zonas, que es lo que dice la planilla, no se toca.
+const BY_DESTINATION: ReadonlyArray<[string, RegExp]> = [
+  ["la pregunta por la zona del envío", /¿A qué barrio o localidad sería el envío\?/],
+  ["un envío sin cargo a un destino", /el envío a [^.]{1,80} es sin cargo|El envío a esa dirección es sin cargo/i],
+  ["el pedido de un comprobante", /comprobante/i],
+];
+const anyText = (d: Decision): string | null => (d.action === "reply" || d.action === "derive" || d.action === "suggest" ? d.text ?? null : null);
+const signature = (d: Decision) => [d.action, d.reason, anyText(d), d.needsHuman ?? null];
+type Zoned = { deliveryZones?: () => Array<{ originBranchId: string }> };
+const originsOf = (knowledge: { source: unknown }): string[] => [...new Set(((knowledge.source as Zoned | null)?.deliveryZones?.() ?? []).map((zone) => zone.originBranchId))];
+const withoutZones = <K extends { source: unknown }>(knowledge: K): K => {
+  const origins = originsOf(knowledge), zones = (knowledge.source as Zoned).deliveryZones!();
+  return { ...knowledge, source: { ...(knowledge.source as object), deliveryZones: () => zones.map((zone) => ({ ...zone, originBranchId: origins[(origins.indexOf(zone.originBranchId) + 1) % origins.length] })) } };
+};
+/** Con más de una sucursal de despacho: ahí cambiar de zona cambia quién despacha. */
+const hasZones = (knowledge: { source: unknown }): boolean => originsOf(knowledge).length > 1;
+
+test("con envíos y pedidos apagados, respondiendo o sugiriendo: ningún texto depende de la zona de despacho, de un envío sin cargo a un destino ni de un comprobante", async () => {
+  const problems: string[] = [];
+  let runs = 0, zoned = 0, turns = 0;
+  const look = (where: string, d: Decision) => { const text = anyText(d); if (text !== null) for (const [what, pattern] of BY_DESTINATION) if (pattern.test(text)) problems.push(`${where}: ${d.action} con ${what}: «${text.slice(0, 140)}»`); };
+  for (const k of CASES) {
+    const knowledge = KNOWLEDGE[k.knowledge ?? "muestra"]();
+    const own = k.state?.mode ?? "reply";
+    if (own === "off") continue;
+    for (const mode of own === "suggest" ? (["suggest"] as const) : ([own, "suggest"] as const)) {
+      const state = { ...scoped(k.state, NONE), mode };
+      const run = async (kn: typeof knowledge) => (await simulate({ ...k, state }, kn, { base: new Date(k.base ?? DEFAULT_BASE) })).decision;
+      const d = await run(knowledge);
+      runs++;
+      look(`${k.name} [${mode}]`, d);
+      if (!hasZones(knowledge)) continue;
+      zoned++;
+      const flat = await run(withoutZones(knowledge));
+      if (JSON.stringify(signature(flat)) !== JSON.stringify(signature(d))) problems.push(`${k.name} [${mode}]: cambia con la sucursal que despacha a cada zona: ${JSON.stringify(signature(d)).slice(0, 150)} / con otra ${JSON.stringify(signature(flat)).slice(0, 150)}`);
+    }
+  }
+  for (const conversation of CONVERSATIONS) {
+    const knowledge = KNOWLEDGE[conversation.knowledge ?? "muestra"]();
+    const steps = conversation.steps.map((step) => ("state" in step && step.state.enabledTopics !== undefined ? { state: { ...step.state, enabledTopics: step.state.enabledTopics.filter((t) => !OFF_TOPICS.includes(t)) } } : step));
+    for (const style of ["actual", "redactado"] as const) for (const mode of ["reply", "suggest"] as const) {
+      const run = (kn: typeof knowledge) => runConversation({ ...conversation, steps, state: { ...scoped(conversation.state, NONE), mode } }, kn, style);
+      const result = await run(knowledge);
+      const where = `${conversation.name} [${style}, ${mode}]`;
+      for (const turn of result.turns) { turns++; look(`${where} turno ${turn.n}`, turn.decision); }
+      if (!hasZones(knowledge)) continue;
+      const flat = await run(withoutZones(knowledge));
+      result.turns.forEach((turn, i) => { const other = flat.turns[i]; if (other === undefined || JSON.stringify(signature(other.decision)) !== JSON.stringify(signature(turn.decision))) problems.push(`${where} turno ${turn.n}: cambia con la sucursal que despacha a cada zona: ${JSON.stringify(signature(turn.decision)).slice(0, 150)} / con otra ${other === undefined ? "nada" : JSON.stringify(signature(other.decision)).slice(0, 150)}`); });
+    }
+  }
+  assert.deepEqual(problems.slice(0, 14), [], `${problems.length} problemas`);
+  assert.ok(zoned >= 200, `corridas con más de una sucursal de despacho: ${zoned}`);
+  console.log(`    ${runs} corridas de casos (${zoned} comparadas contra las sucursales de despacho cambiadas de zona) y ${turns} turnos del banco, respondiendo y sugiriendo.`);
 });
 
 // ── Los recorridos que informó Codex (segunda pasada, 22/12) ─────────────────────────────────────────────
@@ -297,6 +358,59 @@ test("lo que informó Codex: una ficha guardada con un retiro no se reanuda cuan
     assert.deepEqual(last.geoSent, [], `${where}: al mapa`);
     assert.ok(!/^ORDER_/.test(last.decision.reason) || last.decision.action === "derive", `${where}: ${last.decision.action} ${last.decision.reason}`);
     assert.ok(last.decision.action !== "suggest", `${where}: sugiere «${last.decision.text}»`);
+  }
+});
+
+// ── Los recorridos que informó Codex (tercera pasada, 23/12), con otras palabras ─────────────────────────────────────────
+const DECEMBER = (mode: "reply" | "suggest"): SimState => ({ branchId: null, geolocation: "georef", geoUses: NONE, enabledTopics: offTopics, mode });
+const asked = async (name: string, mode: "reply" | "suggest", texts: string[], script: ReturnType<typeof reads>, style: "actual" | "redactado") => (await journey(name, DECEMBER(mode), texts.map(says), style, script)).turns;
+
+test("lo que informó Codex: con envíos apagados, una obra social consultada para un envío no se contesta según el destino: pasa a una persona, sin preguntar la zona", async () => {
+  const INSURER = reads(["obras_sociales"]);
+  const forms = [(x: string) => `Para envío a ${x}, ¿trabajan con Obra Social Alfa?`, (x: string) => `¿Trabajan con Obra Social Alfa? Es con envío a ${x}`, (x: string) => `Hola. Con delivery a ${x} aceptan Obra Social Alfa?`, (x: string) => `me lo mandan a domicilio a ${x},  toman Obra Social Alfa?`];
+  for (const style of ["actual", "redactado"] as const) for (const mode of ["reply", "suggest"] as const) for (const form of forms) {
+    const seen = new Set<string>();
+    for (const place of ["Belgrano", "Villa Ficticia", "Recoleta", "Pueblo Desconocido"]) {
+      const [turn] = await asked("obra-social-con-envio", mode, [form(place)], INSURER, style);
+      const where = `${style}, ${mode}, «${form(place)}»`;
+      assert.ok(turn.decision.needsHuman === true && turn.decision.action !== "reply", `${where}: ${turn.decision.action} ${turn.decision.reason} «${anyText(turn.decision)}»`);
+      assert.ok(!/trabajamos con|no trabajamos|barrio o localidad/i.test(anyText(turn.decision) ?? ""), `${where}: «${anyText(turn.decision)}»`);
+      seen.add(JSON.stringify(signature(turn.decision)));
+    }
+    assert.equal(seen.size, 1, `${style}, ${mode}, «${form("…")}»: la decisión cambia con el destino: ${[...seen].join(" / ").slice(0, 300)}`);
+  }
+  // Sin destino tampoco se pregunta la zona; y sin hablar de un envío, la obra social se contesta como siempre.
+  for (const style of ["actual", "redactado"] as const) {
+    const [bare] = await asked("obra-social-con-envio-sin-destino", "reply", ["¿Trabajan con Obra Social Alfa con envío a domicilio?"], INSURER, style);
+    assert.ok(bare.decision.needsHuman === true && !/barrio o localidad/i.test(anyText(bare.decision) ?? ""), `${style}: ${bare.decision.action} «${anyText(bare.decision)}»`);
+    const [plain] = await asked("obra-social-sin-envio", "reply", ["¿Trabajan con Obra Social Alfa?"], INSURER, style);
+    assert.ok(plain.decision.action === "reply" && /trabajamos con/i.test(plain.reply ?? ""), `${style}: ${plain.decision.action} ${plain.decision.reason} «${plain.reply}»`);
+  }
+});
+
+test("lo que informó Codex: con envíos apagados, el envío sin cargo del plan a un destino no se dice ni se sugiere; el beneficio general del plan sí", async () => {
+  const PLAN = reads(["obras_sociales", "envios"], { contraceptive: true });
+  for (const style of ["actual", "redactado"] as const) for (const mode of ["reply", "suggest"] as const) {
+    for (const place of ["Es para Caballito", "sería en Recoleta", "Vivo en Palermo", "Para Belgrano.  Gracias", "a Villa Ficticia"]) {
+      const turns = await asked("plan-con-destino", mode, ["Con Obra Social Alfa, las pastillas anticonceptivas tienen envío?", place], PLAN, style);
+      const where = `${style}, ${mode}, «${place}»`;
+      // El beneficio general es el texto de la planilla, por el tema obras sociales.
+      assert.ok(/dentro de CABA es sin cargo/i.test(anyText(turns[0].decision) ?? ""), `${where}: el beneficio general: «${anyText(turns[0].decision)}»`);
+      assert.ok(!/el env[ií]o a [^.]{1,80} es sin cargo|Caballito|Recoleta|Palermo|Belgrano/i.test(anyText(turns[1].decision) ?? ""), `${where}: ${turns[1].decision.action} «${anyText(turns[1].decision)}»`);
+      assert.ok(turns[1].decision.action !== "reply", `${where}: contestó ${turns[1].decision.reason}`);
+    }
+  }
+});
+
+test("lo que informó Codex: con pedidos y pagos apagado, quien avisa que pagó pasa a una persona sin que se pida ni se sugiera el comprobante", async () => {
+  const PAID = reads(["otra"], { matter: "pago_realizado" });
+  for (const style of ["actual", "redactado"] as const) for (const mode of ["reply", "suggest"] as const) {
+    for (const text of ["Ya hice la transferencia del pedido", "Hola, ya pagué el pedido", "listo,  ya transferí", "Te acabo de hacer la transferencia.", "ya aboné, avisen"]) {
+      const [turn] = await asked("pago-avisado", mode, [text], PAID, style);
+      const where = `${style}, ${mode}, «${text}»`;
+      assert.ok(turn.decision.action === "derive" && turn.decision.needsHuman === true, `${where}: ${turn.decision.action} ${turn.decision.reason}`);
+      assert.ok(!/comprobante/i.test(anyText(turn.decision) ?? ""), `${where}: «${anyText(turn.decision)}»`);
+    }
   }
 });
 
