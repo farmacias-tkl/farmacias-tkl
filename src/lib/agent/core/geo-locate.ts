@@ -40,6 +40,17 @@ export const geoOn = (config: GeoConfig, use: GeoUse): boolean => config.geoloca
 export function geoFor(config: GeoConfig, client: GeoClient | null | undefined, use: GeoUse): GeoClient | null {
   return geoOn(config, use) && client ? client : null;
 }
+type ShippingConfig = GeoConfig & { enabledTopics: readonly string[] };
+/**
+ * El permiso de los envíos se comprueba acá, y solo acá (segunda pasada, 22/12): con el tema "envíos" fuera del alcance no hay
+ * zona que ubicar ni costo que calcular, esté como esté el interruptor del servicio de mapas. Sin esto, con el tema apagado
+ * se calculaba igual y el importe quedaba en la nota del operador.
+ */
+export const shippingGeoOn = (config: ShippingConfig, use: "zone" | "fare"): boolean => config.enabledTopics.includes("envios") && geoOn(config, use);
+/** El servicio de mapas para un envío: la zona de un pedido con envío, o el cálculo del costo. */
+export function shippingGeoFor(config: ShippingConfig, client: GeoClient | null | undefined, use: "zone" | "fare"): GeoClient | null {
+  return shippingGeoOn(config, use) && client ? client : null;
+}
 
 /**
  * ¿Ese lugar del mapa (su localidad, su partido o comuna y su provincia) está en el barrio o la localidad que dijo el cliente?

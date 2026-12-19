@@ -57,7 +57,7 @@ import { asksCap, asksCapClearly, asksClinical, COMPOUNDED_TEXT, insistsInText, 
 import { clinicalTurn, menuInCharge, runGates, windowClosed, type DeriveReason, type GateOutcome, type SilentReason } from "./gates";
 import { haversineKm, type GeoClient } from "./geo";
 import { areaKey, isCityLocality, isPublicPlace, samePlaceName, searchArea } from "./geo-areas";
-import { deliveryFor, deliveryNow, geoFor, geoOn, knownPlaces, locateMessage, nearestToMessage, type DeliveryInfo } from "./geo-locate";
+import { deliveryFor, deliveryNow, geoFor, geoOn, knownPlaces, locateMessage, nearestToMessage, shippingGeoFor, shippingGeoOn, type DeliveryInfo } from "./geo-locate";
 import { areaSaid, destinationArea, withArea } from "./shipping-destination";
 import { fareOutcome, fareText, isCityZone, shippingPlace, toPersonText, SHIPPING_ASK_CROSS, SHIPPING_ASK_LOCALITY, SHIPPING_ASK_STREET, SHIPPING_ASK_STREET_AGAIN, SHIPPING_FREE_TEXT, type PersonWhy } from "./shipping-fare";
 import { PLACE_ASKS, answeredPlace, asksPlace, crossPlaces, placeAt, namesRecipient, placeText, streetOf, type PlaceAsk, type PlaceText } from "./geo-place";
@@ -912,7 +912,7 @@ function orderAddress(s: ConversationSnapshot, knowledge: KnowledgeSource): { pl
   return null;
 }
 /** ¿El costo del envío lo calcula el código? Hace falta el servicio de mapas prendido y la hoja "Zonas de envío". */
-export const faresByCode = (s: ConversationSnapshot, knowledge: KnowledgeSource | null): boolean => geoOn(s.config, "fare") && knowledge !== null && (knowledge.deliveryZones?.() ?? []).length > 0;
+export const faresByCode = (s: ConversationSnapshot, knowledge: KnowledgeSource | null): boolean => shippingGeoOn(s.config, "fare") && knowledge !== null && (knowledge.deliveryZones?.() ?? []).length > 0;
 
 /**
  * En el modo redactado (17/12), una consulta de envío que no es de un pedido sigue: la contesta el
@@ -1091,7 +1091,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
         : { ...base, gate: 14, action: allowed, reason: "PRICE_TO_PERSON", needsHuman: true, template: "PRICE_TO_PERSON", text: priceToPersonText(null, when, noticeSaid) };
     }
   }
-  const fareGeo = s.clock === true || insurerAside || !faresByCode(s, knowledgeOrNull) ? null : geoFor(s.config, deps.geo, "fare");
+  const fareGeo = s.clock === true || insurerAside || !faresByCode(s, knowledgeOrNull) ? null : shippingGeoFor(s.config, deps.geo, "fare");
   const fareAsked = gate.action === "derive" && gate.gate === 14 && gate.reason === "SHIPPING_COST" && fareGeo !== null && knowledgeOrNull !== null ? fareTurn(s, knowledgeOrNull, form) : null;
   // Con el plan y el barrio dichos no hace falta ubicar nada: va antes del cálculo, y no depende del servicio de mapas (19/12).
   const planArea = gate.action === "derive" && gate.gate === 14 && !insurerAside ? planAreaFor(s, knowledgeOrNull, form, fareGeo !== null) : null;

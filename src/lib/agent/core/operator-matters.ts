@@ -29,6 +29,12 @@ export function matterAction(mode: "off" | "suggest" | "reply" | string, enabled
   return mode !== "suggest" && enabledTopics.includes(ORDERS_AND_PAYMENTS_TOPIC) ? "reply" : "suggest";
 }
 
+/**
+ * ¿Corre la toma del pedido? Solo con el tema "pedidos y pagos" dentro del alcance (segunda pasada, 22/12). Antes, con el tema
+ * apagado se leían los productos y se armaba la ficha igual, y la pregunta siguiente quedaba como sugerencia.
+ */
+export const takesOrders = (config: { enabledTopics: readonly string[] }): boolean => config.enabledTopics.includes(ORDERS_AND_PAYMENTS_TOPIC);
+
 export type MatterReason = "PAYMENT_REPORTED" | "CANCELLATION" | "COMPOUNDED" | "INSURER_CAP";
 export type MatterTemplate = "ASK_PAYMENT_RECEIPT" | "COMPOUNDED_NOTICE";
 

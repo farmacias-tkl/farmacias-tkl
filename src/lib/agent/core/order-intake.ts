@@ -34,7 +34,7 @@ import {
 } from "./order-form";
 import { checkItems, MAX_MESSAGES, SAYS_PRESCRIPTION, SAYS_RECEIPT, summarizeOrder, wellFormed, type OrderSummaryResult } from "./order-summary";
 import type { GeoClient } from "./geo";
-import { deliveryFor, geoFor, geoOn, knownPlaces, nearestToMessage } from "./geo-locate";
+import { deliveryFor, geoFor, knownPlaces, nearestToMessage, shippingGeoFor, shippingGeoOn } from "./geo-locate";
 import { asksPlace, placeAt, placeText, type PlaceAsk, type PlaceText } from "./geo-place";
 import { NONE_OPEN_TODAY_TEXT, OPEN_TODAY_START, ORDER_TAKEN_TEXT, SUGGEST_PICKUP_ONE_END, SUGGEST_PICKUP_TWO_END, TOKEN_REMINDER_TEXT, askedIn, isWaitNotice, optionPromotionText } from "./order-texts";
 import { DEFAULT_PII_FILTER_CONFIG, PLACEHOLDER_LABELS, filterConversation, readSafeText, type FilteredMessage, type PiiCounts, type PiiFilterConfig } from "./pii-filter";
@@ -136,6 +136,14 @@ function readMode(text: string, answering: boolean): OrderMode | null {
 
 const clone = (form: OrderForm): OrderForm => JSON.parse(JSON.stringify(form)) as OrderForm;
 
+/**
+ * Sin la toma del pedido (el tema "pedidos y pagos" fuera del alcance): no se lee nada, no sale nada al modelo ni al servicio de
+ * mapas, y lo que quedó guardado de antes no se reanuda. La ficha que se devuelve está vacía.
+ */
+export function idleIntake(s: ConversationSnapshot): IntakeResult {
+  return { form: emptyForm(conversationKey(s), segmentMs(s) ?? 0), events: [], notice: null, consumed: false, seededSummary: null, suggested: [], askPlace: null, modelUsage: [], leakCodes: [], replaced: null };
+}
+
 export async function advanceOrderForm(prior: OrderForm | null, s: ConversationSnapshot, deps: IntakeDeps): Promise<IntakeResult> {
   const key = conversationKey(s);
   const start = segmentMs(s);
@@ -170,7 +178,7 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
   // Por reloj no hay ningún mensaje nuevo que ubicar: no sale nada al servicio de mapas.
   // Cada uso con su interruptor (19/12): la sucursal más cercana para retirar, y la zona del envío.
   const geo = s.clock === true ? null : geoFor(s.config, deps.geo, "nearness");
-  const zoneGeo = s.clock === true ? null : geoFor(s.config, deps.geo, "zone");
+  const zoneGeo = s.clock === true ? null : shippingGeoFor(s.config, deps.geo, "zone");
   const places = geo === null && zoneGeo === null ? [] : knownPlaces(knowledge);
   const finish = (): IntakeResult => {
     result.events = form.events.filter((e) => !known.has(e));
@@ -388,7 +396,7 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
       // La consulta por el costo sin un pedido la ubica la decisión (18/12, decide.ts), que además le contesta: acá no, para no buscar dos veces.
       if (zoneGeo !== null && knowledge !== null && readingLatest && form.mode.value === "delivery" && hasOrder(form) && (first || another || givesLocality)) {
         // Con el cálculo del costo apagado se identifica solo la zona: ni la distancia ni la tarifa (revisión de Codex).
-        const info = await deliveryFor(zoneGeo, place(), { zones: knowledge.deliveryZones?.() ?? [], doubtKm: knowledge.deliveryDoubtKm?.(), branchPoint: (id) => knowledge.branchPoint?.(id) ?? null, known: places, quote: geoOn(s.config, "fare") });
+        const info = await deliveryFor(zoneGeo, place(), { zones: knowledge.deliveryZones?.() ?? [], doubtKm: knowledge.deliveryDoubtKm?.(), branchPoint: (id) => knowledge.branchPoint?.(id) ?? null, known: places, quote: shippingGeoOn(s.config, "fare") });
         if (info !== null) form.delivery = { ...info, messageId: meta.messageId };
         if (info?.result === "ambigua" && !alreadyAsked("locality")) result.askPlace = "locality";
       }

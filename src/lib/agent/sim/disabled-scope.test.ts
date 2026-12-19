@@ -9,6 +9,11 @@
  * dirección o a su barrio, el pedido de la dirección para cotizar o una pregunta de la toma del pedido;
  * ni consultar el mapa por un uso apagado.
  *
+ * Y apagado es apagado por dentro (segunda pasada, 22/12): también con los tres usos del mapa PRENDIDOS,
+ * con esos temas fuera del alcance no se lee ningún producto (cero llamadas al extractor), no se arma
+ * una ficha ni una nota para el operador, no se calcula una tarifa (cero distancias) y al mapa sale solo
+ * lo que pregunta por una sucursal. Se mira lo que queda guardado y lo que se pidió, no solo el texto.
+ *
  * Lo que sí sigue saliendo con esos temas apagados es de otros temas prendidos, y está nombrado abajo
  * (`OTHER_TOPICS`): si aparece una frase nueva que habla de envíos, la prueba falla y hay que decidirla.
  * Simulador, sin red. Todos los datos son inventados.
@@ -17,10 +22,13 @@
  */
 import assert from "node:assert/strict";
 import type { Decision } from "../core/decide";
+import type { ExtractInput } from "../core/model";
+import { hasOrder, type OrderForm } from "../core/order-form";
+import { readSafeText } from "../core/pii-filter";
 import type { GeoScript } from "../geo/scripted";
-import { CASES, DEFAULT_BASE, KNOWLEDGE } from "./cases";
-import { CONVERSATIONS } from "./conversation-cases";
-import { runConversation } from "./conversations";
+import { CASES, DEFAULT_BASE, FARE_PLACES, KNOWLEDGE } from "./cases";
+import { CONVERSATIONS, reads } from "./conversation-cases";
+import { runConversation, type ConversationStep } from "./conversations";
 import { DEFAULT_TOPICS, simulate, type SimState } from "./runner";
 
 let passed = 0;
@@ -37,6 +45,8 @@ const OFF_TOPICS = ["envios", "pedidos_y_pagos"];
 type Uses = { nearness: boolean; zone: boolean; fare: boolean };
 const NEARNESS_ONLY: Uses = { nearness: true, zone: false, fare: false };
 const NONE: Uses = { nearness: false, zone: false, fare: false };
+const ALL: Uses = { nearness: true, zone: true, fare: true };
+const label = (uses: Uses) => (uses.fare ? "mapa entero" : uses.nearness ? "cercanía sola" : "sin mapa");
 
 /** El mismo estado, con los temas de envíos y de pedidos apagados y esos usos del mapa. `topics`: `false` deja los temas como estaban. */
 const scoped = (state: SimState | undefined, uses: Uses, topics = true): SimState => ({
@@ -93,6 +103,21 @@ function check(where: string, d: Decision, problems: string[]): void {
   }
 }
 
+/** Los temas por los que sí se puede consultar el mapa con envíos y pedidos apagados: dónde queda una sucursal, o dónde se hace un servicio. */
+const MAP_TOPICS: ReadonlyArray<string | null> = ["sucursales", "servicios"];
+/**
+ * Lo que no puede pasar por dentro con esos temas apagados, se le diga o no algo al cliente: leer productos, armar una ficha,
+ * dejar una nota, calcular una distancia, o ir al mapa por algo que no sea una sucursal.
+ */
+function inside(where: string, got: { decision: Decision; extracts: number; notes: ReadonlyArray<string | null>; form?: OrderForm; located: readonly string[]; distances: number }, problems: string[]): void {
+  if (got.extracts > 0) problems.push(`${where}: leyó productos (${got.extracts} llamadas al extractor)`);
+  for (const note of got.notes) if (note !== null) problems.push(`${where}: dejó una nota: «${note.replace(/\n/g, " | ").slice(0, 140)}»`);
+  if (got.form !== undefined && hasOrder(got.form)) problems.push(`${where}: quedó un pedido en la ficha`);
+  if (got.form !== undefined && got.form.delivery !== undefined) problems.push(`${where}: quedó un envío calculado en la ficha`);
+  if (got.distances > 0) problems.push(`${where}: pidió una distancia`);
+  if (got.located.length > 0 && !MAP_TOPICS.includes(got.decision.topic)) problems.push(`${where}: salió al mapa (${got.located.join(", ")}) y no era por una sucursal (${got.decision.topic ?? "ningún tema"}, ${got.decision.reason})`);
+}
+
 test("todos los casos, con envíos y pedidos apagados: nada de eso le llega al cliente, y el mapa no se consulta por un uso apagado", async () => {
   const problems: string[] = [];
   let wouldReply = 0, withMap = 0;
@@ -113,12 +138,22 @@ test("todos los casos, con envíos y pedidos apagados: nada de eso le llega al c
     const none = await run(scoped(k.state, NONE));
     check(`${k.name} [sin mapa]`, none.result.decision, problems);
     if (none.seen.length > 0) problems.push(`${k.name} [sin mapa]: salió al mapa ${none.seen.join(", ")}`);
+    // Con los tres usos prendidos: lo mismo. Y por dentro, en las tres configuraciones.
+    const all = await run(scoped(k.state, ALL));
+    check(`${k.name} [mapa entero]`, all.result.decision, problems);
+    for (const [uses, { result }] of [[NEARNESS_ONLY, near], [NONE, none], [ALL, all]] as const) {
+      inside(`${k.name} [${label(uses)}]`, {
+        decision: result.decision, extracts: result.modelCalls.filter((call) => call.task === "extract").length, notes: [result.order.note, result.note], form: result.order.form,
+        located: result.geoCalls.flatMap((call) => (call.kind === "locate" ? [call.text] : [])), distances: result.geoCalls.filter((call) => call.kind !== "locate").length,
+      }, problems);
+      if (result.order.events.length > 0) problems.push(`${k.name} [${label(uses)}]: la ficha registró cambios`);
+    }
   }
   assert.deepEqual(problems.slice(0, 12), [], `${problems.length} problemas`);
   // La prueba mira algo: hay muchos casos que con los temas prendidos contestan por envíos o por un pedido, y la cercanía sigue usando el mapa.
   assert.ok(wouldReply >= 300, `casos que contestan por envíos o pedidos con los temas prendidos: ${wouldReply}`);
   assert.ok(withMap >= 20, `casos que consultan el mapa por la cercanía: ${withMap}`);
-  console.log(`    ${CASES.length} casos × 2 configuraciones. Con los temas prendidos contestaban por envíos o pedidos: ${wouldReply}. Siguen consultando el mapa por la cercanía: ${withMap}.`);
+  console.log(`    ${CASES.length} casos × 3 configuraciones. Con los temas prendidos contestaban por envíos o pedidos: ${wouldReply}. Siguen consultando el mapa por la cercanía: ${withMap}.`);
 });
 
 test("todo el banco de conversaciones, en los dos modos, con envíos y pedidos apagados: turno por turno, lo mismo", async () => {
@@ -128,17 +163,80 @@ test("todo el banco de conversaciones, en los dos modos, con envíos y pedidos a
     const knowledge = KNOWLEDGE[conversation.knowledge ?? "muestra"]();
     // Si la conversación cambia el estado en el medio, los temas apagados siguen apagados.
     const steps = conversation.steps.map((step) => ("state" in step && step.state.enabledTopics !== undefined ? { state: { ...step.state, enabledTopics: step.state.enabledTopics.filter((t) => !OFF_TOPICS.includes(t)) } } : step));
-    for (const style of ["actual", "redactado"] as const) for (const uses of [NEARNESS_ONLY, NONE]) {
+    for (const style of ["actual", "redactado"] as const) for (const uses of [NEARNESS_ONLY, NONE, ALL]) {
       const maps = counting(conversation.geo);
       const result = await runConversation({ ...conversation, steps, state: scoped(conversation.state, uses), ...(maps.script === undefined ? {} : { geo: maps.script }) }, knowledge, style);
-      const label = `${conversation.name} [${style}, ${uses.nearness ? "cercanía sola" : "sin mapa"}]`;
-      for (const turn of result.turns) { turns++; check(`${label} turno ${turn.n}`, turn.decision, problems); }
-      if (maps.seen.some((q) => q.startsWith("R:"))) problems.push(`${label}: pidió una distancia`);
-      if (!uses.nearness && maps.seen.length > 0) problems.push(`${label}: salió al mapa ${maps.seen.join(", ")}`);
+      const where = `${conversation.name} [${style}, ${label(uses)}]`;
+      for (const turn of result.turns) {
+        turns++;
+        check(`${where} turno ${turn.n}`, turn.decision, problems);
+        inside(`${where} turno ${turn.n}`, { decision: turn.decision, extracts: turn.modelTasks.filter((task) => task === "extract").length, notes: [turn.note], located: turn.geoSent, distances: 0 }, problems);
+      }
+      if (maps.seen.some((q) => q.startsWith("R:"))) problems.push(`${where}: pidió una distancia`);
+      if (!uses.nearness && maps.seen.length > 0) problems.push(`${where}: salió al mapa ${maps.seen.join(", ")}`);
     }
   }
   assert.deepEqual(problems.slice(0, 12), [], `${problems.length} problemas`);
-  console.log(`    ${CONVERSATIONS.length} conversaciones × 2 modos × 2 configuraciones: ${turns} turnos.`);
+  console.log(`    ${CONVERSATIONS.length} conversaciones × 2 modos × 3 configuraciones: ${turns} turnos.`);
+});
+
+// ── Los recorridos que informó Codex (segunda pasada, 22/12) ─────────────────────────────────────────────
+const JARABE = (input: ExtractInput) => ({ items: input.messages.flatMap((m) => (/un jarabe inventado/i.test(readSafeText(m.text))
+  ? [{ message: m.n, span: "un jarabe inventado", product: "jarabe inventado", presentation: null, concentration: null, quantity: "un", kind: "item", contraceptive: false }] : [])) });
+const MAP: GeoScript = { places: { ...FARE_PLACES.places, "Hospital Inventado": FARE_PLACES.places!["Calle Inventada 1234"] }, km: FARE_PLACES.km ?? {} };
+const says = (text: string): ConversationStep => ({ from: "cliente", text, expect: { outcome: "derivacion" } });
+const offTopics = DEFAULT_TOPICS.filter((t) => !OFF_TOPICS.includes(t));
+async function journey(name: string, state: SimState, steps: ConversationStep[], style: "actual" | "redactado", script: ReturnType<typeof reads> = { ...reads(["otra"], { intent: "pedido" }), extract: JARABE }) {
+  const maps = counting(MAP);
+  const result = await runConversation({ name, about: name, knowledge: "envio_costo", base: DEFAULT_BASE, state, script, geo: maps.script as GeoScript, steps }, KNOWLEDGE.envio_costo(), style);
+  return { turns: result.turns, seen: maps.seen };
+}
+
+test("lo que informó Codex: con los dos temas apagados y el mapa entero prendido, «¿Cuánto sale el envío a Calle Inventada 1234?» no va al mapa ni deja un importe en la nota", async () => {
+  for (const style of ["actual", "redactado"] as const) {
+    const state: SimState = { branchId: null, geolocation: "georef", geoUses: ALL, enabledTopics: offTopics };
+    const { turns, seen } = await journey("costo-con-los-temas-apagados", state, [says("¿Cuánto sale el envío a Calle Inventada 1234?")], style, reads(["envios", "costo_envio"]));
+    assert.deepEqual(seen, [], `${style}: al mapa`);
+    assert.equal(turns[0].note, null, `${style}: la nota`);
+    assert.equal(turns[0].decision.needsHuman, true, `${style}: pasa a una persona`);
+    assert.ok(!/\$|sin cargo|calle/i.test(turns[0].reply ?? ""), `${style}: ${turns[0].reply}`);
+    // Con el tema prendido, la misma pregunta sí se calcula: la prueba mira algo.
+    const on = await journey("costo-con-los-temas-prendidos", { ...state, enabledTopics: DEFAULT_TOPICS }, [says("¿Cuánto sale el envío a Calle Inventada 1234?")], style, reads(["envios", "costo_envio"]));
+    assert.ok(on.seen.length > 0 && /\$/.test(on.turns[0].reply ?? ""), `${style}, prendido: ${on.turns[0].reply}`);
+  }
+});
+
+test("lo que informó Codex: con los dos temas apagados, «Quiero un jarabe inventado» no se lee, no arma una ficha y no sugiere una pregunta del pedido", async () => {
+  for (const style of ["actual", "redactado"] as const) for (const uses of [NEARNESS_ONLY, ALL]) {
+    const state: SimState = { branchId: null, geolocation: "georef", geoUses: uses, enabledTopics: offTopics };
+    const { turns, seen } = await journey("pedido-con-los-temas-apagados", state, [says("Quiero un jarabe inventado"), says("lo retiro"), says("estoy cerca del Hospital Inventado")], style);
+    for (const turn of turns) {
+      const where = `${style}, ${label(uses)}, «${turn.said}»`;
+      assert.deepEqual(turn.modelTasks.filter((task) => task === "extract"), [], `${where}: el extractor`);
+      assert.equal(turn.note, null, `${where}: la nota`);
+      assert.ok(!/^ORDER_/.test(turn.decision.reason) || turn.decision.action === "derive", `${where}: ${turn.decision.action} ${turn.decision.reason}`);
+      assert.ok(!(turn.decision.action === "suggest" && /retirás|sucursal|enviamos/i.test(turn.decision.text ?? "")), `${where}: sugiere «${turn.decision.text}»`);
+    }
+    assert.deepEqual(seen, [], `${style}, ${label(uses)}: al mapa`);
+  }
+});
+
+test("lo que informó Codex: una ficha guardada con un retiro no se reanuda cuando el tema se apaga: da lo mismo que sin ella, y no sale al mapa para seguir ese pedido", async () => {
+  for (const style of ["actual", "redactado"] as const) for (const uses of [NEARNESS_ONLY, ALL]) {
+    const state: SimState = { branchId: null, geolocation: "georef", geoUses: uses, enabledTopics: DEFAULT_TOPICS };
+    const off: ConversationStep = { state: { enabledTopics: offTopics } };
+    const order = [says("Quiero un jarabe inventado"), says("lo retiro")];
+    const withForm = await journey("ficha-guardada", state, [...order, off, says("estoy cerca del Hospital Inventado")], style);
+    // Con el tema prendido la ficha se armó: hay algo guardado que no reanudar.
+    assert.ok(withForm.turns[1].note !== null && /retiro/i.test(withForm.turns[1].note), `${style}: ${withForm.turns[1].note}`);
+    const last = withForm.turns[2];
+    const where = `${style}, ${label(uses)}`;
+    assert.deepEqual(last.modelTasks.filter((task) => task === "extract"), [], `${where}: el extractor`);
+    assert.equal(last.note, null, `${where}: la nota`);
+    assert.deepEqual(last.geoSent, [], `${where}: al mapa`);
+    assert.ok(!/^ORDER_/.test(last.decision.reason) || last.decision.action === "derive", `${where}: ${last.decision.action} ${last.decision.reason}`);
+    assert.ok(last.decision.action !== "suggest", `${where}: sugiere «${last.decision.text}»`);
+  }
 });
 
 Promise.all(pending).then(() => {

@@ -257,13 +257,15 @@ test("con un operador presente el agente no le escribe al cliente; la ficha sigu
   assert.deepEqual([short(r.decision), r.order.notice], ["silent:HUMAN_ASSIGNED", "Cambios en el pedido:\n- modalidad: retiro en sucursal → envío a domicilio"]);
 });
 
-test("en modo 'solo sugerir', o sin el tema 'pedidos y pagos', las preguntas salen como sugerencia para el operador, con la marca", async () => {
+test("en modo 'solo sugerir' las preguntas salen como sugerencia para el operador, con la marca; sin el tema 'pedidos y pagos' la toma no corre", async () => {
   const suggest = conversation({ config: { ...CONFIG, mode: "suggest" } });
   const s = await suggest.say("quiero un jarabe inventado");
   assert.deepEqual([short(s.decision), s.decision.text, s.decision.needsHuman], ["suggest:ORDER_QUESTION", ASK_MODE_TEXT, true]);
   const off = conversation({ config: { ...CONFIG, enabledTopics: ["horarios"] } }, { classify: { value: { topic: null, intent: "pedido", clear: true } } });
   const d = await off.say("quiero un jarabe inventado");
-  assert.deepEqual([short(d.decision), d.decision.needsHuman], ["suggest:ORDER_QUESTION", true]);
+  // Segunda pasada (22/12): con el tema apagado no se leen los productos ni se arma la ficha. Lo toma una persona.
+  assert.deepEqual([short(d.decision), d.decision.needsHuman, d.decision.text === ASK_MODE_TEXT], ["derive:ORDER_REQUESTED", true, false]);
+  assert.deepEqual([d.order.note, d.order.form.items.length, d.order.modelUsage.length], [null, 0, 0]);
 });
 
 test("antes de enviar: la pregunta se mantiene con la misma foto y se decide de nuevo si el cliente escribió otra cosa o ya no hay permiso", async () => {

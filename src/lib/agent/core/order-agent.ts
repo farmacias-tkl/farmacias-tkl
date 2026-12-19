@@ -22,7 +22,8 @@ import type { LeakCode } from "./final-check";
 import type { ModelUsage } from "./model";
 import type { PiiCounts } from "./pii-filter";
 import { hasOrder, isActive, renderFormNote, renderShippingNote, type FormEvent, type OrderForm } from "./order-form";
-import { advanceOrderForm } from "./order-intake";
+import { advanceOrderForm, idleIntake } from "./order-intake";
+import { takesOrders } from "./operator-matters";
 import type { OrderSummaryResult } from "./order-summary";
 import type { ConversationSnapshot } from "./types";
 
@@ -62,9 +63,13 @@ export function withOrderForm(s: ConversationSnapshot, form: OrderForm | null): 
 export async function decideWithOrder(whole: ConversationSnapshot, deps: DecideDeps, prior: OrderForm | null): Promise<{ decision: Decision; order: OrderOutcome }> {
   // Para leer el pedido, el aviso "te responden en breve" es como si no estuviera.
   const s = withoutHandoff(whole);
-  const intake = await advanceOrderForm(prior, s, deps);
+  // El permiso de la toma del pedido se comprueba acá, antes de leer nada, y solo acá (segunda pasada, 22/12). Con el tema
+  // "pedidos y pagos" fuera del alcance no hay toma: no se llama al modelo para leer productos, no se arma una ficha ni una
+  // nota, no se reanuda una ficha guardada y no sale nada al servicio de mapas para seguir un pedido. Se decide sin ficha.
+  const takes = takesOrders(s.config);
+  const intake = takes ? await advanceOrderForm(prior, s, deps) : idleIntake(s);
   const form = intake.form;
-  const made = await decideWithForm(withOrderForm(whole, form), deps, { form, consumed: intake.consumed, suggested: intake.suggested, askPlace: intake.askPlace });
+  const made = takes ? await decideWithForm(withOrderForm(whole, form), deps, { form, consumed: intake.consumed, suggested: intake.suggested, askPlace: intake.askPlace }) : await decideWithForm(whole, deps, null);
   // Si al decidir se abrió el pedido ("quiero hacer un pedido para retirar en X"), la sucursal y la
   // modalidad que trae la ficha ya son parte de la conversación: la decisión se tomó con ellas, y al
   // revalidar no son un cambio (16/12).
@@ -89,6 +94,6 @@ export async function decideWithOrder(whole: ConversationSnapshot, deps: DecideD
     },
   };
   // Sin un pedido, una consulta por el costo del envío lleva su propia nota (17/12).
-  const note = hasOrder(form) ? renderFormNote(shown, noteDeps) : decision.needsHuman && (decision.reason === "SHIPPING_COST" || decision.reason === "SHIPPING_COST_DOUBT") && (decision.action === "derive" || decision.template === "SHIPPING_TO_PERSON") ? renderShippingNote(form, noteDeps) : null;
+  const note = !takes ? null : hasOrder(form) ? renderFormNote(shown, noteDeps) : decision.needsHuman && (decision.reason === "SHIPPING_COST" || decision.reason === "SHIPPING_COST_DOUBT") && (decision.action === "derive" || decision.template === "SHIPPING_TO_PERSON") ? renderShippingNote(form, noteDeps) : null;
   return { decision, order: { form, events: intake.events, notice: intake.notice, note, summary: intake.seededSummary, modelUsage: intake.modelUsage, leakCodes: intake.leakCodes, replaced: intake.replaced } };
 }
