@@ -133,11 +133,19 @@ const MEDICINE = /^(?:jarabes?|gotas?|gotitas?|pastillas?|comprimidos?|capsulas?
 const NOT_A_MEDICINE = /^(?:pedidos?|encargos?|turnos?|tarjetas?|presion|colectivo|taxi|subte|tren|datos|orden|ordenes|recetas?|muestras?|efectivo|transferencias?|debito|credito|obras?|prepagas?|vacunas?|descuentos?|cupon(?:es)?|promocion(?:es)?|promos?|beneficios?|reintegros?|codigos?)$/;
 const FREQUENCY = /(?<![a-z])(?:cada cuant[oa]s?|cuantas veces|con que frecuencia)(?![a-z])/;
 const DOSE_OR_FREQUENCY = /(?<![a-z])(?:cada cuant[oa]s?|cuantas veces|con que frecuencia|cuant[oa]s? (?:gotas|gotitas|comprimidos|pastillas|capsulas|cucharadas|cucharaditas|ml|mg|miligramos|mililitros|dias|horas|semanas|meses|tiempo)|por cuant[oa]s?|durante cuant[oa]s?|que (?:cantidad|dosis)|cuanta cantidad|hasta cuando|en ayunas|antes o despues de comer|con (?:la |las )?comidas?)(?![a-z])/;
-const HOW_OR_WHEN = /(?<![a-z])(?:como|cuando|cuant[oa]|a que hora|en que momento|de que (?:forma|manera)|debo|debe|deberia|deberiamos|tengo que|tiene que|tendria que|hay que|habria que|conviene|convendria|es seguro|sigo|seguir|dejo de|dejar de)(?![a-z])/g;
+const HOW_OR_WHEN = /(?<![a-z])(?:como|cuando|cuant[oa]s?|a que hora|en que momento|de que (?:forma|manera)|debo|debe|deberia|deberiamos|tengo que|tiene que|tendria que|hay que|habria que|conviene|convendria|es seguro|sigo|seguir|dejo de|dejar de)(?![a-z])/g;
+/** Una cantidad que solo es una dosis: un envase no se cuenta en gotas ni en cucharadas, y «cada cuántas horas» no es de un reparto. */
+const ONLY_A_DOSE = /(?<![a-z])(?:cuant[oa]s? (?:gotas|gotitas|cucharadas|cucharaditas|puffs?|disparos)|cada cuantas (?:horas|hs|hrs))(?![a-z])/;
+/** La cantidad y a quién: «¿cuántos ml le corresponden?», con cualquier verbo. */
+const AMOUNT_TO_SOMEONE = /(?<![a-z])cuant[oa]s? ([a-z]+) (?:le|les)(?![a-z])/;
+const UNIT = /^(?:ml|mg|cc|miligramos|mililitros|unidades)$/;
 /** Hasta cuántas palabras puede haber entre «cómo» o «cuándo» y el verbo: «¿a qué hora conviene que se lo dé?». Sin una coma en el medio. */
 const MAX_BETWEEN = 5;
 
 function clinicalClause(clause: string): boolean {
+  if (ONLY_A_DOSE.test(clause)) return true;
+  const amount = AMOUNT_TO_SOMEONE.exec(clause);
+  if (amount && (MEDICINE.test(amount[1]) || UNIT.test(amount[1]))) return true;
   const strong = DOSE_OR_FREQUENCY.test(clause);
   const asked = [...clause.matchAll(HOW_OR_WHEN)].map((m) => m.index + m[0].length);
   if (!strong && asked.length === 0) return false;
@@ -146,7 +154,8 @@ function clinicalClause(clause: string): boolean {
   for (let i = 0; i < words.length; i++) {
     const word = words[i].text, split = PRONOUN_END.exec(word);
     // La palabra entera, o sin los pronombres pegados: «darselo» es «dar» con «se» y «lo».
-    const forms: Array<{ base: string; pronouns: string[] }> = [{ base: word, pronouns: [] }, ...(split ? [{ base: split[1], pronouns: [split[2], ...(split[3] ? [split[3]] : [])] }, ...(split[3] ? [{ base: split[1] + split[2], pronouns: [split[3]] }] : [])] : [])];
+    // Primero sin los pronombres: «darselas» entera también parece una forma de «dar», y se perdería a quién.
+    const forms: Array<{ base: string; pronouns: string[] }> = [...(split ? [{ base: split[1], pronouns: [split[2], ...(split[3] ? [split[3]] : [])] }, ...(split[3] ? [{ base: split[1] + split[2], pronouns: [split[3]] }] : [])] : []), { base: word, pronouns: [] }];
     const found = forms.map((f) => ({ ...f, specific: SPECIFIC_VERB.test(f.base), generic: GENERIC_VERB.test(f.base) || (f.pronouns.length > 0 && ONLY_WITH_PRONOUN.test(f.base)) })).find((f) => f.specific || f.generic);
     if (!found) continue;
     // Los pronombres que lo acompañan: pegados, o antes del verbo y de lo que lo auxilia («se lo debo dar»).
@@ -159,12 +168,12 @@ function clinicalClause(clause: string): boolean {
     if (k < words.length && !NOT_AN_OBJECT.has(words[k].text) && !/^\d/.test(words[k].text)) { while (k < words.length && ARTICLE.has(words[k].text)) k++; object = k < words.length && !NOT_AN_OBJECT.has(words[k].text) ? words[k].text : null; }
     if (object !== null && MEDICINE.test(object)) return true;
     const other = object !== null && NOT_A_MEDICINE.test(object);
+    // «Toman», «aplican», «dan», «me lo dan»: la farmacia. Cuentan con «se» («¿cómo se toman?») o si dice a quién o qué («¿cuánto le dieron?»).
+    if (found.pronouns.length === 0 && /(?:an|en|ron)$/.test(found.base) && !pronouns.includes("se") && (pronouns.length === 0 || pronouns.includes("me") || pronouns.includes("nos"))) continue;
     // Con una pregunta de dosis o de frecuencia en la cláusula, cualquier forma del verbo cuenta. Ante la duda, es clínica.
     if (strong) { if (!other) return true; continue; }
     // «Cómo», «cuándo», «cuánto»: tienen que ser de ese verbo (antes, cerca, y sin una coma en el medio).
     if (!asked.some((end) => end <= words[i].at && !clause.slice(end, words[i].at).includes(",") && (clause.slice(end, words[i].at).match(/[a-z0-9]+/g) ?? []).length <= MAX_BETWEEN)) continue;
-    // «Toman», «aplican», «dan»: la farmacia. Cuentan solo con «se» («¿cómo se toman?»).
-    if (found.pronouns.length === 0 && /(?:an|en|ron)$/.test(found.base) && !pronouns.includes("se")) continue;
     if (found.specific) { if (!other) return true; continue; }
     if (object === null && (medicineSaid || pronouns.some((p) => OF_THE_MEDICINE.has(p)))) return true;
   }

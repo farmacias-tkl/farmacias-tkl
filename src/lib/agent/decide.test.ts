@@ -1615,6 +1615,15 @@ test("compuerta clínica, tercera pasada (23/12): cuánto, cada cuánto o cómo 
     "¿cómo doy de baja el pedido?", "¿Cuánto les doy de seña?", "¿Cómo te doy la receta?", "¿Cómo se toma el pedido?", "¿Cuándo puedo pasar a tomar la presión?", "¿Cómo le doy mis datos?", "¿cómo se da de alta?", "¿Cómo hago para usar la tarjeta?",
     "¿Cuándo aplican el 2x1?", "¿Debo aplicar el descuento yo?", "¿Tengo que usar la credencial?", "¿Cómo se aplica el reintegro?", "¿Cuándo dan el resultado?", "Quiero dos jarabe inventado", "¿Tienen jarabe inventado?", "¿Hasta cuándo dura la promo?",
     "Hola, cómo va? Tomo nota, gracias", "¿Trabajan con Obra Social Alfa?", "¿Cómo pago?"]) assert.equal(asksClinical(text), false, text);
+  // Más variantes propias (no hay otra revisión): el plural del interrogativo, los pronombres pegados a una forma larga, la cantidad en gotas
+  // o en disparos con cualquier verbo, y a quién se le da.
+  for (const text of ["¿Cuántas le doy?", "cuantos le pongo por dia", "¿Cuántas se toman por día?", "¿cómo hay que dárselas?", "¿Cuánto debo darle?", "¿Cuántos puff le hago?", "¿Cuánta le pondrían?", "¿Cuántas gotitas son?", "cada cuantas hs va",
+    "¿Cuántos ml le corresponden?", "¿cuántas gotas le dieron?", "¿Cada cuánto le tengo que dar el ibuprofeno?", "¿Cuánto ibuprofeno le doy?", "¿Y cuándo se la inyecto?", "cada cuanto me lo tendria que estar aplicando", "¿A qué hora se lo damos?",
+    "¿Cuánto debe tomar un nene de 3 años?", "¿cómo se colocan los óvulos?", "¿Cuántas veces me inyecté?", "Cuando lo tomaste?", "¿cómo administrarle las gotas?", "¿Cuántas veces la toman los chicos?"]) assert.equal(asksClinical(text), true, text);
+  // Lo que hace la farmacia («me lo dan», «me aplican», «dan») no es darle un medicamento a alguien.
+  for (const text of ["¿En cuántos días me lo dan?", "¿Cuántas cuotas dan?", "¿Cuántos puntos me dan?", "¿Cuántas cajas me dan con la receta?", "¿Cuándo me dan el pedido?", "¿Cuánto me aplican de descuento?", "¿Cada cuánto dan turnos para vacunas?",
+    "¿Cuántas veces puedo usar la receta?", "¿Cómo pongo el código?", "¿Cuándo le dan el turno a mi mamá?", "¿Cuándo le aplican el descuento?", "¿Cuándo le toman la presión?", "¿Cuántas unidades trae?", "¿Hasta cuándo tengo para retirar?", "¿Cuántos días tarda el envío?",
+    "¿Con qué frecuencia pasan por Villa Ficticia?", "¿Por cuántos días guardan el pedido?", "¿Cuánto tiempo tengo que esperar?", "¿De cuántos mg es?", "¿Cuántos descuentos puedo usar?", "Hola cómo andan, doy mi dirección: Calle Melliza 300"]) assert.equal(asksClinical(text), false, text);
   // «Aplicar un descuento» no abre un pendiente clínico: la pregunta que sigue se contesta.
   const discount = await run([c(0, "¿Cómo aplico el descuento de Obra Social Alfa?")], HAPPY);
   assert.notEqual(discount.decision.reason, "CLINICAL_QUESTION");
