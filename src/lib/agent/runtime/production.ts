@@ -1,0 +1,133 @@
+/**
+ * El agente sobre conversaciones reales: lo que arma cada decisión (20/12).
+ *
+ * Junta la configuración vigente, el conocimiento, el modelo con sus frenos, el servicio de mapas
+ * y el tope de gasto, y se lo pasa al trabajador (worker.ts). Lo que sale a la red (el modelo y
+ * los mapas) lo trae quien llama: este archivo no arma ningún cliente.
+ *
+ * NO PUBLICA NADA: no importa ningún adaptador del canal. En sombra y en sugerencias, además, lo
+ * que queda de un turno no entra al siguiente (TurnContext.carryState).
+ *
+ * Apagado si: la variable del servidor no dice "sombra"; el despliegue no es producción; no hay
+ * configuración, o la última no es válida; o la configuración dice apagado. Apagado no se llama
+ * al modelo, no se leen conversaciones y no se escribe nada.
+ */
+import type { AgentModel } from "../core/model";
+import type { GeoClient } from "../core/geo";
+import type { ModelCallRecorder, ModelCallSource } from "../usage/record";
+import type { SimKnowledge } from "../sim/runner";
+import { loadRuntimeSpend, runtimeBudget } from "./budget";
+import { effectiveMode, engineConfig, geoUsesOf, type ConfigMode } from "./config";
+import { DEFAULT_RETENTION_DAYS, loadCurrentConfig, purgeTurnText } from "./config-store";
+import { guardModel } from "./guard";
+import type { RuntimeRoot } from "./store";
+import { pendingConversations } from "./store";
+import { runtimeMode } from "./trigger";
+import { runConversation, type Off, type TurnContext, type WorkerDeps, type WorkerOutcome } from "./worker";
+
+/** El plazo de una corrida entera, desde que entra el pedido: lo que queda hasta los 60 segundos de la función es para registrar. */
+export const RUN_BUDGET_MS = 45_000;
+/** Lo que puede tardar una llamada al modelo, como mucho (model/client.ts; una prueba comprueba que es el mismo). */
+export const CALL_MAX_MS = 12_000;
+
+class ModelUnavailable extends Error { constructor() { super("MODEL_UNAVAILABLE"); this.name = "ModelUnavailable"; } }
+class KnowledgeUnavailable extends Error { constructor() { super("KNOWLEDGE_UNAVAILABLE"); this.name = "KnowledgeUnavailable"; } }
+
+export interface ProductionDeps {
+  db: RuntimeRoot;
+  env: Readonly<Record<string, string | undefined>>;
+  now(): Date;
+  /** Cuándo entró el pedido a la función. */
+  enteredAt: Date;
+  /** El modelo real para esa conversación, con ese registrador. `null`: en este servidor no se puede llamar al modelo. */
+  model(conversationId: string, record: ModelCallRecorder): AgentModel | null;
+  /** Dónde queda cada llamada, con esa marca. */
+  recorder(source: ModelCallSource | null): ModelCallRecorder;
+  /** El conocimiento vigente. `null`: no se pudo leer o no es válido. */
+  knowledge(): Promise<SimKnowledge | null>;
+  /** El servicio de mapas (Georef). `null`: no se puede usar. */
+  geo(): GeoClient | null;
+}
+
+const OFF: Off = { off: true };
+
+/** El modo que vale ahora. Con la variable apagada o fuera de producción no se toca la base. */
+export async function currentMode(p: Pick<ProductionDeps, "db" | "env">): Promise<{ mode: ConfigMode; current: Awaited<ReturnType<typeof loadCurrentConfig>> }> {
+  const envMode = runtimeMode(p.env);
+  if (envMode === "apagado" || p.env.VERCEL_ENV !== "production") return { mode: "apagado", current: null };
+  const current = await loadCurrentConfig(p.db);
+  return { mode: effectiveMode(envMode, current?.config ?? null), current };
+}
+
+export function workerFor(conversationId: string, p: ProductionDeps): WorkerDeps {
+  const deadline = new Date(p.enteredAt.getTime() + RUN_BUDGET_MS);
+  const context = async (): Promise<TurnContext | Off> => {
+    const { mode, current } = await currentMode(p);
+    const config = current?.config ?? null;
+    if (mode === "apagado" || current === null || config === null) return OFF;
+    const knowledge = await p.knowledge();
+    if (knowledge === null) throw new KnowledgeUnavailable();
+    let recordFailed = false;
+    const write = p.recorder(mode === "sombra" ? "sombra" : null);
+    // Un error al registrar no corta la decisión en curso, pero no sale ninguna llamada más: no se gasta sin dejar registro.
+    const record: ModelCallRecorder = async (call) => { try { await write(call); } catch { recordFailed = true; } };
+    const inner = p.model(conversationId, record);
+    if (inner === null) throw new ModelUnavailable();
+    const model = guardModel(inner, { now: p.now, deadline, callMaxMs: CALL_MAX_MS, recordFailed: () => recordFailed });
+    const geo = geoUsesOf(config, mode) !== null ? p.geo() : null;
+    const style = config.replyStyle === "redactado" ? "redactado" as const : undefined;
+    return {
+      mode,
+      deps: { model, knowledge: knowledge.source, branchNames: knowledge.branchNames, ...(geo ? { geo } : {}) },
+      settings: {
+        accountId: config.scopes[0]?.accountId ?? "0",
+        channels: Object.fromEntries(config.scopes.map((s) => [s.inboxId, s.channel])),
+        agentSenderId: config.agentSenderId, masterSwitch: true, config: engineConfig(config, mode), branchNames: knowledge.branchNames,
+      },
+      knowledgeVersion: knowledge.source?.version ?? null,
+      configVersion: current.number,
+      maxAgeMs: config.maxAgeMinutes * 60_000,
+      // El cliente recibe lo que el agente decide solo cuando el agente publica respuestas.
+      carryState: mode === "respuestas",
+      canSpend: async () => runtimeBudget(await loadRuntimeSpend(p.db, p.now()), config.dailyCapMicroUsd, style).canRun,
+    };
+  };
+  const sha = p.env.VERCEL_GIT_COMMIT_SHA;
+  // Una decisión empieza solo si le quedan, al menos, dos llamadas enteras de margen: no se decide a medias.
+  const startBy = new Date(deadline.getTime() - 2 * CALL_MAX_MS);
+  return { db: p.db, context, now: p.now, deadline: startBy, agentVersion: typeof sha === "string" && /^[0-9a-f]{7,40}$/.test(sha) ? sha.slice(0, 12) : null };
+}
+
+/** Llegó un mensaje del cliente a esa conversación (ya anotado): se decide ahora. Apagado, no hace nada. */
+export async function runAfterMessage(externalConversationId: string, p: ProductionDeps): Promise<WorkerOutcome | null> {
+  if ((await currentMode(p)).mode === "apagado") return null;
+  const rows = await p.db.$queryRawUnsafe<Array<{ id: string }>>(`SELECT id FROM "Conversation" WHERE "externalConversationId" = $1 LIMIT 1`, externalConversationId);
+  if (rows[0] === undefined) return null;
+  return runConversation(rows[0].id, workerFor(rows[0].id, p));
+}
+
+export interface SweepResult { mode: ConfigMode; pending: number; ran: number; turns: number; failed: number; purged: number }
+
+/**
+ * El barrido periódico: vacía el texto vencido y decide lo que quedó pendiente (un proceso que se
+ * cayó, un pico de mensajes). Una conversación que otro está decidiendo no se toca, y un mensaje ya
+ * decidido no se decide de nuevo: el barrido no duplica decisiones ni gasto. El texto vencido se
+ * vacía también con el agente apagado.
+ */
+export async function sweep(p: ProductionDeps, options: { limit: number }): Promise<SweepResult> {
+  const { mode, current } = await currentMode(p);
+  // Con la variable apagada no se toca la base, tampoco para vaciar: no hay nada que el agente haya escrito desde este despliegue.
+  if (runtimeMode(p.env) === "apagado" || p.env.VERCEL_ENV !== "production") return { mode: "apagado", pending: 0, ran: 0, turns: 0, failed: 0, purged: 0 };
+  const purged = await purgeTurnText(p.db, current?.config?.retentionDays ?? DEFAULT_RETENTION_DAYS, p.now());
+  if (mode === "apagado") return { mode, pending: 0, ran: 0, turns: 0, failed: 0, purged };
+  const deadline = p.enteredAt.getTime() + RUN_BUDGET_MS - 2 * CALL_MAX_MS;
+  const ids = await pendingConversations(p.db, options.limit);
+  let ran = 0, turns = 0, failed = 0;
+  for (const id of ids) {
+    if (p.now().getTime() >= deadline) break;
+    const outcome = await runConversation(id, workerFor(id, p));
+    if (!outcome.ran) { if (outcome.reason === "off") break; continue; }
+    ran++; turns += outcome.turns; if (outcome.failed) failed++;
+  }
+  return { mode, pending: ids.length, ran, turns, failed, purged };
+}

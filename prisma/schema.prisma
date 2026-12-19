@@ -2452,3 +2452,14 @@ model AgentAction {
   @@index([conversationId, status])
   @@index([providerMessageId])
 }
+
+/// La configuración del agente conectado a la operación, con versiones: cada cambio es una fila
+/// nueva y vale la de número más alto. Sin ninguna fila, o si la última no tiene la forma
+/// esperada, el agente queda apagado (src/lib/agent/runtime/config.ts).
+model AgentRuntimeConfig {
+  number      Int      @id @default(autoincrement())
+  createdAt   DateTime @default(now())
+  /// Quién la guardó. Sin relación: una baja de usuario no borra el historial.
+  createdById String?
+  document    Json
+}

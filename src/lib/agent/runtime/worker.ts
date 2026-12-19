@@ -28,20 +28,39 @@ export const LEASE_MS = 120_000;
 /** Cuántas veces se decide en una misma corrida si siguen llegando mensajes. Lo que quede lo toma la corrida siguiente. */
 export const MAX_ROUNDS = 3;
 
-/** Lo que el motor necesita para un turno, leído en el momento: el conocimiento puede haber cambiado. */
+/** Lo que el motor necesita para un turno, leído en el momento: el conocimiento y la configuración pueden haber cambiado. */
 export interface TurnContext {
+  /** El modo que vale ahora (config.ts). */
+  mode: TurnMode;
   deps: DecideDeps;
   settings: RuntimeSettings;
   knowledgeVersion: number | null;
+  /** La versión de la configuración con que se decide. */
+  configVersion: number | null;
+  /** Un mensaje más viejo que esto no se decide. */
+  maxAgeMs: number;
+  /**
+   * Si lo que quedó de un turno se usa en el siguiente. Solo cuando el cliente recibió de verdad
+   * lo que el agente decidió: en sombra no, porque una pregunta que el agente "hizo" nunca le
+   * llegó, y lo que el cliente escriba después no la contesta.
+   */
+  carryState: boolean;
+  /** ¿Queda margen en el tope de gasto del día para decidir una vez más? Se pregunta antes de cada decisión, también de un reintento. */
+  canSpend(): Promise<boolean>;
 }
+
+/** El agente está apagado: por la variable del servidor, por la configuración, o porque no hay una configuración válida. */
+export type Off = { off: true };
+const isOff = (c: TurnContext | Off): c is Off => "off" in c;
 
 export interface WorkerDeps {
   db: RuntimeRoot;
-  mode: TurnMode;
   /** El contexto de ahora. Se pide antes de decidir y otra vez antes de revalidar. */
-  context(): Promise<TurnContext>;
+  context(): Promise<TurnContext | Off>;
   now(): Date;
   agentVersion: string | null;
+  /** Hasta cuándo puede empezar una decisión nueva. Lo que no entra queda pendiente para la corrida siguiente. */
+  deadline?: Date;
   /** Solo para las pruebas: corre justo después de decidir y antes de guardar. */
   afterDecide?(): Promise<void>;
 }
@@ -49,6 +68,8 @@ export interface WorkerDeps {
 export type WorkerOutcome =
   /** No había trabajo, o la conversación la está decidiendo otro. */
   | { ran: false; reason: "idle_or_busy" }
+  /** El agente está apagado: no se tocó nada y el trabajo sigue anotado. */
+  | { ran: false; reason: "off" }
   | { ran: true; turns: number; skipped: number; failed: boolean; lostLease: boolean };
 
 /** El código fijo de un fallo: el nombre de la clase del error, nunca su mensaje (puede traer datos de la base). */
@@ -58,11 +79,21 @@ function failureCode(e: unknown): string {
 }
 
 /** La configuración con que se decidió, sin el alcance ni los dominios: lo que cambia una decisión. */
-const configOf = (s: ConversationSnapshot) => ({ mode: s.config.mode, enabledTopics: [...s.config.enabledTopics], replyStyle: s.config.replyStyle ?? null, geolocation: s.config.geolocation ?? null, masterSwitch: s.masterSwitch });
+const configOf = (s: ConversationSnapshot, configVersion: number | null) => ({
+  version: configVersion, mode: s.config.mode, enabledTopics: [...s.config.enabledTopics], replyStyle: s.config.replyStyle ?? null, geolocation: s.config.geolocation ?? null,
+  geoUses: (s.config as { geoUses?: unknown }).geoUses ?? null, masterSwitch: s.masterSwitch,
+});
+
+/** Por qué una conversación con trabajo no se decidió: no se llamó al modelo. */
+type Skip = "STALE" | "BUDGET" | "SWITCHED_OFF";
+class Skipped extends Error { constructor(readonly why: Skip) { super(why); this.name = "Skipped"; } }
+
+/** El momento del mensaje que dispara el trabajo. */
+const triggerAt = (s: ConversationSnapshot): Date | null => s.messages.find((m) => m.id === s.triggerMessageId)?.at ?? null;
 
 function record(input: {
   mode: TurnMode; snapshot: ConversationSnapshot; decision: Decision; note: string | null; check: Revalidation; redecided: string | null;
-  agentVersion: string | null; knowledgeVersion: number | null; ms: number;
+  agentVersion: string | null; knowledgeVersion: number | null; configVersion: number | null; ms: number;
 }): TurnRecord {
   const d = input.decision;
   return {
@@ -70,11 +101,16 @@ function record(input: {
     status: input.check.action === "discard" ? "DESCARTADO" : "DECIDIDO",
     action: d.action, reason: d.reason, gate: d.gate ?? null, topic: d.topic ?? null, template: d.template ?? null, needsHuman: d.needsHuman === true, priority: d.priority === true,
     text: d.text ?? null, note: input.note, decision: d, checkAction: input.check.action, checkReason: input.check.reason, redecided: input.redecided,
-    agentVersion: input.agentVersion, knowledgeVersion: input.knowledgeVersion, config: configOf(input.snapshot), failure: null, ms: input.ms,
+    agentVersion: input.agentVersion, knowledgeVersion: input.knowledgeVersion, config: configOf(input.snapshot, input.configVersion), failure: null, ms: input.ms,
   };
 }
 
 export async function runConversation(conversationId: string, w: WorkerDeps): Promise<WorkerOutcome> {
+  // Apagado no se toma nada: el trabajo sigue anotado y, si vuelve a prenderse, lo viejo vence solo.
+  let off = false;
+  // Si el contexto no se puede leer, el fallo se registra más abajo, con el permiso tomado.
+  try { off = isOff(await w.context()); } catch { /* sigue */ }
+  if (off) return { ran: false, reason: "off" };
   const token = randomUUID();
   let claimed = await claim(w.db, conversationId, token, LEASE_MS);
   if (claimed === null) return { ran: false, reason: "idle_or_busy" };
@@ -84,10 +120,17 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
     for (let round = 1; round <= MAX_ROUNDS && claimed !== null; round++) {
       const seq = claimed.dirtySeq;
       const started = Date.now();
-      let trigger: string | null = null, segment: Date | null = null;
+      let trigger: string | null = null, segment: Date | null = null, mode: TurnMode = "sombra";
+      // Sin tiempo para una decisión más: queda pendiente para la corrida siguiente.
+      if (w.deadline !== undefined && w.now().getTime() >= w.deadline.getTime()) break;
       try {
         const loaded = await loadConversation(w.db, conversationId);
+        // El último mensaje público del cliente: si el contexto no se puede armar, el fallo queda anotado contra ese mensaje.
+        trigger = [...(loaded?.messages ?? [])].reverse().find((m) => m.author === "CUSTOMER" && !m.isPrivate)?.id ?? null;
         const first = await w.context();
+        // Se apagó: no se decide nada más. Lo pendiente queda anotado.
+        if (isOff(first)) break;
+        mode = first.mode;
         const snapshot = loaded === null ? null : buildRuntimeSnapshot(loaded.conversation, loaded.messages, first.settings, w.now());
         // Nada que decidir: la conversación no está, el cliente no escribió, o ese mensaje ya se decidió (un evento repetido).
         if (snapshot === null || snapshot.triggerMessageId === claimed.lastTriggerMessageId) {
@@ -100,15 +143,23 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
         trigger = snapshot.triggerMessageId; segment = snapshot.segmentStartAt;
         // Lo guardado vale solo para el mismo tramo: después de una reapertura la conversación empieza de nuevo.
         const sameSegment = claimed.segmentStartAt !== null && snapshot.segmentStartAt !== null && new Date(claimed.segmentStartAt).getTime() === snapshot.segmentStartAt.getTime();
-        const prior: StoredState | null = sameSegment ? readStoredState(claimed.stored) : null;
-        let context = first;
+        const prior: StoredState | null = first.carryState && sameSegment ? readStoredState(claimed.stored) : null;
+        // Un mensaje viejo (quedó de antes de prender el agente, o de una caída larga) no se decide.
+        const at = triggerAt(snapshot);
+        if (at !== null && w.now().getTime() - at.getTime() > first.maxAgeMs) throw new Skipped("STALE");
+        if (!(await first.canSpend())) throw new Skipped("BUDGET");
+        let context: TurnContext = first;
         let last: { snapshot: ConversationSnapshot; result: TurnResult } | null = null;
         // Decidir, revalidar contra una foto nueva y, si algo cambió, decidir una vez más: igual que el canal.
         const made = await turnWithCheck<TurnResult>({
           decide: async (n) => {
             let shot = snapshot;
             if (n === 2) {
-              context = await w.context();
+              const next = await w.context();
+              if (isOff(next)) throw new Skipped("SWITCHED_OFF");
+              // Decidir de nuevo vuelve a gastar: el tope se mira otra vez.
+              if (!(await next.canSpend())) throw new Skipped("BUDGET");
+              context = next;
               const again = await loadConversation(w.db, conversationId);
               shot = (again === null ? null : buildRuntimeSnapshot(again.conversation, again.messages, context.settings, w.now())) ?? snapshot;
             }
@@ -119,6 +170,8 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
           check: async (decision, form: OrderForm | null) => {
             await w.afterDecide?.();
             const fresh = await w.context();
+            // Se apagó mientras decidía: lo decidido no se ejecuta.
+            if (isOff(fresh)) return { action: "discard", reason: "SWITCHED_OFF" } as unknown as Revalidation;
             const again = await loadConversation(w.db, conversationId);
             const now = again === null ? null : buildRuntimeSnapshot(again.conversation, again.messages, fresh.settings, w.now());
             // La conversación ya no está, o quedó sin nada del cliente: no se ejecuta nada.
@@ -129,19 +182,32 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
         const done = last as { snapshot: ConversationSnapshot; result: TurnResult } | null;
         if (done === null) throw new Error("sin decisión");
         const turn = record({
-          mode: w.mode, snapshot: done.snapshot, decision: made.decision, note: made.check.action === "keep" ? done.result.order.note : null, check: made.check, redecided: made.redecided,
-          agentVersion: w.agentVersion, knowledgeVersion: context.knowledgeVersion, ms: Date.now() - started,
+          mode, snapshot: done.snapshot, decision: made.decision, note: made.check.action === "keep" ? done.result.order.note : null, check: made.check, redecided: made.redecided,
+          agentVersion: w.agentVersion, knowledgeVersion: context.knowledgeVersion, configVersion: context.configVersion, ms: Date.now() - started,
         });
-        const { behind } = await finishTurn(w.db, { conversationId, token, seq, stored: done.result.stored, segmentStartAt: done.snapshot.segmentStartAt, turn, supersedes: previous });
+        const { behind } = await finishTurn(w.db, { conversationId, token, seq, stored: context.carryState ? done.result.stored : null, segmentStartAt: done.snapshot.segmentStartAt, turn, supersedes: previous });
         previous = turn.id;
         turns++;
         if (!behind) break;
         claimed = await renew(w.db, conversationId, token, LEASE_MS);
       } catch (e) {
         if (e instanceof LeaseLost) { lostLease = true; break; }
+        const blank = { action: null, reason: null, gate: null, topic: null, template: null, needsHuman: false, priority: false, text: null, note: null, decision: null, redecided: null, knowledgeVersion: null, config: null };
+        // No se decidió y no se llamó al modelo (vencido, sin margen en el tope, o apagado en el medio): queda registrado y el mensaje se da por visto.
+        if (e instanceof Skipped && trigger !== null) {
+          try {
+            const { behind } = await finishTurn(w.db, {
+              conversationId, token, seq, stored: null, segmentStartAt: segment, supersedes: previous,
+              turn: { ...blank, id: randomUUID(), triggerMessageId: trigger, segmentStartAt: segment, mode, status: "DESCARTADO", checkAction: "discard", checkReason: e.why, agentVersion: w.agentVersion, failure: null, ms: Date.now() - started },
+            });
+            skipped++;
+            if (behind && e.why !== "SWITCHED_OFF") { claimed = await renew(w.db, conversationId, token, LEASE_MS); continue; }
+          } catch (again) { if (again instanceof LeaseLost) lostLease = true; else failed = true; }
+          break;
+        }
         failed = true;
         const turn: TurnRecord | null = trigger === null ? null : {
-          id: randomUUID(), triggerMessageId: trigger, segmentStartAt: segment, mode: w.mode, status: "FALLO", action: null, reason: null, gate: null, topic: null, template: null,
+          id: randomUUID(), triggerMessageId: trigger, segmentStartAt: segment, mode, status: "FALLO", action: null, reason: null, gate: null, topic: null, template: null,
           needsHuman: false, priority: false, text: null, note: null, decision: null, checkAction: null, checkReason: null, redecided: null,
           agentVersion: w.agentVersion, knowledgeVersion: null, config: null, failure: failureCode(e), ms: Date.now() - started,
         };

@@ -45,7 +45,7 @@ export type ModelCallRecorder = (call: ModelCallRecord) => Promise<void>;
  * De dónde sale una llamada que no es del agente atendiendo una conversación. La marca la pone
  * quien arma el registrador, no quien llama al modelo: una llamada no puede elegir su origen.
  */
-export const MODEL_CALL_SOURCES = ["probar", "evaluacion"] as const;
+export const MODEL_CALL_SOURCES = ["probar", "evaluacion", "sombra"] as const;
 export type ModelCallSource = (typeof MODEL_CALL_SOURCES)[number];
 
 /** La fila de la tabla `AgentModelCall`. */

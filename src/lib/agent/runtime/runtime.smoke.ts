@@ -24,6 +24,7 @@ import { PrismaClient } from "@prisma/client";
 import { DEFAULT_PRESCRIPTION_DOMAINS } from "../core/gate-patterns";
 import type { ExtractInput } from "../core/model";
 import { readSafeText } from "../core/pii-filter";
+import type { AgentModel } from "../core/model";
 import { rulesModel } from "../model/rules";
 import { scriptedModel } from "../model/scripted";
 import { KNOWLEDGE } from "../sim/cases";
@@ -112,8 +113,14 @@ async function main() {
 
     const knowledge = KNOWLEDGE.con_call_center();
     let clock = at(60);
+    let modelCalls = 0;
+    const counted = (model: AgentModel): AgentModel => ({
+      classify: (i) => { modelCalls++; return model.classify(i); }, draft: (i) => { modelCalls++; return model.draft(i); },
+      verify: (i) => { modelCalls++; return model.verify(i); }, extract: (i) => { modelCalls++; return model.extract(i); },
+    });
     const context = async (): Promise<TurnContext> => ({
-      deps: { model: rulesModel(), knowledge: knowledge.source, branchNames: knowledge.branchNames },
+      mode: "sombra", configVersion: 3, maxAgeMs: 24 * 60 * 60_000, carryState: true, canSpend: async () => true,
+      deps: { model: counted(rulesModel()), knowledge: knowledge.source, branchNames: knowledge.branchNames },
       settings: {
         accountId: "22", channels: { "53": "whatsapp" }, agentSenderId: "133", masterSwitch: true, branchNames: knowledge.branchNames,
         config: { mode: "reply", enabledTopics: [...DEFAULT_TOPICS], scopes: [SCOPE], prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS },
@@ -125,7 +132,7 @@ async function main() {
     const other = { value: { topic: null, intent: "otro", clear: false } };
     /** Con un modelo que lee el producto del pedido. `blind`: uno que no lee nada, para ver que la ficha viene de lo guardado. */
     const ordering = (blind = false) => async (): Promise<TurnContext> => ({ ...(await context()), deps: { ...(await context()).deps, model: scriptedModel({ extract: blind ? () => ({ items: [] }) : reads, classify: other }) } });
-    const worker = (over: Partial<WorkerDeps> = {}): WorkerDeps => ({ db: root, mode: "sombra", context, now: () => clock, agentVersion: "prueba", ...over });
+    const worker = (over: Partial<WorkerDeps> = {}): WorkerDeps => ({ db: root, context, now: () => clock, agentVersion: "prueba", ...over });
 
     // 1 y 2. El gate
     const stmts = statements(fs.readFileSync(GATE, "utf8"));
@@ -292,7 +299,7 @@ async function main() {
     await check("un fallo técnico queda registrado con un código, sin el mensaje del error, y la conversación sigue pendiente", async () => {
       class ConocimientoCaido extends Error { constructor() { super("texto con un dato +000000h"); this.name = "ConocimientoCaido"; } }
       let calls = 0;
-      const broken = worker({ context: async () => { if (++calls > 1) throw new ConocimientoCaido(); return context(); } });
+      const broken = worker({ context: async () => { if (++calls > 2) throw new ConocimientoCaido(); return context(); } });
       assert.deepEqual(await runConversation("h", broken), { ran: true, turns: 0, skipped: 0, failed: true, lostLease: false });
       const t = await turns("h");
       assert.equal(t.length, 1); assert.equal(t[0].status, "FALLO"); assert.equal(t[0].failure, "ConocimientoCaido"); assert.equal(t[0].text, null);
@@ -315,7 +322,7 @@ async function main() {
       await open("i");
       const only = await say("i", "CUSTOMER", 1, HOURS);
       let calls = 0;
-      await runConversation("i", worker({ context: async () => { if (++calls > 1) throw new Error("x"); return context(); } }));
+      await runConversation("i", worker({ context: async () => { if (++calls > 2) throw new Error("x"); return context(); } }));
       await runConversation("i", worker());
       const t = await turns("i");
       assert.equal(t.length, 1); assert.equal(t[0].status, "DECIDIDO"); assert.equal(t[0].triggerMessageId, only); assert.equal(t[0].failure, null);
@@ -340,6 +347,213 @@ async function main() {
       await runConversation("l", worker());
       const t = await turns("l");
       assert.equal(t[0].action, "silent"); assert.equal(t[0].reason, "OUT_OF_SCOPE"); assert.equal(t[0].text, null);
+    });
+
+    // ── Los frenos (20/12) ───────────────────────────────────────────────────────────
+    const fresh = async (id: string, minute = 1) => { await open(id); return say(id, "CUSTOMER", minute, HOURS); };
+    clock = at(60);
+    await check("apagado: no se toma nada, no se llama al modelo y el trabajo sigue anotado", async () => {
+      await fresh("n1");
+      const before = modelCalls;
+      assert.deepEqual(await runConversation("n1", worker({ context: async () => ({ off: true }) })), { ran: false, reason: "off" });
+      assert.equal(modelCalls, before); assert.equal((await turns("n1")).length, 0);
+      const s = await state("n1"); assert.ok(s.dirtySeq > s.doneSeq); assert.equal(s.leaseToken, null);
+    });
+    await check("se apaga mientras decide: lo decidido se descarta y no se decide nada más", async () => {
+      await fresh("n2");
+      let calls = 0;
+      const r = await runConversation("n2", worker({ context: async () => (++calls > 2 ? { off: true } : context()) }));
+      assert.equal(r.ran, true);
+      const t = await turns("n2");
+      assert.equal(t.length, 1); assert.equal(t[0].status, "DESCARTADO"); assert.equal(t[0].checkReason, "SWITCHED_OFF"); assert.equal(t[0].note, null);
+    });
+    await check("un mensaje más viejo que el plazo no se decide: queda como vencido, sin llamar al modelo, y no vuelve a la cola", async () => {
+      await fresh("n3");
+      const before = modelCalls;
+      await runConversation("n3", worker({ context: async () => ({ ...(await context()), maxAgeMs: 30 * 60_000 }) }));
+      const t = await turns("n3");
+      assert.equal(t.length, 1); assert.equal(t[0].status, "DESCARTADO"); assert.equal(t[0].checkReason, "STALE"); assert.equal(t[0].action, null); assert.equal(t[0].text, null);
+      assert.equal(modelCalls, before);
+      const s = await state("n3"); assert.equal(s.doneSeq, s.dirtySeq);
+      assert.equal((await pendingConversations(db, 50)).includes("n3"), false);
+    });
+    await check("sin margen en el tope de gasto no se llama al modelo, y el mensaje queda registrado", async () => {
+      await fresh("n4");
+      const before = modelCalls;
+      await runConversation("n4", worker({ context: async () => ({ ...(await context()), canSpend: async () => false }) }));
+      const t = await turns("n4");
+      assert.equal(t.length, 1); assert.equal(t[0].status, "DESCARTADO"); assert.equal(t[0].checkReason, "BUDGET");
+      assert.equal(modelCalls, before);
+    });
+    await check("en sombra lo que quedó de un turno no entra al siguiente: el cliente nunca recibió lo que el agente decidió", async () => {
+      await conversation("n5");
+      await say("n5", "CUSTOMER", 1, "Quiero un jarabe inventado");
+      const shadow = (blind: boolean) => async () => ({ ...(await ordering(blind)()), carryState: false });
+      await runConversation("n5", worker({ context: shadow(false) }));
+      assert.equal((await state("n5")).stored, null);
+      await say("n5", "CUSTOMER", 3, "lo retiro");
+      // Este modelo no lee ningún producto. Si el ítem apareciera, habría venido de lo guardado.
+      await runConversation("n5", worker({ context: shadow(true) }));
+      assert.equal((await turns("n5")).length, 2);
+      assert.equal((await state("n5")).stored, null);
+      const last = (await q<{ decision: { text?: string | null } | null; note: string | null }>(`SELECT decision, note FROM "AgentTurn" WHERE "conversationId" = 'n5' ORDER BY "createdAt" DESC, id LIMIT 1`))[0];
+      assert.equal(/jarabe/i.test(JSON.stringify(last)), false);
+    });
+    await check("sin tiempo para una decisión más, el trabajo queda pendiente y no se decide a medias", async () => {
+      await fresh("n6");
+      const r = await runConversation("n6", worker({ deadline: at(59) }));
+      assert.deepEqual(r, { ran: true, turns: 0, skipped: 0, failed: false, lostLease: false });
+      assert.equal((await turns("n6")).length, 0);
+      const s = await state("n6"); assert.ok(s.dirtySeq > s.doneSeq); assert.equal(s.leaseToken, null); assert.equal(s.failures, 0);
+    });
+    await check("cada decisión deja la versión de la configuración y los interruptores con que se tomó", async () => {
+      const row = (await q<{ config: { version: number; mode: string; enabledTopics: string[]; geolocation: string | null } }>(`SELECT config FROM "AgentTurn" WHERE "conversationId" = 'a' AND status = 'DECIDIDO' ORDER BY "createdAt" LIMIT 1`))[0];
+      assert.equal(row.config.version, 3); assert.equal(row.config.mode, "reply"); assert.equal(row.config.geolocation, null); assert.ok(row.config.enabledTopics.length > 0);
+    });
+
+    // ── La configuración, el tope y el texto, con todo armado como en producción ──────────
+    const { DEFAULT_RUNTIME_CONFIG } = await import("./config");
+    const { loadCurrentConfig, saveConfig, purgeTurnText, expiredTurnsWithText, recentTurns } = await import("./config-store");
+    const { workerFor, sweep, runAfterMessage, currentMode } = await import("./production");
+    const { loadRuntimeSpend } = await import("./budget");
+    const { modelCallRecorder } = await import("../usage/record");
+    const ON = { AGENT_RUNTIME_MODE: "sombra", VERCEL_ENV: "production", VERCEL_GIT_COMMIT_SHA: "abcdef1234567890" };
+    const shadowConfig = (over: Record<string, unknown> = {}) => ({ ...DEFAULT_RUNTIME_CONFIG, mode: "sombra", topics: [...DEFAULT_TOPICS], scopes: [{ accountId: "22", inboxId: "53", channel: "whatsapp" }], maxAgeMinutes: 120, ...over });
+    let geoBuilt = 0;
+    const production = (over: Record<string, unknown> = {}) => ({
+      db: root, env: ON, now: () => clock, enteredAt: clock,
+      // El modelo de reglas, que registra cada llamada como lo hace el real.
+      model: (conversationId: string, record: (call: never) => Promise<void>) => {
+        const inner = rulesModel();
+        const logged = <I, O>(task: string, call: (i: I) => Promise<O>) => async (i: I) => {
+          const out = await call(i);
+          await record({ conversationId, task, model: "claude-prueba", result: "ok", failure: null, inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, ms: 1 } as never);
+          return out;
+        };
+        return { classify: logged("classify", inner.classify.bind(inner)), draft: logged("draft", inner.draft.bind(inner)), verify: logged("verify", inner.verify.bind(inner)), extract: logged("extract", inner.extract.bind(inner)) } as AgentModel;
+      },
+      recorder: (source: "sombra" | null) => modelCallRecorder(db as never, source as never),
+      knowledge: async () => knowledge,
+      geo: () => { geoBuilt++; return null; },
+      ...over,
+    }) as never;
+
+    await check("sin ninguna configuración guardada el agente está apagado, aunque la variable diga sombra", async () => {
+      assert.equal(await loadCurrentConfig(db), null);
+      assert.equal((await currentMode(production())).mode, "apagado");
+      await fresh("p1");
+      assert.deepEqual(await runConversation("p1", workerFor("p1", production())), { ran: false, reason: "off" });
+      assert.equal(await runAfterMessage("ext-p1", production()), null);
+      assert.equal((await turns("p1")).length, 0);
+    });
+    await check("lo que no tiene la forma de una configuración no se guarda", async () => {
+      assert.equal(await saveConfig(db, { ...shadowConfig(), mode: "encendido" }, "u-1"), null);
+      assert.equal(await n(`SELECT count(*) AS n FROM "AgentRuntimeConfig"`), 0);
+    });
+    await check("con una configuración inválida como última versión, apagado: no se usa la anterior", async () => {
+      assert.equal(await saveConfig(db, shadowConfig(), "u-1"), 1);
+      assert.equal((await currentMode(production())).mode, "sombra");
+      await x(`INSERT INTO "AgentRuntimeConfig" ("document") VALUES ('{"mode":"sombra"}'::jsonb)`);
+      const current = await loadCurrentConfig(db);
+      assert.equal(current?.number, 2); assert.equal(current?.config, null);
+      assert.equal((await currentMode(production())).mode, "apagado");
+    });
+    await check("la variable del servidor manda: sin ella, o fuera de producción, apagado sin leer la configuración", async () => {
+      assert.equal(await saveConfig(db, shadowConfig(), "u-1"), 3);
+      const noDb = { $queryRawUnsafe: async () => { throw new Error("no debería leer"); }, $executeRawUnsafe: async () => { throw new Error("no debería escribir"); }, $transaction: async () => { throw new Error("no"); } };
+      assert.equal((await currentMode({ db: noDb as never, env: { VERCEL_ENV: "production" } })).mode, "apagado");
+      assert.equal((await currentMode({ db: noDb as never, env: { AGENT_RUNTIME_MODE: "sombra", VERCEL_ENV: "preview" } })).mode, "apagado");
+      assert.deepEqual(await sweep(production({ db: noDb, env: {} }), { limit: 10 }), { mode: "apagado", pending: 0, ran: 0, turns: 0, failed: 0, purged: 0 });
+    });
+    await check("en sombra, con todo armado: decide, registra las llamadas al modelo marcadas como sombra y no publica", async () => {
+      const r = await runAfterMessage("ext-p1", production());
+      assert.deepEqual(r, { ran: true, turns: 1, skipped: 0, failed: false, lostLease: false });
+      const t = await turns("p1");
+      assert.equal(t.length, 1); assert.equal(t[0].mode, "sombra"); assert.equal(t[0].action, "reply"); assert.equal(t[0].agentVersion, "abcdef123456");
+      const calls = await q<{ source: string | null; conversationId: string | null }>(`SELECT source, "conversationId" FROM "AgentModelCall"`);
+      assert.ok(calls.length > 0); assert.ok(calls.every((c) => c.source === "sombra" && c.conversationId === "p1"));
+      assert.equal((await state("p1")).stored, null);
+      assert.equal(await n(`SELECT count(*) AS n FROM "AgentAction" WHERE "conversationId" = 'p1'`), 0);
+      assert.equal(geoBuilt, 0);
+    });
+    await check("el barrido toma lo pendiente una sola vez: una segunda pasada no decide ni gasta de nuevo", async () => {
+      await x(`UPDATE "AgentConversationState" SET "doneSeq" = "dirtySeq" WHERE "dirtySeq" > "doneSeq"`);
+      await fresh("p2", 50); await fresh("p3", 50);
+      const callsBefore = await n(`SELECT count(*) AS n FROM "AgentModelCall"`);
+      const first = await sweep(production(), { limit: 10 });
+      assert.equal(first.mode, "sombra"); assert.equal(first.pending, 2); assert.equal(first.ran, 2); assert.equal(first.turns, 2);
+      const callsAfter = await n(`SELECT count(*) AS n FROM "AgentModelCall"`);
+      assert.ok(callsAfter > callsBefore);
+      const second = await sweep(production(), { limit: 10 });
+      assert.equal(second.pending, 0); assert.equal(second.turns, 0);
+      assert.equal(await n(`SELECT count(*) AS n FROM "AgentModelCall"`), callsAfter);
+      assert.equal((await turns("p2")).length, 1); assert.equal((await turns("p3")).length, 1);
+    });
+    await check("el tope de gasto cuenta lo registrado hoy, y una llamada sin costo informado cuenta por su máximo", async () => {
+      await x(`DELETE FROM "AgentModelCall"`);
+      const row = `INSERT INTO "AgentModelCall" (id, "conversationId", task, model, result, "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", ms, "costMicroUsd", source, "createdAt")`;
+      await x(`${row} VALUES ('c1', 'p1', 'classify', 'm', 'ok', 1, 1, 0, 0, 1, 700000, 'sombra', timezone('utc', now()))`);
+      await x(`${row} VALUES ('c2', 'p1', 'classify', 'm', 'error', 0, 0, 0, 0, 1, NULL, NULL, timezone('utc', now()))`);
+      await x(`${row} VALUES ('c3', NULL, 'classify', 'm', 'ok', 1, 1, 0, 0, 1, 900000, 'probar', timezone('utc', now()))`);
+      await x(`${row} VALUES ('c4', 'p1', 'classify', 'm', 'ok', 1, 1, 0, 0, 1, 800000, 'sombra', timezone('utc', now()) - interval '2 days')`);
+      assert.deepEqual(await loadRuntimeSpend(db, new Date()), { pricedMicroUsd: 700000, unpricedCalls: 1 });
+    });
+    await check("con el tope del día agotado, el agente armado como en producción no llama al modelo", async () => {
+      assert.equal(await saveConfig(db, shadowConfig({ dailyCapMicroUsd: 1_000_000 }), "u-1"), 4);
+      await fresh("p4", 55);
+      const before = await n(`SELECT count(*) AS n FROM "AgentModelCall"`);
+      // El reloj del gasto es el de verdad: las filas de arriba son de hoy.
+      await runConversation("p4", workerFor("p4", production({ now: () => new Date(), enteredAt: new Date() })));
+      const t = await turns("p4");
+      // Con el reloj de verdad el mensaje también está vencido; cualquiera de los dos frenos corta antes del modelo.
+      assert.equal(t.length, 1); assert.equal(t[0].status, "DESCARTADO"); assert.ok(["BUDGET", "STALE"].includes(t[0].checkReason ?? ""));
+      assert.equal(await n(`SELECT count(*) AS n FROM "AgentModelCall"`), before);
+      await x(`DELETE FROM "AgentModelCall"`);
+    });
+    await check("los mapas se arman solo si la configuración prende algún uso en ese modo", async () => {
+      assert.equal(await saveConfig(db, shadowConfig({ geo: { ...DEFAULT_RUNTIME_CONFIG.geo, respuestas: { nearness: true, zone: true, fare: true } } }), "u-1"), 5);
+      await fresh("p5", 58);
+      await runConversation("p5", workerFor("p5", production()));
+      assert.equal(geoBuilt, 0);
+      assert.equal(await saveConfig(db, shadowConfig({ geo: { ...DEFAULT_RUNTIME_CONFIG.geo, sombra: { nearness: true, zone: false, fare: false } } }), "u-1"), 6);
+      await fresh("p6", 58);
+      await runConversation("p6", workerFor("p6", production()));
+      assert.ok(geoBuilt > 0);
+      const row = (await q<{ config: { version: number; geolocation: string | null; geoUses: unknown } }>(`SELECT config FROM "AgentTurn" WHERE "conversationId" = 'p6'`))[0];
+      assert.equal(row.config.version, 6); assert.equal(row.config.geolocation, "georef"); assert.deepEqual(row.config.geoUses, { nearness: true, zone: false, fare: false });
+    });
+    await check("si el conocimiento no se puede leer, o no hay modelo en el servidor, queda como fallo con su código y no se decide a ciegas", async () => {
+      await fresh("p7", 58);
+      const out = await runConversation("p7", workerFor("p7", production({ knowledge: async () => null })));
+      assert.equal(out.ran && out.failed, true);
+      assert.equal((await turns("p7"))[0]?.failure, "KnowledgeUnavailable");
+      assert.equal((await state("p7")).failures, 1);
+      await runConversation("p7", workerFor("p7", production({ model: () => null })));
+      const t = await turns("p7");
+      assert.equal(t.length, 1); assert.equal(t[0].status, "FALLO"); assert.equal(t[0].failure, "ModelUnavailable");
+    });
+    await check("el texto de las decisiones se vacía al vencer el plazo, la fila queda con sus códigos, y lo vencido no se muestra aunque no se haya vaciado", async () => {
+      const withText = await n(`SELECT count(*) AS n FROM "AgentTurn" WHERE "text" IS NOT NULL`);
+      assert.ok(withText > 0);
+      const total = await n(`SELECT count(*) AS n FROM "AgentTurn"`);
+      await x(`UPDATE "AgentTurn" SET "createdAt" = timezone('utc', now()) - interval '8 days' WHERE "conversationId" = 'a'`);
+      const now = new Date();
+      const shown = await recentTurns(db, { limit: 500, retentionDays: 7, now });
+      assert.ok(shown.filter((r) => r.conversationId === "a").every((r) => r.text === null && r.note === null));
+      assert.ok(shown.some((r) => r.text !== null));
+      assert.ok(await expiredTurnsWithText(db, 7, now) > 0);
+      assert.ok(await purgeTurnText(db, 7, now) > 0);
+      assert.equal(await expiredTurnsWithText(db, 7, now), 0);
+      assert.equal(await n(`SELECT count(*) AS n FROM "AgentTurn"`), total);
+      assert.equal(await n(`SELECT count(*) AS n FROM "AgentTurn" WHERE "conversationId" = 'a' AND ("text" IS NOT NULL OR note IS NOT NULL OR decision IS NOT NULL)`), 0);
+      assert.ok(await n(`SELECT count(*) AS n FROM "AgentTurn" WHERE "conversationId" = 'a' AND reason IS NOT NULL`) > 0);
+      assert.ok(await n(`SELECT count(*) AS n FROM "AgentTurn" WHERE "text" IS NOT NULL`) > 0);
+    });
+    await check("el barrido vacía el texto vencido también con el agente apagado por la configuración", async () => {
+      assert.equal(await saveConfig(db, { ...shadowConfig(), mode: "apagado", retentionDays: 1 }, "u-1"), 7);
+      await x(`UPDATE "AgentTurn" SET "createdAt" = timezone('utc', now()) - interval '2 days' WHERE "conversationId" = 'p1'`);
+      const r = await sweep(production({ now: () => new Date(), enteredAt: new Date() }), { limit: 10 });
+      assert.equal(r.mode, "apagado"); assert.ok(r.purged > 0); assert.equal(r.ran, 0);
     });
 
     // 5. La separación de la sombra

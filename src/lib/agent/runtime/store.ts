@@ -45,7 +45,7 @@ export function isMissingAgentTables(e: unknown): boolean {
   if (typeof e !== "object" || e === null) return false;
   const { code, meta, message } = e as { code?: unknown; meta?: { code?: unknown; message?: unknown }; message?: unknown };
   if (code === "P2010" && meta?.code === "42P01") return true;
-  return typeof message === "string" && /42P01/.test(message) && /Agent(ConversationState|Turn|Action)/.test(message);
+  return typeof message === "string" && /42P01/.test(message) && /Agent(ConversationState|Turn|Action|RuntimeConfig)/.test(message);
 }
 
 /**

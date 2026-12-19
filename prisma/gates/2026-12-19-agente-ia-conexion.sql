@@ -1,4 +1,4 @@
--- Gate · Agente IA: estado de conversación, decisiones y acciones · 2026-12-19
+-- Gate · Agente IA: estado de conversación, decisiones, acciones y configuración · 2026-12-19
 --
 -- PENDIENTE DE APLICAR. No correr sin el OK de Dirección/Supervisión. Antes, crear
 -- una branch de respaldo en Neon.
@@ -10,7 +10,7 @@
 -- Lo que sigue a "FUERA DE PRISMA" está escrito a mano: Prisma no modela las
 -- restricciones CHECK.
 --
--- Solo aditivo. Crea 3 tablas, sus índices, 3 claves foráneas (una hacia
+-- Solo aditivo. Crea 4 tablas, sus índices, 3 claves foráneas (una hacia
 -- "Conversation", dos entre tablas nuevas) y 6 restricciones. No modifica, no lee
 -- ni borra ninguna tabla existente; "Conversation" solo recibe la referencia. El
 -- código desplegado no conoce estas tablas y sigue funcionando igual con el gate
@@ -26,16 +26,19 @@
 --   AgentAction             lo que el agente publica en el canal. La base rechaza
 --                           una fila en modo sombra, y una respuesta al cliente
 --                           fuera del modo de respuestas.
+--   AgentRuntimeConfig      la configuración del agente, con versiones. Vacía, el
+--                           agente está apagado. El gate no carga ninguna fila.
 --
 -- Comprobación después de aplicar (solo lectura):
 --   SELECT count(*) FROM "AgentConversationState";   -- 0
 --   SELECT count(*) FROM "AgentTurn";                -- 0
 --   SELECT count(*) FROM "AgentAction";              -- 0
+--   SELECT count(*) FROM "AgentRuntimeConfig";       -- 0
 --   SELECT count(*) FROM pg_constraint WHERE conname LIKE 'Agent%_check';  -- 6
 --
 -- Vuelta atrás (borra las tablas nuevas y lo registrado en ellas; nada más):
 --   BEGIN;
---   DROP TABLE "AgentAction", "AgentTurn", "AgentConversationState";
+--   DROP TABLE "AgentAction", "AgentTurn", "AgentConversationState", "AgentRuntimeConfig";
 --   COMMIT;
 
 BEGIN;
@@ -103,6 +106,16 @@ CREATE TABLE "AgentAction" (
     "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "AgentAction_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "AgentRuntimeConfig" (
+    "number" SERIAL NOT NULL,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "createdById" TEXT,
+    "document" JSONB NOT NULL,
+
+    CONSTRAINT "AgentRuntimeConfig_pkey" PRIMARY KEY ("number")
 );
 
 -- CreateIndex
