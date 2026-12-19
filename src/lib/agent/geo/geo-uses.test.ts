@@ -6,7 +6,7 @@
  *   npx tsx src/lib/agent/geo/geo-uses.test.ts
  */
 import assert from "node:assert/strict";
-import { ASK_ADDRESS_TEXT, ASK_MODE_TEXT } from "../core/order-texts";
+import { ASK_ADDRESS_TEXT, ASK_COVERAGE_TEXT, ASK_MODE_TEXT } from "../core/order-texts";
 import { withOrderForm } from "../core/order-agent";
 import { revalidate } from "../core/revalidate";
 import { KNOWLEDGE } from "../sim/cases";
@@ -83,6 +83,41 @@ test("zona apagada: en un pedido con envío la dirección no se ubica ni queda l
   assert.equal(off.order.form.delivery, undefined);
   const only = await run(ORDER, state({ nearness: false, zone: true, fare: false }), order);
   assert.equal(only.order.form.delivery?.zone, "CABA");
+});
+
+test("revisión de Codex: en un pedido, el costo y la zona no dependen uno del otro", async () => {
+  const ORDER_FARE = [...ORDER, agente(5, ASK_COVERAGE_TEXT), c(6, "¿Cuánto sale el envío?")];
+  const texts = (r: { geoCalls: ReadonlyArray<{ kind: string; text?: string }> }) => r.geoCalls.flatMap((call) => (call.kind === "locate" ? [call.text] : []));
+  const routes = (r: { geoCalls: ReadonlyArray<{ kind: string }> }) => r.geoCalls.filter((call) => call.kind === "route").length;
+  const next = (s: SimState, prior: Awaited<ReturnType<typeof run>>) => simulate({ messages: ORDER_FARE, state: s, geo: GEO, script: order as never }, KNOWLEDGE.envio_costo(), { ...BASE, priorForm: prior.order.form });
+  // Solo el costo: la toma del pedido no ubica nada. Si pregunta el costo, se calcula con la dirección que escribió para el pedido.
+  const fareOnly = state({ nearness: false, zone: false, fare: true });
+  const taken = await run(ORDER, fareOnly, order);
+  assert.equal(located(taken), 0);
+  assert.equal(taken.order.form.delivery, undefined);
+  const told = await next(fareOnly, taken);
+  assert.equal(told.decision.text, "El envío a esa dirección sale $6.000.");
+  assert.deepEqual(texts(told), ["Calle Inventada 1234"]);
+  assert.equal(told.order.form.delivery?.fare, 6000);
+  // Solo la zona: se ubica la dirección y queda la zona. No se pide la distancia ni queda una tarifa, y el costo lo confirma una persona.
+  const zoneOnly = state({ nearness: false, zone: true, fare: false });
+  const placed = await run(ORDER, zoneOnly, order);
+  assert.deepEqual(texts(placed), ["Calle Inventada 1234"]);
+  assert.equal(routes(placed), 0);
+  assert.deepEqual([placed.order.form.delivery?.zone, placed.order.form.delivery?.km, placed.order.form.delivery?.fare], ["CABA", null, null]);
+  assert.match(placed.order.note ?? "", /Envío: zona CABA/);
+  assert.doesNotMatch(placed.order.note ?? "", /\$|Tarifa|No se pudo calcular/);
+  const person = await next(zoneOnly, placed);
+  assert.deepEqual(person.geoCalls, []);
+  assert.doesNotMatch(person.decision.text ?? "", /\$/);
+  assert.equal(person.decision.needsHuman, true);
+  // Si después se prende el costo, la pregunta se calcula con la dirección: lo que quedó de la zona sola no trae distancia.
+  const later = await next(state({ nearness: false, zone: true, fare: true }), placed);
+  assert.equal(later.decision.text, "El envío a esa dirección sale $6.000.");
+  // Con los dos prendidos, como siempre: una sola búsqueda al tomar el pedido, y la pregunta no vuelve a salir al mapa.
+  const both = await run(ORDER, state(ALL), order);
+  assert.equal(both.order.form.delivery?.fare, 6000);
+  assert.deepEqual((await next(state(ALL), both)).geoCalls, []);
 });
 
 test("antes de enviar: si la cercanía se apagó después de pedirle la calle, se decide de nuevo", async () => {

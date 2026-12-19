@@ -839,16 +839,32 @@ export function fareTurn(s: ConversationSnapshot, knowledge: KnowledgeSource, fo
  * El costo queda siempre en la ficha del operador; al cliente se le dice solo si lo pregunta. También la usa la revalidación.
  */
 export function orderFareTurn(s: ConversationSnapshot, form: OrderForm | null): boolean {
-  if (form === null || !hasOrder(form) || !isActive(form) || form.mode.value !== "delivery" || !form.billing.address || form.delivery === undefined) return false;
+  if (form === null || form.delivery === undefined || !asksOrderFare(s, form)) return false;
+  // Si después de la dirección que se ubicó escribió otra, lo calculado puede ser de la anterior: no se dice.
+  const at = s.messages.findIndex((m) => m.id === form.delivery?.messageId);
+  return at !== -1 && !s.messages.slice(at + 1).some((m) => m.author === "customer" && !m.isInternalNote && m.text !== null && bringsAddress(m.text));
+}
+/** En un pedido con envío y la dirección ya dicha: ¿lo último que escribió es la pregunta por el costo del envío, y nada más? */
+function asksOrderFare(s: ConversationSnapshot, form: OrderForm): boolean {
+  if (!hasOrder(form) || !isActive(form) || form.mode.value !== "delivery" || !form.billing.address) return false;
   const tail = publicOf(s);
   for (let i = tail.length - 1; i >= 0 && tail[i].author === "customer"; i--) if (tail[i].text === null || tail[i].attachment !== null) return false;
   const text = lastTurn(s).turn.map((m) => m.text as string).join("\n");
   if (text.trim() === "" || matterInText(text) !== null || insistsInText(text) || bringsAddress(text)) return false;
   const said = text.split(/[?¿!¡.\n]+/).filter((part) => /\p{L}/u.test(part) && !isGreetingOnly(part));
-  if (said.length !== 1 || !asksOnlyShippingCost(said[0])) return false;
-  // Si después de la dirección que se ubicó escribió otra, lo calculado puede ser de la anterior: no se dice.
-  const at = s.messages.findIndex((m) => m.id === form.delivery?.messageId);
-  return at !== -1 && !s.messages.slice(at + 1).some((m) => m.author === "customer" && !m.isInternalNote && m.text !== null && bringsAddress(m.text));
+  return said.length === 1 && asksOnlyShippingCost(said[0]);
+}
+/** La última dirección que escribió para el pedido, antes de la tanda actual, leída con la pregunta que contestaba. `null`: no hay una que sea una calle. */
+function orderAddress(s: ConversationSnapshot, knowledge: KnowledgeSource): { place: PlaceText; messageId: string } | null {
+  const said = saidInSegment(s), places = knownPlaces(knowledge);
+  let end = said.length - 1;
+  while (end >= 0 && said[end].author === "customer") end--;
+  for (let i = end; i >= 0; i--) {
+    if (said[i].author !== "customer" || (i + 1 < said.length && said[i + 1].author === "customer")) continue;
+    const place = placeAt(said, i, places);
+    if (place !== null && place.kind === "address") return place.unsure === true ? null : { place, messageId: said[i].id };
+  }
+  return null;
 }
 /** ¿El costo del envío lo calcula el código? Hace falta el servicio de mapas prendido y la hoja "Zonas de envío". */
 export const faresByCode = (s: ConversationSnapshot, knowledge: KnowledgeSource | null): boolean => geoOn(s.config, "fare") && knowledge !== null && (knowledge.deliveryZones?.() ?? []).length > 0;
@@ -1064,6 +1080,13 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
           ...(outcome.kind === "fare" && info !== null && info.zone !== null && zone !== undefined && zone.fare !== null ? { shippingFare: { zone: info.zone, fare: outcome.fare, table: { ...zone.fare } } } : {}) };
     }
     if (decided !== null) return decided;
+  }
+  // Con el cálculo del costo prendido y sin lo calculado en la ficha (la zona apagada, o prendida sola cuando se tomó la dirección): ante la
+  // pregunta explícita por el costo, se calcula con la dirección que escribió para el pedido (revisión de Codex). Una búsqueda, y queda en la ficha.
+  if (gate.action === "derive" && gate.gate === 14 && fareGeo !== null && knowledgeOrNull !== null && form !== null && (form.delivery === undefined || form.delivery.zoneOnly === true) && asksOrderFare(s, form)) {
+    const knowledge = knowledgeOrNull, written = orderAddress(s, knowledge);
+    const info = written === null ? null : await deliveryFor(fareGeo, written.place, { zones: knowledge.deliveryZones?.() ?? [], doubtKm: knowledge.deliveryDoubtKm?.(), branchPoint: (id) => knowledge.branchPoint?.(id) ?? null, known: knownPlaces(knowledge) });
+    if (written !== null && info !== null) form.delivery = { ...info, messageId: written.messageId };
   }
   // En un pedido con envío, con la dirección ya ubicada: si pregunta el costo, se le dice lo que quedó en la ficha. No se busca de nuevo.
   if (gate.action === "derive" && gate.gate === 14 && fareGeo !== null && knowledgeOrNull !== null && form !== null && form.delivery !== undefined && orderFareTurn(s, form)) {

@@ -71,11 +71,17 @@ export interface DeliveryInfo {
   line?: true;
   /** El importe de la planilla. `null`: sin tarifa, en el margen de duda o sin distancia. */
   fare: number | null;
+  /** Solo se identificó la zona (el cálculo del costo está apagado): no se pidió la distancia ni se decidió una tarifa. */
+  zoneOnly?: true;
   /** Con qué se decidió la tarifa: la fila de la zona (el límite y los dos importes) y el margen de duda de ese momento. Lo calculado vale mientras sean los mismos. */
   sheet?: { fare: DeliveryZone["fare"]; doubtKm: number };
 }
 
-export interface DeliveryKnowledge { zones: readonly DeliveryZone[]; doubtKm?: number; branchPoint(branchId: string): GeoPoint | null; known?: readonly string[] }
+export interface DeliveryKnowledge {
+  zones: readonly DeliveryZone[]; doubtKm?: number; branchPoint(branchId: string): GeoPoint | null; known?: readonly string[];
+  /** `false`: solo la zona. No se pide la distancia ni se decide la tarifa (el cálculo del costo es otro uso del servicio de mapas, y está apagado). */
+  quote?: boolean;
+}
 
 /** Si lo que quedó del envío cierra: cada tipo de resultado lleva sus datos y ninguno más. */
 export function isCoherentDelivery(d: DeliveryInfo): boolean {
@@ -97,6 +103,7 @@ export function deliveryNow<T extends DeliveryInfo>(info: T, knowledge: { zones:
   if (info.zone === null) return info;
   const zone = knowledge.zones.find((z) => z.name === info.zone);
   if (zone === undefined || zone.originBranchId !== info.originBranchId) return null;
+  if (info.zoneOnly === true) return info;
   const doubtKm = knowledge.doubtKm ?? DEFAULT_DOUBT_KM, was = info.sheet;
   const sameRow = was !== undefined && was.doubtKm === doubtKm
     && (was.fare === null ? zone.fare === null : zone.fare !== null && was.fare.limitKm === zone.fare.limitKm && was.fare.upTo === zone.fare.upTo && was.fare.beyond === zone.fare.beyond);
@@ -129,6 +136,7 @@ export async function deliveryFor(geo: GeoClient, message: string | PlaceText | 
   if (!found.precise || !found.areas.some((area) => localityKey(area) !== "")) return none("no_ubicada");
   const zone = zoneOf(found.areas, knowledge.zones);
   if (zone === null) return none("fuera_de_zona");
+  if (knowledge.quote === false) return { result: "sin_distancia", zone: zone.name, originBranchId: zone.originBranchId, km: null, fare: null, zoneOnly: true };
   const origin = knowledge.branchPoint(zone.originBranchId);
   const sheet = { fare: zone.fare === null ? null : { ...zone.fare }, doubtKm: knowledge.doubtKm ?? DEFAULT_DOUBT_KM };
   let km: number | null = null;

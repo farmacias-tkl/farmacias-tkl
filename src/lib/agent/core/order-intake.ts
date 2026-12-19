@@ -34,7 +34,7 @@ import {
 } from "./order-form";
 import { checkItems, MAX_MESSAGES, SAYS_PRESCRIPTION, SAYS_RECEIPT, summarizeOrder, wellFormed, type OrderSummaryResult } from "./order-summary";
 import type { GeoClient } from "./geo";
-import { deliveryFor, geoFor, knownPlaces, nearestToMessage } from "./geo-locate";
+import { deliveryFor, geoFor, geoOn, knownPlaces, nearestToMessage } from "./geo-locate";
 import { asksPlace, placeAt, placeText, type PlaceAsk, type PlaceText } from "./geo-place";
 import { NONE_OPEN_TODAY_TEXT, OPEN_TODAY_START, ORDER_TAKEN_TEXT, SUGGEST_PICKUP_ONE_END, SUGGEST_PICKUP_TWO_END, TOKEN_REMINDER_TEXT, askedIn, isWaitNotice, optionPromotionText } from "./order-texts";
 import { DEFAULT_PII_FILTER_CONFIG, PLACEHOLDER_LABELS, filterConversation, readSafeText, type FilteredMessage, type PiiCounts, type PiiFilterConfig } from "./pii-filter";
@@ -387,7 +387,8 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
       // armado o una consulta por el costo del envío, y solo en la tanda que disparó esta vuelta: una vuelta, una búsqueda.
       // La consulta por el costo sin un pedido la ubica la decisión (18/12, decide.ts), que además le contesta: acá no, para no buscar dos veces.
       if (zoneGeo !== null && knowledge !== null && readingLatest && form.mode.value === "delivery" && hasOrder(form) && (first || another || givesLocality)) {
-        const info = await deliveryFor(zoneGeo, place(), { zones: knowledge.deliveryZones?.() ?? [], doubtKm: knowledge.deliveryDoubtKm?.(), branchPoint: (id) => knowledge.branchPoint?.(id) ?? null, known: places });
+        // Con el cálculo del costo apagado se identifica solo la zona: ni la distancia ni la tarifa (revisión de Codex).
+        const info = await deliveryFor(zoneGeo, place(), { zones: knowledge.deliveryZones?.() ?? [], doubtKm: knowledge.deliveryDoubtKm?.(), branchPoint: (id) => knowledge.branchPoint?.(id) ?? null, known: places, quote: geoOn(s.config, "fare") });
         if (info !== null) form.delivery = { ...info, messageId: meta.messageId };
         if (info?.result === "ambigua" && !alreadyAsked("locality")) result.askPlace = "locality";
       }

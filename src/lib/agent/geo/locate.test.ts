@@ -125,6 +125,23 @@ test("18/12 · más de un lugar con esa dirección: si uno solo cae en una zona 
   assert.equal((await deliveryFor(scriptedGeoClient({ places: { "Calle Inventada 1234": { ok: false, reason: "ambiguous" } } }).client, "Calle Inventada 1234", KNOWLEDGE))?.result, "ambigua");
 });
 
+test("revisión de Codex: con el cálculo del costo apagado se identifica solo la zona, sin pedir la distancia", async () => {
+  const { client, calls } = scriptedGeoClient({ places: { "Calle Inventada 1234": HOME }, km: { "-34.61,-58.41": 3.24 } });
+  const info = await deliveryFor(client, "Calle Inventada 1234", { ...KNOWLEDGE, quote: false });
+  assert.deepEqual(info, { result: "sin_distancia", zone: "Capital", originBranchId: "suc-a", km: null, fare: null, zoneOnly: true });
+  assert.deepEqual(calls.map((c) => c.kind), ["locate"]);
+  // Lo que no depende de la tarifa queda igual: afuera de las zonas, o sin ubicar.
+  const { client: far } = scriptedGeoClient({ places: { "Calle Inventada 1234": { ...HOME, areas: ["Otra Localidad", "Otro Partido", "Buenos Aires"] } } });
+  assert.equal((await deliveryFor(far, "Calle Inventada 1234", { ...KNOWLEDGE, quote: false }))?.result, "fuera_de_zona");
+  // Vuelve entera de afuera, y vale mientras la zona siga estando y salga de la misma sucursal.
+  const form = { ...emptyForm("conv", 0), delivery: { ...info!, messageId: "m5" } };
+  assert.deepEqual(parseOrderForm(JSON.parse(JSON.stringify(form))), form);
+  assert.equal(parseOrderForm({ ...form, delivery: { ...form.delivery, zoneOnly: false } }), null);
+  assert.equal(parseOrderForm({ ...form, delivery: { ...form.delivery, result: "ok", km: 3.2, fare: 6000 } }), null);
+  assert.equal(deliveryNow(info!, { zones: [{ ...ZONES[0], fare: { limitKm: 5, upTo: 9999, beyond: 12000 } }] }), info);
+  assert.equal(deliveryNow(info!, { zones: [{ ...ZONES[0], originBranchId: "suc-b" }] }), null);
+});
+
 test("revisión de Codex: lo calculado vale con la misma fila; con otra, la tarifa se decide de nuevo; y sin la zona, no sirve", async () => {
   const { client } = scriptedGeoClient({ places: { "Calle Inventada 1234": HOME }, km: { "-34.61,-58.41": 3.24 } });
   const info = (await deliveryFor(client, "Calle Inventada 1234", KNOWLEDGE))!;

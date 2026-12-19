@@ -108,8 +108,16 @@ for (const scenario of SCENARIOS) {
       const got = await run({ uses });
       if (uses[scenario.use]) {
         // (b) Prendido, anda igual que con la geolocalización entera, estén como estén los otros dos.
-        assert.deepEqual(got.seen, on.seen, `[${label(uses)}] las consultas al mapa`);
-        assert.deepEqual(got.shape, on.shape, `[${label(uses)}] la respuesta`);
+        // La zona de un pedido es ubicar la dirección; la distancia es del cálculo del costo, y sale solo con ese uso prendido (revisión de Codex).
+        assert.deepEqual(got.seen, scenario.use === "zone" && !uses.fare ? on.seen.filter((q) => q.startsWith("L:")) : on.seen, `[${label(uses)}] las consultas al mapa`);
+        if (scenario.use === "zone" && !uses.fare && "result" in got && "result" in on) {
+          // Al cliente se le contesta lo mismo; en la ficha queda la zona y la sucursal de salida, sin distancia ni tarifa, y la nota no las nombra.
+          assert.deepEqual(got.shape.slice(0, 5), on.shape.slice(0, 5), `[${label(uses)}] la respuesta`);
+          const kept = got.result.order.form.delivery, full = on.result.order.form.delivery;
+          assert.deepEqual([kept?.zone, kept?.originBranchId, kept?.km, kept?.fare, kept?.zoneOnly], [full?.zone, full?.originBranchId, null, null, true], `[${label(uses)}] lo que queda en la ficha`);
+          assert.match(got.result.order.note ?? "", /Envío: zona /, `[${label(uses)}] la nota`);
+          assert.doesNotMatch(got.result.order.note ?? "", /Distancia|Tarifa|\$|No se pudo calcular/, `[${label(uses)}] la nota`);
+        } else assert.deepEqual(got.shape, on.shape, `[${label(uses)}] la respuesta`);
       } else {
         // (a) Apagado, ninguna consulta por ningún recorrido, estén como estén los otros dos; y (d) queda como sin geolocalización.
         assert.deepEqual(got.seen, [], `[${label(uses)}] no tenía que salir nada al mapa`);
@@ -133,20 +141,29 @@ test("cada caso del conjunto con geolocalización: lo que sale al mapa en cada c
     const all = await runCase(k);
     const off = await runCase(k, { off: true });
     const owners = await ownerOf(k);
-    // Una función, un interruptor: ningún caso consulta el mapa por dos usos distintos, ni por uno que no sea el suyo.
-    assert.ok(owners.length <= 1, `${k.name}: consulta el mapa por más de un uso (${owners.join(", ")})`);
+    // Una función, un interruptor: ningún caso consulta el mapa por dos usos distintos, ni por uno que no sea el suyo. La excepción es un pedido
+    // con envío en el que además pregunta el costo (revisión de Codex): la zona ubica la dirección, y el costo, si la zona está apagada, también.
+    const inOrder = owners.includes("zone");
+    assert.ok(owners.length <= 1 || (owners.join("+") === "zone+fare" && all.result.order.form.items.length > 0), `${k.name}: consulta el mapa por más de un uso (${owners.join(", ")})`);
     const owner = owners[0] ?? null;
     count[owner ?? "ninguno"] = (count[owner ?? "ninguno"] ?? 0) + 1;
     if (k.group === "cercanía") assert.ok(owner === null || owner === "nearness", `${k.name}: un caso de cercanía consulta por ${owner}`);
     if (k.group === "costo de envío") assert.ok(owner === null || owner === "fare" || (owner === "zone" && all.result.order.form.items.length > 0), `${k.name}: un caso del costo de envío consulta por ${owner}`);
     for (const uses of COMBOS) {
       const got = await runCase(k, { uses });
-      const expected = owner !== null && uses[owner] ? all.seen : [];
+      // En un pedido con envío: con la zona, se ubica la dirección; la distancia sale solo con el costo prendido. Sin la zona, sale algo solo si
+      // el costo está prendido y el cliente lo pregunta, y es lo mismo que con el costo solo. La cercanía no cambia nada.
+      const expected = !inOrder ? (owner !== null && uses[owner] ? all.seen : [])
+        : uses.zone ? (uses.fare ? all.seen : all.seen.filter((q) => q.startsWith("L:")))
+        : uses.fare && owners.includes("fare") ? (await runCase(k, { uses: only("fare") })).seen : [];
       assert.deepEqual(got.seen, expected, `${k.name} [${label(uses)}]`);
+      if (!uses.fare) assert.deepEqual(got.seen.filter((q) => q.startsWith("R:")), [], `${k.name} [${label(uses)}] pidió una distancia con el cálculo del costo apagado`);
+      if (!uses.fare) assert.equal(got.result.order.form.delivery?.fare ?? null, null, `${k.name} [${label(uses)}] quedó una tarifa en la ficha con el cálculo del costo apagado`);
       assert.ok(!TECHNICAL.has(got.result.decision.reason) || TECHNICAL.has(all.result.decision.reason), `${k.name} [${label(uses)}] fallo técnico`);
       // De qué usos depende la respuesta: del que consulta el mapa y del de su grupo (ofrecer "pasame la calle" es de la cercanía; pedir la
       // dirección para decir el costo, o decir el importe de un pedido ya ubicado, es del costo).
-      const needs = [...new Set([...(owner === null ? [] : [owner]), ...(k.group === "cercanía" ? ["nearness" as const] : k.group === "costo de envío" ? ["fare" as const] : [])])];
+      // En un pedido con envío la nota del operador lleva la distancia y la tarifa: depende también del costo.
+      const needs = [...new Set([...owners, ...(inOrder ? ["fare" as const] : []), ...(k.group === "cercanía" ? ["nearness" as const] : k.group === "costo de envío" ? ["fare" as const] : [])])];
       const shape = JSON.stringify(got.shape);
       if (USES.every((u) => uses[u])) assert.deepEqual(got.shape, all.shape, `${k.name} [${label(uses)}] con los tres prendidos tenía que dar lo mismo que sin el campo`);
       else if (USES.every((u) => !uses[u])) assert.deepEqual(got.shape, off.shape, `${k.name} [${label(uses)}] con los tres apagados tenía que dar lo mismo que sin la geolocalización`);
@@ -156,7 +173,7 @@ test("cada caso del conjunto con geolocalización: lo que sale al mapa en cada c
       else if (needs.length === 0) assert.ok([JSON.stringify(all.shape), JSON.stringify(off.shape)].includes(shape), `${k.name} [${label(uses)}] una respuesta que no es ni la de con mapas ni la de sin mapas`);
       // Un pedido con envío ubicado por la zona y el costo apagado (o al revés): el importe no se le dice al cliente.
       if (!uses.fare) assert.ok(got.result.decision.reason !== "SHIPPING_FARE" && got.result.decision.shippingFare === undefined, `${k.name} [${label(uses)}] dijo el costo con el cálculo apagado`);
-      if (!uses.zone && owner === "zone") assert.equal(got.result.order.form.delivery, undefined, `${k.name} [${label(uses)}] quedó la zona en la ficha con la zona apagada`);
+      if (!uses.zone && inOrder && !(uses.fare && owners.includes("fare"))) assert.equal(got.result.order.form.delivery, undefined, `${k.name} [${label(uses)}] quedó la zona en la ficha con la zona apagada`);
     }
   }
   console.log(`    ${GEO_CASES.length} casos × 8 combinaciones. Por uso: ${JSON.stringify(count)}`);
