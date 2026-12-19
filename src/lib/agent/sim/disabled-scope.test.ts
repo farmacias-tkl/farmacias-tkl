@@ -180,6 +180,67 @@ test("todo el banco de conversaciones, en los dos modos, con envíos y pedidos a
   console.log(`    ${CONVERSATIONS.length} conversaciones × 2 modos × 3 configuraciones: ${turns} turnos.`);
 });
 
+// ── El mapa completamente apagado (precisión de Dirección, 22/12): la configuración de la sombra ───────────────
+test("con el mapa completamente apagado (cercanía, zona y tarifa), ninguna llamada al mapa por ningún recorrido, con los temas como estén", async () => {
+  const problems: string[] = [];
+  let usedMap = 0, runs = 0;
+  for (const k of CASES) {
+    if (k.geo === undefined) continue;
+    const knowledge = KNOWLEDGE[k.knowledge ?? "muestra"]();
+    const run = async (state: SimState) => { const maps = counting(k.geo); const result = await simulate({ ...k, state, geo: maps.script as GeoScript }, knowledge, { base: new Date(k.base ?? DEFAULT_BASE) }); return { calls: result.geoCalls.length, seen: maps.seen }; };
+    const on = await run(k.state ?? {});
+    if (on.calls > 0) usedMap++;
+    // Con los temas del caso, y con todos los temas prendidos: el interruptor del mapa manda.
+    for (const state of [{ ...(k.state ?? {}), geoUses: NONE }, { ...(k.state ?? {}), geoUses: NONE, enabledTopics: DEFAULT_TOPICS }]) {
+      const off = await run(state);
+      runs++;
+      if (off.calls > 0 || off.seen.length > 0) problems.push(`${k.name}: ${off.calls} llamadas al mapa (${off.seen.join(", ")})`);
+    }
+  }
+  let turns = 0;
+  for (const conversation of CONVERSATIONS) {
+    if (conversation.geo === undefined) continue;
+    const knowledge = KNOWLEDGE[conversation.knowledge ?? "muestra"]();
+    // Si la conversación prende el mapa en el medio, sigue apagado.
+    const steps = conversation.steps.map((step) => ("state" in step && (step.state.geoUses !== undefined || step.state.geolocation !== undefined) ? { state: { ...step.state, geoUses: NONE } } : step));
+    for (const style of ["actual", "redactado"] as const) {
+      const maps = counting(conversation.geo);
+      const result = await runConversation({ ...conversation, steps, state: { ...(conversation.state ?? {}), geoUses: NONE }, geo: maps.script as GeoScript }, knowledge, style);
+      for (const turn of result.turns) { turns++; if (turn.geoSent.length > 0) problems.push(`${conversation.name} [${style}] turno ${turn.n}: salió al mapa ${turn.geoSent.join(", ")}`); }
+      if (maps.seen.length > 0) problems.push(`${conversation.name} [${style}]: se consultó el mapa (${maps.seen.join(", ")})`);
+    }
+  }
+  assert.deepEqual(problems.slice(0, 12), [], `${problems.length} problemas`);
+  // La prueba mira algo: con el mapa prendido, muchos de esos casos lo consultan.
+  assert.ok(usedMap >= 100, `casos que consultan el mapa cuando está prendido: ${usedMap}`);
+  console.log(`    ${runs} corridas de casos y ${turns} turnos del banco con el mapa apagado: cero llamadas. Con el mapa prendido lo consultaban ${usedMap} casos.`);
+});
+
+// ── Informar los medios de pago no es cobrar (precisión de Dirección, 22/12) ────────────────────────────────
+// "Pagos" es cobrar, pedir o validar un comprobante: va con el tema "pedidos y pagos". Decir qué medios de pago se aceptan es otro
+// tema ("medios_de_pago"), con su propio interruptor: con envíos y pedidos apagados se sigue contestando igual.
+test("con envíos y pedidos apagados, la consulta por los medios de pago se contesta igual; el comprobante de un pago no se pide", async () => {
+  let informs = 0, receipts = 0;
+  for (const k of CASES) {
+    const knowledge = KNOWLEDGE[k.knowledge ?? "muestra"]();
+    const run = (state: SimState) => simulate({ ...k, state }, knowledge, { base: new Date(k.base ?? DEFAULT_BASE) });
+    const before = (await run(k.state ?? {})).decision;
+    if (before.action !== "reply") continue;
+    if (before.topic === "medios_de_pago" && (k.state?.enabledTopics ?? DEFAULT_TOPICS).includes("medios_de_pago")) {
+      const after = (await run(scoped(k.state, NONE))).decision;
+      assert.deepEqual([after.action, after.topic, after.text, after.needsHuman], [before.action, before.topic, before.text, before.needsHuman], k.name);
+      informs++;
+    }
+    if (before.reason === "PAYMENT_REPORTED") {
+      const after = (await run(scoped(k.state, NONE))).decision;
+      assert.ok(after.action !== "reply" && after.needsHuman, `${k.name}: ${after.action} ${after.reason}`);
+      receipts++;
+    }
+  }
+  assert.ok(informs >= 3 && receipts >= 1, `casos que informan medios de pago: ${informs}; que piden el comprobante: ${receipts}`);
+  console.log(`    Informan los medios de pago con los temas apagados: ${informs} casos. Dejan de pedir el comprobante: ${receipts}.`);
+});
+
 // ── Los recorridos que informó Codex (segunda pasada, 22/12) ─────────────────────────────────────────────
 const JARABE = (input: ExtractInput) => ({ items: input.messages.flatMap((m) => (/un jarabe inventado/i.test(readSafeText(m.text))
   ? [{ message: m.n, span: "un jarabe inventado", product: "jarabe inventado", presentation: null, concentration: null, quantity: "un", kind: "item", contraceptive: false }] : [])) });
