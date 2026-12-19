@@ -169,6 +169,34 @@ test("clases 3 y 4, segunda pasada (22/12): un lugar negado no cuenta, y de dos 
   }
 });
 
+test("tercera pasada (23/12): la localidad de la dirección se conserva; otra que nombra después la cambia solo con una corrección con todas las letras", () => {
+  const KNOWN = ["Villa Ficticia", "Pueblo Inventado"];
+  const cases: Array<[string, string | undefined]> = [
+    // Lo que informó Codex, y la misma clase con otras palabras: lo que dice después habla de otra cosa.
+    ["Calle Melliza 300, Pueblo Inventado; yo trabajo en Villa Ficticia", "Pueblo Inventado"],
+    ["Calle Melliza 300, Pueblo Inventado, trabajo en Villa Ficticia", "Pueblo Inventado"],
+    ["Calle Melliza 300, Pueblo Inventado\nlos fines de semana estoy en Villa Ficticia", "Pueblo Inventado"],
+    ["Calle Melliza 300, Pueblo Inventado, cerca de Villa Ficticia", "Pueblo Inventado"],
+    ["Calle Melliza 300, Pueblo Inventado, Villa Ficticia", "Pueblo Inventado"],
+    ["Calle Melliza 300 en Pueblo Inventado. Antes vivía en Villa Ficticia", "Pueblo Inventado"],
+    // Una corrección con todas las letras: la palabra que la abre, un «no» suelto, o negar la que había dicho.
+    ["Calle Melliza 300, Pueblo Inventado, perdón, Villa Ficticia", "Villa Ficticia"],
+    ["Calle Melliza 300, Pueblo Inventado, en realidad es en Villa Ficticia", "Villa Ficticia"],
+    ["Calle Melliza 300, Pueblo Inventado. Me equivoqué, es en Villa Ficticia", "Villa Ficticia"],
+    ["Calle Melliza 300, Pueblo Inventado, no, Villa Ficticia", "Villa Ficticia"],
+    ["Calle Melliza 300, Pueblo Inventado, no es en Pueblo Inventado, es en Villa Ficticia", "Villa Ficticia"],
+    // Una corrección vale para una: lo que sigue a la localidad corregida vuelve a ser otra cosa.
+    ["Calle Melliza 300, Pueblo Inventado, perdón, Villa Ficticia, trabajo en Pueblo Inventado", "Villa Ficticia"],
+    // La que está adentro la precisa.
+    ["Calle Melliza 300, CABA, Recoleta", "Recoleta"],
+  ];
+  for (const [text, locality] of cases) {
+    const place = placeText(text, KNOWN);
+    assert.equal(place?.kind, "address", text);
+    assert.equal(place?.locality, locality, text);
+  }
+});
+
 test("clase 2, segunda pasada (22/12): lo que sale al mapa es un lugar entero; una calle con más de dos nombres propios y nada que diga dónde empieza no se puede separar de una persona", () => {
   for (const text of ["Corrientes 1234", "Santa Fe 1234", "Calle Inventada 1234", "Avenida General Inventado 1234", "Av. Zutano Mengano Inventado 1200", "Fulano B. Inventado 1234", "9 de Julio 1234", "Fulano T. de Inventado 1234", "Zutano Inventado 1234", "Calle 12 1234"]) {
     const place = placeText(text);

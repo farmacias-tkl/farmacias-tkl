@@ -123,6 +123,8 @@ export function onlyPlace(place: PlaceText): boolean {
 
 /** Con lo que arranca una corrección, con o sin un "no" adelante ("no, perdón, es en…", "mejor en…"): lo que sigue se afirma. */
 const CORRECTS_FIRST = /^[\s,.:;!¡-]*(?:(?:no|ah|uy|bueno)[\s,.:;!-]+)*(?:perdon\p{L}*|disculp\p{L}*|mejor(?: dicho)?|al final|en realidad|digo|quise decir|me equivoque|corrijo)(?!\p{L})/u;
+/** Lo mismo sobre el texto como vino (con tildes), para sacarlo de adelante: «en realidad es en Munro» → «es en Munro». */
+const CORRECTION_LEAD = /^[\s,.:;!¡-]*(?:(?:no|ah|uy|bueno)[\s,.:;!-]+)*(?:perd[oó]n\p{L}*|disculp\p{L}*|mejor(?: dicho)?|al final|en realidad|digo|quise decir|me equivoqu[eé]|corrijo)(?!\p{L})[\s,.:;!-]*/iu;
 const NEGATION = /(?<!\p{L})(?:no|ni|nunca|tampoco|jamas)(?!\p{L})/u;
 /**
  * ¿Esa cláusula NIEGA lo que nombra? (segunda pasada, 22/12). «No vive en Recoleta», «ya no es en…», «ni en…»: el lugar que nombra no es
@@ -208,16 +210,32 @@ export function placeText(message: string, known: readonly string[] = [], recipi
   const recipient = recipientSaid || namesRecipient(whole);
   // Vale la última que afirmó (segunda pasada, 22/12): «…, Recoleta, perdón, mejor en Villa Ficticia» es Villa Ficticia, y una que niega
   // («…, no es en Recoleta») no cuenta. Más allá de los dos tramos que siguen a la calle solo corrige una localidad conocida.
+  // La localidad de la dirección se conserva (tercera pasada, 23/12): otra que nombra después («…, Pueblo Inventado; yo trabajo en Villa
+  // Ficticia») habla de otra cosa. La cambia solo una corrección con todas las letras: la abre una palabra de corrección («perdón»,
+  // «mejor», «digo»), un «no» suelto, o negar la que había dicho. Y la precisa una que está adentro («CABA, Recoleta»).
   const withLocality = (street: string, tail: string, next: number): PlaceText => {
-    let unsure = false, chosen: string | null = null;
-    [tail, ...segments.slice(next)].forEach((part, at) => {
-      if (part.trim() === "" || personal(part) || denies(part)) return;
+    let unsure = false, chosen: string | null = null, corrects = false;
+    const read = (whole: string, at: number): void => {
+      if (whole.trim() === "" || personal(whole)) return;
+      const part = corrects && !denies(whole) ? whole.replace(CORRECTION_LEAD, "") : whole;
+      if (denies(part)) {
+        if (chosen !== null && (wordsOf(part).length === 1 || areaKey(part).includes(areaKey(chosen)))) corrects = true;
+        return;
+      }
       const said = localityIn(part.replace(/^[\s,.:;!¡-]*(?:mejor|digo|perd[oó]n|es|queda|ser[ií]a)\s+(?=(?:es\s+)?(?:en|por)\s)/iu, ""), (name) => isKnown(name) || isCityLocality(name));
       if (said === null) return;
       if (said === "unsure") { if (at <= 2 && chosen === null) unsure = true; return; }
       if (recipient && !withoutLead(part).where) { if (at <= 2 && chosen === null) unsure = true; return; }
       if (chosen !== null && contains(said.name, chosen)) return;
-      chosen = said.name; unsure = false;
+      if (chosen !== null && !corrects && !contains(chosen, said.name)) return;
+      chosen = said.name; unsure = false; corrects = false;
+    };
+    [tail, ...segments.slice(next)].forEach((part, at) => {
+      // La palabra de corrección abre una oración: al empezar el tramo vale para ese tramo; después de un punto («Recoleta. Perdón»), para lo que sigue.
+      const opens = part.split(/[.!]+\s*/).filter((sentence) => sentence.trim() !== "").map((sentence) => CORRECTS_FIRST.test(fold(sentence)));
+      if (opens[0]) corrects = true;
+      read(part, at);
+      if (opens.slice(1).some(Boolean)) corrects = true;
     });
     if (chosen !== null) return { text: `${street}, ${chosen}`, kind: "address", locality: chosen };
     return { text: street, kind: "address", ...(unsure ? { unsure: true as const } : {}) };

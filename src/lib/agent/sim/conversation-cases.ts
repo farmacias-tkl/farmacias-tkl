@@ -1077,6 +1077,12 @@ export const CONVERSATIONS: Conversation[] = [
         steps: [c(text, asksWhere())] })),
       { name: "sin-mapa-lista-la-localidad-que-afirma-despues-de-negar-otra", about: "El control: niega una y afirma otra. Lista las de la que afirmó", ...off,
         steps: [c("¿Qué sucursal me queda cerca? No estoy en Villa Ficticia, estoy en Pueblo Inventado", lists("Pueblo Inventado", "Rosal", ["Laurel"]))] },
+      ...["¿Qué sucursal me queda cerca de Calle Melliza 300, Pueblo Inventado; yo trabajo en Villa Ficticia?", "Qué sucursal tengo cerca de Calle Melliza 300, Pueblo Inventado? Mi marido trabaja en Villa Ficticia", "¿Qué sucursal me queda cerca de Calle Melliza 300, Pueblo Inventado, aunque estudio en Villa Ficticia?"].map((text, i): Conversation => ({
+        name: `sin-mapa-la-localidad-de-la-direccion-se-conserva-${i + 1}`, about: `Lo que informó Codex: «${text}». La localidad de la dirección es Pueblo Inventado: otra que nombra al pasar no la cambia`, ...off,
+        steps: [c(text, lists("Pueblo Inventado", "Rosal", ["Laurel", "Cerca de Villa Ficticia"]))] })),
+      ...["¿Qué sucursal me queda cerca de Calle Melliza 300, Pueblo Inventado, perdón, en Villa Ficticia?", "¿Qué sucursal me queda cerca de Calle Melliza 300, Pueblo Inventado? Digo, Villa Ficticia"].map((text, i): Conversation => ({
+        name: `sin-mapa-la-localidad-de-la-direccion-corregida-${i + 1}`, about: "El control: una corrección con todas las letras sí cambia la localidad de la dirección", ...off,
+        steps: [c(text, lists("Villa Ficticia", "Laurel", ["Rosal"]))] })),
     ];
   })(),
 
