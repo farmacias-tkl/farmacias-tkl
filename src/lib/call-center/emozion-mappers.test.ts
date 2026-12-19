@@ -23,6 +23,8 @@ import {
   mapAuthor,
   readEnvelope,
   conversationExternalId,
+  normalizeMessageUpdate,
+  inboxExternalId,
 } from "./emozion-mappers";
 
 const ISO = "2026-06-17T19:15:45.621-03:00";
@@ -374,6 +376,34 @@ test("etiquetas en los eventos: si el evento trae la clave se informan (aunque e
   assert.deepEqual(normalizeStatusEvent({ id: 715, status: "resolved", labels: ["venta_concretada", "retiro_en_sucursal"] }).data?.labels, ["venta_concretada", "retiro_en_sucursal"]);
   assert.equal(normalizeStatusEvent({ id: 716, status: "open" }).data?.labels, null);
   assert.equal(labelsIfPresent({ id: 717, labels: "no-es-lista" } as never), null);
+});
+
+test("message_updated: la raíz es el mensaje, y de él salen solo el id y el estado de entrega", () => {
+  assert.ok((SUPPORTED_EVENTS as readonly string[]).includes("message_updated"));
+  const raw = { event: "message_updated", account: { id: 22 }, id: 9001, source_id: "wamid.ZZZ", message_type: "outgoing", content: "texto que no se guarda", status: "delivered", conversation: { id: 720, inbox_id: 53 } };
+  const env = readEnvelope(raw);
+  assert.equal(env.accountId, 22);
+  assert.equal(env.message?.id, 9001);
+  assert.equal(conversationExternalId(env.conversation), "720");
+  const r = normalizeMessageUpdate(env.message);
+  assert.equal(r.outcome, "processed");
+  assert.deepEqual(r.data, { providerMessageId: "9001", status: "delivered" });
+  assert.equal(JSON.stringify(r.data).includes("texto"), false);
+});
+
+test("message_updated: sin id no se mapea; sin un estado de entrega conocido se ignora (una edición, un estado nuevo)", () => {
+  assert.equal(normalizeMessageUpdate({ status: "read" }).outcome, "insufficientData");
+  assert.equal(normalizeMessageUpdate(null).outcome, "insufficientData");
+  assert.equal(normalizeMessageUpdate({ id: 9002, content: "editado" }).outcome, "ignored");
+  assert.equal(normalizeMessageUpdate({ id: 9003, status: "inventado" }).outcome, "ignored");
+  for (const status of ["sent", "delivered", "read", "failed"]) assert.equal(normalizeMessageUpdate({ id: 9004, status }).data?.status, status);
+});
+
+test("el inbox de un evento: de la conversación o del mensaje, como texto", () => {
+  assert.equal(inboxExternalId({ id: 721, inbox_id: 53 }, null), "53");
+  assert.equal(inboxExternalId({ id: 722 }, { id: 1, inbox: { id: 139 } }), "139");
+  assert.equal(inboxExternalId({ id: 723 }, { id: 2 }), null);
+  assert.equal(inboxExternalId(null, null), null);
 });
 
 console.log(`\nemozion-mappers: ${passed} ok, ${failures.length} fail`);

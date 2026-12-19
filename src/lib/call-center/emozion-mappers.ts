@@ -5,6 +5,7 @@ import type {
   EmozionWebhookEnvelope,
   NormalizedConversation,
   NormalizedMessage,
+  NormalizedMessageUpdate,
   NormalizedAttachment,
   NormalizedStatusEvent,
   NormalizedUpdateEvent,
@@ -34,7 +35,7 @@ import { isUsableAttachmentId, emozionAttachmentSourceExternalId } from "./attac
 export const BOT_SENDER_ID = 1;
 
 /** Whitelist de eventos que procesa 4B. */
-export const SUPPORTED_EVENTS = ["conversation_created", "message_created", "conversation_status_changed", "conversation_updated"] as const;
+export const SUPPORTED_EVENTS = ["conversation_created", "message_created", "conversation_status_changed", "conversation_updated", "message_updated"] as const;
 
 // ── helpers ─────────────────────────────────────────────────────────────────────
 /** Parsea timestamp del fork: ISO string (new Date) o epoch number (seg→*1000, o ms). null si inválido. */
@@ -425,6 +426,27 @@ export function normalizeUpdateEvent(conv: EmozionConversation | null | undefine
   };
 }
 
+const DELIVERY_STATUSES = ["sent", "delivered", "read", "failed"] as const;
+
+/**
+ * message_updated → qué mensaje y cómo quedó (enviado, entregado, leído o fallado). Es lo único
+ * que se toma: el evento también llega cuando se edita un mensaje, y ese texto no se lee.
+ *  - sin id → insufficientData.
+ *  - sin un estado de entrega conocido → "ignored": no hay nada que actualizar.
+ */
+export function normalizeMessageUpdate(raw: EmozionMessage | null | undefined): NormalizeResult<NormalizedMessageUpdate> {
+  if (raw?.id == null) return { outcome: "insufficientData", data: null, warnings: ["message_updated sin id → no se mapea"], authorFallbackCount: 0 };
+  const status = DELIVERY_STATUSES.find((s) => s === raw.status);
+  if (status === undefined) return { outcome: "ignored", data: null, warnings: ["message_updated sin estado de entrega"], authorFallbackCount: 0 };
+  return { outcome: "processed", data: { providerMessageId: String(raw.id), status }, warnings: [], authorFallbackCount: 0 };
+}
+
+/** El inbox del evento, como texto: viene en la conversación o en el mensaje. `null` si el evento no lo trae. */
+export function inboxExternalId(conv: EmozionConversation | null | undefined, message: EmozionMessage | null | undefined): string | null {
+  const id = numOrNull(conv?.inbox_id) ?? numOrNull(message?.inbox?.id);
+  return id === null ? null : String(id);
+}
+
 /** Id externo (string) de una conversación para denormalizar columnas (mismo criterio que los mappers). */
 export function conversationExternalId(conv: EmozionConversation | null | undefined): string | null {
   return resolveConversationId(conv).id;
@@ -443,7 +465,7 @@ export function readEnvelope(raw: EmozionWebhookEnvelope | null | undefined): {
 } {
   const event = typeof raw?.event === "string" ? raw.event : null;
 
-  if (event === "message_created") {
+  if (event === "message_created" || event === "message_updated") {
     const message = (raw as EmozionMessage | null) ?? null; // raíz = mensaje
     const conversation = raw?.conversation ?? null;
     const accountId =

@@ -37,6 +37,32 @@ const stamp = (d: Date | null) => (d === null ? null : utcTimestampParam(d));
 /** Otro tomó el permiso mientras se decidía: lo que se iba a escribir ya no vale. */
 export class LeaseLost extends Error { constructor() { super("LEASE_LOST"); this.name = "LeaseLost"; } }
 
+/**
+ * ¿El error es que las tablas del agente no existen? Pasa si el código llega a producción antes de
+ * que se aplique el gate: quien llama lo toma como "todavía no hay nada que hacer", no como una falla.
+ */
+export function isMissingAgentTables(e: unknown): boolean {
+  if (typeof e !== "object" || e === null) return false;
+  const { code, meta, message } = e as { code?: unknown; meta?: { code?: unknown; message?: unknown }; message?: unknown };
+  if (code === "P2010" && meta?.code === "42P01") return true;
+  return typeof message === "string" && /42P01/.test(message) && /Agent(ConversationState|Turn|Action)/.test(message);
+}
+
+/**
+ * Lo mismo que `markDirty`, con el id de la conversación en Emozion. Devuelve si quedó anotado:
+ * `false` si esa conversación todavía no está en la base.
+ */
+export async function markDirtyByExternalId(db: RuntimeDb, externalConversationId: string, inboxId: string | null): Promise<boolean> {
+  const changed = await db.$executeRawUnsafe(
+    `INSERT INTO "AgentConversationState" ("conversationId", "inboxId", "dirtySeq", "updatedAt")
+     SELECT c.id, $2, 1, ${NOW} FROM "Conversation" c WHERE c."externalConversationId" = $1
+     ON CONFLICT ("conversationId") DO UPDATE SET "dirtySeq" = "AgentConversationState"."dirtySeq" + 1, "failures" = 0,
+       "inboxId" = COALESCE(EXCLUDED."inboxId", "AgentConversationState"."inboxId"), "updatedAt" = ${NOW}`,
+    externalConversationId, inboxId,
+  );
+  return changed > 0;
+}
+
 /** Llegó un mensaje nuevo del cliente: hay trabajo para el agente en esa conversación. */
 export async function markDirty(db: RuntimeDb, conversationId: string, inboxId: string | null): Promise<void> {
   await db.$executeRawUnsafe(

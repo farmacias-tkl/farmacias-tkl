@@ -22,6 +22,8 @@ import {
   normalizeMessage,
   normalizeStatusEvent,
   normalizeUpdateEvent,
+  normalizeMessageUpdate,
+  inboxExternalId,
   conversationExternalId,
   SUPPORTED_EVENTS,
 } from "@/lib/call-center/emozion-mappers";
@@ -35,6 +37,7 @@ import {
 // r2-config (no r2): el webhook NO debe cargar @aws-sdk/client-s3 (B6.3-C2c).
 import { getR2Config } from "@/lib/integrations/r2-config";
 import { safeErrorCode } from "@/lib/call-center/safe-error";
+import { noteCustomerMessage, runtimeMode } from "@/lib/agent/runtime/trigger";
 
 /** ¿Config R2 completa? (para el gate de captura "on", E3). Nunca expone valores. */
 function r2ConfigValid(): boolean {
@@ -174,6 +177,8 @@ export async function POST(req: NextRequest, { params }: { params: { secret: str
   let status: "RECEIVED" | "IGNORED" | "ERROR" = "RECEIVED";
   let error: string | null = null;
   let payload: unknown = null;
+  // Para el agente: si el evento es un mensaje público del cliente. Solo se usa si quedó procesado.
+  let customerMessage = false;
   let externalMessageId: string | null = env.message?.source_id ?? null; // lectura plana; el fallback "emozion-message:<id>" es propiedad del mapper
 
   if (!raw || typeof raw !== "object") {
@@ -203,6 +208,7 @@ export async function POST(req: NextRequest, { params }: { params: { secret: str
         conversation: rc.outcome === "processed" ? rc.data : null,
       };
       externalMessageId = r.data!.externalMessageId; // mapper = fuente única del fallback de id
+      customerMessage = r.data!.author === "CUSTOMER" && !r.data!.isPrivate;
     } else if (r.outcome === "ignored") {
       status = "IGNORED";
       error = "activity (message_type 2) — no se procesa";
@@ -220,6 +226,12 @@ export async function POST(req: NextRequest, { params }: { params: { secret: str
     if (r.outcome === "processed") {
       payload = { event: eventType, updateEvent: r.data };
     } else { status = "ERROR"; error = `conversation_updated incompleto: ${r.warnings.join("; ")}`; }
+  } else if (eventType === "message_updated") {
+    // Solo el id del mensaje y su estado de entrega. Nunca el texto.
+    const r = normalizeMessageUpdate(env.message);
+    if (r.outcome === "processed") payload = { event: eventType, messageUpdate: r.data };
+    else if (r.outcome === "ignored") { status = "IGNORED"; error = "message_updated sin estado de entrega — no se procesa"; }
+    else { status = "ERROR"; error = `message_updated incompleto: ${r.warnings.join("; ")}`; }
   }
 
   // DIAGNÓSTICO (gateado, apagado por defecto): si EMOZION_DEBUG_CAPTURE==="true", guardamos
@@ -293,6 +305,16 @@ export async function POST(req: NextRequest, { params }: { params: { secret: str
       if (result.status === "PROCESSED" && externalConversationId) {
         const retry = await retryPendingEvents(externalConversationId, eventId);
         if (retry.retried > 0) console.log("[emozion-webhook] retry", JSON.stringify({ eventId, retried: retry.retried, processed: retry.processed }));
+      }
+      // El agente (apagado por defecto): con el modo prendido, un mensaje público del cliente deja
+      // trabajo anotado para esa conversación. Acá no se decide ni se publica nada, y un error no
+      // afecta a la ingesta.
+      if (result.status === "PROCESSED" && customerMessage && externalConversationId) {
+        try {
+          await noteCustomerMessage(prisma, { mode: runtimeMode(process.env), externalConversationId, inboxId: inboxExternalId(env.conversation, env.message) });
+        } catch (e) {
+          console.error("[emozion-webhook] agent note failed:", JSON.stringify({ eventId, code: safeErrorCode(e, "route.agent") }));
+        }
       }
     } catch (e) {
       console.error("[emozion-webhook] processor threw:", JSON.stringify({ eventId, code: safeErrorCode(e, "route.process") }));

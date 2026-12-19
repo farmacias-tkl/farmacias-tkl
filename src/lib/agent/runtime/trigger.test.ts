@@ -1,0 +1,87 @@
+/**
+ * El disparo del agente desde un evento, y la separación de la sombra. Sin red y sin base.
+ *
+ *   npx tsx src/lib/agent/runtime/trigger.test.ts
+ */
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { noteCustomerMessage, runtimeMode } from "./trigger";
+
+let passed = 0;
+const failures: string[] = [];
+const pending: Promise<void>[] = [];
+function test(name: string, fn: () => Promise<void> | void) {
+  pending.push(Promise.resolve().then(fn).then(
+    () => { passed++; console.log(`  ✓ ${name}`); },
+    (e) => { failures.push(name); console.error(`  ✗ ${name}: ${e instanceof Error ? e.message : String(e)}`); },
+  ));
+}
+
+const fakeDb = (fail?: unknown) => {
+  const calls: unknown[][] = [];
+  return { calls, $queryRawUnsafe: async () => [] as never, $executeRawUnsafe: async (...args: unknown[]) => { calls.push(args); if (fail !== undefined) throw fail; return 1; } };
+};
+
+test("el modo sale de una variable y, sin ella o con cualquier otro valor, es apagado", () => {
+  assert.equal(runtimeMode({}), "apagado");
+  assert.equal(runtimeMode({ AGENT_RUNTIME_MODE: "" }), "apagado");
+  assert.equal(runtimeMode({ AGENT_RUNTIME_MODE: "sombra" }), "sombra");
+  // Todavía no existen: no se pueden prender por error.
+  for (const value of ["respuestas", "sugerencias", "on", "true", "SOMBRA", " sombra", "reply"]) assert.equal(runtimeMode({ AGENT_RUNTIME_MODE: value }), "apagado");
+});
+
+test("apagado: un mensaje del cliente no toca la base", async () => {
+  const db = fakeDb();
+  assert.equal(await noteCustomerMessage(db, { mode: "apagado", externalConversationId: "720", inboxId: "53" }), false);
+  assert.equal(db.calls.length, 0);
+});
+
+test("en sombra: un mensaje del cliente deja trabajo anotado para esa conversación, con su inbox", async () => {
+  const db = fakeDb();
+  assert.equal(await noteCustomerMessage(db, { mode: "sombra", externalConversationId: "720", inboxId: "53" }), true);
+  assert.equal(db.calls.length, 1);
+  assert.deepEqual(db.calls[0].slice(1), ["720", "53"]);
+  assert.match(String(db.calls[0][0]), /INSERT INTO "AgentConversationState"/);
+});
+
+test("con el gate sin aplicar no es un error: no hay dónde anotar", async () => {
+  const db = fakeDb({ code: "P2010", meta: { code: "42P01", message: 'relation "AgentConversationState" does not exist' } });
+  assert.equal(await noteCustomerMessage(db, { mode: "sombra", externalConversationId: "720", inboxId: "53" }), false);
+});
+
+test("otro error de la base sí sale", async () => {
+  const db = fakeDb(new Error("otra cosa"));
+  await assert.rejects(noteCustomerMessage(db, { mode: "sombra", externalConversationId: "720", inboxId: "53" }));
+});
+
+// ── La separación de la sombra ───────────────────────────────────────────────────────
+const DIR = __dirname;
+const sources = fs.readdirSync(DIR).filter((f) => f.endsWith(".ts") && !/\.(test|smoke)\.ts$/.test(f));
+const read = (f: string) => fs.readFileSync(path.join(DIR, f), "utf8");
+
+test("nada de lo que corre en sombra puede publicar: no importa un adaptador del canal ni hace pedidos a ningún servicio", () => {
+  assert.ok(sources.includes("worker.ts") && sources.includes("store.ts") && sources.includes("trigger.ts"));
+  for (const f of sources) {
+    const code = read(f).replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
+    for (const line of code.split("\n").filter((l) => /^\s*import\b|\brequire\(/.test(l))) {
+      assert.equal(/channel\/(?!types["'])/.test(line), false, `${f}: importa un adaptador del canal`);
+      assert.equal(/anthropic|node:https?|undici|axios/.test(line), false, `${f}: importa un cliente de red`);
+    }
+    assert.equal(/\bfetch\s*\(/.test(code), false, `${f}: hace un pedido a un servicio`);
+    assert.equal(/sendMessage|addInternalNote|addLabels|sendTemplate|\.assign\(|\.resolve\(conv/.test(code), false, `${f}: llama a una acción del canal`);
+  }
+});
+
+test("lo único que escribe en la tabla de acciones es el estado de entrega", () => {
+  for (const f of sources) {
+    const code = read(f).replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
+    assert.equal(/INSERT INTO "AgentAction"/.test(code), false, `${f}: crea una acción`);
+  }
+  assert.match(read("store.ts"), /UPDATE "AgentAction" SET "status"/);
+});
+
+void Promise.all(pending).then(() => {
+  console.log(`\n${passed} ok, ${failures.length} con error`);
+  if (failures.length > 0) process.exit(1);
+});
