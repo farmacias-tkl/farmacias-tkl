@@ -73,14 +73,17 @@ test("el receptor pone la marca solo en un evento recibido y sin la captura de d
   // La marca se arma con el modo del servidor: apagado, el evento se guarda como hasta ahora.
   assert.match(ROUTE, /agentMarkerOf\(\{\s*mode(: runtimeMode\(process\.env\))?,/);
   assert.match(ROUTE, /status === "RECEIVED" && !debugCaptureOn/);
-  // El aviso y el retiro de la marca van juntos (noteEventWork): primero anota, después la saca.
+  // El aviso y el retiro de la marca van juntos (noteEventWork). Que la saque solo si anotó, y solo las que leyó, lo
+  // comprueba la prueba contra la base (runtime.smoke.ts).
   assert.match(ROUTE, /noteEventWork\(prisma/);
   assert.equal(/noteAgentWork\(/.test(ROUTE), false, "el receptor no anota sin sacar la marca");
-  const lib = fs.readFileSync(path.join(__dirname, "lost-notes.ts"), "utf8");
-  const body = lib.slice(lib.indexOf("export async function noteEventWork"));
-  const noted = body.indexOf("await noteAgentWork(");
-  const cleared = body.indexOf("await clearAgentMarkers(");
-  assert.ok(noted > 0 && cleared > noted, "la marca se saca después de anotar");
+});
+
+test("el receptor toma la pausa y la persona del evento de un solo lugar, y la persona se entiende como en la ingesta", () => {
+  assert.match(ROUTE, /seenInEventOf\(env\.conversation, /);
+  assert.equal(/normalizeExternalAssigneeType\(env\.conversation\) === "USER"/.test(ROUTE), false);
+  // La marca y el aviso usan lo mismo que recibe la corrida inmediata.
+  assert.match(ROUTE, /human: seenInEvent\.human/);
 });
 
 test("el procesador de la ingesta deja la marca al dar el evento por procesado, y nada más del contenido", () => {

@@ -16,16 +16,21 @@
  *   se vacía exactamente como antes.
  * - El receptor la saca apenas anotó el trabajo. Si no llegó, la encuentra el barrido (cada 5
  *   minutos): anota el trabajo y la saca.
+ * - Una marca se saca solo cuando su aviso quedó anotado, y cada aviso saca solo las marcas que
+ *   leyó: la de un mensaje que terminó de procesarse en el medio queda para el suyo.
  * - Una marca más vieja que el plazo de la configuración ya no se anota (ese mensaje no se decide),
  *   y se saca igual. Con el agente apagado por la configuración se sacan todas.
+ * - Mientras la marca de un mensaje que traía la pausa o una persona sigue en su evento, nadie
+ *   decide esa conversación (store.ts, heldBack y pendingHold).
+ * - Con la variable del servidor apagada el barrido no mira los eventos.
  *
  * No toca ninguna tabla de la bandeja ni de las métricas: lee y vacía una columna del evento, y
  * escribe en la cola del agente.
  */
-import type { RuntimeDb } from "./store";
+import { AGENT_MARKER_KEY, MARKER_SCAN_HOURS, type RuntimeDb } from "./store";
 import { noteAgentWork, type AgentWork, type HeldInEvent, type RuntimeMode } from "./trigger";
 
-export const AGENT_MARKER_KEY = "agentPending";
+export { AGENT_MARKER_KEY, MARKER_SCAN_HOURS };
 
 /**
  * `inbox`: el inbox de Emozion, como llegó en el evento (`null`: el evento no lo traía).
@@ -69,37 +74,44 @@ export function keptAgentMarker(payload: unknown): { [AGENT_MARKER_KEY]: AgentMa
 const NOW = "timezone('utc', now())";
 /** Un evento procesado que todavía tiene su marca. Lo demás de un evento procesado es JSON `null`. */
 const MARKED = `status = 'PROCESSED' AND jsonb_typeof(payload) = 'object'`;
-/** Hasta cuánto para atrás se buscan marcas en el barrido. Más allá no puede quedar ninguna si el barrido corre. */
-export const MARKER_SCAN_HOURS = 48;
-
 interface MarkedEvent { id: string; conversation: string | null; message: string | null; payload: unknown; fresh?: boolean }
 
-/** Saca las marcas de los eventos ya procesados de esa conversación. Devuelve cuántas sacó. */
-export async function clearAgentMarkers(db: RuntimeDb, externalConversationId: string): Promise<number> {
-  return db.$executeRawUnsafe(`UPDATE "WebhookEvent" SET payload = 'null'::jsonb WHERE "externalConversationId" = $1 AND ${MARKED}`, externalConversationId);
+/** Lo que frena al mensaje de ese evento, según su marca. */
+const heldOf = (marker: AgentMarker, message: string | null): HeldInEvent | null =>
+  marker.paused ? { externalMessageId: message, why: "PAUSED" } : marker.human ? { externalMessageId: message, why: "HUMAN_ASSIGNED" } : null;
+
+/** Saca la marca de esos eventos, ya procesados. Devuelve cuántas sacó. */
+async function clearMarkers(db: RuntimeDb, ids: readonly string[]): Promise<number> {
+  return ids.length === 0 ? 0 : db.$executeRawUnsafe(`UPDATE "WebhookEvent" SET payload = 'null'::jsonb WHERE id = ANY($1::text[]) AND ${MARKED}`, [...ids]);
 }
 
 /**
  * El aviso desde el receptor: anota el trabajo que dejó un evento ya procesado y saca las marcas
- * de esa conversación. Si el evento no trae el inbox (el que destrabó un mensaje que había quedado
+ * que ese aviso cubre. Si el evento no trae el inbox (el que destrabó un mensaje que había quedado
  * pendiente), usa el de la marca de ese mensaje; y si no trae nada sobre la pausa o la persona,
  * vale lo que traía el último mensaje marcado. Si anotar falla, tira y las marcas quedan: las
  * encuentra el barrido. Apagado por la variable del servidor no toca la base.
+ *
+ * Saca solo las marcas que leyó antes de anotar, y solo si el aviso quedó anotado: un aviso que no
+ * anota nada (la reapertura de una conversación que el agente no conocía) no las toca, y la marca
+ * de un mensaje que terminó de procesarse en el medio queda para su propio aviso.
  */
 export async function noteEventWork(db: RuntimeDb, input: { mode: RuntimeMode; work: AgentWork; externalConversationId: string; inboxId: string | null; held: HeldInEvent | null }): Promise<boolean> {
   if (input.mode !== "sombra" || input.work === null) return false;
   let { inboxId, held } = input;
-  if (input.work === "message" && (inboxId === null || held === null)) {
+  let read: string[] = [];
+  if (input.work === "message") {
     const rows = await db.$queryRawUnsafe<MarkedEvent[]>(
       `SELECT id, "externalMessageId" AS message, payload FROM "WebhookEvent" WHERE "externalConversationId" = $1 AND ${MARKED} ORDER BY "receivedAt" DESC, id DESC LIMIT 20`, input.externalConversationId);
+    read = rows.map((r) => r.id);
     const marked = rows.map((r) => ({ message: r.message, marker: readAgentMarker(r.payload) })).filter((r): r is { message: string | null; marker: AgentMarker } => r.marker !== null);
     inboxId = inboxId ?? marked.find((r) => r.marker.inbox !== null)?.marker.inbox ?? null;
     const last = marked[0];
-    if (held === null && last !== undefined && (last.marker.paused || last.marker.human)) held = { externalMessageId: last.message };
+    if (held === null && last !== undefined) held = heldOf(last.marker, last.message);
   }
   const noted = await noteAgentWork(db, { mode: input.mode, work: input.work, externalConversationId: input.externalConversationId, inboxId, held });
   // El trabajo ya quedó anotado: si sacar la marca falla, el barrido anota de nuevo (no decide dos veces) y la saca.
-  try { await clearAgentMarkers(db, input.externalConversationId); } catch { /* la saca el barrido */ }
+  if (noted) { try { await clearMarkers(db, read); } catch { /* la saca el barrido */ } }
   return noted;
 }
 
@@ -107,7 +119,8 @@ export async function noteEventWork(db: RuntimeDb, input: { mode: RuntimeMode; w
  * En el barrido: los mensajes del cliente cuyo aviso se perdió (la marca sigue en su evento). Anota
  * el trabajo de los que entraron dentro del plazo de la configuración y saca la marca; a los más
  * viejos, y a todos si el agente está apagado por la configuración (`maxAgeMinutes: null`), solo les
- * saca la marca: ya no se deciden. Si anotar uno falla, su marca queda para la pasada siguiente.
+ * saca la marca: ya no se deciden. Si anotar uno falla, o no queda anotado, su marca queda para la
+ * pasada siguiente (hasta que venza el plazo).
  * Un evento procesado no guarda otra cosa que la marca: si alguno tuviera un contenido que no es una
  * marca válida, se vacía igual (es la regla de siempre para un evento procesado) y no se anota nada.
  * Mira solo los eventos procesados de las últimas MARKER_SCAN_HOURS horas, por el índice de
@@ -125,12 +138,12 @@ export async function recoverLostNotes(db: RuntimeDb, input: { maxAgeMinutes: nu
     const marker = readAgentMarker(row.payload);
     if (input.maxAgeMinutes !== null && row.fresh === true && marker !== null && row.conversation !== null) {
       try {
-        const held = marker.paused || marker.human ? { externalMessageId: row.message } : null;
-        if (await noteAgentWork(db, { mode: "sombra", work: "message", externalConversationId: row.conversation, inboxId: marker.inbox, held })) noted++;
+        // Sin anotar no se saca: la marca es lo único que queda de ese aviso.
+        if (!(await noteAgentWork(db, { mode: "sombra", work: "message", externalConversationId: row.conversation, inboxId: marker.inbox, held: heldOf(marker, row.message) }))) continue;
+        noted++;
       } catch { continue; }
     }
     done.push(row.id);
   }
-  const cleared = done.length === 0 ? 0 : await db.$executeRawUnsafe(`UPDATE "WebhookEvent" SET payload = 'null'::jsonb WHERE id = ANY($1::text[]) AND ${MARKED}`, done);
-  return { noted, cleared };
+  return { noted, cleared: await clearMarkers(db, done) };
 }

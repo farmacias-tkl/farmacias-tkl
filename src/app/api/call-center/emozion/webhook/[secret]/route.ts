@@ -25,7 +25,7 @@ import {
   normalizeMessageUpdate,
   inboxExternalId,
   conversationExternalId,
-  normalizeExternalAssigneeType,
+
   SUPPORTED_EVENTS,
 } from "@/lib/call-center/emozion-mappers";
 import { processWebhookEvent, retryPendingEvents } from "@/lib/call-center/processor";
@@ -38,7 +38,8 @@ import {
 // r2-config (no r2): el webhook NO debe cargar @aws-sdk/client-s3 (B6.3-C2c).
 import { getR2Config } from "@/lib/integrations/r2-config";
 import { safeErrorCode } from "@/lib/call-center/safe-error";
-import { EMOZION_ACCOUNT_ID, agentWorkOf, pauseSeenIn, runtimeMode } from "@/lib/agent/runtime/trigger";
+import { EMOZION_ACCOUNT_ID, agentWorkOf, runtimeMode } from "@/lib/agent/runtime/trigger";
+import { seenInEventOf } from "@/lib/call-center/agent-seen";
 import { agentMarkerOf, noteEventWork, withAgentMarker } from "@/lib/agent/runtime/lost-notes";
 import { failureCode } from "@/lib/agent/runtime/failure-code";
 import { afterResponse } from "@/lib/after-response";
@@ -256,8 +257,8 @@ export async function POST(req: NextRequest, { params }: { params: { secret: str
   // El agente (apagado por defecto). Lo que este evento trae y la ingesta no toma de un mensaje: la pausa del
   // operador (de la lista cruda, entera: la ingesta la recorta a un máximo y la pausa podría quedar afuera) y si
   // tiene una persona asignada. La base puede no tenerlo todavía.
-  const rawLabels = env.conversation?.labels;
-  const seenInEvent = { labels: pauseSeenIn(Array.isArray(rawLabels) ? (rawLabels as string[]) : null), human: normalizeExternalAssigneeType(env.conversation) === "USER" };
+  // Vale para el mensaje de este evento, no para otro. La persona se entiende como en la ingesta (agent-seen.ts).
+  const seenInEvent = seenInEventOf(env.conversation, externalMessageId);
   // Con el agente prendido por la variable del servidor, un mensaje público del cliente lleva en su evento una marca
   // (el inbox y esas dos cosas; nada más) hasta que su aviso quedó anotado: si el aviso se pierde, lo encuentra el
   // barrido (lost-notes.ts). Apagado, o con la captura de diagnóstico, el evento se guarda como siempre.
@@ -342,7 +343,8 @@ export async function POST(req: NextRequest, { params }: { params: { secret: str
         try {
           // Si el propio mensaje del cliente traía la pausa o una persona, el aviso lo deja como ya visto: el barrido,
           // que no recibe lo que traía el evento, no lo decide si la corrida inmediata no llega.
-          const held = customerMessage && (seenInEvent.labels.length > 0 || seenInEvent.human) ? { externalMessageId } : null;
+          const held = customerMessage && (seenInEvent.labels.length > 0 || seenInEvent.human)
+            ? { externalMessageId, why: seenInEvent.labels.length > 0 ? "PAUSED" as const : "HUMAN_ASSIGNED" as const } : null;
           // Anota el trabajo y saca la marca del evento. Si falla, la marca queda y lo encuentra el barrido.
           const noted = await noteEventWork(prisma, { mode: runtimeMode(process.env), work, externalConversationId, inboxId: inboxExternalId(env.conversation, env.message), held });
           // Se decide después de contestarle a Emozion: la respuesta de este pedido no espera al modelo.

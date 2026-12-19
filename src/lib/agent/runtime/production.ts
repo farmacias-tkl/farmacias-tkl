@@ -25,8 +25,10 @@
  * base antes de CADA salida al modelo o al mapa, no solo al empezar. Con una persona asignada no
  * sale nada, tampoco para leer un pedido. Y si el mensaje que disparó la decisión ya traía la
  * pausa o una persona asignada y la base todavía no lo tiene (el aviso llega aparte), vale lo del
- * mensaje: la corrida inmediata lo recibe (SeenInEvent), y para la que no lo recibe (el barrido,
- * si la inmediata no llegó) el aviso ya dejó ese mensaje como visto (store.ts, markHeldByExternalId).
+ * mensaje, para ESE mensaje: la corrida inmediata lo recibe (SeenInEvent) y no lo decide; para la
+ * que no lo recibe (el barrido, si la inmediata no llegó) el aviso ya dejó ese mensaje como visto
+ * (store.ts, markHeldByExternalId); y mientras ese aviso no quedó anotado, la marca de su evento
+ * frena igual (heldBack, pendingHold). A un mensaje posterior que entró sin eso no se le aplica.
  * Además, antes de cada salida se mira que el permiso siga siendo de quien decide: si un mensaje
  * que llegó con la pausa se lo sacó, o lo tomó otro, no sale nada más.
  * Lo que no se ve desde acá es una pausa que todavía no llegó a la plataforma por ningún evento:
@@ -44,7 +46,7 @@ import { ENGINE_READS_GEO_SWITCHES } from "./engine-geo";
 import { guardModel } from "./guard";
 import { recoverLostNotes } from "./lost-notes";
 import type { RuntimeRoot } from "./store";
-import { hasPause, heldBack, isMissingAgentTables, pendingConversations, requeueUnnoted } from "./store";
+import { hasPause, heldBack, isMissingAgentTables, pendingConversations, requeueUnnoted, type Hold } from "./store";
 import { runtimeMode } from "./trigger";
 import { runConversation, type LeakState, type Off, type Stop, type TurnContext, type WorkerDeps, type WorkerOutcome } from "./worker";
 
@@ -88,13 +90,17 @@ export async function currentMode(p: Pick<ProductionDeps, "db" | "env">): Promis
   return { mode: effectiveMode(envMode, current?.config ?? null), current };
 }
 
-/** Lo que traía el propio evento que disparó la decisión y puede no estar todavía en la base: la etiqueta de pausa, y si tenía una persona asignada. */
-export interface SeenInEvent { labels?: readonly string[]; human?: boolean }
+/**
+ * Lo que traía el propio evento que disparó la decisión y puede no estar todavía en la base: la
+ * etiqueta de pausa, y si tenía una persona asignada. `messageId`: el id en Emozion del mensaje de
+ * ese evento; lo que traía vale para ese mensaje.
+ */
+export interface SeenInEvent { labels?: readonly string[]; human?: boolean; messageId?: string | null }
 
 export function workerFor(conversationId: string, p: ProductionDeps, seen?: SeenInEvent): WorkerDeps {
   const deadline = new Date(p.enteredAt.getTime() + RUN_BUDGET_MS);
-  // Lo que frena por lo que traía el evento, aunque la base todavía no lo tenga.
-  const seenHeld: Stop | null = hasPause(seen?.labels) ? "PAUSED" : seen?.human === true ? "HUMAN_ASSIGNED" : null;
+  // Lo que frena por lo que traía el evento, aunque la base todavía no lo tenga. Lo aplica el trabajador, al mensaje de ese evento.
+  const seenHeld: Hold | null = hasPause(seen?.labels) ? "PAUSED" : seen?.human === true ? "HUMAN_ASSIGNED" : null;
   const context = async (lease?: { token: string }): Promise<TurnContext | Off> => {
     const { mode, current } = await currentMode(p);
     const config = current?.config ?? null;
@@ -122,10 +128,9 @@ export function workerFor(conversationId: string, p: ProductionDeps, seen?: Seen
     const allowed = async (): Promise<boolean> => {
       if (stopped !== null) return false;
       let state: Stop | "ok" = await leakGate();
-      // Lo que traía el evento que disparó esta corrida: vale aunque la base todavía no lo tenga.
-      if (state === "ok" && seenHeld !== null) state = seenHeld;
-      // Y que la conversación siga siendo del agente y de esta corrida: si el operador la pausó, la tomó una persona
-      // o el permiso ya no es de quien decide, no sale nada más. Si no se puede leer, tampoco.
+      // Y que la conversación siga siendo del agente y de esta corrida: si el operador la pausó, la tomó una persona,
+      // entró un mensaje con la pausa cuyo aviso todavía no quedó anotado, o el permiso ya no es de quien decide,
+      // no sale nada más. Si no se puede leer, tampoco. Es lo último que se mira antes de salir.
       if (state === "ok") { try { state = (await heldBack(p.db, conversationId, config.agentSenderId, lease?.token)) ?? "ok"; } catch { state = "GONE"; } }
       if (state !== "ok") stopped = state;
       return state === "ok";
@@ -143,9 +148,16 @@ export function workerFor(conversationId: string, p: ProductionDeps, seen?: Seen
         return current !== null && uses !== null && current.nearness === uses.nearness && current.zone === uses.zone && current.fare === uses.fare;
       } catch { return false; }
     };
-    // Antes de cada consulta al mapa: lo mismo que antes de cada llamada al modelo y, además, que los usos del mapa
-    // sigan como cuando empezó la decisión. El contexto no sabe para qué uso es cada consulta: si alguno cambió, no sale ninguna.
-    const mapAllowed = async (): Promise<boolean> => (await allowed()) && (await sameGeoUses());
+    // Antes de cada consulta al mapa: que los usos del mapa sigan como cuando empezó la decisión y, después, lo mismo
+    // que antes de cada llamada al modelo (la pausa y el permiso son lo último que se mira: nada se lee entre eso y
+    // la salida). El contexto no sabe para qué uso es cada consulta: si alguno cambió, no sale ninguna, y ya no sale
+    // ninguna más en esta decisión aunque Dirección lo vuelva a prender.
+    let geoChanged = false;
+    const mapAllowed = async (): Promise<boolean> => {
+      if (geoChanged) return false;
+      if (!(await sameGeoUses())) { geoChanged = true; return false; }
+      return allowed();
+    };
     // Lo que no puede salir vuelve como una falla del servicio: el motor sigue sin el mapa.
     const geo: GeoClient | null = maps === null ? null : {
       locate: async (place, around) => ((await mapAllowed()) ? maps.locate(place, around) : { ok: false, reason: "error" }),
@@ -163,6 +175,7 @@ export function workerFor(conversationId: string, p: ProductionDeps, seen?: Seen
       },
       knowledgeVersion: knowledge.source?.version ?? null,
       configVersion: current.number,
+      lockedConfigVersion: current.number,
       maxAgeMs: config.maxAgeMinutes * 60_000,
       notBefore: current.createdAt,
       // El cliente recibe lo que el agente decide solo cuando el agente publica respuestas.
@@ -178,7 +191,7 @@ export function workerFor(conversationId: string, p: ProductionDeps, seen?: Seen
   const startBy = new Date(deadline.getTime() - 2 * CALL_MAX_MS);
   return {
     db: p.db, context, now: p.now, deadline: startBy, agentVersion: typeof sha === "string" && /^[0-9a-f]{7,40}$/.test(sha) ? sha.slice(0, 12) : null,
-    ...(seen?.labels?.length ? { eventLabels: [...seen.labels] } : {}), ...(seenHeld !== null ? { seenHeld: true } : {}),
+    ...(seenHeld !== null ? { held: { why: seenHeld, externalMessageId: seen?.messageId ?? null } } : {}),
   };
 }
 
@@ -231,11 +244,14 @@ export async function sweep(p: ProductionDeps, options: { limit: number }): Prom
   if (cleaned === null) return NOTHING;
   const { purged, current } = cleaned;
   const mode = effectiveMode(runtimeMode(p.env), current?.config ?? null);
-  // Los avisos que se perdieron entre la ingesta y la cola: se anotan los que están dentro del plazo. Apagado no se
-  // anota nada, pero la marca no queda guardada. Si esto falla, el barrido sigue: lo intenta la pasada siguiente.
+  // Los avisos que se perdieron entre la ingesta y la cola: se anotan los que están dentro del plazo. Apagado por la
+  // configuración no se anota nada, pero la marca no queda guardada. Si esto falla, el barrido sigue: lo intenta la
+  // pasada siguiente. Con la variable del servidor apagada no hay marcas nuevas, y no se miran los eventos.
   let recovered = 0;
-  try { recovered = (await recoverLostNotes(p.db, { maxAgeMinutes: mode === "apagado" || !current?.config ? null : current.config.maxAgeMinutes, limit: MARKERS_PER_SWEEP })).noted; }
-  catch { console.error("[agent-runtime] no se pudieron mirar los avisos perdidos"); }
+  if (runtimeMode(p.env) !== "apagado") {
+    try { recovered = (await recoverLostNotes(p.db, { maxAgeMinutes: mode === "apagado" || !current?.config ? null : current.config.maxAgeMinutes, limit: MARKERS_PER_SWEEP })).noted; }
+    catch { console.error("[agent-runtime] no se pudieron mirar los avisos perdidos"); }
+  }
   if (mode === "apagado") return { ...NOTHING, purged };
   const deadline = p.enteredAt.getTime() + RUN_BUDGET_MS - 2 * CALL_MAX_MS;
   // Un mensaje del cliente cuyo aviso se perdió entre la ingesta y la cola: se encuentra acá.

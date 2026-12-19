@@ -24,6 +24,8 @@ export interface RuntimeMessage extends StoredMessage {
   externalSenderId: string | null;
   /** Tipo del archivo, si el mensaje trae uno. `null`: sin adjunto. */
   attachmentType: string | null;
+  /** El id del mensaje en Emozion: para saber si la pausa que traía un evento es la de este mensaje. No entra a la foto. */
+  externalMessageId?: string | null;
 }
 
 export interface RuntimeConversation {
