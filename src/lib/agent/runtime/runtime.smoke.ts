@@ -133,6 +133,26 @@ async function main() {
     /** Con un modelo que lee el producto del pedido. `blind`: uno que no lee nada, para ver que la ficha viene de lo guardado. */
     const ordering = (blind = false) => async (): Promise<TurnContext> => ({ ...(await context()), deps: { ...(await context()).deps, model: scriptedModel({ extract: blind ? () => ({ items: [] }) : reads, classify: other }) } });
     const worker = (over: Partial<WorkerDeps> = {}): WorkerDeps => ({ db: root, context, now: () => clock, agentVersion: "prueba", ...over });
+    /** Una base que deja de responder cuando se le dice: un proceso que muere sin llegar a registrar nada ni a soltar el permiso. */
+    const dying = () => {
+      let dead = false;
+      const alive = <T>(run: () => T): T => { if (dead) throw new Error("proceso caído"); return run(); };
+      const wrapped = {
+        $queryRawUnsafe: (sql: string, ...p: unknown[]) => alive(() => db.$queryRawUnsafe(sql, ...p)),
+        $executeRawUnsafe: (sql: string, ...p: unknown[]) => alive(() => db.$executeRawUnsafe(sql, ...p)),
+        $transaction: (fn: Parameters<RuntimeRoot["$transaction"]>[0]) => alive(() => root.$transaction(fn)),
+      } as unknown as RuntimeRoot;
+      return { db: wrapped, die: () => { dead = true; } };
+    };
+    /** Una base en la que la lectura número `nth` de la conversación viene vacía (la conversación dejó de poder leerse). */
+    const vanishing = (nth: number): RuntimeRoot => {
+      let reads = 0;
+      return {
+        $queryRawUnsafe: (sql: string, ...p: unknown[]) => (/FROM "Conversation" c/.test(sql) && ++reads === nth ? Promise.resolve([]) : db.$queryRawUnsafe(sql, ...p)),
+        $executeRawUnsafe: (sql: string, ...p: unknown[]) => db.$executeRawUnsafe(sql, ...p),
+        $transaction: (fn: Parameters<RuntimeRoot["$transaction"]>[0]) => root.$transaction(fn),
+      } as unknown as RuntimeRoot;
+    };
 
     // 1 y 2. El gate
     const stmts = statements(fs.readFileSync(GATE, "utf8"));
@@ -302,21 +322,101 @@ async function main() {
       const broken = worker({ context: async () => { if (++calls > 2) throw new ConocimientoCaido(); return context(); } });
       assert.deepEqual(await runConversation("h", broken), { ran: true, turns: 0, skipped: 0, failed: true, lostLease: false });
       const t = await turns("h");
-      assert.equal(t.length, 1); assert.equal(t[0].status, "FALLO"); assert.equal(t[0].failure, "ConocimientoCaido"); assert.equal(t[0].text, null);
-      assert.equal(/\+000000/.test(JSON.stringify(t)), false);
+      // El nombre de un error lo arma quien lo tira: no se guarda. Queda un código de la lista, o "desconocido".
+      assert.equal(t.length, 1); assert.equal(t[0].status, "FALLO"); assert.equal(t[0].failure, "desconocido"); assert.equal(t[0].text, null);
+      assert.equal(/\+000000|ConocimientoCaido/.test(JSON.stringify(t)), false);
       const s = await state("h"); assert.equal(s.failures, 1); assert.ok(s.dirtySeq > s.doneSeq); assert.equal(s.leaseToken, null);
       assert.deepEqual(await pendingConversations(db, 10), ["h"]);
     });
-    await check(`a las ${MAX_FAILURES} fallas seguidas deja de reintentarse, y un mensaje nuevo la vuelve a poner en la cola`, async () => {
-      const broken = worker({ context: async () => { throw new Error("x"); } });
-      for (let i = 1; i < MAX_FAILURES; i++) await runConversation("h", broken);
-      assert.equal((await state("h")).failures, MAX_FAILURES);
+    await check(`a las ${MAX_FAILURES} fallas seguidas con el mismo mensaje el trabajo se cierra, y un mensaje nuevo la vuelve a poner en la cola`, async () => {
+      let calls = 0;
+      const broken = () => { calls = 0; return worker({ context: async () => { if (++calls > 2) throw new Error("x"); return context(); } }); };
+      for (let i = 1; i < MAX_FAILURES; i++) await runConversation("h", broken());
+      const closed = await state("h");
+      assert.equal(closed.failures, MAX_FAILURES); assert.equal(closed.doneSeq, closed.dirtySeq);
       assert.deepEqual(await runConversation("h", worker()), { ran: false, reason: "idle_or_busy" });
+      assert.deepEqual(await pendingConversations(db, 10), []);
+      // El mismo evento reenviado no habilita otra tanda de intentos: no se llama al modelo y queda registrado por qué.
+      const before = modelCalls;
+      await markDirty(db, "h", "53");
+      assert.deepEqual(await runConversation("h", worker()), { ran: true, turns: 0, skipped: 1, failed: false, lostLease: false });
+      assert.equal(modelCalls, before);
+      const again = await turns("h");
+      assert.equal(again.length, 1); assert.equal(again[0].status, "DESCARTADO"); assert.equal(again[0].checkReason, "ATTEMPTS");
       assert.deepEqual(await pendingConversations(db, 10), []);
       await say("h", "CUSTOMER", 5, "¿y los sábados?");
       assert.deepEqual(await runConversation("h", worker()), { ran: true, turns: 1, skipped: 0, failed: false, lostLease: false });
       const t = await turns("h");
       assert.equal(t.at(-1)?.status, "DECIDIDO"); assert.equal((await state("h")).failures, 0);
+    });
+    await check("un mensaje nuevo que llega mientras falla el anterior tiene sus propios intentos", async () => {
+      await open("wa");
+      await say("wa", "CUSTOMER", 1, HOURS);
+      let calls = 0;
+      const broken = () => { calls = 0; return worker({ context: async () => { if (++calls > 2) throw new Error("x"); return context(); } }); };
+      await runConversation("wa", broken()); await runConversation("wa", broken());
+      assert.equal((await state("wa")).failures, 2);
+      await say("wa", "CUSTOMER", 2, "¿y los sábados?");
+      await runConversation("wa", broken());
+      assert.equal((await state("wa")).failures, 1);
+      await runConversation("wa", worker());
+      assert.equal((await state("wa")).failures, 0);
+    });
+    await check(`un proceso que muere después de llamar al modelo, ${MAX_FAILURES} veces seguidas: no hay una llamada más por ese mensaje, y queda registrado`, async () => {
+      await open("wb");
+      const only = await say("wb", "CUSTOMER", 1, HOURS);
+      for (let i = 1; i <= MAX_FAILURES; i++) {
+        const d = dying();
+        const before = modelCalls;
+        await runConversation("wb", worker({ db: d.db, afterDecide: async () => d.die() }));
+        assert.ok(modelCalls > before, `la corrida ${i} llamó al modelo`);
+        assert.equal((await turns("wb")).length, 0);
+        await x(`UPDATE "AgentConversationState" SET "leaseUntil" = timezone('utc', now()) - interval '1 second' WHERE "conversationId" = 'wb'`);
+      }
+      const before = modelCalls;
+      assert.deepEqual(await runConversation("wb", worker()), { ran: true, turns: 0, skipped: 1, failed: false, lostLease: false });
+      assert.equal(modelCalls, before);
+      const t = await turns("wb");
+      assert.equal(t.length, 1); assert.equal(t[0].status, "DESCARTADO"); assert.equal(t[0].checkReason, "ATTEMPTS"); assert.equal(t[0].triggerMessageId, only);
+      assert.deepEqual(await pendingConversations(db, 10), []);
+    });
+    await check("después de un fallo, la decisión que lo reemplaza queda reemplazada a su vez si llega otro mensaje en la misma corrida", async () => {
+      await open("wc");
+      const first = await say("wc", "CUSTOMER", 1, HOURS);
+      let calls = 0;
+      await runConversation("wc", worker({ context: async () => { if (++calls > 2) throw new Error("x"); return context(); } }));
+      assert.equal((await turns("wc"))[0].status, "FALLO");
+      // El mensaje nuevo llega cuando la decisión ya pasó su revisión, justo antes de guardarla: se guarda, y la corrida sigue con el otro.
+      let second = "";
+      const late = {
+        $queryRawUnsafe: (sql: string, ...p: unknown[]) => db.$queryRawUnsafe(sql, ...p),
+        $executeRawUnsafe: (sql: string, ...p: unknown[]) => db.$executeRawUnsafe(sql, ...p),
+        $transaction: async (fn: Parameters<RuntimeRoot["$transaction"]>[0]) => { if (second === "") second = await say("wc", "CUSTOMER", 2, "¿y los sábados?"); return root.$transaction(fn); },
+      } as unknown as RuntimeRoot;
+      assert.deepEqual(await runConversation("wc", worker({ db: late })), { ran: true, turns: 2, skipped: 0, failed: false, lostLease: false });
+      const t = await turns("wc");
+      assert.deepEqual(t.map((r) => [r.triggerMessageId, r.status]), [[first, "REEMPLAZADO"], [second, "DECIDIDO"]]);
+    });
+    await check("si al decidir de nuevo la conversación ya no se puede leer, no sale otra llamada con la foto vieja", async () => {
+      await open("wd");
+      await say("wd", "CUSTOMER", 1, HOURS);
+      // La tercera lectura de la conversación (la de decidir de nuevo) viene vacía.
+      const gone = vanishing(3);
+      let first = -1;
+      const outcome = await runConversation("wd", worker({ db: gone, afterDecide: async () => { if (first < 0) { first = modelCalls; await say("wd", "CUSTOMER", 2, "¿y los sábados?", false); } } }));
+      assert.deepEqual(outcome, { ran: true, turns: 0, skipped: 1, failed: false, lostLease: false });
+      assert.equal(modelCalls, first);
+      const t = await turns("wd");
+      assert.equal(t.length, 1); assert.equal(t[0].status, "DESCARTADO"); assert.equal(t[0].checkReason, "GONE");
+    });
+    await check("un permiso vencido que nadie más tomó sigue siendo de quien decidía: su decisión se guarda y el mensaje no se decide ni se paga de nuevo", async () => {
+      await open("we");
+      await say("we", "CUSTOMER", 1, HOURS);
+      const outcome = await runConversation("we", worker({ afterDecide: async () => { await x(`UPDATE "AgentConversationState" SET "leaseUntil" = timezone('utc', now()) - interval '1 second' WHERE "conversationId" = 'we'`); } }));
+      assert.deepEqual(outcome, { ran: true, turns: 1, skipped: 0, failed: false, lostLease: false });
+      const before = modelCalls;
+      assert.deepEqual(await runConversation("we", worker()), { ran: false, reason: "idle_or_busy" });
+      assert.equal(modelCalls, before); assert.equal((await turns("we")).length, 1);
     });
     await check("el intento siguiente a un fallo reemplaza su fila: un mensaje, una decisión", async () => {
       await open("i");

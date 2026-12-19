@@ -2371,8 +2371,10 @@ model AgentConversationState {
   /// El permiso de quien está decidiendo esta conversación. Uno a la vez.
   leaseToken           String?
   leaseUntil           DateTime?
-  /// Fallas técnicas seguidas. Con 3 deja de reintentarse hasta el próximo mensaje.
+  /// Intentos sin terminar sobre `attemptMessageId`. Se cuentan antes de llamar al modelo. Con 3 el trabajo se cierra hasta el próximo mensaje.
   failures             Int          @default(0)
+  /// El mensaje del cliente (ConversationMessage.id) sobre el que se cuentan los intentos.
+  attemptMessageId     String?
   createdAt            DateTime     @default(now())
   updatedAt            DateTime     @default(now())
 

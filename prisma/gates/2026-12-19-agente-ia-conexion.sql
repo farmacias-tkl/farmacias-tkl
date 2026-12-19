@@ -55,6 +55,7 @@ CREATE TABLE "AgentConversationState" (
     "leaseToken" TEXT,
     "leaseUntil" TIMESTAMP(3),
     "failures" INTEGER NOT NULL DEFAULT 0,
+    "attemptMessageId" TEXT,
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 

@@ -20,7 +20,8 @@ import { revalidate, type Revalidation } from "../core/revalidate";
 import { runTurn as turnWithCheck } from "../core/turn";
 import type { ConversationSnapshot } from "../core/types";
 import { buildRuntimeSnapshot, type RuntimeSettings } from "./snapshot";
-import { LeaseLost, claim, failTurn, finishTurn, loadConversation, release, renew, type RuntimeRoot, type TurnMode, type TurnRecord } from "./store";
+import { failureCode } from "./failure-code";
+import { LeaseLost, MAX_FAILURES, beginAttempt, claim, failTurn, finishTurn, loadConversation, release, renew, type RuntimeRoot, type TurnMode, type TurnRecord } from "./store";
 import { readStoredState, runTurn, type StoredState, type TurnResult } from "./turn";
 
 /** Cuánto vale el permiso. Más que lo que puede tardar un turno con sus llamadas al modelo. */
@@ -81,20 +82,17 @@ export type WorkerOutcome =
   | { ran: false; reason: "off" }
   | { ran: true; turns: number; skipped: number; failed: boolean; lostLease: boolean };
 
-/** El código fijo de un fallo: el nombre de la clase del error, nunca su mensaje (puede traer datos de la base). */
-function failureCode(e: unknown): string {
-  const name = e instanceof Error ? e.name : "desconocido";
-  return /^[A-Za-z][A-Za-z0-9]{0,40}$/.test(name) ? name : "Error";
-}
-
 /** La configuración con que se decidió, sin el alcance ni los dominios: lo que cambia una decisión. */
 const configOf = (s: ConversationSnapshot, configVersion: number | null) => ({
   version: configVersion, mode: s.config.mode, enabledTopics: [...s.config.enabledTopics], replyStyle: s.config.replyStyle ?? null, geolocation: s.config.geolocation ?? null,
   geoUses: (s.config as { geoUses?: unknown }).geoUses ?? null, masterSwitch: s.masterSwitch,
 });
 
-/** Por qué una conversación con trabajo no se decidió: no se llamó al modelo. */
-type Skip = "STALE" | "BUDGET" | "SWITCHED_OFF" | "LEAK_GATE" | "LEAK_GATE_ERROR";
+/**
+ * Por qué una conversación con trabajo no se decidió. `ATTEMPTS`: ese mensaje ya tuvo sus intentos
+ * y ninguno terminó. `GONE`: al decidir de nuevo, la conversación ya no se pudo leer.
+ */
+type Skip = "STALE" | "BUDGET" | "SWITCHED_OFF" | "LEAK_GATE" | "LEAK_GATE_ERROR" | "ATTEMPTS" | "GONE";
 /** Después de estos no se sigue en la misma corrida: lo que quede pendiente lo toma la siguiente. */
 const STOPS: ReadonlySet<Skip> = new Set(["SWITCHED_OFF", "LEAK_GATE", "LEAK_GATE_ERROR"]);
 class Skipped extends Error { constructor(readonly why: Skip) { super(why); this.name = "Skipped"; } }
@@ -132,12 +130,15 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
       const seq = claimed.dirtySeq;
       const started = Date.now();
       let trigger: string | null = null, segment: Date | null = null, mode: TurnMode = "sombra";
+      // El mensaje sobre el que se cuentan los intentos de esta vuelta, y si este ya quedó contado.
+      let attemptOn: string | null = null, counted = false;
       // Sin tiempo para una decisión más: queda pendiente para la corrida siguiente.
       if (w.deadline !== undefined && w.now().getTime() >= w.deadline.getTime()) break;
       try {
         const loaded = await loadConversation(w.db, conversationId);
         // El último mensaje público del cliente: si el contexto no se puede armar, el fallo queda anotado contra ese mensaje.
         trigger = [...(loaded?.messages ?? [])].reverse().find((m) => m.author === "CUSTOMER" && !m.isPrivate)?.id ?? null;
+        attemptOn = trigger;
         const first = await w.context();
         // Se apagó: no se decide nada más. Lo pendiente queda anotado.
         if (isOff(first)) break;
@@ -162,6 +163,10 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
         const leak = await first.leakGate();
         if (leak !== "ok") throw new Skipped(leak);
         if (!(await first.canSpend())) throw new Skipped("BUDGET");
+        // El intento queda contado antes de la primera llamada: si este proceso muere en el medio, la cuenta ya está.
+        const attempts = await beginAttempt(w.db, conversationId, token, attemptOn);
+        counted = true;
+        if (attempts > MAX_FAILURES) throw new Skipped("ATTEMPTS");
         let context: TurnContext = first;
         let last: { snapshot: ConversationSnapshot; result: TurnResult } | null = null;
         // Decidir, revalidar contra una foto nueva y, si algo cambió, decidir una vez más: igual que el canal.
@@ -177,7 +182,10 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
               if (!(await next.canSpend())) throw new Skipped("BUDGET");
               context = next;
               const again = await loadConversation(w.db, conversationId);
-              shot = (again === null ? null : buildRuntimeSnapshot(again.conversation, again.messages, context.settings, w.now())) ?? snapshot;
+              const fresh = again === null ? null : buildRuntimeSnapshot(again.conversation, again.messages, context.settings, w.now());
+              // La conversación ya no se puede leer (no está, o pasó el máximo de mensajes): no se decide con la foto vieja.
+              if (fresh === null) throw new Skipped("GONE");
+              shot = fresh;
             }
             const result = await runTurn(shot, context.deps, prior);
             last = { snapshot: shot, result };
@@ -201,8 +209,9 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
           mode, snapshot: done.snapshot, decision: made.decision, note: made.check.action === "keep" ? done.result.order.note : null, check: made.check, redecided: made.redecided,
           agentVersion: w.agentVersion, knowledgeVersion: context.knowledgeVersion, configVersion: context.configVersion, ms: Date.now() - started,
         });
-        const { behind } = await finishTurn(w.db, { conversationId, token, seq, stored: context.carryState ? done.result.stored : null, segmentStartAt: done.snapshot.segmentStartAt, turn, supersedes: previous });
-        previous = turn.id;
+        const { behind, turnId } = await finishTurn(w.db, { conversationId, token, seq, stored: context.carryState ? done.result.stored : null, segmentStartAt: done.snapshot.segmentStartAt, turn, supersedes: previous });
+        // La fila que quedó: si reemplazó a un fallo anterior, conserva el id de aquel.
+        previous = turnId;
         turns++;
         if (!behind) break;
         claimed = await renew(w.db, conversationId, token, LEASE_MS);
@@ -227,7 +236,7 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
           needsHuman: false, priority: false, text: null, note: null, decision: null, checkAction: null, checkReason: null, redecided: null,
           agentVersion: w.agentVersion, knowledgeVersion: null, config: null, failure: failureCode(e), ms: Date.now() - started,
         };
-        try { await failTurn(w.db, { conversationId, token, turn }); } catch (again) { if (again instanceof LeaseLost) lostLease = true; }
+        try { await failTurn(w.db, { conversationId, token, seq, messageId: attemptOn, counted, turn }); } catch (again) { if (again instanceof LeaseLost) lostLease = true; }
         break;
       }
     }
