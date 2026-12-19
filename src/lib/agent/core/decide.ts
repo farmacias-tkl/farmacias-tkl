@@ -730,7 +730,9 @@ function areaTurn(s: ConversationSnapshot, knowledge: KnowledgeSource, form: Ord
  * Si el envío es para otro lado, se le pide la dirección (con el costo calculado por el código). `null`: no es eso. También la usa la revalidación.
  */
 export function planAreaFor(s: ConversationSnapshot, knowledge: KnowledgeSource | null, form: OrderForm | null, byCode: boolean): string | null {
-  if (knowledge === null) return null;
+  // Con el tema "envíos" fuera del alcance no se confirma el envío sin cargo a un destino, ni como respuesta ni como sugerencia (tercera
+  // pasada, 23/12). El beneficio general del plan es el texto de la planilla y sale por el tema obras sociales.
+  if (knowledge === null || !s.config.enabledTopics.includes("envios")) return null;
   const said = areaTurn(s, knowledge, form);
   if (said === null) return null;
   const plan = planInTalk(s, knowledge, form);
