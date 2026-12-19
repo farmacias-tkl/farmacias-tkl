@@ -1571,7 +1571,9 @@ async function main() {
       await open("dc4"); const a = await say("dc4", "CUSTOMER", 58, PROMO); const extA = await extOf(a);
       const cut = tapped(async (calls) => {
         if (calls !== 1) return;
-        await event("ev-n4a", "dc4", extA, { ...MARK, paused: true }, "0 minutes");
+        // El de la pausa entra un instante antes, a propósito: con la misma hora de recepción el orden entre los dos
+        // lo define el id, y la prueba daba un resultado u otro (los dos frenan) según el reloj de la base.
+        await event("ev-n4a", "dc4", extA, { ...MARK, paused: true }, "1 second");
         await event("ev-dc4b", "dc4", "e-dc4-otro", MARK, "0 minutes");
       });
       await runConversation("dc4", workerFor("dc4", production({ model: cut.model })));
