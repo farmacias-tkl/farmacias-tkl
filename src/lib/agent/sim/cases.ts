@@ -108,14 +108,12 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
     content.sucursales = content.sucursales.map((s) => (s.branchId === BRANCH_A ? { ...s, barriosCercanos: ["Loma Falsa", "Barrio Imaginario"] } : s.branchId === BRANCH_B ? { ...s, barriosCercanos: ["Barrio Imaginario"] } : s));
   }),
   /** Para la geolocalización (15/12): coordenadas de las dos sucursales, los tres servicios y dos zonas de envío, una con tarifas (sale de la A) y otra sin (sale de la B). */
-  geo: () => variant((content) => {
-    withServices(content);
-    content.sucursales = content.sucursales.map((s) => (s.branchId === BRANCH_A ? { ...s, latitud: -34.6, longitud: -58.4 } : s.branchId === BRANCH_B ? { ...s, latitud: -34.55, longitud: -58.5 } : s));
-    content.zonasEnvio = [
-      { zona: "Capital", branchId: BRANCH_A, localidades: ["CABA"], limiteKm: "5", importeHasta: "6000", importeMas: "8000" },
-      { zona: "Villa Ficticia", branchId: BRANCH_B, localidades: ["Villa Ficticia"], limiteKm: null, importeHasta: null, importeMas: null },
-    ];
-  }),
+  geo: () => geoSheet(),
+  /** La misma, con la planilla cambiada después: otros importes, otro límite, o la zona saliendo de la otra sucursal. Para lo que quedó calculado con la anterior. */
+  geo_otra_tarifa: () => geoSheet({ importeHasta: "9999", importeMas: "12000" }),
+  geo_otro_limite: () => geoSheet({ limiteKm: "1" }),
+  geo_otra_sucursal: () => geoSheet({ branchId: BRANCH_B }),
+  geo_sin_la_zona: () => geoSheet({ zona: "Centro" }),
   /** Lo mismo, con una alternativa que no tiene el servicio (la importación lo frena; si llegara igual, no se recomienda). */
   servicios_alternativa_invalida: () => variant((content) => {
     withServices(content);
@@ -231,6 +229,16 @@ const ZONED: ReadonlyArray<[string, string, string | null, string, string[], str
  * Alfa se trabaja en todas menos Laurel. Vacunas en todas menos Laurel (recomienda Ámbar);
  * inyecciones en las dos de CABA y en Rosal; presión en todas. Rosal abre de 9 a 21.
  */
+function geoSheet(capital: Partial<{ zona: string; branchId: string; limiteKm: string; importeHasta: string; importeMas: string }> = {}): SimKnowledge {
+  return variant((content) => {
+    withServices(content);
+    content.sucursales = content.sucursales.map((s) => (s.branchId === BRANCH_A ? { ...s, latitud: -34.6, longitud: -58.4 } : s.branchId === BRANCH_B ? { ...s, latitud: -34.55, longitud: -58.5 } : s));
+    content.zonasEnvio = [
+      { zona: "Capital", branchId: BRANCH_A, localidades: ["CABA"], limiteKm: "5", importeHasta: "6000", importeMas: "8000", ...capital },
+      { zona: "Villa Ficticia", branchId: BRANCH_B, localidades: ["Villa Ficticia"], limiteKm: null, importeHasta: null, importeMas: null },
+    ];
+  });
+}
 function zoned(change: (content: KnowledgeContent) => void = () => undefined): SimKnowledge {
   const content = sampleContent();
   const ids = ZONED.map(([id]) => id);

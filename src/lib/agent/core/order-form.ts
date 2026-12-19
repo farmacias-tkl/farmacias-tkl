@@ -650,7 +650,11 @@ export function parseOrderForm(v: unknown): OrderForm | null {
   if (registeredInsurer !== undefined && registeredInsurer !== null && !(isObject(registeredInsurer) && exact(registeredInsurer, ["text"])
     && (registeredInsurer.text === null || (typeof registeredInsurer.text === "string" && isCopyable(registeredInsurer.text))))) return null;
   if (writtenInsurer !== undefined && writtenInsurer !== null && !(typeof writtenInsurer === "string" && isCopyable(writtenInsurer))) return null;
-  if (delivery !== undefined && !(isObject(delivery) && (delivery.line === undefined || delivery.line === true) && exact(Object.fromEntries(Object.entries(delivery).filter(([key]) => key !== "line")), ["result", "zone", "originBranchId", "km", "fare", "messageId"]) && (DELIVERY_RESULTS as readonly unknown[]).includes(delivery.result)
+  // `sheet`, también optativo: la fila de la zona y el margen de duda con que se decidió la tarifa. Solo números.
+  const isSheet = (x: unknown): boolean => isObject(x) && exact(x, ["fare", "doubtKm"]) && typeof x.doubtKm === "number" && Number.isFinite(x.doubtKm)
+    && (x.fare === null || (isObject(x.fare) && exact(x.fare, ["limitKm", "upTo", "beyond"]) && [x.fare.limitKm, x.fare.upTo, x.fare.beyond].every((n) => typeof n === "number" && Number.isFinite(n))));
+  if (delivery !== undefined && !(isObject(delivery) && (delivery.line === undefined || delivery.line === true) && (delivery.sheet === undefined || isSheet(delivery.sheet))
+    && exact(Object.fromEntries(Object.entries(delivery).filter(([key]) => key !== "line" && key !== "sheet")), ["result", "zone", "originBranchId", "km", "fare", "messageId"]) && (DELIVERY_RESULTS as readonly unknown[]).includes(delivery.result)
     && optional(delivery.zone, 120) && optional(delivery.originBranchId, 64) && optional(delivery.messageId, 100)
     && [delivery.km, delivery.fare].every((n) => n === null || typeof n === "number") && isCoherentDelivery(delivery as unknown as DeliveryInfo))) return null;
   if (!exact(rest, FORM_KEYS) || v.version !== 1 || !short(v.conversationKey) || typeof v.segmentStartAt !== "number" || !STATUSES.includes(v.status as string)) return null;

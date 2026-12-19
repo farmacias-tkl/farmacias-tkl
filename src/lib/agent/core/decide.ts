@@ -57,7 +57,7 @@ import { asksCap, asksCapClearly, asksClinical, COMPOUNDED_TEXT, insistsInText, 
 import { menuInCharge, runGates, windowClosed, type DeriveReason, type SilentReason } from "./gates";
 import { haversineKm, type GeoClient } from "./geo";
 import { areaKey, isCityLocality, isPublicPlace, samePlaceName, searchArea } from "./geo-areas";
-import { deliveryFor, geoFor, geoOn, knownPlaces, locateMessage, nearestToMessage, type DeliveryInfo } from "./geo-locate";
+import { deliveryFor, deliveryNow, geoFor, geoOn, knownPlaces, locateMessage, nearestToMessage, type DeliveryInfo } from "./geo-locate";
 import { areaSaid, destinationArea, withArea } from "./shipping-destination";
 import { fareOutcome, fareText, isCityZone, shippingPlace, toPersonText, SHIPPING_ASK_CROSS, SHIPPING_ASK_LOCALITY, SHIPPING_ASK_STREET, SHIPPING_ASK_STREET_AGAIN, SHIPPING_FREE_TEXT, type PersonWhy } from "./shipping-fare";
 import { PLACE_ASKS, answeredPlace, asksPlace, crossPlaces, placeAt, placeText, streetOf, type PlaceAsk, type PlaceText } from "./geo-place";
@@ -1034,7 +1034,9 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
       decided = fareAsked.askedCross ? toPerson("ambigua", null) : fareAsked.askedLocality || agentSaid(SHIPPING_ASK_STREET_AGAIN) ? toPerson("no_ubicada", null) : asks(SHIPPING_ASK_STREET_AGAIN);
     } else {
       // Lo que ya se calculó para este mismo mensaje no se busca de nuevo (una vuelta por una nota interna, o una sugerencia sin mandar).
-      const kept = form !== null && form.delivery !== undefined && form.delivery.messageId === fareAsked.messageId ? (({ messageId: _id, ...rest }) => rest)(form.delivery) : null;
+      // Vale mientras la fila de la zona sea la misma: con otra, la tarifa se decide de nuevo; y si la zona ya no está, se busca otra vez (revisión de Codex).
+      const kept = form !== null && form.delivery !== undefined && form.delivery.messageId === fareAsked.messageId
+        ? deliveryNow((({ messageId: _id, ...rest }) => rest)(form.delivery), { zones, doubtKm: knowledge.deliveryDoubtKm?.() }) : null;
       const lookup = (place: PlaceText) => deliveryFor(fareGeo, place, { zones, doubtKm: knowledge.deliveryDoubtKm?.(), branchPoint: (id) => knowledge.branchPoint?.(id) ?? null, known: knownPlaces(knowledge) });
       // Si con el barrio o la localidad que dijo no se ubica, no se prueba con la calle sola: daría el costo de otra dirección (revisión de Codex).
       let info = kept ?? await lookup(fareAsked.place);
@@ -1065,10 +1067,14 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   }
   // En un pedido con envío, con la dirección ya ubicada: si pregunta el costo, se le dice lo que quedó en la ficha. No se busca de nuevo.
   if (gate.action === "derive" && gate.gate === 14 && fareGeo !== null && knowledgeOrNull !== null && form !== null && form.delivery !== undefined && orderFareTurn(s, form)) {
-    const knowledge = knowledgeOrNull, info = form.delivery;
+    const knowledge = knowledgeOrNull;
+    // Lo de la ficha, con la planilla de ahora (revisión de Codex): si la fila cambió, el importe es el de ahora, y la ficha queda con ese.
+    // Si la zona ya no está o sale de otra sucursal, no hay importe que decir: lo confirma una persona. Acá no se busca de nuevo.
+    const info = deliveryNow(form.delivery, { zones: knowledge.deliveryZones?.() ?? [], doubtKm: knowledge.deliveryDoubtKm?.() });
+    if (info !== null) form.delivery = info;
     const allowed = effectiveAction(s.config.mode, "envios", s.config.enabledTopics);
     const can = allowed === "reply" || s.config.mode === "suggest" ? (allowed as "reply" | "suggest") : null;
-    const zone = info.zone === null ? undefined : (knowledge.deliveryZones?.() ?? []).find((z) => z.name === info.zone);
+    const zone = info === null || info.zone === null ? undefined : (knowledge.deliveryZones?.() ?? []).find((z) => z.name === info.zone);
     const outcome = fareOutcome(info, { plan: planInTalk(s, knowledge, form) !== null, cityZone: isCityZone(zone), askedLocality: true });
     const about = { gate: 14, topic: "envios" as const, intent: "consulta" as const, topicEnabled: s.config.enabledTopics.includes("envios"), orderSummaryAllowed: s.segmentStartAt !== null };
     const text = outcome.kind === "fare" ? fareText(outcome.fare) : outcome.kind === "free" ? SHIPPING_FREE_TEXT
@@ -1077,7 +1083,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
       return outcome.kind === "person"
         ? { ...base, ...about, action: can, needsHuman: true, reason: outcome.why === "duda" ? "SHIPPING_COST_DOUBT" : "SHIPPING_COST", template: "SHIPPING_TO_PERSON", text }
         : { ...base, ...about, action: can, needsHuman: can !== "reply" || form.prescription.received || form.status !== "en_armado", reason: "SHIPPING_FARE", template: outcome.kind === "free" ? "SHIPPING_FREE" : "SHIPPING_FARE", text,
-          ...(outcome.kind === "fare" && info.zone !== null && zone !== undefined && zone.fare !== null ? { shippingFare: { zone: info.zone, fare: outcome.fare, table: { ...zone.fare } } } : {}) };
+          ...(outcome.kind === "fare" && info !== null && info.zone !== null && zone !== undefined && zone.fare !== null ? { shippingFare: { zone: info.zone, fare: outcome.fare, table: { ...zone.fare } } } : {}) };
     }
   }
   // El envío del plan anticonceptivos lo contesta el código en los dos modos (17/12): dentro de CABA no hay costo que confirmar.

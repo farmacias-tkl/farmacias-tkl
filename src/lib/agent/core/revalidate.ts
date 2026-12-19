@@ -24,7 +24,7 @@ import { withoutHandoff } from "./handoff";
 import { NONE_OPEN_TODAY_TEXT, OPEN_TODAY_START } from "./order-texts";
 import { farewellText } from "./closing";
 import { answerWhen, closingText } from "./redacted-closing";
-import { geoOn } from "./geo-locate";
+import { deliveryNow, geoOn } from "./geo-locate";
 import { NEAR_ASK_TEXT, NEAR_OFFER_TEXT } from "./nearness";
 import { matterAction, MATTER_TEXT_REASONS } from "./operator-matters";
 import type { ConversationSnapshot } from "./types";
@@ -210,6 +210,14 @@ export function revalidate(decision: Decision, whole: ConversationSnapshot, deps
       // La fila de la zona tiene que ser la misma con que se calculó: el límite y los dos importes.
       const table = decision.shippingFare?.table;
       if (fare === null || decision.shippingFare === undefined || table === undefined || fare.limitKm !== table.limitKm || fare.upTo !== table.upTo || fare.beyond !== table.beyond || decision.text !== fareText(decision.shippingFare.fare)) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
+      // El importe tiene que ser uno de los dos de esa fila, y el del cálculo que quedó en la ficha con la planilla de ahora (revisión de Codex):
+      // un importe guardado con otra fila, o con la zona saliendo de otra sucursal, no pasa.
+      if (decision.shippingFare.fare !== fare.upTo && decision.shippingFare.fare !== fare.beyond) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
+      const stored = form?.delivery;
+      if (stored !== undefined && stored.zone !== null) {
+        const now = deliveryNow(stored, { zones: knowledge.deliveryZones?.() ?? [], doubtKm: knowledge.deliveryDoubtKm?.() });
+        if (now === null || now.zone !== decision.shippingFare.zone || now.fare !== decision.shippingFare.fare) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
+      }
     }
     if (decision.template === "SHIPPING_TO_PERSON" && decision.text !== null) {
       // Si el chat cerró o abrió, el texto es otro.

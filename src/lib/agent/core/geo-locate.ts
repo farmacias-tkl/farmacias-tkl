@@ -71,6 +71,8 @@ export interface DeliveryInfo {
   line?: true;
   /** El importe de la planilla. `null`: sin tarifa, en el margen de duda o sin distancia. */
   fare: number | null;
+  /** Con qué se decidió la tarifa: la fila de la zona (el límite y los dos importes) y el margen de duda de ese momento. Lo calculado vale mientras sean los mismos. */
+  sheet?: { fare: DeliveryZone["fare"]; doubtKm: number };
 }
 
 export interface DeliveryKnowledge { zones: readonly DeliveryZone[]; doubtKm?: number; branchPoint(branchId: string): GeoPoint | null; known?: readonly string[] }
@@ -83,6 +85,26 @@ export function isCoherentDelivery(d: DeliveryInfo): boolean {
   if (d.result === "duda" || d.result === "sin_tarifa") return placed && km && d.fare === null;
   if (d.result === "sin_distancia") return placed && d.km === null && d.fare === null;
   return d.zone === null && d.originBranchId === null && d.km === null && d.fare === null;
+}
+
+/**
+ * Lo que se calculó antes, con la planilla de ahora (revisión de Codex): un importe que quedó guardado no se dice si la fila cambió.
+ * Con la misma fila y el mismo margen, queda como está. Si cambiaron (o no se sabe con cuáles se calculó), la tarifa se decide de
+ * nuevo con la distancia guardada, que no depende de los importes. `null`: la zona ya no está o sale de otra sucursal, y esa
+ * distancia no sirve: hay que calcular de nuevo. Sin zona (no se ubicó, quedó afuera) no hay importe que revisar.
+ */
+export function deliveryNow<T extends DeliveryInfo>(info: T, knowledge: { zones: readonly DeliveryZone[]; doubtKm?: number }): T | null {
+  if (info.zone === null) return info;
+  const zone = knowledge.zones.find((z) => z.name === info.zone);
+  if (zone === undefined || zone.originBranchId !== info.originBranchId) return null;
+  const doubtKm = knowledge.doubtKm ?? DEFAULT_DOUBT_KM, was = info.sheet;
+  const sameRow = was !== undefined && was.doubtKm === doubtKm
+    && (was.fare === null ? zone.fare === null : zone.fare !== null && was.fare.limitKm === zone.fare.limitKm && was.fare.upTo === zone.fare.upTo && was.fare.beyond === zone.fare.beyond);
+  if (sameRow) return info;
+  const sheet = { fare: zone.fare === null ? null : { ...zone.fare }, doubtKm };
+  if (info.km === null) return { ...info, sheet };
+  const quote = info.line === true ? straightQuote(info.km, zone) : deliveryQuote(info.km, zone, doubtKm);
+  return { ...info, result: quote.doubt ? "duda" : quote.fare === null ? "sin_tarifa" : "ok", fare: quote.fare, sheet };
 }
 
 /**
@@ -108,15 +130,16 @@ export async function deliveryFor(geo: GeoClient, message: string | PlaceText | 
   const zone = zoneOf(found.areas, knowledge.zones);
   if (zone === null) return none("fuera_de_zona");
   const origin = knowledge.branchPoint(zone.originBranchId);
+  const sheet = { fare: zone.fare === null ? null : { ...zone.fare }, doubtKm: knowledge.doubtKm ?? DEFAULT_DOUBT_KM };
   let km: number | null = null;
   if (origin !== null) { try { km = await geo.drivingKm(origin, found.point); } catch { km = null; } }
   if (km === null || !Number.isFinite(km) || km < 0 || km > MAX_ROUTE_KM) {
     // Sin el recorrido en auto (18/12): la línea recta, y la tarifa solo cuando es segura.
     const straight = origin === null ? null : haversineKm(origin, found.point);
-    if (straight === null || !Number.isFinite(straight) || straight > MAX_ROUTE_KM) return { result: "sin_distancia", zone: zone.name, originBranchId: zone.originBranchId, km: null, fare: null };
+    if (straight === null || !Number.isFinite(straight) || straight > MAX_ROUTE_KM) return { result: "sin_distancia", zone: zone.name, originBranchId: zone.originBranchId, km: null, fare: null, sheet };
     const line = straightQuote(straight, zone);
-    return { result: line.doubt ? "duda" : line.fare === null ? "sin_tarifa" : "ok", zone: zone.name, originBranchId: zone.originBranchId, km: line.km, fare: line.fare, line: true };
+    return { result: line.doubt ? "duda" : line.fare === null ? "sin_tarifa" : "ok", zone: zone.name, originBranchId: zone.originBranchId, km: line.km, fare: line.fare, line: true, sheet };
   }
-  const quote = deliveryQuote(km, zone, knowledge.doubtKm ?? DEFAULT_DOUBT_KM);
-  return { result: quote.doubt ? "duda" : quote.fare === null ? "sin_tarifa" : "ok", zone: zone.name, originBranchId: zone.originBranchId, km: quote.km, fare: quote.fare };
+  const quote = deliveryQuote(km, zone, sheet.doubtKm);
+  return { result: quote.doubt ? "duda" : quote.fare === null ? "sin_tarifa" : "ok", zone: zone.name, originBranchId: zone.originBranchId, km: quote.km, fare: quote.fare, sheet };
 }
