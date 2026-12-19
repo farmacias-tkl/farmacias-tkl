@@ -673,6 +673,13 @@ function cityCovered(area: string, knowledge: KnowledgeSource): boolean {
  * El barrio que dio para otra consulta no cuenta (revisión de Codex): el de la sucursal más cercana, en la pregunta o en lo que
  * contestó cuando se le pidió, y el que vino con una consulta por una obra social. Si ese mismo mensaje habla del envío, sí.
  */
+/**
+ * Para qué pidió el agente un lugar (Dirección, 21/12: la memoria del destino va por finalidad). La pregunta es por otra cosa
+ * que un envío cuando es la de la sucursal más cercana, o la del barrio o la calle de una dirección dada para eso: la misma
+ * pregunta, cuando es por un envío, lo dice («Así te digo el costo», «Así confirmamos la zona del envío»).
+ */
+const asksPlaceForOther = (asked: string): boolean =>
+  asked.includes(NEAR_ASK_TEXT) || asked.includes(NEAR_ASK_AREA_TEXT) || asked.includes(NEAR_OFFER_TEXT) || (asksPlace(asked) && !/costo|env[ií]o/i.test(asked));
 function destinationTexts(s: ConversationSnapshot, knowledge: KnowledgeSource): string[] {
   const fold = (text: string): string => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
   const names = knowledge.insurers.flatMap((i) => i.names).map((name) => fold(name)).filter((name) => name.length >= 3);
@@ -682,7 +689,7 @@ function destinationTexts(s: ConversationSnapshot, knowledge: KnowledgeSource): 
   for (const m of saidInSegment(s)) {
     const text = m.text as string;
     if (m.author !== "customer") { asked = text; continue; }
-    const other = asked.includes(NEAR_ASK_TEXT) || asked.includes(NEAR_ASK_AREA_TEXT) || asked.includes(NEAR_OFFER_TEXT) || asksNearness(text) || insurer(text);
+    const other = asksPlaceForOther(asked) || asksNearness(text) || insurer(text);
     if (other && !SAYS_DELIVERY.test(text) && !asked.includes(ASK_DELIVERY_ZONE_START)) continue;
     out.push(text);
   }
@@ -705,7 +712,7 @@ function areaTurn(s: ConversationSnapshot, knowledge: KnowledgeSource, form: Ord
   if (/[?¿]/.test(text) || turn.length > 3 || turn.some((m) => (m.text as string).trim().split(/\s+/).length > 12) || matterInText(text) !== null || insistsInText(text)) return null;
   // Si lo que se le había preguntado es otra cosa (la zona por la obra social, el lugar para la sucursal más cercana), la respuesta es de esa pregunta.
   const asked = previous !== null && previous.author === "agent" ? (previous.text as string) : "";
-  if (asked.includes(ASK_DELIVERY_ZONE_START) || asked.includes(NEAR_ASK_TEXT) || asked.includes(NEAR_ASK_AREA_TEXT) || asked.includes(NEAR_OFFER_TEXT)) return null;
+  if (asked.includes(ASK_DELIVERY_ZONE_START) || asksPlaceForOther(asked)) return null;
   const places = knownPlaces(knowledge), waiting = previous !== null && asksShippingAddress(previous);
   if (bringsAddress(text)) {
     // Una calle: el barrio es el que trae al lado, o el que ya había dicho en este tramo.

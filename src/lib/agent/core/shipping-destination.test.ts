@@ -105,5 +105,25 @@ test("clase 2 (Dirección, 21/12): quien lo recibe no es el lugar, lo diga donde
   assert.equal(destinationArea(["hacen envios?", "es para Flores"], KNOWN), "Flores");
 });
 
+test("clase 4 (Dirección, 21/12): correcciones sucesivas en un mismo mensaje: vale la última, esté en otra línea o en la misma", () => {
+  // El caso de la revisión, y la misma clase con otra puntuación, otro orden y otras palabras.
+  for (const text of ["Es para Recoleta, perdón, es para Villa Ficticia", "Es para Recoleta. Perdón, es para Villa Ficticia", "es para Recoleta; perdon mejor en Villa Ficticia", "Es para Recoleta, mejor en Villa Ficticia",
+    "El envío es para Recoleta, disculpá, sería a Villa Ficticia", "Es para Recoleta, no, es para Villa Ficticia", "Es para Recoleta, es para Villa Ficticia", "Es para Recoleta, perdón, es para Palermo, perdón, es para Villa Ficticia",
+    "estoy en Recoleta, perdón, es en Villa Ficticia", "Recoleta, perdón, Villa Ficticia"]) {
+    assert.equal(areaSaid(text, KNOWN).area, "Villa Ficticia", text);
+    assert.equal(destinationArea(["estoy en Belgrano", text], KNOWN), "Villa Ficticia", text);
+  }
+  // Corregido a un lugar que no se reconoce: lo de antes deja de valer, en ese mensaje y en los anteriores.
+  for (const text of ["Es para Recoleta, perdón, es para Pueblo Desconocido", "Es para Recoleta. Perdón, es en Pueblo Desconocido"]) {
+    assert.deepEqual(areaSaid(text, KNOWN), { area: null, elsewhere: true }, text);
+    assert.equal(destinationArea(["estoy en Belgrano", text], KNOWN), null, text);
+  }
+  // No es una corrección: una negación, quien lo recibe, una calle con su localidad.
+  assert.equal(areaSaid("Es para Recoleta, no para Villa Ficticia", KNOWN).area, "Recoleta");
+  assert.deepEqual(areaSaid("es para pilar, es mi hermana", KNOWN), { area: null, elsewhere: true });
+  assert.deepEqual(areaSaid("Es para Pilar, perdón, es mi hermana", KNOWN), { area: null, elsewhere: true });
+  assert.equal(areaSaid("Calle Inventada 1234, Recoleta", KNOWN).area, null);
+});
+
 console.log(`\nshipping-destination: ${passed} ok, ${failures.length} fail`);
 if (failures.length) process.exit(1);

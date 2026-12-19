@@ -960,4 +960,60 @@ export const CONVERSATIONS: Conversation[] = [
       c("¿Y para una crema también?", { outcome: "derivacion", says: ["Te respondemos mañana desde las 9."], notSays: ["no estamos atendiendo"], human: true }),
     ],
   },
+  // ── Clase 4 (Dirección, 21/12) · La memoria del destino, según para qué se dijo ──────────────────
+  // El barrio que dio para saber qué sucursal le queda cerca no es el destino de un envío que consulta después.
+  ...[
+    ["¿Qué sucursal tengo cerca de Calle Desconocida 100?", "Recoleta"],
+    ["¿Cuál es la sucursal más cercana a Calle Desconocida 100?", "en Recoleta"],
+    ["Hola", "¿Qué sucursal me queda cerca de Calle Desconocida 100?", "queda en Recoleta"],
+  ].map((said, i): Conversation => ({
+    name: `destino-el-barrio-de-la-cercania-no-es-el-del-envio-${i + 1}`, about: "Contesta «Recoleta» a la pregunta por el barrio de una dirección que dio para la cercanía; después consulta un envío a otra calle: al mapa no sale con Recoleta, y no hay importe",
+    ...fare,
+    steps: [
+      ...said.slice(0, -1).map((text) => c(text, { outcome: "aclaracion" })),
+      c(said[said.length - 1], { outcome: "aclaracion", notSays: ["$", "sin cargo"] }),
+      c("¿Hacen envíos?", asksAddress()),
+      c("Calle Melliza 300", { outcome: "aclaracion", pending: ["costo del envío: falta el barrio"], says: ["barrio o localidad"], notSays: ["$", "sin cargo"], human: false, geoSent: ["Calle Melliza 300"], geoNever: ["Recoleta"] }),
+      // Ahora sí: el barrio que da para el envío.
+      c("Belgrano", tellsFare("Calle Melliza 300, Belgrano", { geoNever: ["Recoleta"] })),
+    ],
+  })),
+  {
+    name: "destino-el-barrio-de-la-cercania-dicho-para-el-envio-si-vale", about: "Si al contestar por la cercanía dice que es para un envío, ese barrio es el destino",
+    ...fare,
+    steps: [
+      c("¿Qué sucursal tengo cerca de Calle Desconocida 100?", { outcome: "aclaracion" }),
+      c("Belgrano, es para un envío", { outcome: "aclaracion" }),
+      c("¿Cuánto sale el envío a Calle Melliza 300?", tellsFare("Calle Melliza 300, Belgrano")),
+    ],
+  },
+  // Correcciones sucesivas en un mismo mensaje: vale la última.
+  ...["Es para Recoleta, perdón, es para Villa Ficticia", "Es para Recoleta. Perdón, mejor en Villa Ficticia", "Es para Recoleta, es para Villa Ficticia"].map((text, i): Conversation => ({
+    name: `destino-dos-correcciones-en-un-mensaje-con-el-plan-${i + 1}`, about: `Con el plan, «${text}»: no se confirma el envío sin cargo a Recoleta, y la calle que pasa después se ubica en Villa Ficticia`,
+    ...fare, script: PLAN,
+    steps: [
+      c("Con Obra Social Alfa, las pastillas anticonceptivas tienen envío?", { outcome: "completa", says: ["sin cargo"], human: false }),
+      c(text, { outcome: "aclaracion", says: ["calle"], notSays: ["es sin cargo", "a Recoleta"], geoSent: [] }),
+      c("Avenida Falsa 800", { outcome: "derivacion", notSays: ["sin cargo", "$"], geoSent: ["Avenida Falsa 800, Villa Ficticia"], geoNever: ["Recoleta"], human: true }),
+    ],
+  })),
+  {
+    name: "destino-dos-correcciones-en-un-mensaje-sin-el-plan", about: "Sin el plan: el barrio corregido en el mismo mensaje es el que acompaña a la calle",
+    ...fare,
+    steps: [
+      c("cuanto sale el envio?", asksAddress()),
+      c("Es para Recoleta, perdón, es para Belgrano", { outcome: "aclaracion", says: ["calle"], notSays: ["$"], geoSent: [] }),
+      c("Calle Melliza 300", tellsFare("Calle Melliza 300, Belgrano", { geoNever: ["Recoleta"] })),
+    ],
+  },
+  // En un pedido con envío: el barrio y la calle en dos mensajes seguidos, o en uno con el barrio adelante.
+  ...[["Villa Ficticia", "Avenida Falsa 800"], ["Villa Ficticia, Avenida Falsa 800"], ["en Villa Ficticia", "Avenida Falsa 800 2 B"]].map((said, i): Conversation => ({
+    name: `destino-en-un-pedido-el-barrio-antes-que-la-calle-${i + 1}`, about: "En un pedido con envío, el barrio llega antes que la calle sin una respuesta en el medio: al mapa sale la calle con ese barrio, y la ficha lleva la zona",
+    knowledge: "envio_costo", base: DEFAULT_BASE, state: GEOREF, geo: PLACES, script: { ...reads(["otra"], { intent: "pedido" }), extract: QUANTITIES },
+    steps: [
+      c("Quiero dos jarabe inventado con envío a domicilio", { outcome: "aclaracion", says: ["dirección"], geoSent: [] }),
+      ...said.slice(0, -1).map((text) => c(text)),
+      c(said[said.length - 1], { outcome: "aclaracion", geoSent: ["Avenida Falsa 800, Villa Ficticia"], note: ["zona Villa Ficticia"], noteNot: ["no se pudo ubicar"] }),
+    ],
+  })),
 ];

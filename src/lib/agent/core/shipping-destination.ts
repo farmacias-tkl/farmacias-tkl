@@ -40,18 +40,41 @@ const LIVES = /(?<!\p{L})(?:viven?|est[aá]n?|quedan?)\s+(?:en|por)\s+([^,.;?!¿
 const livesIn = (text: string, known: readonly string[]): string | null => { const m = LIVES.exec(text); return m === null ? null : areaOf(placeText(m[1], known), known); };
 const plain = (text: string): string => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/[\s.!]+$/, "").trim();
 
+/** Con lo que se corrige en la misma línea, después de una coma o de un punto: "…, perdón, …", "…. Mejor en …". Una negación ("no para…") no lo es. */
+const CORRECTION = /^(?:perd[oó]n(?:ame|á)?|disculp[aáe]\p{L}*|mejor|al final|en realidad|digo|quise decir|me equivoqu[eé]|corrijo)(?!\p{L})/iu;
+/**
+ * Lo que dijo, de a una cosa por vez y en orden (Dirección, 21/12: correcciones sucesivas). Cada línea es una parte; y dentro de una
+ * línea empieza otra donde, después de una coma o de un punto, se corrige ("perdón, …", "mejor en…") o vuelve a decir a dónde va
+ * ("es para…"). Una línea con una calle y su altura no se parte: ahí las comas separan la dirección. `corrects`: esa parte arranca corrigiendo lo anterior.
+ */
+function partsOf(text: string, known: readonly string[]): { raw: string; corrects: boolean }[] {
+  const out: { raw: string; corrects: boolean }[] = [];
+  for (const line of text.split(/\n+/).map((part) => part.trim()).filter((part) => part !== "")) {
+    if (shippingPlace(line, known)?.kind === "address") { out.push({ raw: line, corrects: false }); continue; }
+    // `corrects`: la parte empieza con una palabra de corrección. Volver a decir a dónde va ("es para…") abre otra parte, y se lee como cualquier otra.
+    let current = "", corrects = false;
+    for (const piece of line.split(/(?<=[,.;:!])\s+/)) {
+      const sorry = CORRECTION.test(piece.trim()), next = piece.replace(LEAD, "");
+      if (current !== "" && (sorry || ELSEWHERE.exec(next)?.index === 0 || BETTER.test(next))) { out.push({ raw: current, corrects }); current = piece; corrects = sorry; }
+      else current = current === "" ? piece : `${current} ${piece}`;
+    }
+    if (current.trim() !== "") out.push({ raw: current, corrects });
+  }
+  return out;
+}
+
 /**
  * El barrio o la localidad que nombra ese mensaje del cliente para el envío. `elsewhere`: dijo a
  * dónde va el envío ("pero es para…", "Es para…", "mejor en…"); si ese lado no se reconoce, o es
  * quien lo recibe y no un lugar, `area` es `null` y lo que había dicho antes deja de valer.
- * Se lee línea por línea hasta el final: vale lo último que dijo. `recipient`: en otro mensaje del envío nombró a quien lo recibe.
+ * Se lee parte por parte hasta el final (`partsOf`): vale lo último que dijo, esté en otra línea o en la misma. `recipient`: en otro mensaje del envío nombró a quien lo recibe.
  */
 export function areaSaid(text: string, known: readonly string[] = [], recipient = false): { area: string | null; elsewhere: boolean } {
   let said: { area: string | null; elsewhere: boolean } = { area: null, elsewhere: false };
   // Sobre todo lo que escribió, no sobre la oración: "Es para Pilar. Es mi hermana." nombra a una persona.
   const person = recipient || namesRecipient(text);
-  for (const raw of text.split(/\n+/).map((part) => part.trim()).filter((part) => part !== "")) {
-    const corrects = (LEAD.exec(raw)?.[0] ?? "").trim() !== "";
+  for (const { raw, corrects: later } of partsOf(text, known)) {
+    const corrects = later || (LEAD.exec(raw)?.[0] ?? "").trim() !== "";
     const line = raw.replace(LEAD, "");
     const other = ELSEWHERE.exec(line) ?? BETTER.exec(line);
     if (other !== null) {

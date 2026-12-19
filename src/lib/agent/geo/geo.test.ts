@@ -139,5 +139,20 @@ test("el link al mapa lleva el recorrido desde la sucursal de salida, sin clave"
   assert.ok(!/key=/.test(link));
 });
 
+test("clase 4 (Dirección, 21/12): la calle vale más que el barrio dicho antes, y ese barrio es su localidad, en un mensaje o en dos seguidos", () => {
+  const known = ["Villa Ficticia"];
+  const there = { text: "Avenida Falsa 800, Villa Ficticia", kind: "address" as const, locality: "Villa Ficticia" };
+  // El caso de la revisión (dos mensajes seguidos llegan unidos por un salto de línea) y la misma clase con otra puntuación.
+  for (const text of ["Villa Ficticia\nAvenida Falsa 800", "Villa Ficticia, Avenida Falsa 800", "Villa Ficticia; Avenida Falsa 800", "en Villa Ficticia\nes Avenida Falsa 800", "estoy en Villa Ficticia\nAvenida Falsa 800 2 B"]) assert.deepEqual(placeText(text, known), there, text);
+  assert.deepEqual(placeText("Recoleta\nInventados y Supuestas", known), { text: "Inventados y Supuestas, Recoleta", kind: "address", locality: "Recoleta" });
+  // La localidad que viene con la calle vale más que la dicha antes.
+  assert.deepEqual(placeText("Recoleta\nAvenida Falsa 800, Villa Ficticia", known), there);
+  // Lo de antes no es una localidad: la calle sale sola.
+  assert.deepEqual(placeText("Hospital Inventado\nAvenida Falsa 800", known), { text: "Avenida Falsa 800", kind: "address" });
+  // Sin una calle, el barrio queda como estaba.
+  assert.deepEqual(placeText("Villa Ficticia", known), { text: "Villa Ficticia", kind: "area" });
+  assert.deepEqual(placeText("Avenida Falsa 800, Villa Ficticia", known), there);
+});
+
 console.log(`\ngeo: ${passed} ok, ${failures.length} fail`);
 if (failures.length) process.exit(1);

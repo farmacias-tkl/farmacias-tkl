@@ -164,6 +164,9 @@ export function placeText(message: string, known: readonly string[] = []): Place
     return { text: street, kind: "address", ...(unsure ? { unsure: true as const } : {}) };
   };
   let found: PlaceText | null = null;
+  // El barrio o la referencia que dijo antes de la calle (Dirección, 21/12): no corta la búsqueda. Si después viene una calle, el lugar es
+  // la calle; y si eso de antes es una localidad conocida y la calle no trae la suya, es la de esa calle ("Villa Ficticia" y, en otro mensaje, la calle).
+  let area: PlaceText | null = null, before: string | null = null;
   for (let i = 0; i < segments.length && found === null; i++) {
     const segment = segments[i];
     const { rest, where } = withoutLead(segment);
@@ -195,8 +198,13 @@ export function placeText(message: string, known: readonly string[] = []): Place
     if (personal(segment)) continue;
     // Un barrio o una referencia. Un nombre suelto puede ser el de una persona: sale solo si la planilla
     // lo conoce, si dice dónde ("vivo en…", "cerca de…") o si nombra un tipo de lugar ("Hospital…"). La casa de alguien no.
-    if (isName(rest) && (isKnown(rest) || ((where || HAS_PLACE_WORD.test(fold(rest))) && !namesRecipient(rest) && !HOME_OF.test(fold(rest))))) found = { text: rest.trim(), kind: "area" };
+    if (area === null && isName(rest) && (isKnown(rest) || ((where || HAS_PLACE_WORD.test(fold(rest))) && !namesRecipient(rest) && !HOME_OF.test(fold(rest))))) {
+      area = { text: rest.trim(), kind: "area" };
+      if (isKnown(rest)) before = rest.trim();
+    }
   }
+  if (found === null) found = area;
+  else if (found.kind === "address" && found.locality === undefined && found.unsure !== true && before !== null) found = { text: `${found.text}, ${before}`, kind: "address", locality: before };
   if (found === null) return null;
   const text = found.text.replace(/\s+/g, " ").trim();
   // Lo que sale nunca lleva un número largo ni un correo.
