@@ -9,6 +9,7 @@
 import type { UserRole } from "@prisma/client";
 import { canConfigureAgentRuntime } from "../../permissions";
 import { parseRuntimeConfig, type RuntimeConfig } from "./config";
+import { failureCode } from "./failure-code";
 
 export interface ConfigPostDeps {
   /** El usuario de la sesión, leído de la base. `null`: no hay sesión, no existe o está dado de baja. */
@@ -37,7 +38,7 @@ export async function configPost(deps: ConfigPostDeps): Promise<ConfigPostResult
     const number = await deps.save(config, { previousMode: await deps.previousMode() });
     return { status: 200, body: { data: { number, mode: config.mode } } };
   } catch (e) {
-    console.error("[agent/runtime-config]", e instanceof Error && /^[A-Za-z][A-Za-z0-9]{0,40}$/.test(e.name) ? e.name : "Error");
+    console.error("[agent/runtime-config]", failureCode(e));
     return { status: 500, body: { error: "No se pudo guardar. No cambió nada." } };
   }
 }

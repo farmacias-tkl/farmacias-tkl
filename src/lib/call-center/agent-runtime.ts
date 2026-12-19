@@ -15,6 +15,7 @@ import { loadLeakClearance } from "../agent/eval/assemble";
 import { georefClient } from "../agent/geo/georef";
 import { anthropicModel } from "../agent/model/anthropic";
 import { buildAgentClient } from "../agent/model/client";
+import { failureCode } from "../agent/runtime/failure-code";
 import type { ProductionDeps } from "../agent/runtime/production";
 import { runAfterMessage, sweep } from "../agent/runtime/production";
 import type { RuntimeRoot } from "../agent/runtime/store";
@@ -49,7 +50,7 @@ export function productionDeps(prisma: PrismaClient, enteredAt: Date): Productio
 /** Después de guardar un mensaje del cliente: decide esa conversación. Nunca tira: un error del agente no es un error de la ingesta. */
 export async function decideAfterMessage(prisma: PrismaClient, externalConversationId: string, enteredAt: Date): Promise<void> {
   try { await runAfterMessage(externalConversationId, productionDeps(prisma, enteredAt)); }
-  catch (e) { console.error("[agent-runtime]", e instanceof Error && /^[A-Za-z][A-Za-z0-9]{0,40}$/.test(e.name) ? e.name : "Error"); }
+  catch (e) { console.error("[agent-runtime]", failureCode(e)); }
 }
 
 export const sweepPending = (prisma: PrismaClient, enteredAt: Date, limit: number) => sweep(productionDeps(prisma, enteredAt), { limit });

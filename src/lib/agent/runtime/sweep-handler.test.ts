@@ -50,6 +50,20 @@ test("si falla, 500 sin el mensaje del error", async () => {
   assert.deepEqual(r, { status: 500, body: { status: "error" } });
 });
 
+test("el nombre de un error lo arma quien lo tira: a la consola va un código de la lista, o desconocido", async () => {
+  class ClienteInventado extends Error { constructor() { super("x"); this.name = "ClienteInventado"; } }
+  const logged: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => { logged.push(args.map(String).join(" ")); };
+  try {
+    await handleSweep({ authorization: `Bearer ${SECRET}` }, { env: { [SWEEP_SECRET_ENV]: SECRET }, sweep: async () => { throw new ClienteInventado(); } });
+    await handleSweep({ authorization: `Bearer ${SECRET}` }, { env: { [SWEEP_SECRET_ENV]: SECRET }, sweep: async () => { throw new TypeError("x"); } });
+  } finally { console.error = original; }
+  // Las pruebas corren a la vez: puede colarse el aviso de otra.
+  assert.equal(logged.some((l) => l.includes("ClienteInventado")), false);
+  assert.ok(logged.includes("[sync/agent-runtime-sweep] desconocido")); assert.ok(logged.includes("[sync/agent-runtime-sweep] TypeError"));
+});
+
 void Promise.all(pending).then(() => {
   console.log(`\n${passed} ok, ${failures.length} con error`);
   if (failures.length > 0) process.exit(1);

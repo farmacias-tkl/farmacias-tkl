@@ -16,6 +16,7 @@
  * La respuesta lleva solo el estado y cantidades: nunca un identificador, un texto ni un mensaje de error.
  */
 import { isUsableSecret, verifyBearer } from "../../sync/bearer-auth";
+import { failureCode } from "./failure-code";
 import type { SweepResult } from "./production";
 
 export const SWEEP_SECRET_ENV = "AGENT_RUNTIME_SWEEP_SECRET";
@@ -34,8 +35,7 @@ export async function handleSweep(req: { authorization: string | null }, deps: {
     const r = await deps.sweep(SWEEP_LIMIT);
     return { status: 200, body: { status: r.mode === "apagado" ? "off" : "ok", pending: r.pending, ran: r.ran, turns: r.turns, failed: r.failed, purged: r.purged } };
   } catch (e) {
-    const name = e instanceof Error ? e.name : "desconocido";
-    console.error("[sync/agent-runtime-sweep]", /^[A-Za-z][A-Za-z0-9]{0,40}$/.test(name) ? name : "Error");
+    console.error("[sync/agent-runtime-sweep]", failureCode(e));
     return { status: 500, body: { status: "error" } };
   }
 }
