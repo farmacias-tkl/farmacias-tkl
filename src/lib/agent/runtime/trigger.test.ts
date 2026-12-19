@@ -73,6 +73,14 @@ test("nada de lo que corre en sombra puede publicar: no importa un adaptador del
   }
 });
 
+test("lo que arma al agente con las piezas del servidor tampoco conoce el canal ni a Emozion", () => {
+  const code = fs.readFileSync(path.join(DIR, "..", "..", "call-center", "agent-runtime.ts"), "utf8").replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
+  const imports = code.split("\n").filter((l) => /^\s*import\b|\brequire\(|\bimport\(/.test(l));
+  assert.ok(imports.length > 0);
+  for (const line of imports) assert.equal(/channel\/|emozion|attachment/i.test(line), false, line);
+  assert.equal(/\bfetch\s*\(|INSERT INTO "AgentAction"/.test(code), false);
+});
+
 test("lo único que escribe en la tabla de acciones es el estado de entrega", () => {
   for (const f of sources) {
     const code = read(f).replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");

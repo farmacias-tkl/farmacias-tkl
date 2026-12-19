@@ -1,0 +1,56 @@
+/**
+ * El barrido periódico: quién puede pedirlo y qué contesta. Sin red y sin base.
+ *
+ *   npx tsx src/lib/agent/runtime/sweep-handler.test.ts
+ */
+import assert from "node:assert/strict";
+import { SWEEP_LIMIT, SWEEP_SECRET_ENV, handleSweep } from "./sweep-handler";
+
+let passed = 0;
+const failures: string[] = [];
+const pending: Promise<void>[] = [];
+function test(name: string, fn: () => Promise<void>) {
+  pending.push(fn().then(() => { passed++; console.log(`  ✓ ${name}`); }, (e) => { failures.push(name); console.error(`  ✗ ${name}: ${e instanceof Error ? e.message : String(e)}`); }));
+}
+
+const SECRET = "s".repeat(40);
+const never = async (): Promise<never> => { throw new Error("no debería correr"); };
+const result = { mode: "sombra" as const, pending: 3, ran: 2, turns: 2, failed: 1, purged: 4 };
+
+test("sin el secreto cargado, corto o con espacios: 503 y no corre nada", async () => {
+  for (const value of [undefined, "", "corto", `${"s".repeat(40)} con espacio`]) {
+    assert.deepEqual(await handleSweep({ authorization: `Bearer ${SECRET}` }, { env: { [SWEEP_SECRET_ENV]: value }, sweep: never }), { status: 503, body: { status: "unavailable" } });
+  }
+});
+
+test("con otro secreto, o sin encabezado: 401 sin cuerpo y no corre nada", async () => {
+  for (const authorization of [null, "Bearer otro", `Bearer ${SECRET}x`, SECRET]) {
+    assert.deepEqual(await handleSweep({ authorization }, { env: { [SWEEP_SECRET_ENV]: SECRET }, sweep: never }), { status: 401, body: null });
+  }
+});
+
+test("el secreto de otra tarea no sirve", async () => {
+  assert.equal((await handleSweep({ authorization: `Bearer ${SECRET}` }, { env: { AGENT_LEAK_TEST_PURGE_SECRET: SECRET }, sweep: never })).status, 503);
+});
+
+test("autorizado: corre con el límite fijo y contesta solo cantidades", async () => {
+  let asked = 0;
+  const r = await handleSweep({ authorization: `Bearer ${SECRET}` }, { env: { [SWEEP_SECRET_ENV]: SECRET }, sweep: async (limit) => { asked = limit; return result; } });
+  assert.equal(asked, SWEEP_LIMIT);
+  assert.deepEqual(r, { status: 200, body: { status: "ok", pending: 3, ran: 2, turns: 2, failed: 1, purged: 4 } });
+});
+
+test("con el agente apagado contesta off", async () => {
+  const r = await handleSweep({ authorization: `Bearer ${SECRET}` }, { env: { [SWEEP_SECRET_ENV]: SECRET }, sweep: async () => ({ ...result, mode: "apagado", pending: 0, ran: 0, turns: 0, failed: 0 }) });
+  assert.equal(r.body?.status, "off");
+});
+
+test("si falla, 500 sin el mensaje del error", async () => {
+  const r = await handleSweep({ authorization: `Bearer ${SECRET}` }, { env: { [SWEEP_SECRET_ENV]: SECRET }, sweep: async () => { throw new Error("dato +000000 de la base"); } });
+  assert.deepEqual(r, { status: 500, body: { status: "error" } });
+});
+
+void Promise.all(pending).then(() => {
+  console.log(`\n${passed} ok, ${failures.length} con error`);
+  if (failures.length > 0) process.exit(1);
+});
