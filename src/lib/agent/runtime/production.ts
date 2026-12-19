@@ -26,7 +26,7 @@ import { insurersFingerprint } from "../leak-test/identity";
 import type { ModelCallRecorder, ModelCallSource } from "../usage/record";
 import type { SimKnowledge } from "../sim/runner";
 import { loadRuntimeSpend, runtimeBudget } from "./budget";
-import { effectiveMode, engineConfig, geoUsesOf, type ConfigMode } from "./config";
+import { EMOZION_ACCOUNT_ID, effectiveMode, engineConfig, geoUsesOf, type ConfigMode } from "./config";
 import { DEFAULT_RETENTION_DAYS, loadCurrentConfig, purgeTurnText } from "./config-store";
 import { guardModel } from "./guard";
 import type { RuntimeRoot } from "./store";
@@ -116,7 +116,8 @@ export function workerFor(conversationId: string, p: ProductionDeps): WorkerDeps
       mode,
       deps: { model, knowledge: knowledge.source, branchNames: knowledge.branchNames, ...(geo ? { geo } : {}) },
       settings: {
-        accountId: config.scopes[0]?.accountId ?? "0",
+        // La cuenta es la que comprobó la ingesta, no la que diga la configuración.
+        accountId: EMOZION_ACCOUNT_ID,
         channels: Object.fromEntries(config.scopes.map((s) => [s.inboxId, s.channel])),
         agentSenderId: config.agentSenderId, masterSwitch: true, config: engineConfig(config, mode), branchNames: knowledge.branchNames,
       },

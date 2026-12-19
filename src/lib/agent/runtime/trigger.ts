@@ -13,6 +13,13 @@ import { isMissingAgentTables, markDirtyByExternalId, type RuntimeDb } from "./s
 
 export type RuntimeMode = "apagado" | "sombra";
 
+/**
+ * La única cuenta de Emozion cuyos eventos acepta la ingesta (el webhook descarta el resto). La
+ * cuenta de una conversación sale de acá, que es lo que la ingesta comprobó, y no de la
+ * configuración: una conversación de esta cuenta no se puede presentar como de otra.
+ */
+export const EMOZION_ACCOUNT_ID = "22";
+
 export function runtimeMode(env: Readonly<Record<string, string | undefined>>): RuntimeMode {
   return env.AGENT_RUNTIME_MODE === "sombra" ? "sombra" : "apagado";
 }

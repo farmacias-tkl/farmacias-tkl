@@ -4,7 +4,7 @@
  *   npx tsx src/lib/agent/runtime/config.test.ts
  */
 import assert from "node:assert/strict";
-import { DEFAULT_RUNTIME_CONFIG, effectiveMode, engineConfig, geoUsesOf, parseRuntimeConfig, type RuntimeConfig } from "./config";
+import { DEFAULT_RUNTIME_CONFIG, EMOZION_ACCOUNT_ID, effectiveMode, engineConfig, geoUsesOf, parseRuntimeConfig, type RuntimeConfig } from "./config";
 
 let passed = 0;
 const failures: string[] = [];
@@ -33,6 +33,15 @@ test("lo que no tiene la forma exacta no es una configuración: ausente, de otra
     valid({ geo: { ...DEFAULT_RUNTIME_CONFIG.geo, sombra: { nearness: "si", zone: false, fare: false } } }), valid({ scopes: [{ accountId: "22", inboxId: "53", channel: "fax" }] }),
     valid({ scopes: [{ accountId: "22", inboxId: "53", channel: "whatsapp", extra: 1 }] }), valid({ topics: ["horarios", "horarios"] }),
   ]) assert.equal(parseRuntimeConfig(bad), null, JSON.stringify(bad));
+});
+
+test("el alcance solo puede nombrar la cuenta que acepta la ingesta, y un inbox no puede figurar en dos canales", () => {
+  assert.equal(EMOZION_ACCOUNT_ID, "22");
+  assert.ok(parseRuntimeConfig(valid({ scopes: [{ accountId: "22", inboxId: "53", channel: "whatsapp" }, { accountId: "22", inboxId: "139", channel: "telegram" }] })));
+  // Otra cuenta: una conversación de la 22 no se puede presentar como de la 99.
+  assert.equal(parseRuntimeConfig(valid({ scopes: [{ accountId: "99", inboxId: "53", channel: "whatsapp" }] })), null);
+  assert.equal(parseRuntimeConfig(valid({ scopes: [{ accountId: "22", inboxId: "53", channel: "whatsapp" }, { accountId: "22", inboxId: "53", channel: "telegram" }] })), null);
+  assert.equal(parseRuntimeConfig(valid({ scopes: [{ accountId: "22", inboxId: "53", channel: "whatsapp" }, { accountId: "22", inboxId: "53", channel: "whatsapp" }] })), null);
 });
 
 test("el modo que vale es el más bajo entre la variable del servidor y la configuración; sin configuración, apagado", () => {

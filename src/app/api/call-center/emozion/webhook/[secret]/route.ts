@@ -37,7 +37,7 @@ import {
 // r2-config (no r2): el webhook NO debe cargar @aws-sdk/client-s3 (B6.3-C2c).
 import { getR2Config } from "@/lib/integrations/r2-config";
 import { safeErrorCode } from "@/lib/call-center/safe-error";
-import { noteCustomerMessage, runtimeMode } from "@/lib/agent/runtime/trigger";
+import { EMOZION_ACCOUNT_ID, noteCustomerMessage, runtimeMode } from "@/lib/agent/runtime/trigger";
 import { afterResponse } from "@/lib/after-response";
 
 /** ¿Config R2 completa? (para el gate de captura "on", E3). Nunca expone valores. */
@@ -50,7 +50,8 @@ export const runtime = "nodejs";
 // (afterResponse) y solo con su modo prendido: cada llamada al modelo tarda 12 segundos como mucho.
 export const maxDuration = 60;
 
-const ACCOUNT_ID = 22;
+// La misma cuenta con la que el agente arma la identidad de cada conversación.
+const ACCOUNT_ID = Number(EMOZION_ACCOUNT_ID);
 
 // ───────────────────────────────────────────────────────────────────────────────────
 // DIAGNÓSTICO: EMOZION_DEBUG_CAPTURE (APAGADO por defecto). Cuando === "true", en vez del

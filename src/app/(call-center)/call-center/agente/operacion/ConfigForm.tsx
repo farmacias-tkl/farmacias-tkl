@@ -14,17 +14,18 @@ const GEO_MODES = [["sombra", "Sombra"], ["sugerencias", "Sugerencias"], ["respu
 const GEO_USES = [["nearness", "Sucursales cercanas"], ["zone", "Zona de envío"], ["fare", "Costo del envío"]] as const;
 
 // El formulario de la configuración. Solo lo recibe Dirección; el servidor vuelve a comprobarlo.
-export default function ConfigForm({ initial, topics }: { initial: RuntimeConfig; topics: Array<{ key: string; label: string }> }) {
+export default function ConfigForm({ initial, topics, account }: { initial: RuntimeConfig; topics: Array<{ key: string; label: string }>; account: string }) {
   const router = useRouter();
   const [config, setConfig] = useState<RuntimeConfig>(initial);
   const [capUsd, setCapUsd] = useState(String(initial.dailyCapMicroUsd / 1_000_000));
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
-  const scope = config.scopes[0] ?? { accountId: "", inboxId: "", channel: "whatsapp" as const };
+  const scope = config.scopes[0] ?? { accountId: account, inboxId: "", channel: "whatsapp" as const };
   const set = (patch: Partial<RuntimeConfig>) => { setConfig((c) => ({ ...c, ...patch })); setMessage(null); };
+  // La cuenta no se elige: es la única que recibe la plataforma.
   const setScope = (patch: Partial<typeof scope>) => {
-    const next = { ...scope, ...patch };
-    set({ scopes: next.accountId === "" && next.inboxId === "" ? [] : [next] });
+    const next = { ...scope, ...patch, accountId: account };
+    set({ scopes: next.inboxId === "" ? [] : [next] });
   };
 
   async function save() {
@@ -107,7 +108,7 @@ export default function ConfigForm({ initial, topics }: { initial: RuntimeConfig
       <div>
         <p className="text-xs font-medium text-gray-500">Dónde actúa (Emozion)</p>
         <div className="mt-1 grid grid-cols-1 gap-3 sm:grid-cols-4">
-          <label className="block">Cuenta<input className={input} inputMode="numeric" value={scope.accountId} onChange={(e) => setScope({ accountId: e.target.value.trim() })} /></label>
+          <label className="block">Cuenta<input className={input} value={account} readOnly disabled /></label>
           <label className="block">Inbox<input className={input} inputMode="numeric" value={scope.inboxId} onChange={(e) => setScope({ inboxId: e.target.value.trim() })} /></label>
           <label className="block">Canal
             <select className={input} value={scope.channel} onChange={(e) => setScope({ channel: e.target.value as typeof scope.channel })}>

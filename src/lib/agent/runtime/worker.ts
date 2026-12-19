@@ -20,6 +20,7 @@ import { revalidate, type Revalidation } from "../core/revalidate";
 import { runTurn as turnWithCheck } from "../core/turn";
 import type { ConversationSnapshot } from "../core/types";
 import { buildRuntimeSnapshot, type RuntimeSettings } from "./snapshot";
+import { storedNote } from "./stored-note";
 import { failureCode } from "./failure-code";
 import { LeaseLost, MAX_FAILURES, beginAttempt, claim, failTurn, finishTurn, loadConversation, release, renew, type RuntimeRoot, type TurnMode, type TurnRecord } from "./store";
 import { readStoredState, runTurn, type StoredState, type TurnResult } from "./turn";
@@ -115,7 +116,7 @@ function record(input: {
     id: randomUUID(), triggerMessageId: input.snapshot.triggerMessageId, segmentStartAt: input.snapshot.segmentStartAt, mode: input.mode,
     status: input.check.action === "discard" ? "DESCARTADO" : "DECIDIDO",
     action: d.action, reason: d.reason, gate: d.gate ?? null, topic: d.topic ?? null, template: d.template ?? null, needsHuman: d.needsHuman === true, priority: d.priority === true,
-    text: d.text ?? null, note: input.note, decision: d, checkAction: input.check.action, checkReason: input.check.reason, redecided: input.redecided,
+    text: d.text ?? null, note: storedNote(input.note), decision: d, checkAction: input.check.action, checkReason: input.check.reason, redecided: input.redecided,
     agentVersion: input.agentVersion, knowledgeVersion: input.knowledgeVersion, config: configOf(input.snapshot, input.configVersion), failure: null, ms: input.ms,
   };
 }

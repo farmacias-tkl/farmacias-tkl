@@ -4,7 +4,7 @@ import { loginRedirectFor } from "@/lib/callback-url";
 import { prisma } from "@/lib/prisma";
 import { canConfigureAgentRuntime, canViewAgentOperation } from "@/lib/permissions";
 import { loadRuntimeSpend, runtimeBudget } from "@/lib/agent/runtime/budget";
-import { CONFIG_TOPICS, DEFAULT_RUNTIME_CONFIG, effectiveMode, type ConfigMode } from "@/lib/agent/runtime/config";
+import { CONFIG_TOPICS, DEFAULT_RUNTIME_CONFIG, EMOZION_ACCOUNT_ID, effectiveMode, type ConfigMode } from "@/lib/agent/runtime/config";
 import { DEFAULT_RETENTION_DAYS, loadCurrentConfig, recentTurns, turnTotals, type CurrentConfig, type TurnRow } from "@/lib/agent/runtime/config-store";
 import { runtimeMode } from "@/lib/agent/runtime/trigger";
 import { ACTION_LABELS, REASON_LABELS } from "@/lib/agent/try/display";
@@ -133,7 +133,7 @@ export default async function AgentOperationPage() {
             <section className="mt-6 rounded-lg border border-gray-200 bg-white p-4">
               <h2 className="text-sm font-semibold text-gray-800">Configuración</h2>
               <p className="mt-1 text-xs text-gray-500">Cada cambio se guarda como una versión nueva y queda registrado. Guardar «Apagado» frena al agente al instante.</p>
-              <ConfigForm initial={config ?? DEFAULT_RUNTIME_CONFIG} topics={CONFIG_TOPICS.map((key) => ({ key, label: label(TOPIC_TEXT, key) }))} />
+              <ConfigForm initial={config ?? DEFAULT_RUNTIME_CONFIG} topics={CONFIG_TOPICS.map((key) => ({ key, label: label(TOPIC_TEXT, key) }))} account={EMOZION_ACCOUNT_ID} />
             </section>
           )}
 

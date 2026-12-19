@@ -138,7 +138,7 @@ export async function release(db: RuntimeDb, conversationId: string, token: stri
 /** La conversación como está ahora en la base. Solo lee. `null`: no existe, o tiene demasiados mensajes. */
 export async function loadConversation(db: RuntimeDb, conversationId: string): Promise<{ conversation: RuntimeConversation; messages: RuntimeMessage[] } | null> {
   const found = await db.$queryRawUnsafe<Array<Omit<RuntimeConversation, "unconfirmedSend"> & { unconfirmed: boolean; total: number }>>(
-    `SELECT c.id, c.status::text AS status, c."externalAssigneeId", c."externalAssigneeType", c."externalLabels", cu."displayName", c."createdAt", st."inboxId",
+    `SELECT c.id, c.status::text AS status, c."externalAssigneeId", c."externalAssigneeType", c."externalLabels", c."assignedToUserId", cu."displayName", c."createdAt", st."inboxId",
        re.at AS "reopenedAt",
        (SELECT max(h."changedAt") FROM "ConversationStateHistory" h WHERE h."conversationId" = c.id AND h."toStatus" = 'RESUELTA' AND h."changedAt" <= re.at) AS "closedBeforeReopenAt",
        EXISTS (SELECT 1 FROM "AgentAction" a WHERE a."conversationId" = c.id AND a.kind = 'respuesta' AND a.status IN ('prepared', 'uncertain')) AS unconfirmed,

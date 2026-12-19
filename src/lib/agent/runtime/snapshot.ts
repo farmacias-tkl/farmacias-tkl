@@ -33,6 +33,8 @@ export interface RuntimeConversation {
   /** "USER", "AGENT_BOT" o `null` si el evento no lo dijo. */
   externalAssigneeType: string | null;
   externalLabels: readonly string[];
+  /** El usuario de la plataforma que la tomó desde la bandeja (Conversation.assignedToUserId). Emozion no lo sabe. */
+  assignedToUserId?: string | null;
   displayName: string | null;
   createdAt: Date;
   /** El inbox de Emozion, como llegó en el evento. */
@@ -60,7 +62,12 @@ export interface RuntimeSettings {
 const STATUS: Readonly<Record<RuntimeConversation["status"], ChannelConversationStatus>> = { PENDIENTE: "pending", SIN_ASIGNAR: "open", ASIGNADA: "open", RESUELTA: "resolved" };
 
 function assigneeOf(c: RuntimeConversation, agentSenderId: string | null): ChannelAssignee {
-  if (c.externalAssigneeId === null) return { kind: "none" };
+  if (c.externalAssigneeId === null) {
+    // La tomó alguien desde la bandeja de la plataforma: es de una persona aunque todavía no haya escrito.
+    if (c.assignedToUserId != null) return { kind: "human", id: `tkl:${c.assignedToUserId}` };
+    // Asignada, sin saber a quién: no se supone que no hay nadie.
+    return c.status === "ASIGNADA" ? { kind: "unknown" } : { kind: "none" };
+  }
   if (c.externalAssigneeType === "USER") return { kind: "human", id: c.externalAssigneeId };
   if (c.externalAssigneeType === "AGENT_BOT") return agentSenderId !== null && c.externalAssigneeId === agentSenderId ? { kind: "agent" } : { kind: "bot", id: c.externalAssigneeId };
   return { kind: "unknown" };

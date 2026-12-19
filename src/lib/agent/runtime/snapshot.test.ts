@@ -70,6 +70,20 @@ test("el asignado: una persona, el menú, el agente o nadie", () => {
   assert.deepEqual(of({ externalAssigneeId: "9", externalAssigneeType: null }), { kind: "unknown" });
 });
 
+test("una persona que tomó la conversación desde la bandeja de la plataforma cuenta como asignada, aunque Emozion no lo sepa", () => {
+  const rows = [message("CUSTOMER", 1, "¿a qué hora abren?")];
+  const taken = buildRuntimeSnapshot(conversation({ status: "ASIGNADA", assignedToUserId: "u-operador" }), rows, settings(), at(2));
+  assert.ok(taken);
+  assert.equal(taken.assignee.kind, "human");
+  const gate = runGates(taken);
+  assert.equal("reason" in gate ? gate.reason : null, "HUMAN_ASSIGNED");
+  // Asignada, sin saber a quién: no se supone que no hay nadie.
+  const unknown = buildRuntimeSnapshot(conversation({ status: "ASIGNADA" }), rows, settings(), at(2));
+  assert.equal(unknown?.assignee.kind, "unknown");
+  // Lo que dice Emozion va primero.
+  assert.deepEqual(buildRuntimeSnapshot(conversation({ status: "ASIGNADA", assignedToUserId: "u-operador", externalAssigneeId: "165", externalAssigneeType: "USER" }), rows, settings(), at(2))?.assignee, { kind: "human", id: "165" });
+});
+
 test("con una persona asignada el agente calla: la compuerta lo ve en la foto", () => {
   const s = buildRuntimeSnapshot(conversation({ externalAssigneeId: "165", externalAssigneeType: "USER", status: "ASIGNADA" }), [message("CUSTOMER", 1, "¿a qué hora abren?")], settings(), at(2));
   assert.ok(s);

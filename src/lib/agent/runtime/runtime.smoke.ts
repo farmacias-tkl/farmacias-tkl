@@ -266,6 +266,16 @@ async function main() {
     });
 
     // Reapertura
+    await check("una persona la toma desde la bandeja de la plataforma, sin que Emozion lo sepa: el mensaje siguiente queda como silencio, sin llamar al modelo", async () => {
+      await x(`INSERT INTO "User" (id, name, email, "passwordHash", role, "updatedAt") VALUES ('u-op', 'Operador Inventado', 'operador@inventado.test', 'x', 'OWNER', now())`);
+      await open("wf");
+      await x(`UPDATE "Conversation" SET status = 'ASIGNADA', "assignedToUserId" = 'u-op' WHERE id = 'wf'`);
+      await say("wf", "CUSTOMER", 1, HOURS);
+      const before = modelCalls;
+      await runConversation("wf", worker());
+      const t = await turns("wf");
+      assert.equal(t.length, 1); assert.equal(t[0].action, "silent"); assert.equal(t[0].reason, "HUMAN_ASSIGNED"); assert.equal(modelCalls, before);
+    });
     await check("después de una reapertura lo guardado no se usa: la conversación empieza de nuevo", async () => {
       const before = await state("b");
       await x(`UPDATE "Conversation" SET status = 'RESUELTA' WHERE id = 'b'`);

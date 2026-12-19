@@ -11,7 +11,9 @@ import { TOPICS } from "../core/model";
 import { ORDERS_AND_PAYMENTS_TOPIC } from "../core/operator-matters";
 import { DEFAULT_PRESCRIPTION_DOMAINS } from "../core/gate-patterns";
 import type { AgentConfig } from "../core/types";
-import type { RuntimeMode } from "./trigger";
+import { EMOZION_ACCOUNT_ID, type RuntimeMode } from "./trigger";
+
+export { EMOZION_ACCOUNT_ID };
 
 export const RUNTIME_CONFIG_VERSION = 1;
 
@@ -35,7 +37,7 @@ export interface RuntimeConfig {
   /** Los temas en que el agente puede contestar. En el resto, pasa a una persona. */
   topics: string[];
   replyStyle: "actual" | "redactado";
-  /** Dónde puede actuar: cuenta, inbox y canal de Emozion. */
+  /** Dónde puede actuar: cuenta, inbox y canal de Emozion. La cuenta es siempre la que acepta la ingesta, y cada inbox figura una vez. */
   scopes: Array<{ accountId: string; inboxId: string; channel: (typeof CONFIG_CHANNELS)[number] }>;
   /** El id del bot del agente en Emozion: sus mensajes se distinguen de los del menú por el remitente. `null`: todavía no publica. */
   agentSenderId: string | null;
@@ -86,6 +88,8 @@ export function parseRuntimeConfig(value: unknown): RuntimeConfig | null {
     if (!isObject(s) || !hasExactly(s, ["accountId", "inboxId", "channel"])) return null;
     const channel = CONFIG_CHANNELS.find((c) => c === s.channel);
     if (typeof s.accountId !== "string" || !EXTERNAL_ID.test(s.accountId) || typeof s.inboxId !== "string" || !EXTERNAL_ID.test(s.inboxId) || channel === undefined) return null;
+    // Otra cuenta no vale: la ingesta solo recibe esta. Y un inbox es de un solo canal.
+    if (s.accountId !== EMOZION_ACCOUNT_ID || scopes.some((other) => other.inboxId === s.inboxId)) return null;
     scopes.push({ accountId: s.accountId, inboxId: s.inboxId, channel });
   }
   const agentSenderId = value.agentSenderId;
