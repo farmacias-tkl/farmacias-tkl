@@ -16,7 +16,7 @@
  */
 import { answersLaterText, outOfHoursText } from "./call-center-hours";
 import { areaKey, isCityLocality, isPublicPlace, searchArea } from "./geo-areas";
-import { PLACE_ASKS, placeText, type PlaceAsk, type PlaceText } from "./geo-place";
+import { PLACE_ASKS, namesRecipient, placeText, type PlaceAsk, type PlaceText } from "./geo-place";
 import type { DeliveryZone } from "./geo";
 import type { DeliveryInfo } from "./geo-locate";
 import type { AnswerWhen } from "./redacted-closing";
@@ -108,14 +108,16 @@ const OF_PRODUCT = /(?<!\p{L})(?:(?:env[ií]os?|delivery)\s+(?:para|de|del|por)|
  */
 export function shippingPlace(text: string, known: readonly string[] = []): PlaceText | null {
   let area: PlaceText | null = null;
+  // Se lee oración por oración, y quien lo recibe puede estar en otra («Es para mi hermana. Calle…, Pilar»): cada lectura lo sabe.
+  const recipient = namesRecipient(text);
   // De lo último a lo primero: si corrige la dirección ("perdón, es…"), vale la última.
   for (const line of text.split(/\n+/).map((part) => part.trim()).filter((part) => part !== "").reverse()) {
-    const whole = OF_PRODUCT.test(line) ? null : placeText(line, known);
+    const whole = OF_PRODUCT.test(line) ? null : placeText(line, known, recipient);
     if (whole?.kind === "address") return whole;
     if (whole !== null && area === null) area = whole;
     for (const sentence of line.split(SENTENCES).map((part) => part.trim()).filter((part) => part !== "").reverse()) {
       for (const candidate of [TO.exec(sentence)?.[1] ?? null, FOR.exec(sentence)?.[1] ?? null, OF_PRODUCT.test(sentence) ? null : sentence]) {
-        const place = candidate === null ? null : placeText(candidate, known);
+        const place = candidate === null ? null : placeText(candidate, known, recipient);
         if (place?.kind === "address") return place;
         if (place !== null && area === null) area = place;
       }

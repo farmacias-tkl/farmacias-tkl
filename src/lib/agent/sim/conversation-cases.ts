@@ -860,6 +860,58 @@ export const CONVERSATIONS: Conversation[] = [
       c("Lo recibe mi hermana Pilar Corrientes 1234", { outcome: "derivacion", human: true, geoSent: [], notSays: ["más cercana"] }),
     ],
   },
+  // Clase 2, segunda pasada (22/12). Lo que informó Codex: el control va en la única salida al servicio de mapas, sobre el lugar entero
+  // (la calle, la entrecalle y la localidad). Si no se puede separar a la persona de la calle, no sale nada.
+  ...["Atiende Persona Inventada Corrientes 1234", "Atiende Pilar Corrientes 1234", "Te espera Persona Inventada Corrientes 1234", "Busca el pedido Persona Inventada Corrientes 1234"].map((text, i): Conversation => ({
+    name: `destinatario-con-otro-verbo-pegado-a-la-calle-${i + 1}`, about: `Lo que informó Codex: se le pidió la calle para la sucursal más cercana y contesta «${text}». No hay por dónde separar la calle: no sale nada al servicio de mapas`,
+    ...fare,
+    steps: [
+      c("que sucursal me queda cerca?", { outcome: "aclaracion", says: ["calle y altura"], human: false, geoSent: [] }),
+      c(text, { outcome: "derivacion", human: true, geoSent: [], notSays: ["más cercana"] }),
+    ],
+  })),
+  {
+    name: "destinatario-en-un-mensaje-y-la-calle-en-otro", about: "En dos mensajes seguidos, quién atiende y después la calle: sale la calle sola",
+    ...fare,
+    steps: [
+      c("que sucursal me queda cerca?", { outcome: "aclaracion", says: ["calle y altura"], human: false, geoSent: [] }),
+      c("Atiende Persona Inventada"),
+      c("Calle Inventada 1234", { outcome: "completa", says: ["Ámbar"], human: false, geoSent: ["Calle Inventada 1234"], geoNever: ["Atiende", "Persona"] }),
+    ],
+  },
+  {
+    name: "destinatario-pegado-a-la-calle-al-pasar-la-direccion", about: "Lo mismo al pasar la dirección para el costo del envío: se le pide la calle sola, y la calle sola se cotiza",
+    ...fare,
+    steps: [
+      c("¿Cuánto sale el envío?", asksAddress()),
+      c("Atiende Persona Inventada Corrientes 1234", { outcome: "aclaracion", says: ["calle"], notSays: ["$", "sin cargo"], human: false, geoSent: [] }),
+      c("Calle Inventada 1234", tellsFare("Calle Inventada 1234")),
+    ],
+  },
+  ...["Calle Inventada 1234, Pilar, mi hermana", "Calle Inventada 1234, Pilar. Es mi hermana", "Es para mi hermana. Calle Inventada 1234, Pilar"].map((text, i): Conversation => ({
+    name: `destinatario-despues-de-la-calle-no-es-la-localidad-${i + 1}`, about: `Lo que informó Codex: «${text}». Lo que sigue a la calle puede ser quien lo recibe: no sale como localidad`,
+    ...fare,
+    steps: [
+      c("¿Cuánto sale el envío?", asksAddress()),
+      c(text, { outcome: "aclaracion", notSays: ["sin cargo", "Pilar"], geoNever: ["Pilar", "hermana"] }),
+    ],
+  })),
+  {
+    name: "destinatario-al-lado-de-una-entrecalle", about: "A «¿entre qué calles queda?» contesta con una calle y con quien lo recibe: la esquina con esa calle se ubica y se cotiza, y la persona no sale",
+    ...fare,
+    steps: [
+      c("¿Cuánto sale el envío a Calle Trilliza 700, Palermo?", { outcome: "aclaracion", says: ["Entre qué calles"] }),
+      c("entre Supuestas y lo recibe Persona Inventada", { outcome: "completa", says: ["$"], geoNever: ["recibe", "Persona", "Inventada"] }),
+    ],
+  },
+  ...["Recibe Persona Inventada", "esquina mi hermana Pilar"].map((text, i): Conversation => ({
+    name: `destinatario-no-es-una-entrecalle-${i + 1}`, about: `Lo que informó Codex: a «¿entre qué calles queda?» contesta «${text}». Quien lo recibe no sale como una calle`,
+    ...fare,
+    steps: [
+      c("¿Cuánto sale el envío a Calle Trilliza 700, Palermo?", { outcome: "aclaracion", says: ["Entre qué calles"] }),
+      c(text, { outcome: "derivacion", human: true, notSays: ["$", "sin cargo"], geoNever: ["Recibe", "recibe", "Persona", "Inventada", "hermana", "Pilar"] }),
+    ],
+  })),
   ...["Lo recibe mi hermana Pilar en Calle Inventada 1234", "Es para Pilar. Es mi hermana. Calle Inventada 1234"].map((text, i): Conversation => ({
     name: `destinatario-en-un-pedido-con-envio-${i + 1}`, about: `En un pedido con envío, «${text}»: para la zona sale la calle sola, y la ficha no repite el nombre`,
     knowledge: "envio_costo", base: DEFAULT_BASE, state: GEOREF, geo: PLACES, script: { ...reads(["otra"], { intent: "pedido" }), extract: QUANTITIES },

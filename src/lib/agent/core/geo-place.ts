@@ -95,6 +95,32 @@ function streetIn(rest: string): { name: string; number: string; end: number } |
   return { name: found.m[1], number: found.m[2], end };
 }
 
+/** Lo que en el nombre de una calle no es un nombre propio: el tipo de calle, un grado o un título, un conector, un punto cardinal. */
+const STREET_FREE = /^(?:calle|avenida|avda?|av|pasaje|pje|boulevard|bulevar|bv|diagonal|diag|ruta|camino|autopista|general|gral|coronel|cnel|teniente|tte|capitan|sargento|sgto|almirante|alte|brigadier|comodoro|mariscal|comandante|cte|mayor|doctor|doctora|dr|dra|ingeniero|ing|presidente|pte|intendente|gobernador|gdor|senador|diputado|virrey|profesor|prof|maestro|fray|padre|monsenor|obispo|cardenal|san|santa|santo|don|dona|de|del|la|las|los|el|y|e|norte|sur|este|oeste|bis)$/;
+/**
+ * ¿Ese nombre es el de una calle sola? El nombre de una calle y el de una persona se escriben igual, y delante de la calle puede venir
+ * quien recibe con cualquier verbo («Atiende Fulana Corrientes»): no hay una lista de verbos que alcance. Lo que se mira es la forma:
+ * hasta dos nombres propios es una calle; con más, solo si empieza diciendo que es una calle («Avenida…», «General…»). Si no, no se
+ * puede separar a la persona de la calle y no sale nada: se le pide la calle sola.
+ */
+function streetAlone(name: string): boolean {
+  const words = wordsOf(name);
+  const own = words.filter((w) => w.length > 1 && !/^\d+$/.test(w) && !STREET_FREE.test(w));
+  return own.length <= 2 || (own.length <= 4 && words.length > 0 && STREET_FREE.test(words[0]) && !/^(?:de|del|la|las|los|el|y|e)$/.test(words[0]));
+}
+const NAMES_PERSON = (text: string): boolean => namesRecipient(text) || PERSONAL.test(fold(text)) || STARTS_PERSONAL.test(fold(text)) || HOME_OF.test(fold(text)) || text.includes("@") || /\d{6,}/.test(digitsOf(text));
+/**
+ * ¿Eso es solo un lugar? Es el control de lo que sale al servicio de mapas (segunda pasada, 22/12), sobre el lugar entero y lo haya
+ * armado quien lo haya armado: ni la calle, ni la entrecalle, ni la localidad nombran a una persona, y cada calle es una calle sola.
+ * Lo usa la única salida al servicio de mapas (`locateMessage`), y también este módulo antes de devolver un lugar.
+ */
+export function onlyPlace(place: PlaceText): boolean {
+  if (place.locality !== undefined && NAMES_PERSON(place.locality)) return false;
+  const street = streetOf(place);
+  if (place.kind !== "address") return !NAMES_PERSON(street);
+  return street.split(/\s+(?:y|e|esquina|esq\.?)\s+/i).every((side) => !NAMES_PERSON(side) && streetAlone(side.replace(/\s+(?:n(?:ro|°|º)?\.?\s*)?\d{1,5}$/i, "")));
+}
+
 /** El tramo sin lo que lo introduce ("vivo en", "mandalo a"). Dice además si alguna de esas entradas habla de un lugar. */
 function withoutLead(segment: string): { rest: string; where: boolean } {
   let rest = segment.trim().replace(/^[\s,.:;!¡-]+/, "");
@@ -141,9 +167,9 @@ function localityIn(segment: string, isKnown: (name: string) => boolean): { name
  * El lugar que nombra ese mensaje, listo para geolocalizar. `null`: no hay un lugar que se pueda
  * separar de lo demás. `known`: las localidades y los barrios de la planilla; con ellos, y con los
  * nombres públicos del área (geo-areas.ts), se reconoce una localidad después de la dirección, o
- * un barrio escrito solo.
+ * un barrio escrito solo. `recipientSaid`: en el mismo turno, fuera de este texto, nombró a quien lo recibe (quien llama lee oración por oración).
  */
-export function placeText(message: string, known: readonly string[] = []): PlaceText | null {
+export function placeText(message: string, known: readonly string[] = [], recipientSaid = false): PlaceText | null {
   if (typeof message !== "string") return null;
   const whole = message.trim();
   if (whole === "" || whole.length > PLACE_MESSAGE_MAX_CHARS || /[?¿]/.test(whole)) return null;
@@ -153,11 +179,15 @@ export function placeText(message: string, known: readonly string[] = []): Place
   /** Habla de la persona, o trae un número largo o un correo: ese tramo no sale. */
   const personal = (s: string) => s.includes("@") || STARTS_PERSONAL.test(fold(s)) || /\d{6,}/.test(digitsOf(s)) || PERSONAL.test(fold(s));
   /** La dirección con la localidad que sigue: en el mismo tramo, o en alguno de los dos que vienen. */
+  // El mensaje nombra a quien recibe («…, Pilar, mi hermana»): un nombre suelto después de la calle puede ser esa persona, aunque también
+  // sea el nombre de una localidad. No queda como la localidad, salvo que diga que es ahí («en Pilar»): se le pregunta.
+  const recipient = recipientSaid || namesRecipient(whole);
   const withLocality = (street: string, tail: string, next: number): PlaceText => {
     let unsure = false;
     for (const part of [tail, ...segments.slice(next, next + 2)]) {
       if (part.trim() === "" || personal(part)) continue;
       const said = localityIn(part, (name) => isKnown(name) || isCityLocality(name));
+      if (said !== null && said !== "unsure" && recipient && !withoutLead(part).where) { unsure = true; continue; }
       if (said === "unsure") unsure = true;
       else if (said !== null) return { text: `${street}, ${said.name}`, kind: "address", locality: said.name };
     }
@@ -209,7 +239,8 @@ export function placeText(message: string, known: readonly string[] = []): Place
   const text = found.text.replace(/\s+/g, " ").trim();
   // Lo que sale nunca lleva un número largo ni un correo.
   if (text.length > PLACE_MAX_CHARS || text.includes("@") || /\d{6,}/.test(digitsOf(text))) return null;
-  return { ...found, text };
+  // Y es solo un lugar: si no se puede separar de una persona, no hay lugar.
+  return onlyPlace({ ...found, text }) ? { ...found, text } : null;
 }
 
 /** Las dos preguntas por el lugar (17/12): cuando hay más de uno igual, y cuando la referencia no se pudo ubicar. Una vez cada una. */
@@ -265,7 +296,7 @@ export function crossPlaces(answer: string, prior: PlaceText): PlaceText[] {
   const crosses = rest.split(/\s+(?:y|e|esquina|esq\.?|casi|con)\s+/i).map((part) => part.trim())
     .filter((part) => { const side = cornerSide(part); return side.ok && side.named && wordsOf(part).every((w) => !NOT_A_PLACE.has(w)) && bare(part) !== "" && bare(part) !== bare(street); });
   return crosses.slice(0, 2).map((cross): PlaceText => ({ text: `${street} y ${cross}${prior.locality === undefined ? "" : `, ${prior.locality}`}`, kind: "address", ...(prior.locality === undefined ? {} : { locality: prior.locality }) }))
-    .filter((place) => place.text.length <= PLACE_MAX_CHARS);
+    .filter((place) => place.text.length <= PLACE_MAX_CHARS && onlyPlace(place));
 }
 
 interface Said { author: string; isInternalNote: boolean; text: string | null }

@@ -13,7 +13,7 @@
  */
 import { DEFAULT_DOUBT_KM, MAX_ROUTE_KM, deliveryQuote, haversineKm, inSomeZone, localityKey, nearestBranches, zoneOf, type DeliveryZone, type GeoClient, type GeoLookup, type GeoPoint } from "./geo";
 import { areaKey, isPublicPlace, samePlaceName, searchArea } from "./geo-areas";
-import { placeText, type PlaceAsk, type PlaceText } from "./geo-place";
+import { onlyPlace, placeText, type PlaceAsk, type PlaceText } from "./geo-place";
 import type { KnowledgeSource } from "./model";
 import { straightQuote } from "./shipping-fare";
 import type { GeoProvider } from "./types";
@@ -81,7 +81,8 @@ function whereSaid(found: GeoLookup, locality: string): GeoLookup {
 /** Ubica el lugar que nombra el mensaje. `null`: el mensaje no nombra un lugar (o no del tipo pedido) y no salió nada. */
 export async function locateMessage(geo: GeoClient, message: string | PlaceText | null, only?: "address", known: readonly string[] = []): Promise<GeoLookup | null> {
   const place = typeof message === "string" ? placeText(message, known) : message;
-  if (place === null || (only !== undefined && place.kind !== only)) return null;
+  // La única salida al servicio de mapas: lo que sale es solo un lugar, lo haya armado quien lo haya armado (segunda pasada, 22/12).
+  if (place === null || !onlyPlace(place) || (only !== undefined && place.kind !== only)) return null;
   try {
     const found = await geo.locate(place, known);
     // Con la localidad dicha, el resultado tiene que estar ahí: si no, no es su dirección (ni importe, ni gratuidad, ni la más cercana).

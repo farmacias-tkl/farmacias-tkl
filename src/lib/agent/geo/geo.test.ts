@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { deliveryQuote, haversineKm, mapLink, nearestBranches, zoneOf, type DeliveryZone } from "../core/geo";
-import { answeredPlace, PLACE_ASKS, placeAt, placeText } from "../core/geo-place";
+import { answeredPlace, onlyPlace, PLACE_ASKS, placeAt, placeText } from "../core/geo-place";
 
 let passed = 0;
 const failures: string[] = [];
@@ -137,6 +137,33 @@ test("el link al mapa lleva el recorrido desde la sucursal de salida, sin clave"
   const link = mapLink({ lat: -34.6, lng: -58.4 }, "Calle Inventada 1234, Villa Ficticia");
   assert.equal(link, "https://www.google.com/maps/dir/?api=1&origin=-34.6%2C-58.4&destination=Calle%20Inventada%201234%2C%20Villa%20Ficticia&travelmode=driving");
   assert.ok(!/key=/.test(link));
+});
+
+test("clase 2, segunda pasada (22/12): lo que sale al mapa es un lugar entero; una calle con más de dos nombres propios y nada que diga dónde empieza no se puede separar de una persona", () => {
+  for (const text of ["Corrientes 1234", "Santa Fe 1234", "Calle Inventada 1234", "Avenida General Inventado 1234", "Av. Zutano Mengano Inventado 1200", "Fulano B. Inventado 1234", "9 de Julio 1234", "Fulano T. de Inventado 1234", "Zutano Inventado 1234", "Calle 12 1234"]) {
+    const place = placeText(text);
+    assert.ok(place !== null && place.kind === "address" && onlyPlace(place), text);
+  }
+  // No hay por dónde separar: no es un lugar para el servicio de mapas.
+  for (const text of ["Atiende Persona Inventada Corrientes 1234", "Atiende Pilar Corrientes 1234", "Te espera Persona Inventada Corrientes 1234", "Recibe Pilar Corrientes 1234"]) {
+    const place = placeText(text);
+    assert.ok(place === null || !onlyPlace(place), `${text}: ${JSON.stringify(place)}`);
+  }
+  // Con algo que diga dónde empieza la calle, sale la calle sola.
+  assert.equal(placeText("Atiende Persona Inventada en Corrientes 1234")?.text, "Corrientes 1234");
+  assert.equal(placeText("Atiende Persona Inventada. Calle Inventada 1234")?.text, "Calle Inventada 1234");
+  // La entrecalle y la localidad también se miran: un lugar armado por otro recorrido con una persona adentro no sale.
+  assert.equal(onlyPlace({ text: "Corrientes y Recibe Persona Inventada, Munro", kind: "address", locality: "Munro" }), false);
+  assert.equal(onlyPlace({ text: "Corrientes y Atiende Persona Inventada Supuestas", kind: "address" }), false);
+  assert.equal(onlyPlace({ text: "Calle Inventada 1234, mi hermana Pilar", kind: "address", locality: "mi hermana Pilar" }), false);
+  assert.equal(onlyPlace({ text: "Inventados y Supuestas, Recoleta", kind: "address", locality: "Recoleta" }), true);
+  assert.equal(onlyPlace({ text: "Hospital Inventado", kind: "area" }), true);
+  // Lo que sigue a la calle, en un mensaje que nombra a quien recibe, puede ser esa persona: no queda como la localidad.
+  assert.deepEqual(placeText("Calle Inventada 1234, Pilar, mi hermana", ["Pilar"]), { text: "Calle Inventada 1234", kind: "address", unsure: true });
+  assert.deepEqual(placeText("Calle Inventada 1234, Pilar", ["Pilar"], true), { text: "Calle Inventada 1234", kind: "address", unsure: true });
+  for (const text of ["Calle Inventada 1234, Pilar. Es mi hermana", "Calle Inventada 1234; Pilar es mi hermana"]) assert.equal(placeText(text, ["Pilar"])?.text, "Calle Inventada 1234", text);
+  // Si dice que es ahí («en Pilar»), es la localidad.
+  assert.equal(placeText("Lo recibe mi hermana, Calle Inventada 1234, en Pilar", ["Pilar"])?.locality, "Pilar");
 });
 
 test("clase 4 (Dirección, 21/12): la calle vale más que el barrio dicho antes, y ese barrio es su localidad, en un mensaje o en dos seguidos", () => {
