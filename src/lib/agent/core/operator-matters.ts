@@ -83,7 +83,9 @@ const CLINICAL = word(
   // "Usar", "aplicar" y "dar" solos son de cualquier cosa ("¿puedo usar tarjeta?"): cuentan con un producto o una situación clínica al lado.
   + "|(?:se puede|puedo|puede|podr[ií]a) (?:usar|aplicar|aplicarme|dar|poner|ponerme)[^.?!]{0,50}(?:crema|pomada|jarabe|gotas|pastillas?|comprimidos?|c[aá]psulas?|medicamento|remedio|antibi[oó]tico|inyecci[oó]n|embaraz[a-z]*|lactancia|beb[eé]|nene|nena|ni[nñ][oa]s?)"
   + "|(?:durante|en) (?:el |la )?(?:embarazo|lactancia)|estando embarazada"
-  + "|cada cu[aá]nt[oa]s? (?:horas|d[ií]as)?|cu[aá]nt[oa]s? (?:gotas|comprimidos|pastillas|ml|mg) (?:tomo|le doy|se toman?|tengo que|debo|por)"
+  // "Cada cuánto se toma", con las horas o sin ellas. "Cada cuánto reponen" no lo es: cuenta con las horas o los días, o con el verbo de tomarlo o aplicarlo.
+  + "|cada cu[aá]nt[oa]s? (?:horas|d[ií]as)|cada cu[aá]nt[oa]s?(?: tiempo)? (?:(?:se|lo|la|los|las|le|les|me|te) ){0,2}(?:(?:hay|tengo|ten[eé]s|tiene) que |debo |puedo )?(?:(?:tom|aplic|pon|coloc|inyect|us)[a-záéíóúñ]*|da|doy|damos|dar|darle)"
+  + "|cu[aá]nt[oa]s? (?:gotas|comprimidos|pastillas|ml|mg) (?:tomo|le doy|se toman?|tengo que|debo|por)"
   + "|dosis|efectos? (?:secundarios?|adversos?|colaterales?)|contraindicad[oa]s?|contraindicaci[oó]n(?:es)?|interact[uú]a|(?:sirve|es bueno|es buena|sirven) para");
 /** ¿Ese texto hace una consulta clínica, por palabras? */
 export const asksClinical = (text: string): boolean => CLINICAL.test(text);
