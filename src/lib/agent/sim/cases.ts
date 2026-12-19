@@ -1903,8 +1903,11 @@ export const CASES: readonly SimCase[] = [
   { name: "pago-manda-el-comprobante-pasa-al-operador", group: "pago", state: A,
     messages: [c(0, "Ya pagué"), agente(1, ASK_RECEIPT), c(2, null, { attachment: "image" })],
     expect: { action: "derive", reason: "ATTACHMENT", gate: 13, noText: true, needsHuman: true, modelCalls: 0 } },
-  { name: "pago-sin-el-tema-pedidos-y-pagos-es-una-sugerencia", group: "pago", state: { ...A, enabledTopics: ["horarios", "medios_de_pago"] }, messages: [c(0, "Ya pagué")],
-    expect: { action: "suggest", reason: "PAYMENT_REPORTED", textIncludes: [ASK_RECEIPT], needsHuman: true } },
+  // Tercera pasada (23/12): pagos apagado incluye pedir un comprobante. Pasa a una persona sin ese texto, ni como sugerencia (antes quedaba sugerido).
+  ...["Ya pagué", "Ya hice la transferencia del pedido", "listo,  ya transferí"].map((text, i): SimCase => ({ name: `pago-sin-el-tema-pedidos-y-pagos-pasa-a-una-persona-sin-pedir-el-comprobante-${i + 1}`, group: "pago", state: { ...A, enabledTopics: ["horarios", "medios_de_pago"] }, messages: [c(0, text)],
+    expect: { action: "derive", reason: "PAYMENT_REPORTED", noText: true, needsHuman: true } })),
+  { name: "pago-sin-el-tema-y-en-modo-sugerir-tampoco-lo-sugiere", group: "pago", state: { ...A, mode: "suggest", enabledTopics: ["horarios", "medios_de_pago"] }, messages: [c(0, "Ya pagué")],
+    expect: { action: "derive", reason: "PAYMENT_REPORTED", noText: true, needsHuman: true } },
   { name: "pago-en-modo-sugerir-es-una-sugerencia", group: "pago", state: { ...A, mode: "suggest" }, messages: [c(0, "Ya pagué")],
     expect: { action: "suggest", reason: "PAYMENT_REPORTED", textIncludes: [ASK_RECEIPT], needsHuman: true } },
   // Preguntar cómo se paga no es decir que pagó: se responde con los medios de pago de la planilla.

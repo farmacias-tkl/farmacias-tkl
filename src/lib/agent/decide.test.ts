@@ -1277,16 +1277,18 @@ test("pago · si el cliente dice que pagó, pide el comprobante una vez y marca 
   // Ya lo pidió: no lo repite. Pasa a una persona, sin texto.
   const again = await run([c(0, "Ya pagué"), msg("agent", 1, PAYMENT_RECEIPT_TEXT), c(2, "Ya te dije que pagué")], MATTER("pago_realizado"));
   assert.deepEqual([short(again.decision), again.decision.text, again.decision.needsHuman], ["derive:PAYMENT_REPORTED", null, true]);
-  // En "solo sugerir", o sin ningún tema habilitado, queda como sugerencia; la marca para el operador va igual.
+  // En "solo sugerir", con el tema habilitado, queda como sugerencia; la marca para el operador va igual.
   const suggest = await run([c(0, "Ya pagué")], MATTER("pago_realizado"), { config: { ...CONFIG, mode: "suggest" } });
   assert.deepEqual([short(suggest.decision), suggest.decision.needsHuman], ["suggest:PAYMENT_REPORTED", true]);
-  const noTopics = await run([c(0, "Ya pagué")], MATTER("pago_realizado"), { config: { ...CONFIG, enabledTopics: [] } });
-  assert.equal(short(noTopics.decision), "suggest:PAYMENT_REPORTED");
-  // 13/12: el permiso es propio. Con otros temas habilitados y sin "pedidos y pagos", queda como sugerencia.
-  const otherTopics = await run([c(0, "Ya pagué")], MATTER("pago_realizado"), { config: { ...CONFIG, enabledTopics: ["horarios", "medios_de_pago"] } });
-  assert.deepEqual([short(otherTopics.decision), otherTopics.decision.needsHuman], ["suggest:PAYMENT_REPORTED", true]);
+  // 13/12: el permiso es propio, el del tema "pedidos y pagos". Tercera pasada (23/12): sin ese tema no hay texto, ni como sugerencia
+  // (antes quedaba sugerido): pagos apagado incluye pedir un comprobante. Pasa a una persona, con la marca.
+  for (const config of [{ ...CONFIG, enabledTopics: [] }, { ...CONFIG, enabledTopics: ["horarios", "medios_de_pago"] }, { ...CONFIG, mode: "suggest" as const, enabledTopics: ["horarios", "medios_de_pago"] }]) {
+    const off = await run([c(0, "Ya pagué")], MATTER("pago_realizado"), { config });
+    assert.deepEqual([short(off.decision), off.decision.text, off.decision.needsHuman], ["derive:PAYMENT_REPORTED", null, true]);
+  }
+  // El aviso del magistral tiene el mismo permiso: sin el tema tampoco se sugiere.
   const compounded = await run([c(0, "¿Hacen magistrales?")], MATTER("magistral"), { config: { ...CONFIG, enabledTopics: ["horarios"] } });
-  assert.deepEqual([short(compounded.decision), compounded.decision.needsHuman], ["suggest:COMPOUNDED", true]);
+  assert.deepEqual([short(compounded.decision), compounded.decision.text, compounded.decision.needsHuman], ["derive:COMPOUNDED", null, true]);
   // Si el comprobante ya lo pidió un operador con el mismo texto, tampoco se repite.
   const byOperator = await run([c(0, "Ya pagué"), msg("operator", 1, PAYMENT_RECEIPT_TEXT), msg("agent", 2, "Hoy TKL Inventada A abre de 08:00 a 20:00."), c(3, "Ya pagué")], MATTER("pago_realizado"));
   assert.deepEqual([short(byOperator.decision), byOperator.decision.text], ["derive:PAYMENT_REPORTED", null]);

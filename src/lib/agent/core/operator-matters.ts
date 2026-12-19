@@ -19,14 +19,15 @@ export const PAYMENT_RECEIPT_TEXT = "¿Me pasás el comprobante del pago?";
 export const COMPOUNDED_TEXT = "La receta del preparado magistral pasa a nuestro laboratorio y te avisamos con el presupuesto.";
 
 /**
- * El permiso de los textos de pago y magistral (Dirección/Supervisión, 13/12): salen como
- * respuesta solo con el tema "pedidos y pagos" habilitado. Sin él quedan como sugerencia; la
- * marca para el operador va siempre.
+ * El permiso de los textos de pago y magistral (Dirección/Supervisión, 13/12): salen solo con el tema "pedidos y pagos" habilitado;
+ * como respuesta, o como sugerencia si el agente está en modo sugerir. La marca para el operador va siempre.
+ * Con el tema apagado no hay texto, ni siquiera como sugerencia (Dirección, tercera pasada, 23/12): pagos apagado incluye pedir un
+ * comprobante. Antes quedaba como sugerencia. Informar los medios de pago aceptados es otro tema (`medios_de_pago`) y no pasa por acá.
  */
 export const ORDERS_AND_PAYMENTS_TOPIC = "pedidos_y_pagos";
 export function matterAction(mode: "off" | "suggest" | "reply" | string, enabledTopics: readonly string[]): "reply" | "suggest" | null {
-  if (mode === "off") return null;
-  return mode !== "suggest" && enabledTopics.includes(ORDERS_AND_PAYMENTS_TOPIC) ? "reply" : "suggest";
+  if (mode === "off" || !enabledTopics.includes(ORDERS_AND_PAYMENTS_TOPIC)) return null;
+  return mode !== "suggest" ? "reply" : "suggest";
 }
 
 /**
