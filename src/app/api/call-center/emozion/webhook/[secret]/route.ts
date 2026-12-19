@@ -38,6 +38,7 @@ import {
 import { getR2Config } from "@/lib/integrations/r2-config";
 import { safeErrorCode } from "@/lib/call-center/safe-error";
 import { EMOZION_ACCOUNT_ID, agentWorkOf, noteAgentWork, pauseSeenIn, runtimeMode } from "@/lib/agent/runtime/trigger";
+import { failureCode } from "@/lib/agent/runtime/failure-code";
 import { afterResponse } from "@/lib/after-response";
 
 /** ¿Config R2 completa? (para el gate de captura "on", E3). Nunca expone valores. */
@@ -337,7 +338,9 @@ export async function POST(req: NextRequest, { params }: { params: { secret: str
             afterResponse(import("@/lib/call-center/agent-runtime").then((m) => m.decideAfterMessage(prisma, conversation, enteredAt, seen)));
           }
         } catch (e) {
-          console.error("[emozion-webhook] agent note failed:", JSON.stringify({ eventId, code: safeErrorCode(e, "route.agent") }));
+          // El código sale de la lista cerrada del agente: el nombre de un error lo arma quien lo tira.
+          const code = failureCode(e);
+          console.error("[emozion-webhook] agent note failed:", JSON.stringify({ eventId, code }));
         }
       }
     } catch (e) {

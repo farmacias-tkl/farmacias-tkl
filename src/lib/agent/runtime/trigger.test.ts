@@ -111,6 +111,15 @@ test("la pausa que viene en el propio evento se toma tal cual: solo la etiqueta 
   assert.deepEqual(pauseSeenIn(null), []);
 });
 
+test("si falla la anotación del trabajo, el webhook imprime un código de la lista cerrada del agente, no el nombre del error", () => {
+  const code = fs.readFileSync(path.join(DIR, "..", "..", "..", "app", "api", "call-center", "emozion", "webhook", "[secret]", "route.ts"), "utf8");
+  const from = code.indexOf("noteAgentWork(prisma");
+  const block = code.slice(from, code.indexOf("agent note failed", from) + 120);
+  assert.ok(from > 0 && block.includes("agent note failed"));
+  assert.match(block, /const code = failureCode\(e\);/);
+  assert.equal(/safeErrorCode/.test(block), false);
+});
+
 test("lo que arma al agente con las piezas del servidor tampoco conoce el canal ni a Emozion", () => {
   const code = fs.readFileSync(path.join(DIR, "..", "..", "call-center", "agent-runtime.ts"), "utf8").replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
   const imports = code.split("\n").filter((l) => /^\s*import\b|\brequire\(|\bimport\(/.test(l));
