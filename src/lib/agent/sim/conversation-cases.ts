@@ -893,7 +893,8 @@ export const CONVERSATIONS: Conversation[] = [
     ...fare,
     steps: [
       c("¿Cuánto sale el envío?", asksAddress()),
-      c(text, { outcome: "aclaracion", notSays: ["sin cargo", "Pilar"], geoNever: ["Pilar", "hermana"] }),
+      // No se sabe si lo que siguió a la calle es la localidad: no se busca la calle sola ni se cotiza (clase 3, segunda pasada). Se le pregunta dónde queda.
+      c(text, { outcome: "aclaracion", says: ["barrio o localidad"], notSays: ["$", "sin cargo", "Pilar"], human: false, geoSent: [] }),
     ],
   })),
   {
@@ -964,6 +965,68 @@ export const CONVERSATIONS: Conversation[] = [
           c("Quiero dos jarabe inventado con envío a domicilio", { outcome: "aclaracion", says: ["dirección"], geoSent: [] }),
           c("Calle Inventada 1234, Villa Ficticia", { outcome: "aclaracion", geoSent: ["Calle Inventada 1234, Villa Ficticia"], note: ["Dirección: recibida"], noteNot: ["zona CABA", "6.000", "Distancia"] }),
         ] },
+    ];
+  })(),
+
+  // ── Clase 3, segunda pasada (22/12) · La ubicación que se obtiene tiene que ser la que se pidió ──
+  // Lo que informó Codex: otro barrio de la misma ciudad, una localidad que no se reconoce, y un lugar que el cliente negó.
+  ...((): Conversation[] => {
+    const at = (areas: string[]) => ({ ok: true as const, point: NEAR_POINT.point, precise: true, areas });
+    const CABA = "Ciudad Autónoma de Buenos Aires";
+    const geo: GeoScript = { ...PLACES, places: { ...PLACES.places,
+      // El mapa la ubica en otro barrio de la ciudad que el que dijo.
+      "Calle Otra 500, Recoleta": at(["Villa Lugano", "Comuna 8", CABA]), "Calle Otra 500, Belgrano": at(["Comuna 12", CABA, "Saavedra"]),
+      // En el barrio que dijo, escrito de otra forma; y sin decir el barrio: no hay con qué comparar.
+      "Calle Otra 500, Palermo": at(["PALERMO", "Comuna 14", CABA]), "Calle Otra 500, Almagro": at(["Comuna 5", CABA]), "Calle Otra 500, Pompeya": at(["Nueva Pompeya", "Comuna 4", CABA]),
+      "Calle Inventada 1234, Palermo": NEAR_POINT,
+    }, km: PLACES.km ?? {} };
+    const asksWhere = (extra: Partial<TurnExpect> = {}): TurnExpect => ({ outcome: "aclaracion", says: ["barrio o localidad"], notSays: ["$", "sin cargo", "más cercana", "Ámbar", "Jazmín"], human: false, ...extra });
+    const toPerson = (extra: Partial<TurnExpect> = {}): TurnExpect => ({ outcome: "derivacion", notSays: ["$", "sin cargo", "más cercana", "Ámbar", "Jazmín", "¿"], human: true, ...extra });
+    return [
+      ...[["¿Qué sucursal me queda más cerca de Calle Otra 500, Recoleta?", "Calle Otra 500, Recoleta", "Recoleta"], ["Estoy en Calle Otra 500, Belgrano. Qué sucursal tengo cerca", "Calle Otra 500, Belgrano", "en Belgrano"]].map(([text, sent, again], i): Conversation => ({
+        name: `mapa-en-otro-barrio-de-la-ciudad-en-la-cercania-${i + 1}`, about: "Lo que informó Codex: pidió un barrio de la ciudad y el mapa ubica la calle en otro. No se dice cuál es la más cercana: se le pregunta una vez y, si sigue igual, pasa a una persona",
+        ...fare, geo,
+        steps: [
+          c(text, asksWhere({ geoSent: [sent] })),
+          c(again, toPerson()),
+        ] })),
+      { name: "mapa-en-otro-barrio-de-la-ciudad-en-el-costo", about: "Lo mismo para el costo del envío: con el barrio que dijo, el mapa la ubica en otro. No se cotiza",
+        ...fare, geo,
+        steps: [
+          c("¿Cuánto sale el envío?", asksAddress()),
+          c("Calle Otra 500, Recoleta", asksWhere({ geoSent: ["Calle Otra 500, Recoleta"] })),
+          c("Recoleta", toPerson({ notSays: ["$", "sin cargo"] })),
+        ] },
+      ...["Palermo", "Almagro", "Pompeya"].map((barrio, i): Conversation => ({
+        name: `mapa-en-el-mismo-barrio-o-sin-barrio-${i + 1}`, about: "El control: el mapa dice el mismo barrio (con otras mayúsculas o con el nombre largo), o no dice ninguno. Ahí no hay contradicción y se cotiza",
+        ...fare, geo,
+        steps: [c("¿Cuánto sale el envío?", asksAddress()), c(`Calle Otra 500, ${barrio}`, tellsFare(`Calle Otra 500, ${barrio}`))] })),
+      ...[["Calle Inventada 1234, Municipio Desconocido"], ["Calle Inventada 1234 - Municipio Desconocido"], ["Calle Inventada 1234", "Municipio Desconocido"]].map((said, i): Conversation => ({
+        name: `localidad-que-no-se-reconoce-no-se-cotiza-${i + 1}`, about: "Lo que informó Codex: después de la calle escribió una localidad que no se reconoce. No se busca la calle sola ni se cotiza otro lugar: se le pregunta el barrio, y con uno que se reconoce, el importe",
+        ...fare, geo,
+        steps: [
+          c("¿Cuánto sale el envío?", asksAddress()),
+          ...said.slice(0, -1).map((text) => c(text)),
+          c(said[said.length - 1], asksWhere({ geoSent: [] })),
+          c("perdón, es en Palermo", tellsFare("Calle Inventada 1234, Palermo")),
+        ] })),
+      { name: "localidad-que-no-se-reconoce-dos-veces-pasa-a-una-persona", about: "Si a la pregunta por el barrio contesta otra vez con algo que no se reconoce, no se cotiza con la calle sola: pasa a una persona",
+        ...fare, geo,
+        steps: [
+          c("¿Cuánto sale el envío?", asksAddress()),
+          c("Calle Inventada 1234, Municipio Desconocido", asksWhere({ geoSent: [] })),
+          c("Paraje Ignoto", toPerson({ geoSent: [] })),
+        ] },
+      { name: "localidad-que-no-se-reconoce-en-la-cercania", about: "Para la sucursal más cercana, igual: con una localidad que no se reconoce no se mide desde la calle sola",
+        ...fare, geo,
+        steps: [c("¿Qué sucursal me queda más cerca de Calle Inventada 1234, Municipio Desconocido?", asksWhere({ geoSent: [] }))] },
+      ...["¿Qué sucursal me queda más cerca de Calle Caída 10, no es en Villa Ficticia?", "Qué sucursal tengo cerca de Calle Caída 10? No queda en Villa Ficticia", "No estoy en Villa Ficticia. Que sucursal me queda cerca de Calle Caída 10"].map((text, i): Conversation => ({
+        name: `mapa-caido-no-lista-la-localidad-que-nego-${i + 1}`, about: "Lo que informó Codex: con el servicio de mapas caído, las sucursales que se listan son las de una localidad que el cliente afirmó, nunca las de una que negó",
+        ...fare, geo,
+        steps: [c(text, { outcome: "aclaracion", says: ["¿"], notSays: ["En Villa Ficticia", "Laurel", "más cercana"], human: false })] })),
+      { name: "mapa-caido-lista-la-localidad-que-afirmo", about: "El control: negó una y afirmó otra. Se listan las de la que afirmó",
+        ...fare, geo,
+        steps: [c("¿Qué sucursal me queda más cerca de Calle Caída 10? No es en Recoleta, es en Villa Ficticia", { outcome: "completa", says: ["Villa Ficticia"], notSays: ["más cercana"], human: false })] },
     ];
   })(),
 
@@ -1064,10 +1127,11 @@ export const CONVERSATIONS: Conversation[] = [
     ["Hola", "¿Qué sucursal me queda cerca de Calle Desconocida 100?", "queda en Recoleta"],
   ].map((said, i): Conversation => ({
     name: `destino-el-barrio-de-la-cercania-no-es-el-del-envio-${i + 1}`, about: "Contesta «Recoleta» a la pregunta por el barrio de una dirección que dio para la cercanía; después consulta un envío a otra calle: al mapa no sale con Recoleta, y no hay importe",
-    ...fare,
+    ...fare, geo: { ...PLACES, places: { ...PLACES.places, "Calle Desconocida 100, Recoleta": NEAR_POINT } },
     steps: [
       ...said.slice(0, -1).map((text) => c(text, { outcome: "aclaracion" })),
-      c(said[said.length - 1], { outcome: "aclaracion", notSays: ["$", "sin cargo"] }),
+      // Con el barrio se ubica y se le dice la más cercana. (Si no se ubicara, ya se le preguntó una vez: pasaría a una persona, segunda pasada del 22/12.)
+      c(said[said.length - 1], { outcome: "completa", says: ["Ámbar"], notSays: ["$", "sin cargo"], human: false }),
       c("¿Hacen envíos?", asksAddress()),
       c("Calle Melliza 300", { outcome: "aclaracion", pending: ["costo del envío: falta el barrio"], says: ["barrio o localidad"], notSays: ["$", "sin cargo"], human: false, geoSent: ["Calle Melliza 300"], geoNever: ["Recoleta"] }),
       // Ahora sí: el barrio que da para el envío.

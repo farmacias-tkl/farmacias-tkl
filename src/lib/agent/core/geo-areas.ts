@@ -55,3 +55,15 @@ export const searchArea = (name: string): SearchArea => AREAS.get(areaKey(name))
 /** Ese nombre como está en la lista pública ("nuñez" → "Núñez"). `null`: no está. */
 export const publicPlaceName = (name: string): string | null => { const area = AREAS.get(areaKey(name)); return area === undefined ? null : area.locality ?? area.partido ?? "CABA"; };
 export const samePlaceName = (a: string, b: string): boolean => areaKey(a) === areaKey(b);
+/** Un mismo barrio con dos nombres en la lista. */
+const SAME_BARRIO: Readonly<Record<string, string>> = { paternal: "la paternal", monserrat: "montserrat", pompeya: "nueva pompeya" };
+/**
+ * El barrio oficial de la ciudad que dice ese nombre, para comparar dos nombres entre sí. `null`: no es un barrio de la lista (la ciudad
+ * entera, una comuna, un nombre de todos los días como "Once", una localidad de la provincia): con eso no se puede decir que sea otro barrio.
+ */
+export const cityBarrio = (name: string): string | null => {
+  const area = AREAS.get(areaKey(name));
+  if (area === undefined || area.province !== "02" || area.locality === null) return null;
+  const key = fold(area.locality);
+  return SAME_BARRIO[key] ?? key;
+};

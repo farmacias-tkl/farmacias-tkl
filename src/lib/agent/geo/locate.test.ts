@@ -81,9 +81,22 @@ test("clase 3 (Dirección, 21/12): lo que devuelve el mapa tiene que estar donde
     ["Calle Inventada 1234, Villa Ficticia", CITY, false],
     ["Calle Inventada 1234, Villa Ficticia", ["Villa Ficticia", "Partido Inventado", "Buenos Aires"], true],
     ["Calle Inventada 1234, Villa Ficticia", ["Otra Localidad", "Partido Inventado", "Buenos Aires"], false],
-    // Un barrio de la ciudad, o la ciudad: alcanza con que el punto esté en la ciudad (la altura puede ser de otro barrio).
+    // La ciudad: alcanza con que el punto esté en la ciudad. Un barrio: si el mapa dice el barrio, tiene que ser ese (segunda pasada, 22/12);
+    // si el mapa da solo la comuna, no hay con qué comparar y alcanza con la ciudad.
     ["Calle Inventada 1234, Recoleta", CITY, true],
-    ["Calle Inventada 1234, Recoleta", ["Palermo", "Comuna 14", "Ciudad Autónoma de Buenos Aires"], true],
+    ["Calle Inventada 1234, Recoleta", ["Palermo", "Comuna 14", "Ciudad Autónoma de Buenos Aires"], false],
+    ["Calle Inventada 1234, Recoleta", ["Villa Lugano", "Comuna 8", "Ciudad Autónoma de Buenos Aires"], false],
+    ["Calle Inventada 1234, Recoleta", ["Comuna 8", "Ciudad Autónoma de Buenos Aires", "Villa Lugano"], false],
+    ["Calle Inventada 1234, Recoleta", ["RECOLETA", "Comuna 2", "Ciudad Autónoma de Buenos Aires"], true],
+    ["Calle Inventada 1234, Recoleta", ["Comuna 2", "Ciudad Autónoma de Buenos Aires"], true],
+    // El mismo barrio con sus dos nombres, sin tilde o abreviado.
+    ["Calle Inventada 1234, Pompeya", ["Nueva Pompeya", "Comuna 4", "Ciudad Autónoma de Buenos Aires"], true],
+    ["Calle Inventada 1234, nuñez", ["Núñez", "Comuna 13", "Ciudad Autónoma de Buenos Aires"], true],
+    ["Calle Inventada 1234, V. Urquiza", ["Villa Urquiza", "Comuna 12", "Ciudad Autónoma de Buenos Aires"], true],
+    ["Calle Inventada 1234, V. Urquiza", ["Villa Pueyrredón", "Comuna 12", "Ciudad Autónoma de Buenos Aires"], false],
+    // Dijo la ciudad, o un nombre de todos los días que no es un barrio de la lista: cualquier barrio de la ciudad vale.
+    ["Calle Inventada 1234, CABA", ["Villa Lugano", "Comuna 8", "Ciudad Autónoma de Buenos Aires"], true],
+    ["Calle Inventada 1234, Once", ["Balvanera", "Comuna 3", "Ciudad Autónoma de Buenos Aires"], true],
     ["Calle Inventada 1234, Recoleta", ["Recoleta", "Comuna 2", "Buenos Aires"], true],
     ["Calle Inventada 1234, Recoleta", ["Villa Ficticia", "Partido Inventado", "Buenos Aires"], false],
     ["Calle Inventada 1234, CABA", CITY, true],

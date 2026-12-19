@@ -12,7 +12,7 @@
  * cercana). El control está en `locateMessage`, que es por donde pasan todos.
  */
 import { DEFAULT_DOUBT_KM, MAX_ROUTE_KM, deliveryQuote, haversineKm, inSomeZone, localityKey, nearestBranches, zoneOf, type DeliveryZone, type GeoClient, type GeoLookup, type GeoPoint } from "./geo";
-import { areaKey, isPublicPlace, samePlaceName, searchArea } from "./geo-areas";
+import { areaKey, cityBarrio, isPublicPlace, samePlaceName, searchArea } from "./geo-areas";
 import { onlyPlace, placeText, type PlaceAsk, type PlaceText } from "./geo-place";
 import type { KnowledgeSource } from "./model";
 import { straightQuote } from "./shipping-fare";
@@ -54,7 +54,7 @@ export function shippingGeoFor(config: ShippingConfig, client: GeoClient | null 
 
 /**
  * ¿Ese lugar del mapa (su localidad, su partido o comuna y su provincia) está en el barrio o la localidad que dijo el cliente?
- * Un barrio de la ciudad, o la ciudad: alcanza con que esté en la ciudad (la altura puede ser de otro barrio). Una localidad:
+ * La ciudad: alcanza con que esté en la ciudad. Un barrio de la ciudad: en la ciudad y, si el mapa dice el barrio, en ese. Una localidad:
  * ella, o su partido si el mapa no dice la localidad. Un partido: cualquier localidad de ese partido. Si el mapa no dice dónde
  * está (nada, o solo la provincia), no hay con qué comparar y queda como estaba.
  */
@@ -63,7 +63,13 @@ export function inSaidPlace(locality: string, areas: readonly string[]): boolean
   if (narrow.length === 0) return true;
   const inCity = narrow.some((area) => areaKey(area) === "caba" || /^comuna \d+$/.test(areaKey(area)) || (isPublicPlace(area) && searchArea(area).province === "02"));
   const said = searchArea(locality);
-  if (said.province === "02") return inCity;
+  if (said.province === "02") {
+    if (!inCity) return false;
+    // Dijo un barrio y el mapa dice el barrio (segunda pasada, 22/12): tiene que ser el mismo. Si alguno de los dos no lo identifica
+    // (dijo "CABA" o un nombre de todos los días, o el mapa da solo la comuna), alcanza con que esté en la ciudad.
+    const asked = cityBarrio(locality), named = narrow.flatMap((area) => { const barrio = cityBarrio(area); return barrio === null ? [] : [barrio]; });
+    return asked === null || named.length === 0 || named.includes(asked);
+  }
   if (narrow.some((area) => areaKey(area) === "caba" || /^comuna \d+$/.test(areaKey(area)))) return false;
   if (said.locality !== null && narrow.some((area) => samePlaceName(area, said.locality as string))) return true;
   // El partido solo: es de ahí si el mapa no nombra otra localidad.
@@ -83,6 +89,9 @@ export async function locateMessage(geo: GeoClient, message: string | PlaceText 
   const place = typeof message === "string" ? placeText(message, known) : message;
   // La única salida al servicio de mapas: lo que sale es solo un lugar, lo haya armado quien lo haya armado (segunda pasada, 22/12).
   if (place === null || !onlyPlace(place) || (only !== undefined && place.kind !== only)) return null;
+  // Después de la calle dijo una localidad que no se reconoce (segunda pasada, 22/12): la calle sola puede estar en cualquier otro lado.
+  // No se busca: no se ubicó, y quien llama le pregunta el barrio o la localidad. Vale para el costo, la zona y la sucursal más cercana.
+  if (place.unsure === true) return { ok: false, reason: "not_found" };
   try {
     const found = await geo.locate(place, known);
     // Con la localidad dicha, el resultado tiene que estar ahí: si no, no es su dirección (ni importe, ni gratuidad, ni la más cercana).

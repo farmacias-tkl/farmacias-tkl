@@ -158,6 +158,9 @@ function localityIn(segment: string, isKnown: (name: string) => boolean): { name
   const name = rest.replace(POSTAL_CODE, "").replace(/[\s.]+$/, "").replace(/\s+/g, " ").trim();
   if (name === "" || STILL_STREET.test(fold(name))) return null;
   if (isKnown(name)) return { name };
+  // La localidad y, después de un punto, otra cosa («Belgrano. Qué sucursal tengo cerca»): es la localidad.
+  const sentence = name.split(/[.!]\s+/)[0].trim();
+  if (sentence !== name && sentence !== "" && isKnown(sentence)) return { name: sentence };
   const city = THEN_CITY.exec(name);
   if (city) return { name: isKnown(city[1]) ? city[1].trim() : "CABA" };
   return isName(name) ? "unsure" : null;
@@ -243,6 +246,9 @@ export function placeText(message: string, known: readonly string[] = [], recipi
   return onlyPlace({ ...found, text }) ? { ...found, text } : null;
 }
 
+/** Lo que se dice antes de corregir, y no es un lugar. */
+const SORRY = /^(?:perdon|perdona|perdoname|disculpa|disculpame|disculpas|digo|mejor dicho|corrijo|no|ah)$/;
+
 /** Las dos preguntas por el lugar (17/12): cuando hay más de uno igual, y cuando la referencia no se pudo ubicar. Una vez cada una. */
 export type PlaceAsk = "locality" | "street";
 export const PLACE_ASKS: Readonly<Record<PlaceAsk, string>> = { locality: "¿En qué barrio o localidad queda?", street: "¿Me pasás la calle y la altura?" };
@@ -256,7 +262,8 @@ export const asksPlace = (text: string | null, which?: PlaceAsk): boolean =>
 export function answeredPlace(answer: string, before: string, known: readonly string[] = []): PlaceText | null {
   const own = placeText(answer, known);
   if (own?.kind === "address") return own;
-  const first = answer.trim().split(/[\n;,]+/)[0] ?? "";
+  // Lo primero que dice un lugar: «perdón, es en Palermo» contesta Palermo.
+  const first = answer.trim().split(/[\n;,]+/).map((part) => part.trim()).find((part) => part !== "" && !SORRY.test(fold(part).replace(/[\s.!]+$/, ""))) ?? "";
   const { rest, where } = withoutLead(first);
   const name = rest.replace(POSTAL_CODE, "").replace(/[\s.]+$/, "").replace(/\s+/g, " ").trim();
   const city = THEN_CITY.exec(name);
@@ -278,7 +285,6 @@ export function answeredPlace(answer: string, before: string, known: readonly st
 export function crossPlaces(answer: string, prior: PlaceText): PlaceText[] {
   // Lo último que escribió ("perdón, es…"), y de eso lo que está antes de una coma: después viene otra cosa.
   const line = answer.trim().split(/\n+/).map((part) => part.trim()).filter((part) => part !== "").pop() ?? "";
-  const SORRY = /^(?:perdon|perdona|perdoname|disculpa|disculpame|disculpas|digo|mejor dicho|corrijo|no|ah)$/;
   const first = line.split(/[,;]/).map((part) => withoutLead(part).rest.replace(/[\s.]+$/, "")).find((part) => part !== "" && !SORRY.test(fold(part))) ?? "";
   // Lo de antes era una esquina, o traía una localidad que no se reconoce: otra calle no lo arregla.
   if (prior.unsure || /\s(?:y|e|esquina|esq\.?)\s/i.test(streetOf(prior))) return [];

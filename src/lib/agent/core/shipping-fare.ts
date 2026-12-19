@@ -16,7 +16,7 @@
  */
 import { answersLaterText, outOfHoursText } from "./call-center-hours";
 import { areaKey, isCityLocality, isPublicPlace, searchArea } from "./geo-areas";
-import { PLACE_ASKS, namesRecipient, placeText, type PlaceAsk, type PlaceText } from "./geo-place";
+import { PLACE_ASKS, namesRecipient, placeText, streetOf, type PlaceAsk, type PlaceText } from "./geo-place";
 import type { DeliveryZone } from "./geo";
 import type { DeliveryInfo } from "./geo-locate";
 import type { AnswerWhen } from "./redacted-closing";
@@ -111,9 +111,16 @@ export function shippingPlace(text: string, known: readonly string[] = []): Plac
   // Se lee oración por oración, y quien lo recibe puede estar en otra («Es para mi hermana. Calle…, Pilar»): cada lectura lo sabe.
   const recipient = namesRecipient(text);
   // De lo último a lo primero: si corrige la dirección ("perdón, es…"), vale la última.
-  for (const line of text.split(/\n+/).map((part) => part.trim()).filter((part) => part !== "").reverse()) {
+  const lines = text.split(/\n+/).map((part) => part.trim()).filter((part) => part !== "");
+  for (let at = lines.length - 1; at >= 0; at--) {
+    const line = lines[at];
     const whole = OF_PRODUCT.test(line) ? null : placeText(line, known, recipient);
-    if (whole?.kind === "address") return whole;
+    if (whole?.kind === "address") {
+      // La localidad puede venir en el mensaje siguiente («Calle…» y, aparte, «Municipio Desconocido»): se lee con lo que escribió después,
+      // para que una localidad que no se reconoce no quede como si no la hubiera dicho.
+      const later = at < lines.length - 1 && whole.locality === undefined && whole.unsure !== true ? placeText(lines.slice(at).join("\n"), known, recipient) : null;
+      return later !== null && later.kind === "address" && streetOf(later) === whole.text ? later : whole;
+    }
     if (whole !== null && area === null) area = whole;
     for (const sentence of line.split(SENTENCES).map((part) => part.trim()).filter((part) => part !== "").reverse()) {
       for (const candidate of [TO.exec(sentence)?.[1] ?? null, FOR.exec(sentence)?.[1] ?? null, OF_PRODUCT.test(sentence) ? null : sentence]) {

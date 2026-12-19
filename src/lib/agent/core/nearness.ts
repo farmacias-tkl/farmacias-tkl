@@ -69,6 +69,15 @@ export function knownPlaceIn(text: string, known: readonly string[]): string | n
   return best;
 }
 
+/**
+ * El barrio o la localidad de la planilla que ese texto AFIRMA (segunda pasada, 22/12). Lo que está en una cláusula con una negación
+ * («no es en Villa Ficticia», «ni en…», «nunca…») no es donde está: no cuenta. «No es en Recoleta, es en Villa Ficticia» afirma la segunda.
+ */
+export function affirmedPlaceIn(text: string, known: readonly string[]): string | null {
+  const clauses = text.split(/[.,;:!?¿¡\n]+|\s+(?:pero|sino|aunque)\s+/i).filter((clause) => !/(?<![\p{L}])(?:no|ni|nunca|tampoco|jam[aá]s)(?![\p{L}])/iu.test(clause));
+  return knownPlaceIn(clauses.join(" . "), known);
+}
+
 /** Lo que sigue a "cerca de", "estoy en", "por": donde puede estar una calle y altura. Sin signos de pregunta. */
 export function placePartOf(text: string): string {
   const plain = text.replace(/[¿?¡!]/g, " ").replace(/\s+/g, " ").trim();

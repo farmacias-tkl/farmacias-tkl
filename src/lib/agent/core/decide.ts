@@ -61,7 +61,7 @@ import { deliveryFor, deliveryNow, geoFor, geoOn, knownPlaces, locateMessage, ne
 import { areaSaid, destinationArea, withArea } from "./shipping-destination";
 import { fareOutcome, fareText, isCityZone, shippingPlace, toPersonText, SHIPPING_ASK_CROSS, SHIPPING_ASK_LOCALITY, SHIPPING_ASK_STREET, SHIPPING_ASK_STREET_AGAIN, SHIPPING_FREE_TEXT, type PersonWhy } from "./shipping-fare";
 import { PLACE_ASKS, answeredPlace, asksPlace, crossPlaces, placeAt, namesRecipient, placeText, streetOf, type PlaceAsk, type PlaceText } from "./geo-place";
-import { ALSO_NEAR_KM, NEAR_ASK_AREA_TEXT, NEAR_ASK_TEXT, NEAR_OFFER_TEXT, asksNearness, knownPlaceIn, looksLikeStreet, nearPlaceText, nearestText, placePartOf } from "./nearness";
+import { ALSO_NEAR_KM, NEAR_ASK_AREA_TEXT, NEAR_ASK_TEXT, NEAR_OFFER_TEXT, affirmedPlaceIn, asksNearness, knownPlaceIn, looksLikeStreet, nearPlaceText, nearestText, placePartOf } from "./nearness";
 import { ASK_DELIVERY_ZONE_START, SAYS_DELIVERY, zoneNamedIn } from "./delivery-zone";
 import { specialDaysAsked, specialShippingText } from "./special-shipping";
 import { priceToPersonText, productSaid, readPriceTurn } from "./price-inquiry";
@@ -1147,7 +1147,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
       }
       const zone = info === null || info.zone === null ? undefined : zones.find((z) => z.name === info.zone);
       const outcome = fareOutcome(info, { plan: planInTalk(s, knowledge, form) !== null, cityZone: isCityZone(zone), askedLocality: fareAsked.askedLocality || agentSaid(SHIPPING_ASK_LOCALITY),
-        hasLocality: asked.locality !== undefined, askedCross: fareAsked.askedCross || agentSaid(SHIPPING_ASK_CROSS) || fareAsked.place.unsure === true });
+        hasLocality: asked.locality !== undefined, askedCross: fareAsked.askedCross || agentSaid(SHIPPING_ASK_CROSS) });
       decided = outcome.kind === "ask" ? asks(outcome.ask === "cross" ? SHIPPING_ASK_CROSS : SHIPPING_ASK_LOCALITY)
         : outcome.kind === "person" ? toPerson(outcome.why, outcome.zone)
         : can === null ? null
@@ -1569,7 +1569,8 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     // Un barrio o una localidad de la planilla: las sucursales de ahí, todas. `offer`: se le ofrece medir desde una calle.
     // Con una dirección, la localidad es la que dijo con ella, o lo que escribió fuera de la calle: el nombre de la calle puede parecerse al de
     // otra localidad ("Calle Villa Ficticia 10, Loma Falsa") (revisión de Codex, 21/12).
-    const label = place !== null && place.kind === "address" ? knownPlaceIn(place.locality ?? turnQuery.split(streetOf(place)).join(" "), places) : knownPlaceIn(turnQuery, places);
+    // Y solo la que afirmó (segunda pasada, 22/12): «…, no es en Villa Ficticia» no dice que esté ahí.
+    const label = place !== null && place.kind === "address" ? affirmedPlaceIn(place.locality ?? turnQuery.split(streetOf(place)).join(" "), places) : knownPlaceIn(turnQuery, places);
     const byLabel = (offer: boolean): Decision | null => {
       if (label === null || !isPlainName(label)) return null;
       const ids = branches.filter((b) => [b.locality ?? "", ...(b.neighborhoods ?? [])].some((zone) => zone !== "" && areaKey(zone) === areaKey(label))).map((b) => b.id);
@@ -1588,6 +1589,8 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
         const reply = byLabel(false);
         if (reply !== null) return reply;
         if (!agentSaid(PLACE_ASKS.locality)) return ask(PLACE_ASKS.locality);
+        // Ya se le preguntó dónde queda y sigue sin ubicarse ahí (segunda pasada, 22/12): no se le pide la calle otra vez. Pasa a una persona.
+        return derive("BRANCH_NOT_IDENTIFIED", about);
       }
     }
     const reply = byLabel(geo !== null);
