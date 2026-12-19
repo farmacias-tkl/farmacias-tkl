@@ -819,6 +819,20 @@ export const CONVERSATIONS: Conversation[] = [
       c("¿Trabajan con Obra Social Alfa?", { outcome: "completa", says: ["trabajamos con Obra Social Alfa"], human: false }),
     ],
   })),
+  // Lo mismo, y cada pedazo llega en su turno: entre uno y otro el agente ya mandó el aviso de fuera de horario. El aviso no contesta nada
+  // ni corta la consulta: es la misma tanda del cliente.
+  ...[["¿Con qué frecuencia", "lo tomo?"], ["cada cuánto", "se lo doy al nene"]].map((parts, i): Conversation => ({
+    name: `clinica-partida-en-dos-turnos-de-noche-con-el-aviso-en-el-medio-${i + 1}`, about: "Lo que informó Codex, con cada pedazo en su turno: el aviso de fuera de horario queda entre los dos. Sigue siendo una consulta clínica sin contestar",
+    knowledge: "con_call_center", base: NIGHT_BASE, state: { branchId: null }, script: INSURER,
+    steps: [
+      c(parts[0], { outcome: "derivacion", says: ["Retomamos mañana a las 9."], human: true }),
+      c(parts[1], { outcome: "derivacion", pending: ["consulta clínica: la contesta una persona"], says: ["Te respondemos mañana desde las 9."], human: true, modelCalls: 0 }),
+      c("¿Trabajan con Obra Social Alfa?", { outcome: "derivacion", pending: ["consulta clínica: la contesta una persona"], notSays: ["trabajamos con", "en breve"], human: true, modelCalls: 0 }),
+      { from: "operador", text: "Eso lo indica tu médico." },
+      agente("¿Te ayudo con algo más?"),
+      c("¿Trabajan con Obra Social Alfa?", { outcome: "completa", says: ["trabajamos con Obra Social Alfa"], human: false }),
+    ],
+  })),
   {
     name: "descuento-de-la-obra-social-no-es-una-consulta-clinica", about: "Lo que informó Codex: «¿Cómo aplico el descuento…?» no es administrar un medicamento. No queda un pendiente clínico: la pregunta que sigue se contesta",
     knowledge: "con_call_center", base: DEFAULT_BASE, state: { branchId: null }, script: INSURER,

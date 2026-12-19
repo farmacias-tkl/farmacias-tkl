@@ -45,6 +45,7 @@ import { scopeKey } from "../channel/types";
 import {
   MENU_LEAVE_ORDER_OPTIONS, MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION, PAUSE_LABEL, PAYMENT_LINK_REGEX, prescriptionLinkRegex, prescriptionMentionRegex,
 } from "./gate-patterns";
+import { saysWhenResumes } from "./call-center-hours";
 import { asksClinical, talksPayment } from "./operator-matters";
 import { answersShippingAddress, asksShipping, isShippingCostFollowUp, shippingReason, whenOrCostTurn, shippingSaid, type ShippingReason } from "./shipping";
 import { claimSignals, compiled, hasClaim, isInsisting, isMenuClosing, isUrgent, type ClaimSignals } from "./text-rules";
@@ -190,11 +191,14 @@ export function clinicalTurn(s: ConversationSnapshot): boolean {
   let from = 0;
   visible.forEach((m, i) => { if (m.author === "operator") from = i + 1; });
   // Tanda por tanda, no mensaje por mensaje (tercera pasada, 23/12): la consulta puede llegar partida en mensajes seguidos («¿Con qué
-  // frecuencia» y «lo tomo?»), ahora o antes. Una tanda son los mensajes seguidos del cliente, hasta que escribe otro.
+  // frecuencia» y «lo tomo?»), ahora o antes. Una tanda son los mensajes seguidos del cliente, hasta que se le contesta algo.
+  // El aviso de espera (fuera de horario: dice cuándo se retoma y no pregunta nada) no contesta ni corta la tanda: si llegó entre los
+  // dos pedazos, siguen siendo una consulta. El aviso de que responde una persona ya lo sacó de la foto quien llama.
+  const waits = (m: SnapshotMessage): boolean => m.text !== null && saysWhenResumes(m.text) && !/[?¿]/.test(m.text);
   const runs: string[][] = [];
   let open = false;
   for (const m of visible.slice(from)) {
-    if (m.author !== "customer") { open = false; continue; }
+    if (m.author !== "customer") { if (!waits(m)) open = false; continue; }
     if (m.text === null) continue;
     if (!open) { runs.push([]); open = true; }
     runs[runs.length - 1].push(m.text);
