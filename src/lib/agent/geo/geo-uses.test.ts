@@ -10,6 +10,7 @@ import { ASK_ADDRESS_TEXT, ASK_MODE_TEXT } from "../core/order-texts";
 import { withOrderForm } from "../core/order-agent";
 import { revalidate } from "../core/revalidate";
 import { KNOWLEDGE } from "../sim/cases";
+import { reads } from "../sim/conversation-cases";
 import { buildSnapshot, simulate, type SimMessage, type SimState } from "../sim/runner";
 import type { GeoScript } from "./scripted";
 
@@ -90,6 +91,24 @@ test("antes de enviar: si la cercanía se apagó después de pedirle la calle, s
   const check = (s: SimState) => revalidate(asked.decision, withOrderForm(buildSnapshot([NEAR[0]], s, BASE.base), asked.order.form), { knowledge: KNOWLEDGE.envio_costo().source, branchNames: KNOWLEDGE.envio_costo().branchNames }, asked.order.form);
   assert.equal(check(state(ALL)).action, "keep");
   assert.equal(check(state({ ...ALL, nearness: false })).action, "recalculate");
+});
+
+test("antes de enviar (Redactado, revisión de Codex): el cierre del costo del envío vale mientras el cálculo siga como estaba al decidir", async () => {
+  const MIXED = [c(0, "¿Cuánto cuesta el envío y aceptan tarjeta?")];
+  const script = reads(["costo_envio", "medios_de_pago"]);
+  const red = (uses: typeof ALL): SimState => ({ ...state(uses), replyStyle: "redactado" });
+  const source = KNOWLEDGE.envio_costo();
+  const check = (d: Awaited<ReturnType<typeof run>>, s: SimState) => revalidate(d.decision, withOrderForm(buildSnapshot(MIXED, s, BASE.base), d.order.form), { knowledge: source.source, branchNames: source.branchNames }, d.order.form).action;
+  // Decidido con el cálculo apagado: el costo lo confirma una persona. Si después se habilita, una decisión nueva pediría la calle.
+  const off = await run(MIXED, red({ ...ALL, fare: false }), script);
+  assert.match(off.decision.text ?? "", /te confirma también el costo del envío/);
+  assert.equal(check(off, red({ ...ALL, fare: false })), "keep");
+  assert.equal(check(off, red(ALL)), "recalculate");
+  // Y al revés: decidido con el cálculo prendido, pide la calle. Si después se apaga, no hay quién calcule.
+  const on = await run(MIXED, red(ALL), script);
+  assert.match(on.decision.text ?? "", /te digo el costo/);
+  assert.equal(check(on, red(ALL)), "keep");
+  assert.equal(check(on, red({ ...ALL, fare: false })), "recalculate");
 });
 
 test("antes de enviar: si el cálculo del costo se apagó después de decir el importe, se decide de nuevo", async () => {

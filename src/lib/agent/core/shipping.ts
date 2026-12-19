@@ -37,10 +37,12 @@ const coverageText = (zones: readonly string[], to: string | null): string => (t
   : `Sí, ${SHIPPING_COVERAGE_START} domicilio en ${zones.length === 1 ? zones[0] : `${zones.slice(0, -1).join(", ")} y ${zones[zones.length - 1]}`}.`);
 export const shippingInfoText = (zones: readonly string[], plan: string | null = null, byCode = false, to: string | null = null): string => byCode
   // Con el costo calculado por el código (18/12): se le pide la calle y la altura, y el costo se lo dice el agente.
-  ? `${plan === null ? `${coverageText(zones, to)} ${SHIPPING_ASK_STREET}` : `${planShippingText(plan)} Si es fuera de CABA, ${SHIPPING_ASK_STREET.charAt(0).toLowerCase()}${SHIPPING_ASK_STREET.slice(1)}`}`
+  ? `${plan === null ? `${coverageText(zones, to)} ${SHIPPING_ASK_STREET}` : planStreetText(plan)}`
   :
   `${coverageText(zones, plan === null ? to : null)} ${plan === null ? SHIPPING_ASK_ADDRESS : `${planAddressText(plan)}${SHIPPING_ASK_ADDRESS.slice(SHIPPING_ASK_ADDRESS_START.length)}`}`;
 
+/** Con el plan y el costo calculado por el código: el beneficio en CABA y, para afuera, la calle y la altura. Sin prometer a nadie por el costo. */
+export function planStreetText(plan: string): string { return `${planShippingText(plan)} Si es fuera de CABA, ${SHIPPING_ASK_STREET.charAt(0).toLowerCase()}${SHIPPING_ASK_STREET.slice(1)}`; }
 /** Con el plan anticonceptivos (17/12): dentro de CABA no hay costo que confirmar; afuera, como cualquier envío. */
 export const planAddressText = (plan: string): string => `${planShippingText(plan)} Si es fuera de CABA, ${SHIPPING_ASK_ADDRESS_START.charAt(0).toLowerCase()}${SHIPPING_ASK_ADDRESS_START.slice(1)}`;
 /** En un pedido: la dirección se le pide aparte. */

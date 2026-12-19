@@ -106,6 +106,8 @@ export interface RedactedContext {
   plan: string | null;
   /** El costo del envío lo calcula el código: el cierre pide la calle y la altura. */
   fareByCode?: boolean;
+  /** El cálculo del costo está habilitado (la configuración y las zonas), haya o no servicio de mapas en este turno. */
+  faresOn?: boolean;
   /** Ya se le preguntó de qué producto quiere el precio. */
   priceAsked: boolean;
   compose(input: Omit<ComposeInput, "messages">): Promise<{ ok: true; value: ComposeOutput } | { ok: false; failure: ModelFailure }>;
@@ -126,7 +128,16 @@ export interface RedactedContext {
 }
 
 /** Lo que hace falta recordar de una respuesta redactada para revalidarla antes de mandarla. */
-export interface RedactedInfo { queries: QueryKind[]; topics: Topic[]; pending: QueryKind[]; closing: string; /** El plan anticonceptivos, si el cierre lo nombra. */ plan?: string }
+export interface RedactedInfo {
+  queries: QueryKind[]; topics: Topic[]; pending: QueryKind[]; closing: string;
+  /** El plan anticonceptivos, si el cierre lo nombra. */
+  plan?: string;
+  /**
+   * Con el costo del envío pendiente, cómo se armó el cierre: `on`, si el cálculo del costo estaba habilitado (la configuración y las zonas);
+   * `byCode`, si el cierre pide la calle para calcularlo. Antes de enviar tiene que seguir igual (revisión de Codex).
+   */
+  fare?: { on: boolean; byCode: boolean };
+}
 
 const isTopic = (kind: QueryKind): kind is Topic => (TOPICS as readonly string[]).includes(kind);
 /** De qué tema es lo que no es un tema: hace falta para el permiso. */
@@ -167,7 +178,8 @@ async function reply(c: RedactedContext): Promise<Decision> {
   // Un servicio, solo si pregunta por un día: lo dijo el modelo, o está escrito y no hay otra consulta de la que pueda ser.
   const serviceDay = (q: Query) => q.kind === "servicios" && (q.days.length > 0 || (literal.length > 0 && !ownDays));
   const topics = [...new Set(asked.flatMap((q) => [topicOf(q.kind) ?? [], serviceDay(q) ? ["horarios" as const] : []].flat()))];
-  const info = (pending: QueryKind[] = [], closing = ""): { redacted: RedactedInfo } => ({ redacted: { queries: kinds, topics, pending, closing, ...(c.plan !== null && pending.includes("costo_envio") ? { plan: c.plan } : {}) } });
+  const info = (pending: QueryKind[] = [], closing = ""): { redacted: RedactedInfo } => ({ redacted: { queries: kinds, topics, pending, closing, ...(c.plan !== null && pending.includes("costo_envio") ? { plan: c.plan } : {}),
+    ...(pending.includes("costo_envio") ? { fare: { on: c.faresOn === true, byCode: c.fareByCode === true } } : {}) } });
   const known: Partial<Decision> = { ...c.known, ...info() };
   const derive = (reason: DecisionReason, extra: Partial<Decision> = {}) => c.derive(reason, { ...known, ...extra });
   /** Los textos del modelo que no pasaron una regla. Con el primero se le pide que redacte de nuevo, una vez (17/12, caso 5). */

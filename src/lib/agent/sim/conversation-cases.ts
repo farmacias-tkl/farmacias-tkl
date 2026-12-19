@@ -40,7 +40,7 @@ const PRODUCTS = ["pastillas anticonceptivas", "jarabe inventado"];
  * Actual es un solo tema (el primero); en el Redactado, cada consulta. La redacción usa los datos
  * que le pasa el código, uno por oración, y deja sin contestar las consultas que no traen datos.
  */
-const reads = (kinds: string[], extra: { contraceptive?: boolean; intent?: string; matter?: string | null } = {}): Script => {
+export const reads = (kinds: string[], extra: { contraceptive?: boolean; intent?: string; matter?: string | null } = {}): Script => {
   const first = kinds[0] ?? "otra";
   const topic = Object.hasOwn(TOPIC_OF, first) ? TOPIC_OF[first] : first;
   const intent = extra.intent ?? "consulta";
@@ -465,6 +465,16 @@ export const CONVERSATIONS: Conversation[] = [
     ],
   },
 
+  {
+    name: "plan-costo-del-envio-junto-con-otra-pregunta", priority: "18/12-2", styles: ["redactado"],
+    about: "Redactado, con el plan en la conversación: el costo del envío queda pendiente junto con otra consulta. El cierre conserva el beneficio en CABA y pide la calle para afuera; no promete a una persona por el costo",
+    ...fare, script: PLAN,
+    steps: [
+      c("Con Obra Social Alfa, las pastillas anticonceptivas tienen envío?", { outcome: "completa", says: ["sin cargo"], human: false }),
+      c("¿Cuánto cuesta el envío y aceptan tarjeta?", { outcome: "parcial", says: ["dentro de CABA es sin cargo", "calle y altura", "te digo el costo"], notSays: ["te confirma el costo", "también el costo", "pasame tu dirección"], human: true, geoSent: [] },
+        reads(["costo_envio", "medios_de_pago"], { contraceptive: true })),
+    ],
+  },
   // Revisión de Codex (20/12) sobre la memoria del destino.
   {
     name: "barrio-dicho-y-la-calle-no-se-ubica-ahi", priority: "18/12-2", about: "La calle no se ubica en la localidad que dijo: no se busca en otro lado ni se cotiza otra dirección; se le pregunta",

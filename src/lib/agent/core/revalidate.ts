@@ -245,8 +245,12 @@ export function revalidate(decision: Decision, whole: ConversationSnapshot, deps
   if (decision.redacted !== undefined) {
     const open = (at: Date) => JSON.stringify(deps.knowledge?.openBranchesNow?.(new Date(at)) ?? []);
     if (deps.knowledge === null || arDay(decision.decidedAt) !== arDay(s.now) || (decision.redacted.topics.includes("horarios") && open(decision.decidedAt) !== open(s.now))
-      // El cierre es el de siempre, o el que pide la calle si el costo lo calcula el código.
-      || ![false, ...(faresByCode(s, deps.knowledge) ? [true] : [])].some((byCode) => closingText(decision.redacted?.pending ?? [], answerWhen(deps.knowledge as KnowledgeSource, new Date(s.now)), decision.redacted?.plan ?? null, byCode) === decision.redacted?.closing)) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
+      // El cierre es el que corresponde a como se armó (revisión de Codex): si pedía la calle para calcular el costo, o si se lo dejaba a una persona.
+      // Y el cálculo del costo tiene que seguir como estaba: si se habilitó o se apagó después de decidir, el cierre sería otro.
+      // Una decisión de antes, sin ese dato: el de siempre, o el que pide la calle si el costo lo calcula el código.
+      || (decision.redacted.fare !== undefined && decision.redacted.fare.on !== faresByCode(s, deps.knowledge))
+      || !(decision.redacted.fare !== undefined ? [decision.redacted.fare.byCode] : [false, ...(faresByCode(s, deps.knowledge) ? [true] : [])])
+        .some((byCode) => closingText(decision.redacted?.pending ?? [], answerWhen(deps.knowledge as KnowledgeSource, new Date(s.now)), decision.redacted?.plan ?? null, byCode) === decision.redacted?.closing)) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
   }
 
   // 5. Una respuesta lista: lo que cita tiene que seguir valiendo, y el modo la tiene que permitir.

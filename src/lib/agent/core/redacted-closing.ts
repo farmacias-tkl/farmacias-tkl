@@ -5,7 +5,7 @@
  */
 import { isOpenAt, resumesText } from "./call-center-hours";
 import type { KnowledgeSource, QueryKind } from "./model";
-import { planAddressText, SHIPPING_ASK_ADDRESS_START } from "./shipping";
+import { planAddressText, planStreetText, SHIPPING_ASK_ADDRESS_START } from "./shipping";
 import { SHIPPING_ASK_STREET } from "./shipping-fare";
 
 export type AnswerWhen = { kind: "open" } | { kind: "closed"; resumes: string } | { kind: "unknown" };
@@ -35,7 +35,8 @@ export function closingText(pending: readonly QueryKind[], when: AnswerWhen, pla
   const list = labels.length <= 1 ? labels.join("") : `${labels.slice(0, -1).join(", ")} y ${labels[labels.length - 1]}`;
   const others = labels.length === 0 ? "" : `${list.charAt(0).toUpperCase()}${list.slice(1)} ${labels.length > 1 ? "te los" : labels[0] === LABELS.stock ? "te la" : "te lo"} confirma un compañero`;
   if (!cost) return others === "" ? "" : `${others}${end}`;
-  if (byCode && plan === null) return others === "" ? SHIPPING_ASK_STREET : `${others}${end} ${SHIPPING_ASK_STREET}`;
+  // Con el plan (revisión de Codex) se conserva el beneficio en CABA, y para afuera se pide lo mismo: el costo lo dice el agente.
+  if (byCode) { const ask = plan === null ? SHIPPING_ASK_STREET : planStreetText(plan); return others === "" ? ask : `${others}${end} ${ask}`; }
   const ask = plan === null ? SHIPPING_ASK_ADDRESS_START : planAddressText(plan);
   return others === "" ? `${ask} y un compañero te confirma el costo${end}` : `${others}. ${ask} y te confirma también el costo del envío${end}`;
 }
