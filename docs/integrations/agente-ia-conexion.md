@@ -1,6 +1,6 @@
 # Agente IA — conexión con la operación (entrega 1: estado, eventos y cola)
 
-Estado al 22/12: código y pruebas locales, con la revisión de Codex incorporada. **Nada aplicado en producción**: el gate no está
+Estado: código y pruebas locales, con la revisión de Codex de las entregas 1 y 2 incorporada. **Nada aplicado en producción**: el gate no está
 aplicado, la variable de modo no existe y el agente no corre sobre conversaciones reales.
 
 ## Qué hay
