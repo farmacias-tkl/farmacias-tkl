@@ -71,6 +71,12 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
     content.obrasSocialesAlias.push({ obraSocialId: "prog-gamma", alias: "Bono Gamma" });
     for (const branchId of [BRANCH_A, BRANCH_B]) content.obrasSocialesManual.push({ branchId, obraSocialId: "prog-gamma", seTrabaja: true });
   }),
+  /** El programa, con la hoja "Atención del Call Center" (lunes a viernes 9 a 19). */
+  programa_con_call_center: () => variant((content) => {
+    content.obrasSociales.push({ id: "prog-gamma", nombre: "Programa Gamma", estado: "se_trabaja", nota: "Descuento del 40%" });
+    for (const branchId of [BRANCH_A, BRANCH_B]) content.obrasSocialesManual.push({ branchId, obraSocialId: "prog-gamma", seTrabaja: true });
+    content.atencionCallCenter = [1, 2, 3, 4, 5].map((dia) => ({ dia, franjas: [{ from: "09:00", to: "19:00" }] }));
+  }),
   /** El mismo programa, marcado en la columna "tipo" y solo en la sucursal B. */
   programa_solo_en_b: () => variant((content) => {
     content.obrasSociales.push({ id: "lab-gamma", nombre: "Programa Gamma", tipo: "programa", estado: "se_trabaja", nota: null });
@@ -1109,6 +1115,18 @@ const OUT_OF_HOURS_RULE_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase
     { ...base, name: `fuera-de-horario-general-cobertura-para-retirar-${style}`, ...insurer, state: { ...mode, branchId: null, orderMode: "pickup" },
       messages: [c(0, "¿Trabajan con Obra Social Alfa?"), agente(1, ASK_AB), c(2, "en Inventada B")],
       expect: says(covered, `Sí, en TKL Inventada B trabajamos con Obra Social Alfa. Un operador te confirma la cobertura de tu receta. ${LEAD}`) },
+    // La frase que anuncia a una persona, sin que la conversación quede marcada (una consulta por el plan, un descuento de un programa):
+    // lleva el aviso una vez; con el aviso ya dicho no promete una respuesta que nadie tiene pendiente.
+    { ...base, name: `fuera-de-horario-general-cobertura-del-plan-${style}`, knowledge: "envio_costo", state: { ...NO_BRANCH, ...mode }, script: planReads(true), messages: [c(0, "Con Obra Social Alfa, las pastillas anticonceptivas tienen envío?")],
+      expect: { action: "reply", reason: covered, needsHuman: false, textIncludes: ["Un operador te confirma la cobertura de tu receta.", ` ${LEAD}`], textExcludes: ["Dejanos tu consulta"] } },
+    { ...base, name: `fuera-de-horario-general-cobertura-del-plan-en-horario-queda-igual-${style}`, base: undefined, knowledge: "envio_costo", state: { ...NO_BRANCH, ...mode }, script: planReads(true), messages: [c(0, "Con Obra Social Alfa, las pastillas anticonceptivas tienen envío?")],
+      expect: { action: "reply", reason: covered, needsHuman: false, textIncludes: ["Un operador te confirma la cobertura de tu receta."], textExcludes: ["no estamos atendiendo", "Retomamos", "Te respondemos"] } },
+    { ...base, name: `fuera-de-horario-general-descuento-de-un-programa-${style}`, knowledge: "programa_con_call_center", script: planReads(false), messages: [c(0, "¿Qué descuento tengo con Programa Gamma?")],
+      expect: { action: "reply", reason: style === "actual" ? "PROGRAM_ACCEPTED" : "REDACTED", needsHuman: false, exactText: `Sí, trabajamos con Programa Gamma. Al armar tu pedido validamos el descuento y te lo confirmamos. ${LEAD}` } },
+    { ...base, name: `fuera-de-horario-general-descuento-de-un-programa-en-horario-queda-igual-${style}`, base: undefined, knowledge: "programa_con_call_center", script: planReads(false), messages: [c(0, "¿Qué descuento tengo con Programa Gamma?")],
+      expect: { action: "reply", reason: style === "actual" ? "PROGRAM_ACCEPTED" : "REDACTED", needsHuman: false, exactText: "Sí, trabajamos con Programa Gamma. Al armar tu pedido validamos el descuento y te lo confirmamos." } },
+    { ...base, name: `fuera-de-horario-general-descuento-de-un-programa-con-el-aviso-ya-dicho-${style}`, knowledge: "programa_con_call_center", script: planReads(false), messages: [...told, c(2, "¿Qué descuento tengo con Programa Gamma?")],
+      expect: { action: "reply", reason: style === "actual" ? "PROGRAM_ACCEPTED" : "REDACTED", needsHuman: false, exactText: "Sí, trabajamos con Programa Gamma. Al armar tu pedido validamos el descuento y te lo confirmamos." } },
     // El comprobante: es una pregunta al cliente. El aviso va adelante y la pregunta queda al final; ya dicho, la pregunta sola.
     { ...base, name: `fuera-de-horario-general-comprobante-${style}`, ...paid, messages: [c(0, "Listo, ya pagué")], expect: says("PAYMENT_REPORTED", `${LEAD} ${ASK_RECEIPT}`) },
     { ...base, name: `fuera-de-horario-general-comprobante-otra-forma-${style}`, ...paid, state: { ...NO_BRANCH, ...mode }, messages: [c(0, "Ya hice la transferencia")], expect: says("PAYMENT_REPORTED", `${LEAD} ${ASK_RECEIPT}`) },

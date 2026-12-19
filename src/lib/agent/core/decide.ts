@@ -84,7 +84,7 @@ import {
 } from "./pii-filter";
 import { joinKey } from "../channel/types";
 import { MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION } from "./gate-patterns";
-import { INSURER_UNDER_REVIEW_ORDER_TEXT, INSURER_UNDER_REVIEW_START, INSURER_UNDER_REVIEW_TEXT, STATES_AN_AMOUNT, insurerOutcome, isPlainName, planBranches, type InsurerMode, type InsurerOutcome, type InsurerTemplate } from "./insurer-reply";
+import { CONFIRMED_BY_A_PERSON, INSURER_UNDER_REVIEW_ORDER_TEXT, INSURER_UNDER_REVIEW_START, INSURER_UNDER_REVIEW_TEXT, STATES_AN_AMOUNT, insurerOutcome, isPlainName, planBranches, type InsurerMode, type InsurerOutcome, type InsurerTemplate } from "./insurer-reply";
 import { checkDraft, INSURER_DENIAL, MAX_REPLY_CHARS, type PostRule } from "./post-rules";
 import type { RedactedRule } from "./facts";
 import { asksPrice, dayOptions, PRICE_ASK_TEXT, readQueries, redactedReply, type Query, type RedactedInfo } from "./redacted";
@@ -396,21 +396,25 @@ export async function decideWithForm(whole: ConversationSnapshot, deps: DecideDe
  * qué recorrido la armó. Lo que ya lo dice por su cuenta (el precio o el costo que confirma una persona, las
  * preguntas del pedido, el aviso de la espera) queda como está.
  *
- * Sin repetir: el aviso va una vez por cierre. Con el aviso ya dicho, una afirmación dice cuándo se le responde
- * («Te respondemos mañana desde las 9.») y una pregunta al cliente queda sola. Si el texto termina en una pregunta,
+ * Sin repetir: el aviso va una vez por cierre. Con el aviso ya dicho, una afirmación que deja la conversación marcada
+ * para el operador dice cuándo se le responde («Te respondemos mañana desde las 9.»), y una pregunta al cliente queda sola. Si el texto termina en una pregunta,
  * el aviso va adelante y la pregunta queda al final, como en la toma del pedido.
  *
  * Devuelve el texto que le corresponde a esa decisión en ese instante, o `null` si no hay nada que agregar. La
  * revalidación la llama igual antes de enviar: si falta el aviso, se decide de nuevo.
  */
 export function outOfHoursFor(d: Decision, s: ConversationSnapshot, deps: Pick<DecideDeps, "knowledge" | "branchNames">): string | null {
-  if (d.text === null || !d.needsHuman || d.action === "silent" || deps.knowledge === null || saysWhenResumes(d.text)) return null;
+  const text0 = d.text;
+  if (text0 === null || d.action === "silent" || deps.knowledge === null || saysWhenResumes(text0)) return null;
+  // Deja algo para una persona: la conversación queda marcada para el operador, o el texto mismo anuncia que alguien lo confirma.
+  if (!d.needsHuman && !CONFIRMED_BY_A_PERSON.some((sentence) => text0.includes(sentence))) return null;
   const now = new Date(s.now);
   const when = answerWhen(deps.knowledge, now);
   if (when.kind !== "closed") return null;
-  const said = noticeAlreadySaid(s, deps.knowledge, OUT_OF_HOURS_PREFIX, now), asks = /\?\s*$/.test(d.text);
-  if (said && asks) return null;
-  const text = said ? `${d.text} ${answersLaterText(when.resumes)}` : asks ? `${outOfHoursLead(when.resumes)} ${d.text}` : `${d.text} ${outOfHoursLead(when.resumes)}`;
+  const said = noticeAlreadySaid(s, deps.knowledge, OUT_OF_HOURS_PREFIX, now), asks = /\?\s*$/.test(text0);
+  // Ya dicho: una pregunta queda sola, y sin nadie con algo pendiente no se promete una respuesta.
+  if (said && (asks || !d.needsHuman)) return null;
+  const text = said ? `${text0} ${answersLaterText(when.resumes)}` : asks ? `${outOfHoursLead(when.resumes)} ${text0}` : `${text0} ${outOfHoursLead(when.resumes)}`;
   return text.length > MAX_REPLY_CHARS || leakCodes(text).length > 0 ? null : text;
 }
 
