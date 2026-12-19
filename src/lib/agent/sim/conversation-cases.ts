@@ -116,14 +116,12 @@ export const CONVERSATIONS: Conversation[] = [
   },
 
   // ── 17/12-2 · El costo del envío, escrito de varias formas ─────────────────────────────────────
-  ...([
-    ["Hola, hacen envios? cuato valen?", WRITTEN], ["Hacen envíos? qué sale?", WRITTEN], ["qué costo tienen los envíos?", undefined], ["Costo del envio", undefined],
-  ] as Array<[string, TurnExpect["known"]]>).map(([text, known], i): Conversation => ({
+  ...["Hola, hacen envios? cuato valen?", "Hacen envíos? qué sale?", "qué costo tienen los envíos?", "Costo del envio"].map((text, i): Conversation => ({
     name: `costo-de-envio-escrito-distinto-${i + 1}`, priority: "17/12-2", about: `«${text}»: dice el alcance, pide la dirección una vez y con la dirección dice el importe`,
     ...fare,
     steps: [
-      c(text, asksAddress(known === undefined ? {} : { known })),
-      c("Calle Inventada 1234", tellsFare("Calle Inventada 1234", known === undefined ? {} : { known: { actual: K.marked } })),
+      c(text, asksAddress()),
+      c("Calle Inventada 1234", tellsFare("Calle Inventada 1234")),
     ],
   })),
   {
@@ -131,7 +129,7 @@ export const CONVERSATIONS: Conversation[] = [
     ...fare,
     steps: [
       c("hola hacen envios?", { outcome: "completa", resolved: ["si hacen envíos"], says: ["hacemos envíos"], notSays: NO_PERSON_PROMISE, human: false, geoSent: [] }),
-      c("q valen?", asksAddressOnly({ known: K.costAfterShipping })),
+      c("q valen?", asksAddressOnly()),
       c("Calle Dudosa 4800", { outcome: "derivacion", pending: ["costo del envío: lo confirma una persona"], says: ["te lo confirma un compañero"], notSays: ["$"], human: true, geoSent: ["Calle Dudosa 4800"], note: ["franja de duda"] }),
     ],
   },
@@ -217,7 +215,7 @@ export const CONVERSATIONS: Conversation[] = [
     steps: [
       c("hola, hacen envios? cuando cobran?"),
       agente("Sí, hacemos envíos a domicilio en CABA y Villa Ficticia. Lo demás te lo confirma un compañero en breve."),
-      c("Costo del envio", asksAddressOnly({ known: K.costAfterShipping })),
+      c("Costo del envio", asksAddressOnly()),
       c("Calle Inventada 1234", tellsFare("Calle Inventada 1234")),
     ],
   },
@@ -239,7 +237,7 @@ export const CONVERSATIONS: Conversation[] = [
     ...fare, script: PLAN,
     steps: [
       c("Con Obra Social Alfa, las pastillas anticonceptivas tienen envío?", { outcome: "completa", resolved: ["obra social", "envío con el plan"], says: ["Alfa Plan Anticonceptivos", "sin cargo"], human: false, geoSent: [] }),
-      c("estoy en Recoleta", freeInCity({ known: { actual: K.planNeedsStreet, redactado: K.planLost } })),
+      c("estoy en Recoleta", freeInCity()),
     ],
   },
   ...AREA_AGAIN.map((text, i): Conversation => ({
@@ -252,16 +250,41 @@ export const CONVERSATIONS: Conversation[] = [
       agente("Para decirte el costo necesito la calle y la altura, o una esquina."),
       c("Inventados y Supuestas"),
       agente("¿En qué barrio o localidad queda? Así te digo el costo."),
-      c(text, freeInCity({ redundant: ["barrio o localidad", "entre qué calles"], geoNever: ["Te deje", "ya te dije", "Alfa", "anticonceptiv"], geoSent: undefined, known: K.planNeedsStreet })),
+      c(text, freeInCity({ redundant: ["barrio o localidad", "entre qué calles"], geoNever: ["Te deje", "ya te dije", "Alfa", "anticonceptiv"], geoSent: undefined })),
     ],
   })),
+  {
+    name: "plan-con-el-barrio-dicho-la-calle-no-hace-falta-ubicarla", priority: "18/12-2", about: "Con el plan y el barrio ya dichos, si después pasa una calle no se la busca: el servicio de mapas puede fallar y el envío sigue siendo sin cargo",
+    ...fare, script: PLAN,
+    steps: [
+      c("Con Obra Social Alfa, las pastillas anticonceptivas tienen envío?", { outcome: "completa", says: ["sin cargo"], human: false }),
+      c("estoy en Recoleta", freeInCity()),
+      c("Calle Perdida 55", { outcome: "completa", resolved: ["costo del envío con el plan"], says: ["sin cargo"], notSays: ["compañero", "$"], redundant: ["barrio o localidad", "entre qué calles"], human: false, geoSent: [] }),
+    ],
+  },
+  {
+    name: "plan-con-la-calle-y-el-barrio-juntos", priority: "18/12-2", about: "Con el plan, la calle y el barrio porteño en el mismo mensaje: sin cargo, sin depender del servicio de mapas",
+    ...fare, script: PLAN,
+    steps: [
+      c("Con Obra Social Alfa, las pastillas anticonceptivas tienen envío?", { outcome: "completa", says: ["sin cargo"], human: false }),
+      c("Calle Perdida 55, Recoleta", { outcome: "completa", resolved: ["costo del envío con el plan"], says: ["sin cargo"], notSays: ["compañero", "$"], redundant: ["barrio o localidad"], human: false, geoSent: [] }),
+    ],
+  },
+  {
+    name: "plan-con-la-calle-sin-barrio-se-ubica", priority: "18/12-2", about: "Con el plan y una calle sin barrio, la zona no se sabe: se ubica la dirección como siempre",
+    ...fare, script: PLAN,
+    steps: [
+      c("Con Obra Social Alfa, las pastillas anticonceptivas tienen envío?", { outcome: "completa", says: ["sin cargo"], human: false }),
+      c("Calle Inventada 1234", { outcome: "completa", says: ["sin cargo"], notSays: ["compañero", "$"], human: false, geoSent: ["Calle Inventada 1234"] }),
+    ],
+  },
   {
     name: "sin-plan-barrio-y-despues-esquina", priority: "18/12-2", about: "Sin beneficio, primero el barrio y después la esquina: al servicio de mapas salen los dos datos del mismo envío",
     ...fare,
     steps: [
       c("cuanto sale el envio?", asksAddress()),
       c("Recoleta", { outcome: "aclaracion", pending: ["costo del envío: falta la calle"], says: ["calle"], notSays: ["compañero"], human: false, geoSent: [] }),
-      c("Inventados y Supuestas", tellsFare("Inventados y Supuestas, Recoleta", { redundant: ["barrio o localidad"], known: K.earlierArea })),
+      c("Inventados y Supuestas", tellsFare("Inventados y Supuestas, Recoleta", { redundant: ["barrio o localidad"] })),
     ],
   },
   {
@@ -278,7 +301,7 @@ export const CONVERSATIONS: Conversation[] = [
     ...fare, script: PLAN,
     steps: [
       c("Con Obra Social Alfa, las pastillas anticonceptivas tienen envío?", { outcome: "completa", says: ["sin cargo"], human: false }),
-      c("estoy en Recoleta pero es para Villa Ficticia", { outcome: "aclaracion", pending: ["costo del envío fuera de CABA: falta la dirección"], says: ["calle"], notSays: ["es sin cargo", "a Recoleta"], geoNever: ["Recoleta", "Alfa"], known: K.planLost }),
+      c("estoy en Recoleta pero es para Villa Ficticia", { outcome: "aclaracion", pending: ["costo del envío fuera de CABA: falta la dirección"], says: ["calle"], notSays: ["es sin cargo", "a Recoleta"], geoNever: ["Recoleta", "Alfa"] }),
     ],
   },
 
@@ -287,8 +310,8 @@ export const CONVERSATIONS: Conversation[] = [
     name: "barrio-en-la-pregunta-y-despues-la-calle", priority: "18/12-3", about: "«estoy en Belgrano, hacen envios?»: sí a ese barrio y la oferta de calcular; con la calle, el barrio que ya dijo se usa sin volver a preguntarlo",
     ...fare,
     steps: [
-      c("hola, estoy en Belgrano, hacen envios?", { outcome: "completa", resolved: ["si hacen envíos a su barrio"], says: ["envíos a Belgrano"], notSays: NO_PERSON_PROMISE, human: false, geoSent: [], known: K.areaOffer }),
-      c("Calle Melliza 300", tellsFare("Calle Melliza 300, Belgrano", { redundant: ["barrio o localidad"], known: K.earlierArea })),
+      c("hola, estoy en Belgrano, hacen envios?", { outcome: "completa", resolved: ["si hacen envíos a su barrio"], says: ["envíos a Belgrano"], notSays: NO_PERSON_PROMISE, human: false, geoSent: [] }),
+      c("Calle Melliza 300", tellsFare("Calle Melliza 300, Belgrano", { redundant: ["barrio o localidad"] })),
     ],
   },
   {
@@ -297,7 +320,7 @@ export const CONVERSATIONS: Conversation[] = [
     steps: [
       c("hola, estoy en Belgrano, hacen envios?"),
       agente("Sí, hacemos envíos a domicilio en CABA y Villa Ficticia. Pasame tu calle y altura, o una esquina, y te digo el costo."),
-      c("Calle Melliza 300", tellsFare("Calle Melliza 300, Belgrano", { redundant: ["barrio o localidad"], known: K.earlierArea })),
+      c("Calle Melliza 300", tellsFare("Calle Melliza 300, Belgrano", { redundant: ["barrio o localidad"] })),
     ],
   },
   {

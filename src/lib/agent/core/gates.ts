@@ -42,7 +42,7 @@ import {
   MENU_LEAVE_ORDER_OPTIONS, MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION, PAUSE_LABEL, PAYMENT_LINK_REGEX, prescriptionLinkRegex, prescriptionMentionRegex,
 } from "./gate-patterns";
 import { talksPayment } from "./operator-matters";
-import { answersShippingAddress, asksShipping, shippingReason, shippingSaid, type ShippingReason } from "./shipping";
+import { answersShippingAddress, asksShipping, isShippingCostFollowUp, shippingReason, shippingSaid, type ShippingReason } from "./shipping";
 import { claimSignals, compiled, hasClaim, isInsisting, isMenuClosing, isUrgent, type ClaimSignals } from "./text-rules";
 import type { ConversationSnapshot, SnapshotMessage } from "./types";
 
@@ -239,6 +239,8 @@ export function runGates(s: ConversationSnapshot, attachmentAside = false): Gate
   const first = said.findIndex(asksShipping);
   if (first >= 0) return { action: "derive", gate: 14, reason: shippingReason(said.slice(first)), orderSummaryAllowed: true };
   if (answersShippingAddress(s)) return { action: "derive", gate: 14, reason: "SHIPPING_COST", orderSummaryAllowed: true };
+  // Ya se le dijo a dónde hay envíos y pregunta el costo sin nombrar el envío ("¿y cuánto sale?", "q valen?"): sigue siendo esa consulta (19/12).
+  if (isShippingCostFollowUp(s)) return { action: "derive", gate: 14, reason: "SHIPPING_COST", orderSummaryAllowed: true };
 
   return { action: "pass" };
 }

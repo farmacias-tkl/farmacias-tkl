@@ -132,7 +132,7 @@ test("lo que sale al servicio de mapas se compara entero, y lo que no puede sali
 // ── Las fallas conocidas ─────────────────────────────────────────────────────────────────────────
 const fake = (expect: TurnExpect, over: Partial<Decision>): { style: string; result: ConversationResult } => {
   const g = got(over);
-  return { style: "actual", result: { conversation: { ...order, name: "falsa", priority: "x" }, turns: [{ n: 1, said: "hola", expect, ...g, modelTasks: [], ...judge(expect, g) }] } };
+  return { style: "actual", result: { conversation: { ...order, name: "falsa", priority: "x" }, turns: [{ n: 1, said: "hola", expect, ...g, modelTasks: [], check: null, ...judge(expect, g) }] } };
 };
 
 test("una falla conocida queda como pendiente y no rompe", () => {
@@ -177,6 +177,12 @@ test("el banco: lo que no está marcado da lo esperado, y lo marcado sigue pendi
   const r = report(runs);
   assert.deepEqual(r.broken.map((b) => `${b.conversation} [${b.style}] turno ${b.turn} «${b.said}»: ${b.differences.join("; ")}`), []);
   assert.deepEqual(r.fixed.map((f) => `${f.conversation} [${f.style}] turno ${f.turn} ya da lo esperado: sacarle la marca «${f.known}»`), []);
+});
+
+test("cada respuesta del banco pasa la revisión antes de enviar con la misma foto: conectado, el agente no la descartaría", async () => {
+  await bank;
+  const dropped = runs.flatMap(({ style, result }) => result.turns.filter((turn) => turn.check !== null && !turn.check.startsWith("keep:")).map((turn) => `${result.conversation.name} [${style}] turno ${turn.n}: ${turn.check}`));
+  assert.deepEqual(dropped, []);
 });
 
 void Promise.all(pending).then(async () => {

@@ -30,11 +30,16 @@ export const NO_SHIPPING_DAYS_TEXT = "Domingos y feriados no hay envíos.";
 /** Las zonas mientras la hoja "Zonas de envío" no esté cargada. */
 export const DEFAULT_SHIPPING_ZONES: readonly string[] = ["CABA", "Munro", "San Miguel"];
 /** `plan`: con qué plan de envío sin cargo consulta, si es uno. */
-export const shippingInfoText = (zones: readonly string[], plan: string | null = null, byCode = false): string => byCode
+/** Con esto empieza la respuesta que dice el alcance: sirve para saber que ya se le dijo. */
+export const SHIPPING_COVERAGE_START = "hacemos envíos a";
+/** `to`: el barrio o la localidad que nombró, si ahí hay envíos con seguridad (19/12): se le contesta por ese lugar, sin la lista entera. */
+const coverageText = (zones: readonly string[], to: string | null): string => (to !== null ? `Sí, ${SHIPPING_COVERAGE_START} ${to}.`
+  : `Sí, ${SHIPPING_COVERAGE_START} domicilio en ${zones.length === 1 ? zones[0] : `${zones.slice(0, -1).join(", ")} y ${zones[zones.length - 1]}`}.`);
+export const shippingInfoText = (zones: readonly string[], plan: string | null = null, byCode = false, to: string | null = null): string => byCode
   // Con el costo calculado por el código (18/12): se le pide la calle y la altura, y el costo se lo dice el agente.
-  ? `${plan === null ? `Sí, hacemos envíos a domicilio en ${zones.length === 1 ? zones[0] : `${zones.slice(0, -1).join(", ")} y ${zones[zones.length - 1]}`}. ${SHIPPING_ASK_STREET}` : `${planShippingText(plan)} Si es fuera de CABA, ${SHIPPING_ASK_STREET.charAt(0).toLowerCase()}${SHIPPING_ASK_STREET.slice(1)}`}`
+  ? `${plan === null ? `${coverageText(zones, to)} ${SHIPPING_ASK_STREET}` : `${planShippingText(plan)} Si es fuera de CABA, ${SHIPPING_ASK_STREET.charAt(0).toLowerCase()}${SHIPPING_ASK_STREET.slice(1)}`}`
   :
-  `Sí, hacemos envíos a domicilio en ${zones.length === 1 ? zones[0] : `${zones.slice(0, -1).join(", ")} y ${zones[zones.length - 1]}`}. ${plan === null ? SHIPPING_ASK_ADDRESS : `${planAddressText(plan)}${SHIPPING_ASK_ADDRESS.slice(SHIPPING_ASK_ADDRESS_START.length)}`}`;
+  `${coverageText(zones, plan === null ? to : null)} ${plan === null ? SHIPPING_ASK_ADDRESS : `${planAddressText(plan)}${SHIPPING_ASK_ADDRESS.slice(SHIPPING_ASK_ADDRESS_START.length)}`}`;
 
 /** Con el plan anticonceptivos (17/12): dentro de CABA no hay costo que confirmar; afuera, como cualquier envío. */
 export const planAddressText = (plan: string): string => `${planShippingText(plan)} Si es fuera de CABA, ${SHIPPING_ASK_ADDRESS_START.charAt(0).toLowerCase()}${SHIPPING_ASK_ADDRESS_START.slice(1)}`;
@@ -60,7 +65,7 @@ export const asksShippingCost = (text: string): boolean => SHIPPING_COST.test(te
 export const asksOnlyShippingCost = (text: string): boolean => SHIPPING_COST.test(text)
   && text.replace(SHIPPING_COST, " ").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().split(/[^a-z0-9]+/).every((w) => w === "" || FILLER.has(w));
 /** "¿Y cuánto sale?", sin decir qué: es el del envío solo si se venía hablando del envío. */
-const ONLY_PRICE = new RegExp(`^\\s*(?:y\\s+)?(?:a\\s+)?cu[aá]nto\\s+(?:me\\s+|nos\\s+)?${PRICE_VERB}\\s*$`, "iu");
+const ONLY_PRICE = new RegExp(`^\\s*(?:y\\s+)?(?:(?:a\\s+)?cu[aá]n?to\\s+(?:me\\s+|nos\\s+)?${PRICE_VERB}|(?:q|qu[eé])\\s+(?:sale|salen|valen?|cuestan?|cobran))\\s*$`, "iu");
 /** Si hacen envíos y a dónde. */
 const SHIPPING_REACH = word(
   `(?:hacen|tienen|hay|realizan|hac[eé]s|ten[eé]s) (?:el |un )?(?:${SHIPPING}|repartos?|entregas)(?: a domicilio)?`
@@ -201,4 +206,24 @@ export function isGeneralShippingTurn(s: ConversationSnapshot, daysAnswered?: (s
     else if (!isFiller(sentence)) return false;
   }
   return general && !turn.some((m) => bringsAddress(m.text as string));
+}
+
+/**
+ * Ya se le dijo a dónde hay envíos, y ahora pregunta el costo y nada más ("¿y cuánto sale?", "Costo
+ * del envío", "q valen?") (19/12): es la misma consulta que sigue, no una nueva. Con el costo
+ * calculado por el código se le pide la dirección, sin repetir el alcance.
+ */
+export function isShippingCostFollowUp(s: ConversationSnapshot): boolean {
+  let from = s.messages.length;
+  while (from > 0 && (s.messages[from - 1].author === "customer" || s.messages[from - 1].isInternalNote)) from--;
+  const turn = s.messages.slice(from).filter((m) => !m.isInternalNote);
+  if (turn.length === 0 || turn.some((m) => m.text === null || m.attachment !== null || bringsAddress(m.text))) return false;
+  const told = s.messages.some((m, i) => i < from && m.author === "agent" && !m.isInternalNote && m.text !== null && (s.segmentStartAt === null || m.at >= s.segmentStartAt) && m.text.includes(SHIPPING_COVERAGE_START));
+  if (!told) return false;
+  let cost = false;
+  for (const sentence of turn.flatMap((m) => (m.text as string).split(SENTENCES))) {
+    if (!SHIPPING_REACH.test(sentence) && isGeneralSentence(sentence, true)) cost = true;
+    else if (!isFiller(sentence)) return false;
+  }
+  return cost;
 }

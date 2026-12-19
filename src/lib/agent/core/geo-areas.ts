@@ -52,4 +52,6 @@ const IN_CITY: SearchArea = { province: "02", partido: null, locality: null, who
 export const isPublicPlace = (name: string): boolean => AREAS.has(areaKey(name));
 /** El área de ese nombre. Si no está en la lista, se lo busca como una localidad de la provincia. */
 export const searchArea = (name: string): SearchArea => AREAS.get(areaKey(name)) ?? (isCityLocality(name) ? { ...IN_CITY, locality: name.trim() } : { province: "06", partido: null, locality: name.trim(), whole: false });
+/** Ese nombre como está en la lista pública ("nuñez" → "Núñez"). `null`: no está. */
+export const publicPlaceName = (name: string): string | null => { const area = AREAS.get(areaKey(name)); return area === undefined ? null : area.locality ?? area.partido ?? "CABA"; };
 export const samePlaceName = (a: string, b: string): boolean => areaKey(a) === areaKey(b);

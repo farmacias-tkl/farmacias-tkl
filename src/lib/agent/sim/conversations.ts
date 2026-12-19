@@ -21,6 +21,8 @@
  */
 import type { Decision } from "../core/decide";
 import type { ModelTask } from "../core/model";
+import { withOrderForm } from "../core/order-agent";
+import { revalidate } from "../core/revalidate";
 import type { AttachmentKind } from "../core/types";
 import { scriptedGeoClient, type GeoScript } from "../geo/scripted";
 import { rulesModel } from "../model/rules";
@@ -123,6 +125,8 @@ export interface TurnResult {
   note: string | null;
   modelTasks: ModelTask[];
   geoSent: string[];
+  /** Lo que dice la revisión antes de enviar, con la misma foto: es la que corre cuando el agente está conectado. `null`: no había nada que enviar. */
+  check: string | null;
   /** En qué se aparta de lo esperado. Vacío: coincide. */
   differences: string[];
   observed: ObservedOutcome;
@@ -197,7 +201,8 @@ export async function runConversation(conversation: Conversation, knowledge: Sim
     const reply = turn.decision.action === "reply" && turn.decision.text !== null ? turn.decision.text : null;
     const geoSent = (maps?.calls ?? []).flatMap((call) => (call.kind === "locate" ? [call.text] : []));
     const got = { decision: turn.decision, reply, note: turn.order.note, modelTasks: tasks, geoSent };
-    turns.push({ n: turns.length + 1, said: step.text ?? "(adjunto)", expect: step.expect, ...got, ...judge(step.expect, got) });
+    const checked = reply === null ? null : revalidate(turn.decision, withOrderForm(snapshot, turn.order.form), { knowledge: knowledge.source, branchNames: { ...knowledge.branchNames } }, turn.order.form);
+    turns.push({ n: turns.length + 1, said: step.text ?? "(adjunto)", expect: step.expect, ...got, check: checked === null ? null : `${checked.action}:${checked.reason}`, ...judge(step.expect, got) });
     // Lo que el agente contestó de verdad entra al historial del turno siguiente.
     if (reply !== null) { messages.push({ from: "agente", minute, text: reply }); minute += 1; }
   }
