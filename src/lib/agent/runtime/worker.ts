@@ -104,7 +104,7 @@ const configOf = (s: ConversationSnapshot, configVersion: number | null) => ({
  * Por qué una conversación con trabajo no se decidió. `ATTEMPTS`: ese mensaje ya tuvo sus intentos
  * y ninguno terminó. `GONE`: al decidir de nuevo, la conversación ya no se pudo leer.
  */
-type Skip = "STALE" | "BUDGET" | "SWITCHED_OFF" | "LEAK_GATE" | "LEAK_GATE_ERROR" | "ATTEMPTS" | "GONE";
+export type Skip = "STALE" | "BUDGET" | "SWITCHED_OFF" | "LEAK_GATE" | "LEAK_GATE_ERROR" | "ATTEMPTS" | "GONE";
 /** Después de estos no se sigue en la misma corrida: lo que quede pendiente lo toma la siguiente. */
 const STOPS: ReadonlySet<Skip> = new Set(["SWITCHED_OFF", "LEAK_GATE", "LEAK_GATE_ERROR"]);
 class Skipped extends Error { constructor(readonly why: Skip) { super(why); this.name = "Skipped"; } }

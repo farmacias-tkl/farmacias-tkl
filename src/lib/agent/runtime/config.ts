@@ -60,7 +60,17 @@ export const DEFAULT_RUNTIME_CONFIG: RuntimeConfig = {
 
 export const MAX_DAILY_CAP_MICRO_USD = 50_000_000;
 export const MAX_AGE_MINUTES = 120;
+export const MIN_RETENTION_DAYS = 1;
 export const MAX_RETENTION_DAYS = 30;
+
+/**
+ * Cuántos días se guarda el texto que generó el agente. Es lo que dice la configuración vigente.
+ * Si la última versión no se puede leer, o no hay ninguna, vale el plazo más corto: no saber el
+ * plazo no puede hacer que un texto se guarde, o se muestre, más de lo que eligió Dirección.
+ */
+export function retentionDaysOf(current: { config: RuntimeConfig | null } | null): number {
+  return current?.config?.retentionDays ?? MIN_RETENTION_DAYS;
+}
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const hasExactly = (o: Record<string, unknown>, keys: readonly string[]) => Object.keys(o).length === keys.length && keys.every((k) => Object.hasOwn(o, k));
@@ -97,7 +107,7 @@ export function parseRuntimeConfig(value: unknown): RuntimeConfig | null {
   if (!isObject(value.geo) || !hasExactly(value.geo, ACTIVE_MODES)) return null;
   const sombra = parseGeoUses(value.geo.sombra), sugerencias = parseGeoUses(value.geo.sugerencias), respuestas = parseGeoUses(value.geo.respuestas);
   if (!sombra || !sugerencias || !respuestas) return null;
-  if (!int(value.dailyCapMicroUsd, 0, MAX_DAILY_CAP_MICRO_USD) || !int(value.maxAgeMinutes, 1, MAX_AGE_MINUTES) || !int(value.retentionDays, 1, MAX_RETENTION_DAYS)) return null;
+  if (!int(value.dailyCapMicroUsd, 0, MAX_DAILY_CAP_MICRO_USD) || !int(value.maxAgeMinutes, 1, MAX_AGE_MINUTES) || !int(value.retentionDays, MIN_RETENTION_DAYS, MAX_RETENTION_DAYS)) return null;
   return {
     v: RUNTIME_CONFIG_VERSION, mode, topics: [...topics], replyStyle: value.replyStyle, scopes, agentSenderId, geo: { sombra, sugerencias, respuestas },
     dailyCapMicroUsd: value.dailyCapMicroUsd, maxAgeMinutes: value.maxAgeMinutes, retentionDays: value.retentionDays,

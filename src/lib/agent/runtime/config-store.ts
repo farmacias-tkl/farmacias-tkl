@@ -10,7 +10,7 @@
 import type { UserRole } from "@prisma/client";
 import { utcTimestampParam } from "../../call-center/metrics/business-time";
 import { canConfigureAgentRuntime } from "../../permissions";
-import { parseRuntimeConfig, type RuntimeConfig } from "./config";
+import { MIN_RETENTION_DAYS, parseRuntimeConfig, type RuntimeConfig } from "./config";
 import { isMissingAgentTables, type RuntimeDb } from "./store";
 
 export interface CurrentConfig {
@@ -64,11 +64,9 @@ export async function saveConfigLocked(tx: RuntimeDb, userId: string, document: 
   return { ok: true, number, previousMode: previous[0] === undefined ? null : parseRuntimeConfig(previous[0].document)?.mode ?? null };
 }
 
-export const DEFAULT_RETENTION_DAYS = 7;
-
 /** Vacía el texto de las decisiones más viejas que `retentionDays`. Devuelve cuántas filas vació. */
 export async function purgeTurnText(db: RuntimeDb, retentionDays: number, now: Date): Promise<number> {
-  const days = Number.isInteger(retentionDays) && retentionDays >= 1 ? retentionDays : DEFAULT_RETENTION_DAYS;
+  const days = Number.isInteger(retentionDays) && retentionDays >= MIN_RETENTION_DAYS ? retentionDays : MIN_RETENTION_DAYS;
   const cutoff = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
   try {
     return await db.$executeRawUnsafe(

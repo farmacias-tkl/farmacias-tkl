@@ -4,7 +4,7 @@
  *   npx tsx src/lib/agent/runtime/config.test.ts
  */
 import assert from "node:assert/strict";
-import { DEFAULT_RUNTIME_CONFIG, EMOZION_ACCOUNT_ID, effectiveMode, engineConfig, geoUsesOf, parseRuntimeConfig, type RuntimeConfig } from "./config";
+import { DEFAULT_RUNTIME_CONFIG, EMOZION_ACCOUNT_ID, MIN_RETENTION_DAYS, effectiveMode, engineConfig, geoUsesOf, parseRuntimeConfig, retentionDaysOf, type RuntimeConfig } from "./config";
 
 let passed = 0;
 const failures: string[] = [];
@@ -42,6 +42,14 @@ test("el alcance solo puede nombrar la cuenta que acepta la ingesta, y un inbox 
   assert.equal(parseRuntimeConfig(valid({ scopes: [{ accountId: "99", inboxId: "53", channel: "whatsapp" }] })), null);
   assert.equal(parseRuntimeConfig(valid({ scopes: [{ accountId: "22", inboxId: "53", channel: "whatsapp" }, { accountId: "22", inboxId: "53", channel: "telegram" }] })), null);
   assert.equal(parseRuntimeConfig(valid({ scopes: [{ accountId: "22", inboxId: "53", channel: "whatsapp" }, { accountId: "22", inboxId: "53", channel: "whatsapp" }] })), null);
+});
+
+test("cuánto se guarda el texto: lo que dice la configuración vigente; si no se puede leer o no hay ninguna, el plazo más corto, nunca uno más largo", () => {
+  assert.equal(MIN_RETENTION_DAYS, 1);
+  assert.equal(retentionDaysOf({ config: { ...DEFAULT_RUNTIME_CONFIG, retentionDays: 3 } }), 3);
+  // La última versión guardada no tiene la forma de una configuración: no se sabe el plazo que eligió Dirección.
+  assert.equal(retentionDaysOf({ config: null }), 1);
+  assert.equal(retentionDaysOf(null), 1);
 });
 
 test("el modo que vale es el más bajo entre la variable del servidor y la configuración; sin configuración, apagado", () => {

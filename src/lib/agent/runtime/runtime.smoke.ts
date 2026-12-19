@@ -743,6 +743,24 @@ async function main() {
       assert.equal(r.mode, "apagado"); assert.ok(r.purged > 0); assert.equal(r.ran, 0);
     });
 
+    await check("si la configuración vigente no se puede leer, el texto se vacía y se oculta con el plazo más corto: nunca se guarda más de lo que eligió Dirección", async () => {
+      const { recentTurns } = await import("./config-store");
+      const kept = (await q<{ document: string }>(`SELECT document::text AS document FROM "AgentRuntimeConfig" WHERE number = 7`))[0].document;
+      await x(`UPDATE "AgentRuntimeConfig" SET document = '{"roto": true}'::jsonb WHERE number = 7`);
+      assert.equal((await loadCurrentConfig(db))?.config, null);
+      // Una decisión de hace dos días: con el plazo de un día que había elegido Dirección ya venció; con el de siete no.
+      await x(`UPDATE "AgentTurn" SET "createdAt" = timezone('utc', now()) - interval '2 days' WHERE "conversationId" = 'p2'`);
+      const withText = `SELECT count(*) AS n FROM "AgentTurn" WHERE "conversationId" = 'p2' AND ("text" IS NOT NULL OR decision IS NOT NULL)`;
+      assert.ok(await n(withText) > 0);
+      const { retentionDaysOf } = await import("./config");
+      const shown = await recentTurns(db, { limit: 50, retentionDays: retentionDaysOf(await loadCurrentConfig(db)), now: new Date() });
+      assert.equal(shown.some((t) => t.conversationId === "p2" && (t.text !== null || t.note !== null)), false);
+      const r = await sweep(production({ now: () => new Date(), enteredAt: new Date() }), { limit: 10 });
+      assert.equal(r.mode, "apagado"); assert.ok(r.purged > 0); assert.equal(r.ran, 0);
+      assert.equal(await n(withText), 0);
+      await x(`UPDATE "AgentRuntimeConfig" SET document = $1::jsonb WHERE number = 7`, kept);
+    });
+
     // ── La prueba de fuga como condición (21/12) ─────────────────────────────────────────
     await check("sin una prueba de fuga aprobada y vigente no sale nada al modelo, tampoco en sombra, y queda registrado por qué", async () => {
       assert.equal(await saveCfg(db, shadowConfig(), "u-1"), 8);

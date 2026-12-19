@@ -26,8 +26,8 @@ import { insurersFingerprint } from "../leak-test/identity";
 import type { ModelCallRecorder, ModelCallSource } from "../usage/record";
 import type { SimKnowledge } from "../sim/runner";
 import { loadRuntimeSpend, runtimeBudget } from "./budget";
-import { EMOZION_ACCOUNT_ID, effectiveMode, engineConfig, geoUsesOf, type ConfigMode } from "./config";
-import { DEFAULT_RETENTION_DAYS, loadCurrentConfig, purgeTurnText } from "./config-store";
+import { EMOZION_ACCOUNT_ID, effectiveMode, engineConfig, geoUsesOf, retentionDaysOf, type ConfigMode } from "./config";
+import { loadCurrentConfig, purgeTurnText } from "./config-store";
 import { guardModel } from "./guard";
 import type { RuntimeRoot } from "./store";
 import { isMissingAgentTables, pendingConversations, requeueUnnoted } from "./store";
@@ -163,7 +163,7 @@ async function purgeExpired(p: Pick<ProductionDeps, "db" | "now">): Promise<{ pu
     const there = await p.db.$queryRawUnsafe<Array<{ ok: boolean }>>(`SELECT to_regclass('public."AgentTurn"') IS NOT NULL AND to_regclass('public."AgentRuntimeConfig"') IS NOT NULL AS ok`);
     if (there[0]?.ok !== true) return null;
     const current = await loadCurrentConfig(p.db);
-    return { current, purged: await purgeTurnText(p.db, current?.config?.retentionDays ?? DEFAULT_RETENTION_DAYS, p.now()) };
+    return { current, purged: await purgeTurnText(p.db, retentionDaysOf(current), p.now()) };
   } catch (e) {
     if (isMissingAgentTables(e)) return null;
     throw e;

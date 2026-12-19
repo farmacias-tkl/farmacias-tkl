@@ -4,8 +4,9 @@ import { loginRedirectFor } from "@/lib/callback-url";
 import { prisma } from "@/lib/prisma";
 import { canConfigureAgentRuntime, canViewAgentOperation } from "@/lib/permissions";
 import { loadRuntimeSpend, runtimeBudget } from "@/lib/agent/runtime/budget";
-import { CONFIG_TOPICS, DEFAULT_RUNTIME_CONFIG, EMOZION_ACCOUNT_ID, effectiveMode, type ConfigMode } from "@/lib/agent/runtime/config";
-import { DEFAULT_RETENTION_DAYS, loadCurrentConfig, recentTurns, turnTotals, type CurrentConfig, type TurnRow } from "@/lib/agent/runtime/config-store";
+import { CONFIG_TOPICS, DEFAULT_RUNTIME_CONFIG, EMOZION_ACCOUNT_ID, effectiveMode, retentionDaysOf, type ConfigMode } from "@/lib/agent/runtime/config";
+import { loadCurrentConfig, recentTurns, turnTotals, type CurrentConfig, type TurnRow } from "@/lib/agent/runtime/config-store";
+import { SKIP_TEXT } from "@/lib/agent/runtime/skip-text";
 import { runtimeMode } from "@/lib/agent/runtime/trigger";
 import { ACTION_LABELS, REASON_LABELS } from "@/lib/agent/try/display";
 import { loadLeakClearance } from "@/lib/agent/eval/assemble";
@@ -20,11 +21,7 @@ const TOPIC_TEXT: Record<string, string> = {
   tienda_online: "Tienda online", medios_de_pago: "Medios de pago", promociones: "Promociones", atencion_por_chat: "Atención por chat", pedidos_y_pagos: "Pedidos y pagos",
 };
 const STATUS_TEXT: Record<string, string> = { DECIDIDO: "Decidido", REEMPLAZADO: "Reemplazado por un mensaje posterior", DESCARTADO: "Descartado", FALLO: "Fallo técnico" };
-const CHECK_TEXT: Record<string, string> = {
-  LEAK_GATE: "La prueba de fuga no está aprobada y vigente: no se mandó al modelo", LEAK_GATE_ERROR: "No se pudo comprobar la prueba de fuga: no se mandó al modelo",
-  STALE: "El mensaje ya era viejo: no se decidió", BUDGET: "Sin margen en el tope de gasto del día: no se decidió", SWITCHED_OFF: "El agente se apagó mientras decidía",
-  HUMAN_ASSIGNED: "Una persona tomó la conversación",
-};
+const CHECK_TEXT: Record<string, string> = { ...SKIP_TEXT, HUMAN_ASSIGNED: "Una persona tomó la conversación" };
 const usd = (microUsd: number) => `USD ${(microUsd / 1_000_000).toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const when = new Intl.DateTimeFormat("es-AR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", timeZone: "America/Argentina/Buenos_Aires" });
 const label = (map: Readonly<Record<string, string>>, key: string | null) => (key === null ? "—" : Object.hasOwn(map, key) ? map[key] : key);
@@ -64,7 +61,7 @@ export default async function AgentOperationPage() {
   let spent: number | null = null;
   try {
     current = await loadCurrentConfig(prisma);
-    const retentionDays = current?.config?.retentionDays ?? DEFAULT_RETENTION_DAYS;
+    const retentionDays = retentionDaysOf(current);
     [turns, totals] = await Promise.all([recentTurns(prisma, { limit: 50, retentionDays, now }), turnTotals(prisma, new Date(now.getTime() - 24 * 60 * 60 * 1000))]);
     spent = runtimeBudget(await loadRuntimeSpend(prisma, now), current?.config?.dailyCapMicroUsd ?? 0).spentMicroUsd;
   } catch {
@@ -140,7 +137,7 @@ export default async function AgentOperationPage() {
           <section className="mt-6 rounded-lg border border-gray-200 bg-white p-4">
             <h2 className="text-sm font-semibold text-gray-800">Últimas decisiones</h2>
             <p className="mt-1 text-xs text-gray-500">
-              El texto es lo que el agente habría mandado; no le llegó a nadie. Se guarda {config?.retentionDays ?? DEFAULT_RETENTION_DAYS} días y después se vacía.
+              El texto es lo que el agente habría mandado; no le llegó a nadie. Se guarda {retentionDaysOf(current)} {retentionDaysOf(current) === 1 ? "día" : "días"} y después se vacía.
             </p>
             {turns.length === 0 ? <p className="mt-2 text-sm text-gray-500">Todavía no hay decisiones.</p> : <ul className="mt-2">{turns.map((t) => <Turn key={t.id} t={t} />)}</ul>}
           </section>
