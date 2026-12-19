@@ -17,6 +17,7 @@ import { withoutDates, withoutDays } from "./asked-day";
 import { isClosingOnly } from "./closing";
 import { placeText } from "./geo-place";
 import { isGreetingOnly } from "./greeting";
+import { asksNearness } from "./nearness";
 import { planShippingText } from "./plans";
 import { PRICE_ASK_TEXT, readPriceTurn } from "./price-inquiry";
 import { asksFarePlace, saysFare, SHIPPING_ASK_STREET } from "./shipping-fare";
@@ -186,6 +187,8 @@ export function answersShippingAddress(s: ConversationSnapshot): boolean {
   const next = s.messages.findIndex((m, i) => i > asked && m.author !== "customer" && !m.isInternalNote);
   return run.some(({ index, text }) => {
     if (asksForProduct([s.messages[index]], null) || matterInText(text) !== null || insistsInText(text)) return false;
+    // Una pregunta nueva por la sucursal más cercana no contesta la dirección del envío, aunque traiga una calle (segunda pasada, 22/12).
+    if (asksNearness(text) && !asksShipping(text)) return false;
     if (bringsAddress(text)) return true;
     return (next === -1 || index < next) && text.trim() !== "" && !ASKS.test(text) && !NOT_YET.test(text) && !isGreetingOnly(text) && !isClosingOnly(text);
   });

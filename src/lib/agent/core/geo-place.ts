@@ -12,7 +12,7 @@
  * No usa el detector de direcciones del filtro de datos personales: es otro módulo, y el
  * filtro (y la huella de la prueba de fuga) no cambian con este.
  */
-import { areaKey, isCityLocality, isPublicPlace } from "./geo-areas";
+import { areaKey, isCityLocality, isPublicPlace, searchArea } from "./geo-areas";
 
 export interface PlaceText {
   text: string;
@@ -121,6 +121,27 @@ export function onlyPlace(place: PlaceText): boolean {
   return street.split(/\s+(?:y|e|esquina|esq\.?)\s+/i).every((side) => !NAMES_PERSON(side) && streetAlone(side.replace(/\s+(?:n(?:ro|°|º)?\.?\s*)?\d{1,5}$/i, "")));
 }
 
+/** Con lo que arranca una corrección, con o sin un "no" adelante ("no, perdón, es en…", "mejor en…"): lo que sigue se afirma. */
+const CORRECTS_FIRST = /^[\s,.:;!¡-]*(?:(?:no|ah|uy|bueno)[\s,.:;!-]+)*(?:perdon\p{L}*|disculp\p{L}*|mejor(?: dicho)?|al final|en realidad|digo|quise decir|me equivoque|corrijo)(?!\p{L})/u;
+const NEGATION = /(?<!\p{L})(?:no|ni|nunca|tampoco|jamas)(?!\p{L})/u;
+/**
+ * ¿Esa cláusula NIEGA lo que nombra? (segunda pasada, 22/12). «No vive en Recoleta», «ya no es en…», «ni en…»: el lugar que nombra no es
+ * donde está ni a dónde va. Es el control común de todas las lecturas de un lugar (la localidad de una dirección, el destino de un envío,
+ * las sucursales de una localidad). Un "no" que abre una corrección («no, perdón, es en Munro») no niega lo que sigue.
+ */
+export const denies = (clause: string): boolean => NEGATION.test(fold(clause).replace(CORRECTS_FIRST, ""));
+/** El texto partido en cláusulas (hasta una coma, un punto o un "pero", "sino", "aunque"), cada una con su separador. */
+export const clausesOf = (text: string): string[] => text.match(/(?:(?!\s+(?:pero|sino|aunque)\s)[^,.;:!\n])+(?:[,.;:!\n]+|\s+(?=(?:pero|sino|aunque)\s)|$)\s*/giu)?.filter((clause) => clause.trim() !== "") ?? [];
+/** Lo que el texto afirma: sin las cláusulas que niegan. */
+export const affirmed = (text: string): string => clausesOf(text).filter((clause) => !denies(clause)).join("");
+
+/** ¿Ese nombre es el área entera (la ciudad, un partido) donde está el otro? "Recoleta, CABA" no cambia Recoleta por la ciudad. */
+function contains(whole: string, part: string): boolean {
+  const outer = searchArea(whole), inner = searchArea(part);
+  if (!outer.whole || outer.province !== inner.province) return false;
+  return outer.partido === null ? inner.province === "02" : inner.partido === outer.partido;
+}
+
 /** El tramo sin lo que lo introduce ("vivo en", "mandalo a"). Dice además si alguna de esas entradas habla de un lugar. */
 function withoutLead(segment: string): { rest: string; where: boolean } {
   let rest = segment.trim().replace(/^[\s,.:;!¡-]+/, "");
@@ -185,15 +206,20 @@ export function placeText(message: string, known: readonly string[] = [], recipi
   // El mensaje nombra a quien recibe («…, Pilar, mi hermana»): un nombre suelto después de la calle puede ser esa persona, aunque también
   // sea el nombre de una localidad. No queda como la localidad, salvo que diga que es ahí («en Pilar»): se le pregunta.
   const recipient = recipientSaid || namesRecipient(whole);
+  // Vale la última que afirmó (segunda pasada, 22/12): «…, Recoleta, perdón, mejor en Villa Ficticia» es Villa Ficticia, y una que niega
+  // («…, no es en Recoleta») no cuenta. Más allá de los dos tramos que siguen a la calle solo corrige una localidad conocida.
   const withLocality = (street: string, tail: string, next: number): PlaceText => {
-    let unsure = false;
-    for (const part of [tail, ...segments.slice(next, next + 2)]) {
-      if (part.trim() === "" || personal(part)) continue;
-      const said = localityIn(part, (name) => isKnown(name) || isCityLocality(name));
-      if (said !== null && said !== "unsure" && recipient && !withoutLead(part).where) { unsure = true; continue; }
-      if (said === "unsure") unsure = true;
-      else if (said !== null) return { text: `${street}, ${said.name}`, kind: "address", locality: said.name };
-    }
+    let unsure = false, chosen: string | null = null;
+    [tail, ...segments.slice(next)].forEach((part, at) => {
+      if (part.trim() === "" || personal(part) || denies(part)) return;
+      const said = localityIn(part.replace(/^[\s,.:;!¡-]*(?:mejor|digo|perd[oó]n|es|queda|ser[ií]a)\s+(?=(?:es\s+)?(?:en|por)\s)/iu, ""), (name) => isKnown(name) || isCityLocality(name));
+      if (said === null) return;
+      if (said === "unsure") { if (at <= 2 && chosen === null) unsure = true; return; }
+      if (recipient && !withoutLead(part).where) { if (at <= 2 && chosen === null) unsure = true; return; }
+      if (chosen !== null && contains(said.name, chosen)) return;
+      chosen = said.name; unsure = false;
+    });
+    if (chosen !== null) return { text: `${street}, ${chosen}`, kind: "address", locality: chosen };
     return { text: street, kind: "address", ...(unsure ? { unsure: true as const } : {}) };
   };
   let found: PlaceText | null = null;
@@ -231,8 +257,11 @@ export function placeText(message: string, known: readonly string[] = [], recipi
     if (personal(segment)) continue;
     // Un barrio o una referencia. Un nombre suelto puede ser el de una persona: sale solo si la planilla
     // lo conoce, si dice dónde ("vivo en…", "cerca de…") o si nombra un tipo de lugar ("Hospital…"). La casa de alguien no.
-    if (area === null && isName(rest) && (isKnown(rest) || ((where || HAS_PLACE_WORD.test(fold(rest))) && !namesRecipient(rest) && !HOME_OF.test(fold(rest))))) {
-      area = { text: rest.trim(), kind: "area" };
+    // Una cláusula que niega («no es en Recoleta») no dice dónde queda.
+    if (denies(segment)) continue;
+    if (isName(rest) && (isKnown(rest) || ((where || HAS_PLACE_WORD.test(fold(rest))) && !namesRecipient(rest) && !HOME_OF.test(fold(rest))))) {
+      if (area === null) area = { text: rest.trim(), kind: "area" };
+      // Para la calle que viene después vale el último barrio que dijo, no el primero (segunda pasada, 22/12).
       if (isKnown(rest)) before = rest.trim();
     }
   }

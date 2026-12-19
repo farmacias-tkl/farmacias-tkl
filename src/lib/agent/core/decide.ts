@@ -846,6 +846,9 @@ export function fareTurn(s: ConversationSnapshot, knowledge: KnowledgeSource, fo
   if (turn.length === 0) return null;
   const text = turn.map((m) => m.text as string).join("\n");
   if (matterInText(text) !== null || insistsInText(text)) return null;
+  // Una pregunta nueva por la sucursal más cercana termina la espera del envío (segunda pasada, 22/12): la calle que trae es para esa pregunta,
+  // no la dirección del envío. No se cotiza ni se le suma el barrio que había dado para el envío.
+  if (turn.some((m) => asksNearness(m.text as string)) && !turn.some((m) => asksShipping(m.text as string))) return null;
   const waiting = previous !== null && asksShippingAddress(previous);
   const address = bringsAddress(text);
   const places = knownPlaces(knowledge);

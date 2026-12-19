@@ -1176,6 +1176,66 @@ export const CONVERSATIONS: Conversation[] = [
       c(said[said.length - 1], { outcome: "aclaracion", geoSent: ["Avenida Falsa 800, Villa Ficticia"], note: ["zona Villa Ficticia"], noteNot: ["no se pudo ubicar"] }),
     ],
   })),
+  // ── Clase 4, segunda pasada (22/12) · Las regresiones que informó Codex respecto de la base ──────
+  // Un lugar negado no es el destino; vale el último que afirmó; y una pregunta nueva por la sucursal más cercana no es la dirección del envío.
+  ...((): Conversation[] => {
+    const inTown = { ok: true as const, point: { lat: -34.56, lng: -58.51 }, precise: true, areas: ["Villa Ficticia", "Partido Inventado", "Buenos Aires"] };
+    const geo: GeoScript = { ...PLACES, places: { ...PLACES.places, "Calle Melliza 300, Villa Ficticia": inTown, "Calle Melliza 300, Recoleta": NEAR_POINT } };
+    const order = { knowledge: "envio_costo" as const, base: DEFAULT_BASE, state: GEOREF, geo, script: { ...reads(["otra"], { intent: "pedido" }), extract: QUANTITIES } };
+    return [
+      ...["Es para mi hermana. No vive en Recoleta, vive en Munro", "Es para mi hermana, que no vive en Recoleta sino en Munro", "Es para mi hermana, no para Recoleta: vive en Munro", "No es para Recoleta, es para Munro", "Es para mi hermana.  Ella no queda por Recoleta; queda por Munro"].map((text, i): Conversation => ({
+        name: `destino-negado-no-es-el-destino-con-el-plan-${i + 1}`, about: `Lo que informó Codex: con el plan, «${text}». Recoleta está negada: no se confirma el envío sin cargo a Recoleta`,
+        ...fare, script: PLAN,
+        steps: [
+          c("Con Obra Social Alfa, las pastillas anticonceptivas tienen envío?", { outcome: "completa", says: ["sin cargo"], human: false }),
+          c(text, { outcome: "aclaracion", says: ["calle"], notSays: ["a Recoleta", "es sin cargo"], human: false, geoSent: [] }),
+        ] })),
+      { name: "destino-negado-con-un-ahora-pasa-a-una-persona", about: "Con «ahora» en el medio la consulta pasa a una persona (queda como pendiente del envío): lo que importa acá es que no se promete el envío sin cargo a Recoleta",
+        ...fare, script: PLAN,
+        steps: [
+          c("Con Obra Social Alfa, las pastillas anticonceptivas tienen envío?", { outcome: "completa", says: ["sin cargo"], human: false }),
+          c("Es para mi hermana. Ya no está en Recoleta, ahora vive en Munro", { outcome: "derivacion", notSays: ["a Recoleta", "es sin cargo"], human: true, geoSent: [] }),
+        ] },
+      { name: "destino-negado-en-otro-mensaje-deja-sin-efecto-el-anterior", about: "Dijo Recoleta y después lo niega, sin decir otro lugar: Recoleta deja de valer y no se confirma el envío sin cargo",
+        ...fare, script: PLAN,
+        steps: [
+          c("Con Obra Social Alfa, las pastillas anticonceptivas tienen envío?", { outcome: "completa", says: ["sin cargo"], human: false }),
+          c("Es para Recoleta"),
+          c("perdón, no es para Recoleta", { outcome: "aclaracion", says: ["calle"], notSays: ["a Recoleta", "es sin cargo"], human: false, geoSent: [] }),
+        ] },
+      { name: "destino-afirmado-despues-de-negar-otro-si-vale", about: "El control: niega uno y afirma otro de la ciudad. Vale el que afirmó",
+        ...fare, script: PLAN,
+        steps: [
+          c("Con Obra Social Alfa, las pastillas anticonceptivas tienen envío?", { outcome: "completa", says: ["sin cargo"], human: false }),
+          c("No es para Munro, es para Recoleta", { outcome: "completa", says: ["Recoleta", "sin cargo"], notSays: ["Munro"], human: false, geoSent: [] }),
+        ] },
+      ...[["Recoleta", "Villa Ficticia", "Calle Melliza 300"], ["en Recoleta", "no, en Villa Ficticia", "Calle Melliza 300"], ["Recoleta", "Villa Ficticia, Calle Melliza 300"]].map((said, i): Conversation => ({
+        name: `destino-en-un-pedido-vale-el-ultimo-barrio-${i + 1}`, about: "Lo que informó Codex: en un pedido con envío dice un barrio, después otro, y después la calle. La ficha lleva el último, no el primero",
+        ...order,
+        steps: [
+          c("Quiero dos jarabe inventado con envío a domicilio", { outcome: "aclaracion", says: ["dirección"], geoSent: [] }),
+          ...said.slice(0, -1).map((text) => c(text)),
+          c(said[said.length - 1], { outcome: "aclaracion", geoSent: ["Calle Melliza 300, Villa Ficticia"], geoNever: ["Recoleta"], note: ["zona Villa Ficticia"], noteNot: ["zona CABA", "Ámbar"] }),
+        ] })),
+      ...["Calle Melliza 300, Recoleta, perdón, mejor en Villa Ficticia", "Calle Melliza 300, Recoleta. Perdón, es en Villa Ficticia", "Calle Melliza 300 en Recoleta, digo, en Villa Ficticia"].map((text, i): Conversation => ({
+        name: `destino-corregido-despues-de-la-calle-${i + 1}`, about: `Lo que informó Codex: «${text}». La corrección que sigue a la calle vale: no se cotiza para Recoleta`,
+        ...fare, geo,
+        steps: [
+          c("¿Cuánto sale el envío?", asksAddress()),
+          // Villa Ficticia tiene envío y no tiene una tarifa cargada: el costo lo confirma una persona.
+          c(text, { outcome: "derivacion", says: ["Villa Ficticia"], notSays: ["$"], human: true, geoSent: ["Calle Melliza 300, Villa Ficticia"], geoNever: ["Recoleta"], note: ["zona Villa Ficticia"], noteNot: ["zona CABA", "6.000"] }),
+        ] })),
+      ...["¿Qué sucursal tengo cerca de Calle Melliza 300?", "Y cuál es la sucursal más cercana a Calle Melliza 300?", "mejor lo retiro. que sucursal me queda cerca de Calle Melliza 300"].map((text, i): Conversation => ({
+        name: `destino-el-barrio-del-envio-no-es-el-de-la-cercania-${i + 1}`, about: "Lo que informó Codex: dio el barrio para el envío y después pregunta qué sucursal le queda cerca de una calle. No se cotiza, y la calle no sale con ese barrio",
+        ...fare, geo,
+        steps: [
+          c("¿Hacen envíos?", asksAddress()),
+          c("Belgrano", { outcome: "aclaracion", says: ["calle"], notSays: ["$"], geoSent: [] }),
+          // Es otra consulta: la calle sale sola, hay más de una con ese nombre, y se le pregunta el barrio para la cercanía.
+          c(text, { outcome: "aclaracion", says: ["barrio o localidad"], notSays: ["$", "sin cargo", "costo"], human: false, geoSent: ["Calle Melliza 300"], geoNever: ["Belgrano"] }),
+        ] })),
+    ];
+  })(),
   // ── Clase 5 (Dirección, 21/12) · Cantidades, productos y modalidad en un mismo mensaje ───────────
   // Que el código lea una cosa del mensaje (la modalidad, la sucursal) no deja sin leer lo demás: si nombra un producto del pedido, lo lee el modelo también.
   ...((): Conversation[] => {

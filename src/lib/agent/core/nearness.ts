@@ -6,6 +6,7 @@
  * coincidencia se le pide la calle y la altura: no pasa a una persona por eso.
  */
 import { joinNames } from "./branch-list";
+import { affirmed } from "./geo-place";
 import { branchLabel } from "./hours-text";
 
 const fold = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
@@ -74,8 +75,7 @@ export function knownPlaceIn(text: string, known: readonly string[]): string | n
  * («no es en Villa Ficticia», «ni en…», «nunca…») no es donde está: no cuenta. «No es en Recoleta, es en Villa Ficticia» afirma la segunda.
  */
 export function affirmedPlaceIn(text: string, known: readonly string[]): string | null {
-  const clauses = text.split(/[.,;:!?¿¡\n]+|\s+(?:pero|sino|aunque)\s+/i).filter((clause) => !/(?<![\p{L}])(?:no|ni|nunca|tampoco|jam[aá]s)(?![\p{L}])/iu.test(clause));
-  return knownPlaceIn(clauses.join(" . "), known);
+  return knownPlaceIn(text.split(/[?¿¡]+/).map(affirmed).join(" . "), known);
 }
 
 /** Lo que sigue a "cerca de", "estoy en", "por": donde puede estar una calle y altura. Sin signos de pregunta. */

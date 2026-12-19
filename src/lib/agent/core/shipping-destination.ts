@@ -16,7 +16,7 @@
  * El control de "nombra a alguien" es uno solo, el de geo-place.ts.
  */
 import { areaKey, publicPlaceName } from "./geo-areas";
-import { namesRecipient, placeText, type PlaceText } from "./geo-place";
+import { clausesOf, denies, namesRecipient, placeText, type PlaceText } from "./geo-place";
 import { shippingPlace } from "./shipping-fare";
 
 /** "…pero es para Villa Ficticia", "el envío sería a Munro": el envío va a otro lado que donde está. */
@@ -37,7 +37,12 @@ const LEAD = /^\s*(?:(?:perd[oó]n(?:ame|á)?|no|ah|uy|disculp[aáe]n?|bueno|igu
 const BETTER = /^mejor\s+(?:es\s+|ser[ií]a\s+)?(?:en|para|a)\s+([^,.;?!¿¡\n]+)/iu;
 /** Dónde está quien lo recibe, dicho como un lugar: "vive en…", "está en…", "queda en…". */
 const LIVES = /(?<!\p{L})(?:viven?|est[aá]n?|quedan?)\s+(?:en|por)\s+([^,.;?!¿¡\n]+)/iu;
-const livesIn = (text: string, known: readonly string[]): string | null => { const m = LIVES.exec(text); return m === null ? null : areaOf(placeText(m[1], known), known); };
+/** El último lugar donde dice que está, no el primero («estaba en Recoleta, ahora vive en Munro»). Lo que niega ya no llega acá. */
+const livesIn = (text: string, known: readonly string[]): string | null => {
+  let area: string | null = null;
+  for (const m of text.matchAll(new RegExp(LIVES.source, "giu"))) area = areaOf(placeText(m[1], known), known) ?? area;
+  return area;
+};
 const plain = (text: string): string => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/[\s.!]+$/, "").trim();
 
 /** Con lo que se corrige en la misma línea, después de una coma o de un punto: "…, perdón, …", "…. Mejor en …". Una negación ("no para…") no lo es. */
@@ -73,7 +78,14 @@ export function areaSaid(text: string, known: readonly string[] = [], recipient 
   let said: { area: string | null; elsewhere: boolean } = { area: null, elsewhere: false };
   // Sobre todo lo que escribió, no sobre la oración: "Es para Pilar. Es mi hermana." nombra a una persona.
   const person = recipient || namesRecipient(text);
-  for (const { raw, corrects: later } of partsOf(text, known)) {
+  for (const { raw: all, corrects: later } of partsOf(text, known)) {
+    // Un lugar negado no es el destino (segunda pasada, 22/12): «No vive en Recoleta, vive en Munro» dice Munro. Lo que niega se saca antes de
+    // leer; y si lo negado era un destino («no es para Recoleta») y no afirma otro, lo que había dicho antes deja de valer.
+    const clauses = clausesOf(all);
+    const denied = clauses.filter(denies).map((clause) => clause.replace(/(?<!\p{L})(?:ya\s+)?(?:no|ni|nunca|tampoco|jam[aá]s)(?!\p{L})/giu, " ").trim()).filter((clause) => clause !== "");
+    const raw = denied.length === 0 ? all : clauses.filter((clause) => !denies(clause)).join("");
+    if (denied.some((clause) => { const was = areaSaid(clause, known, person); return was.area !== null || was.elsewhere; })) said = { area: null, elsewhere: true };
+    if (raw.trim() === "") continue;
     const corrects = later || (LEAD.exec(raw)?.[0] ?? "").trim() !== "";
     const line = raw.replace(LEAD, "");
     const other = ELSEWHERE.exec(line) ?? BETTER.exec(line);

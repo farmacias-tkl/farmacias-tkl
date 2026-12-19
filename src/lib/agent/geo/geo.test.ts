@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { deliveryQuote, haversineKm, mapLink, nearestBranches, zoneOf, type DeliveryZone } from "../core/geo";
-import { answeredPlace, onlyPlace, PLACE_ASKS, placeAt, placeText } from "../core/geo-place";
+import { answeredPlace, onlyPlace, PLACE_ASKS, placeAt, placeText, affirmed, denies } from "../core/geo-place";
 
 let passed = 0;
 const failures: string[] = [];
@@ -137,6 +137,36 @@ test("el link al mapa lleva el recorrido desde la sucursal de salida, sin clave"
   const link = mapLink({ lat: -34.6, lng: -58.4 }, "Calle Inventada 1234, Villa Ficticia");
   assert.equal(link, "https://www.google.com/maps/dir/?api=1&origin=-34.6%2C-58.4&destination=Calle%20Inventada%201234%2C%20Villa%20Ficticia&travelmode=driving");
   assert.ok(!/key=/.test(link));
+});
+
+test("clases 3 y 4, segunda pasada (22/12): un lugar negado no cuenta, y de dos localidades vale la última que afirmó", () => {
+  for (const clause of ["no vive en Recoleta", "No es en Recoleta", "ya no está en Recoleta", "ni en Recoleta", "nunca fue en Recoleta", "tampoco   queda por Recoleta"]) assert.equal(denies(clause), true, clause);
+  // Un "no" que abre una corrección no niega lo que sigue; y lo que no trae una negación, tampoco.
+  for (const clause of ["no, perdón, es en Munro", "no perdon en munro", "No, mejor en Munro", "es en Munro", "Munro", "Calle Inventada 1234"]) assert.equal(denies(clause), false, clause);
+  assert.equal(/Recoleta/.test(affirmed("No vive en Recoleta, vive en Munro")), false);
+  assert.equal(/Munro/.test(affirmed("No vive en Recoleta, vive en Munro")), true);
+  assert.equal(/Recoleta/.test(affirmed("Vive en Munro pero no en Recoleta")), false);
+  const KNOWN = ["Villa Ficticia"];
+  const cases: Array<[string, string | undefined]> = [
+    ["Calle Inventada 1234, Recoleta, perdón, mejor en Villa Ficticia", "Villa Ficticia"],
+    ["Calle Inventada 1234, Recoleta. Perdón, es en Villa Ficticia", "Villa Ficticia"],
+    ["Calle Inventada 1234 en Recoleta, digo, en Villa Ficticia", "Villa Ficticia"],
+    ["Calle Inventada 1234, no es en Recoleta, es en Palermo", "Palermo"],
+    ["Calle Inventada 1234, Palermo, no en Recoleta", "Palermo"],
+    ["Calle Inventada 1234, no es en Recoleta", undefined],
+    // La ciudad o el partido después del barrio no lo cambian.
+    ["Calle Inventada 1234, Recoleta, CABA", "Recoleta"],
+    ["Calle Inventada 1234, Munro, Vicente López", "Munro"],
+    // El barrio antes de la calle, en mensajes seguidos: el último.
+    ["Recoleta\nPalermo\nCalle Inventada 1234", "Palermo"],
+    ["en Recoleta\nno, en Villa Ficticia\nCalle Inventada 1234", "Villa Ficticia"],
+    ["Recoleta\nno es en Palermo\nCalle Inventada 1234", "Recoleta"],
+  ];
+  for (const [text, locality] of cases) {
+    const place = placeText(text, KNOWN);
+    assert.equal(place?.kind, "address", text);
+    assert.equal(place?.locality, locality, text);
+  }
 });
 
 test("clase 2, segunda pasada (22/12): lo que sale al mapa es un lugar entero; una calle con más de dos nombres propios y nada que diga dónde empieza no se puede separar de una persona", () => {
