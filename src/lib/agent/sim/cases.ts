@@ -1011,6 +1011,18 @@ const NEAR_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
       messages: [c(0, text)], expect: says("Cerca de Villa Ficticia tenés TKL Laurel (Calle Supuesta 900) y TKL Villa Ficticia (Calle Supuesta 400).", { geoSent: ["Calle Caída 10, Villa Ficticia"], textExcludes: NOT_NEAREST, needsHuman: false }) })),
     { ...base, name: `cerca-el-mapa-falla-con-una-sola-en-la-localidad-${style}`, geo: DOWN, messages: [c(0, "¿Cuál es la sucursal más cercana a Calle Caída 10, Loma Falsa?")],
       expect: says("Cerca de Loma Falsa tenés TKL Ámbar (Calle Inventada 100).", { geoSent: ["Calle Caída 10, Loma Falsa"], textExcludes: NOT_NEAREST }) },
+    // Revisión de Codex (21/12): la localidad que dijo con la dirección es la que vale, aunque el nombre de la calle se parezca al de otra localidad.
+    ...[{ ok: false as const, reason: "error" as const }, { ok: false as const, reason: "not_found" as const }].flatMap((result, i): SimCase[] => {
+      const geo = { ...GEO, places: { ...GEO.places, "Calle Villa Ficticia 10, Loma Falsa": result, "Calle Villa Ficticia 10": result } };
+      const there = says("Cerca de Loma Falsa tenés TKL Ámbar (Calle Inventada 100).", { geoSent: ["Calle Villa Ficticia 10, Loma Falsa"], textExcludes: [...NOT_NEAREST, "Laurel", "Cerca de Villa Ficticia"] });
+      return [
+        { ...base, name: `cerca-el-mapa-no-ubica-vale-la-localidad-dicha-no-el-nombre-de-la-calle-${i + 1}-${style}`, geo, messages: [c(0, "¿Cuál es la sucursal más cercana a Calle Villa Ficticia 10, Loma Falsa?")], expect: there },
+        { ...base, name: `cerca-el-mapa-no-ubica-vale-la-localidad-dicha-pasada-despues-${i + 1}-${style}`, geo, messages: [c(0, "¿Qué sucursal me queda más cerca?"), agente(1, NEAR_ASK), c(2, "Calle Villa Ficticia 10, Loma Falsa")], expect: there },
+        // Sin localidad dicha, el nombre de la calle no es una: se le pregunta el barrio.
+        { ...base, name: `cerca-el-mapa-no-ubica-el-nombre-de-la-calle-no-es-la-localidad-${i + 1}-${style}`, geo, messages: [c(0, "¿Qué sucursal tengo cerca de Calle Villa Ficticia 10?")],
+          expect: { action: "reply", reason: "BRANCH_ASKED", exactText: "¿En qué barrio o localidad queda?", needsHuman: false, geoSent: ["Calle Villa Ficticia 10"] } },
+      ];
+    }),
     { ...base, name: `cerca-el-mapa-falla-con-la-direccion-pasada-despues-${style}`, geo: DOWN, messages: [c(0, "¿Qué sucursal me queda más cerca?"), agente(1, NEAR_ASK), c(2, "Calle Caída 10, Villa Ficticia")],
       expect: says("Cerca de Villa Ficticia tenés TKL Laurel (Calle Supuesta 900) y TKL Villa Ficticia (Calle Supuesta 400).", { geoSent: ["Calle Caída 10, Villa Ficticia"], textExcludes: NOT_NEAREST }) },
     { ...base, name: `cerca-de-una-direccion-sin-localidad-el-mapa-falla-pregunta-el-barrio-${style}`, geo: { ...GEO, places: { ...GEO.places, "Calle Caída 10": { ok: false, reason: "error" } } }, messages: [c(0, "¿Qué sucursal tengo cerca de Calle Caída 10?")],

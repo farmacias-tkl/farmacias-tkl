@@ -1525,7 +1525,9 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     // Lo que no parece una calle (habla de él, o de su salud) no sale al servicio de mapas.
     if (place !== null && place.kind === "address" && !looksLikeStreet(streetOf(place))) place = null;
     // Un barrio o una localidad de la planilla: las sucursales de ahí, todas. `offer`: se le ofrece medir desde una calle.
-    const label = knownPlaceIn(turnQuery, places);
+    // Con una dirección, la localidad es la que dijo con ella, o lo que escribió fuera de la calle: el nombre de la calle puede parecerse al de
+    // otra localidad ("Calle Villa Ficticia 10, Loma Falsa") (revisión de Codex, 21/12).
+    const label = place !== null && place.kind === "address" ? knownPlaceIn(place.locality ?? turnQuery.split(streetOf(place)).join(" "), places) : knownPlaceIn(turnQuery, places);
     const byLabel = (offer: boolean): Decision | null => {
       if (label === null || !isPlainName(label)) return null;
       const ids = branches.filter((b) => [b.locality ?? "", ...(b.neighborhoods ?? [])].some((zone) => zone !== "" && areaKey(zone) === areaKey(label))).map((b) => b.id);
