@@ -12,7 +12,7 @@
  * reproducir una captura o probar cómo se sale de una respuesta equivocada.
  *
  * Lo que se espera de cada turno lo escribe el caso, sin mirar lo que el agente hace hoy. Una
- * falla conocida lleva `known`: queda a la vista como pendiente y no rompe la prueba. Si un
+ * falla conocida lleva `known` y las diferencias que cubre (`knownOnly`): queda a la vista como pendiente y no rompe la prueba. Si un
  * pendiente empieza a pasar, la prueba lo dice, para que se le saque la marca.
  *
  * Sin red y sin base: el modelo es el de reglas o uno guionado, y el servicio de mapas, guionado.
@@ -80,6 +80,11 @@ export interface TurnExpect {
   modelCalls?: number;
   /** Falla conocida: por qué hoy no da lo esperado. El turno queda pendiente y no rompe la prueba. Puede ser de un solo modo. */
   known?: string | { actual?: string; redactado?: string };
+  /**
+   * Las diferencias que cubre la marca, como las escribe el informe. Va siempre con `known`: otra diferencia en el mismo turno
+   * rompe la prueba, y si una de estas deja de aparecer, también (la marca quedó vieja).
+   */
+  knownOnly?: readonly string[];
 }
 
 export type ConversationStep =
@@ -240,8 +245,13 @@ export function report(results: ReadonlyArray<{ style: string; result: Conversat
       if (turn.modelTasks.length > 0) out.withModel++;
       const known = knownFor(turn.expect, style);
       if (turn.differences.length === 0) { if (known !== undefined) out.fixed.push({ conversation: name, style, turn: turn.n, known }); continue; }
-      if (known === undefined) broken++;
+      // La marca cubre solo lo que declara (revisión de Codex): lo demás es una falla nueva.
+      const only = turn.expect.knownOnly;
+      const outside = known === undefined ? [] : only === undefined ? ["la falla conocida no declara qué diferencias cubre (knownOnly)"]
+        : [...turn.differences.filter((d) => !only.includes(d)).map((d) => `fuera de la falla conocida: ${d}`), ...only.filter((d) => !turn.differences.includes(d)).map((d) => `la falla conocida ya no incluye: ${d}`)];
+      if (known === undefined || outside.length > 0) broken++;
       if (known === undefined) out.broken.push({ conversation: name, style, turn: turn.n, said: turn.said, differences: turn.differences });
+      else if (outside.length > 0) out.broken.push({ conversation: name, style, turn: turn.n, said: turn.said, differences: outside });
       else { pending++; if (!why.includes(known)) why.push(known); out.pending.push({ conversation: name, style, turn: turn.n, said: turn.said, observed: turn.observed, known, differences: turn.differences }); }
     }
     if (result.conversation.priority !== undefined) out.priorities.push({ priority: result.conversation.priority, conversation: name, style, about: result.conversation.about, turns: result.turns.length, pending, status: broken > 0 ? "falla" : pending === 0 ? "pasa" : "pendiente", why });

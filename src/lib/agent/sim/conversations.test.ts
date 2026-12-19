@@ -135,12 +135,29 @@ const fake = (expect: TurnExpect, over: Partial<Decision>): { style: string; res
   return { style: "actual", result: { conversation: { ...order, name: "falsa", priority: "x" }, turns: [{ n: 1, said: "hola", expect, ...g, modelTasks: [], check: null, ...judge(expect, g) }] } };
 };
 
+const MARKED = ["no le contestó al cliente (derive, NO_CLEAR_TOPIC)", "quedó marcada para el operador y no hacía falta (NO_CLEAR_TOPIC)"];
 test("una falla conocida queda como pendiente y no rompe", () => {
-  const r = report([fake({ outcome: "completa", human: false, known: "todavía no" }, { action: "derive", reason: "NO_CLEAR_TOPIC", needsHuman: true })]);
+  const r = report([fake({ outcome: "completa", human: false, known: "todavía no", knownOnly: MARKED }, { action: "derive", reason: "NO_CLEAR_TOPIC", needsHuman: true })]);
   assert.equal(r.broken.length, 0);
   assert.equal(r.pending.length, 1);
   assert.equal(r.pending[0].known, "todavía no");
   assert.equal(r.priorities[0].status, "pendiente");
+});
+
+test("revisión de Codex: la marca cubre solo las diferencias que declara", () => {
+  const derived = { action: "derive" as const, reason: "NO_CLEAR_TOPIC" as const, needsHuman: true };
+  // Aparece otra diferencia en el mismo turno: no queda tapada por la marca.
+  const more = report([fake({ outcome: "completa", human: false, says: ["hola"], known: "todavía no", knownOnly: MARKED }, derived)]);
+  assert.equal(more.pending.length, 0);
+  assert.equal(more.broken.length, 1);
+  assert.match(more.broken[0].differences.join("; "), /fuera de la falla conocida: falta en la respuesta: "hola"/);
+  // Una de las declaradas ya no está: la marca quedó vieja.
+  const less = report([fake({ outcome: "completa", human: false, known: "todavía no", knownOnly: [...MARKED, "falta en la respuesta: \"hola\""] }, derived)]);
+  assert.equal(less.broken.length, 1);
+  assert.match(less.broken[0].differences.join("; "), /la falla conocida ya no incluye: falta en la respuesta: "hola"/);
+  // Sin declarar cuáles, la marca no vale.
+  const bare = report([fake({ outcome: "completa", human: false, known: "todavía no" }, derived)]);
+  assert.equal(bare.broken.length, 1);
 });
 
 test("una falla sin marca rompe", () => {

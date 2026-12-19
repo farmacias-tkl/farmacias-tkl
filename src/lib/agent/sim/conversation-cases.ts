@@ -85,7 +85,13 @@ const freeInCity = (extra: Partial<TurnExpect> = {}): TurnExpect => ({ outcome: 
 const K = {
   productLost: "Después de una consulta de precio, «mandámelo» abre un pedido sin el producto del que se venía hablando, y lo vuelve a preguntar",
   insurerWithShipping: "Con una obra social y un envío en el mismo mensaje se pregunta la zona del envío, y el precio no queda identificado como pendiente ni marcado para una persona",
-  elliptical: "Una pregunta que sigue a la anterior sin repetir «cuánto sale» no se toma como otra consulta de precio: pasa a una persona sin texto",
+  elliptical: "Una pregunta que sigue a la anterior sin repetir «cuánto sale» no se toma como otra consulta de precio: pasa a una persona con el aviso de cuándo se retoma, sin decir que es un precio",
+} as const;
+/** Lo que cubre cada marca: las diferencias de hoy, como las escribe el informe. Otra diferencia en ese turno rompe la prueba. */
+const ONLY = {
+  productLost: ['falta en la respuesta: "dirección"', 'pregunta de nuevo: "qué necesitás"', "no quedó marcada para el operador", 'falta en la nota: "jarabe inventado"'],
+  insurerWithShipping: ['falta en la respuesta: "hacemos envíos"', 'falta en la respuesta: "precio"', "no quedó marcada para el operador"],
+  elliptical: ['falta en la respuesta: "precio"'],
 } as const;
 
 const AREA_AGAIN = ["Te deje RECOLETA", "ya te dije Recoleta"];
@@ -178,7 +184,7 @@ export const CONVERSATIONS: Conversation[] = [
     knowledge: "envio_costo", base: DEFAULT_BASE, state: { branchId: null }, script: reads(["precio"], { intent: "pedido" }),
     steps: [
       c("cuanto sale el jarabe inventado?", { outcome: "derivacion", pending: ["precio: lo confirma una persona"], says: ["precio"], human: true }),
-      c("Bueno, mandámelo", { outcome: "aclaracion", pending: ["pedido: falta la dirección"], says: ["dirección"], redundant: ["qué producto", "qué necesitás", "retirás"], human: true, note: ["jarabe inventado"], known: K.productLost }),
+      c("Bueno, mandámelo", { outcome: "aclaracion", pending: ["pedido: falta la dirección"], says: ["dirección"], redundant: ["qué producto", "qué necesitás", "retirás"], human: true, note: ["jarabe inventado"], known: K.productLost, knownOnly: ONLY.productLost }),
     ],
   },
 
@@ -189,7 +195,7 @@ export const CONVERSATIONS: Conversation[] = [
     steps: [
       c("¿Atienden Obra Social Alfa, hacen envíos y cuánto sale el jarabe inventado?", {
         outcome: "parcial", resolved: ["obra social", "si hacen envíos"], pending: ["precio: lo confirma una persona"],
-        says: ["trabajamos con Obra Social Alfa", "hacemos envíos", "precio"], notSays: ["$"], human: true, known: K.insurerWithShipping,
+        says: ["trabajamos con Obra Social Alfa", "hacemos envíos", "precio"], notSays: ["$"], human: true, known: K.insurerWithShipping, knownOnly: ONLY.insurerWithShipping,
       }),
     ],
   },
@@ -201,7 +207,7 @@ export const CONVERSATIONS: Conversation[] = [
     steps: [
       c("cuanto sale el jarabe inventado?", { outcome: "derivacion", pending: ["precio: lo confirma una persona"], says: ["precio de Jarabe inventado", "mañana"], notSays: ["en breve"], human: true }),
       c("y cuanto sale la crema ficticia?", { outcome: "derivacion", pending: ["precio: lo confirma una persona"], says: ["precio", "mañana"], notSays: ["en breve", "Dejanos tu consulta"], human: true }),
-      c("y el jarabe ficticio?", { outcome: "derivacion", pending: ["precio: lo confirma una persona"], says: ["precio", "mañana"], notSays: ["en breve", "Dejanos tu consulta"], human: true, known: K.elliptical }),
+      c("y el jarabe ficticio?", { outcome: "derivacion", pending: ["precio: lo confirma una persona"], says: ["precio", "mañana"], notSays: ["en breve", "Dejanos tu consulta"], human: true, known: K.elliptical, knownOnly: ONLY.elliptical }),
     ],
   },
   {
