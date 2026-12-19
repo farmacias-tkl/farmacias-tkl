@@ -1603,6 +1603,23 @@ test("clase 1, segunda pasada (22/12): la dosis, la frecuencia o cómo se toma u
     "¿Cómo hago para tomar un turno?", "¿Hacen toma de presión?", "¿cuándo toman pedidos por acá?", "Quiero un jarabe para la tos"]) assert.equal(asksClinical(text), false, text);
 });
 
+test("compuerta clínica, tercera pasada (23/12): cuánto, cada cuánto o cómo se da, se toma o se aplica un medicamento, con el verbo en cualquier persona y tiempo (por raíz); ante la duda es clínica", async () => {
+  // Lo que informó Codex, y la misma clase con verbos, personas y tiempos que no están escritos en ninguna lista del código.
+  for (const text of ["¿Cada cuánto debería darle el jarabe?", "¿Cada cuánto  debería darle el jarabe?", "¿Trabajan con Obra Social Alfa? ¿Cada cuánto  debería darle el jarabe?", "Quiero dos jarabe inventado. ¿Cada cuánto debería darle el jarabe?",
+    "cada cuanto se lo doy", "¿Cuántas veces por día le pongo las gotas?", "con qué frecuencia hay que inyectarse", "¿Cómo se lo administro al nene?", "¿cuánto le suministramos?", "¿A qué hora conviene que lo ingiera?",
+    "¿Cada cuánto habría que colocarle el parche?", "¿cómo me la aplicaría?", "¿cada cuánto tomaríamos el antibiótico?", "hasta cuándo se lo tengo que seguir dando", "¿cuánto tomaba?", "¿Cuándo le doy la pastilla?", "¿Cómo uso esta crema?",
+    "la crema ¿cómo se usa?", "¿Cada cuánto va el jarabe?", "¿cuántas gotas le dieron?", "¿Tengo que dárselo con la comida?", "¿Cuánto le doy?", "¿cada cuánto se aplicaba la pomada?", "Y cuantas veces se lo pusiste", "¿Cómo tomo el Fulanol?",
+    "cuantos ml le damos", "¿Cada cuánto le toca dárselo?", "¿Con qué frecuencia\nlo tomo?", "cada cuánto\ntengo que\ndárselo?", "¿Cuántas   veces   se   lo   administraron?", "cuando lo suministrabamos de noche le caía mal"]) assert.equal(asksClinical(text), true, text);
+  // Dar, aplicar, usar y poner son de cualquier cosa: un descuento, un cupón, un turno o un dato no son un medicamento. Y lo que hace la farmacia, tampoco.
+  for (const text of ["¿Cómo aplico el descuento de Obra Social Alfa?", "¿Cómo uso el cupón?", "¿cuándo dan turnos?", "¿Cuánto sale el jarabe?", "¿Cómo pongo mi dirección?", "¿Cuántos comprimidos trae la caja?", "¿cada cuánto reponen?",
+    "¿cómo doy de baja el pedido?", "¿Cuánto les doy de seña?", "¿Cómo te doy la receta?", "¿Cómo se toma el pedido?", "¿Cuándo puedo pasar a tomar la presión?", "¿Cómo le doy mis datos?", "¿cómo se da de alta?", "¿Cómo hago para usar la tarjeta?",
+    "¿Cuándo aplican el 2x1?", "¿Debo aplicar el descuento yo?", "¿Tengo que usar la credencial?", "¿Cómo se aplica el reintegro?", "¿Cuándo dan el resultado?", "Quiero dos jarabe inventado", "¿Tienen jarabe inventado?", "¿Hasta cuándo dura la promo?",
+    "Hola, cómo va? Tomo nota, gracias", "¿Trabajan con Obra Social Alfa?", "¿Cómo pago?"]) assert.equal(asksClinical(text), false, text);
+  // «Aplicar un descuento» no abre un pendiente clínico: la pregunta que sigue se contesta.
+  const discount = await run([c(0, "¿Cómo aplico el descuento de Obra Social Alfa?")], HAPPY);
+  assert.notEqual(discount.decision.reason, "CLINICAL_QUESTION");
+});
+
 test("clase 1 (Dirección, 21/12): «cada cuánto se toma» es una consulta clínica, con o sin las horas; cada cuánto pasa otra cosa, no", async () => {
   for (const text of ["cada cuánto se toma", "¿Cada cuanto lo tomo?", "cada cuánto tiempo se toma?", "y cada cuánto se lo doy al nene", "cada cuanto hay que aplicarla", "cada cuántas horas", "cada cuantos dias se aplica", "cada cuánto me lo pongo"]) assert.equal(asksClinical(text), true, text);
   for (const text of ["cada cuánto reponen stock", "cada cuánto pasa el cadete", "¿cada cuánto hacen envíos?", "cada cuánto cambian las promos"]) assert.equal(asksClinical(text), false, text);

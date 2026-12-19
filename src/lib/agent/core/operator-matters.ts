@@ -95,24 +95,84 @@ const CLINICAL = word(
   + "|cu[aá]nt[oa]s? (?:gotas|comprimidos|pastillas|ml|mg) (?:tomo|le doy|se toman?|tengo que|debo|por)"
   + "|dosis|efectos? (?:secundarios?|adversos?|colaterales?)|contraindicad[oa]s?|contraindicaci[oó]n(?:es)?|interact[uú]a|(?:sirve|es bueno|es buena|sirven) para");
 /**
- * La regla general (segunda pasada, 22/12): la lista de arriba conoce frases, y por eso se le escapaba la misma consulta dicha con otro
- * tiempo del verbo o con una palabra en el medio («¿cada cuánto debería tomar el jarabe?»). Acá se mira la cláusula entera, sin tildes
- * y con un solo espacio: es clínica si pregunta por la dosis, la frecuencia o la forma de administrar algo y, en la misma cláusula, hay
- * un verbo de tomarlo o aplicarlo en cualquier tiempo. «Toman», «aplican» son de la farmacia («¿toman tarjeta?», «¿aplican
- * inyecciones?»): cuentan solo con «se» («¿cada cuánto se toman?»). Y tomar un pedido, un turno o la presión no es tomar un medicamento.
+ * La regla general (tercera pasada, 23/12). La lista de arriba conoce frases, y la segunda pasada conocía formas conjugadas: por eso se
+ * escapaba la misma consulta con otro verbo o con otra persona («¿cada cuánto debería darle el jarabe?»). Acá se mira la estructura de la
+ * cláusula, sin tildes y con un solo espacio:
+ *
+ *  1. Una PREGUNTA de dosis, frecuencia o modo: los interrogativos (cuánto, cada cuánto, cuántas veces, cómo, cuándo, a qué hora…) o un
+ *     «debo», «tengo que», «conviene». Los de dosis y frecuencia son fuertes; cómo, cuándo y cuánto solos son de cualquier cosa.
+ *  2. Un VERBO de darlo, tomarlo o aplicarlo, reconocido por su RAÍZ con cualquier terminación de la conjugación y con los pronombres
+ *     pegados («dárselo», «tomaríamos», «suministrabas»): no hay una lista de formas.
+ *  3. Lo que se da, se toma o se aplica: el COMPLEMENTO que sigue al verbo. Si es un medicamento, es clínica. Tomar, inyectar, administrar,
+ *     suministrar e ingerir son de un medicamento salvo que el complemento diga otra cosa (un pedido, un turno, la presión). Dar, aplicar,
+ *     poner, usar y colocar son de cualquier cosa («¿cómo aplico el descuento?», «¿cómo te doy la receta?»): cuentan con un medicamento
+ *     nombrado o, sin complemento, con el pronombre de lo que se da («¿cuánto le doy?», «¿cómo se lo pongo?»).
+ *
+ * Con una pregunta fuerte, cualquier verbo de esos cuenta salvo que el complemento sea claramente otra cosa: ante la duda es clínica y pasa
+ * a una persona. «Toman», «aplican», «dan» sin «se» son de la farmacia («¿toman tarjeta?», «¿cuándo dan turnos?»).
  */
-const ENDINGS = "(?:o|as|a|amos|e|es|emos|aba|abas|abamos|aria|arias|ariamos|are|aras|ara|aremos|ar|ando|ado|ada)";
-const NOT_A_MEDICINE = "(?! (?:de |(?:el|la|los|las|un|una|unos|unas|mi|tu|su|mis|tus|sus|algun|otro) )?(?:pedidos?|encargos?|turnos?|tarjetas?|presion|colectivo|taxi|subte|tren|nota|datos|orden|ordenes|recetas?|muestras?|efectivo|transferencias?|debito|credito|obras?|prepagas?|vacunas?)(?![a-z]))";
-const TAKES = `(?<![a-z])(?:(?:(?:tom|inyect|administr|suministr)${ENDINGS}|aplic(?:o|as|a|amos|aba|abas|aria|arias|are|ara|ar|ando|ado|ada)|apliqu(?:e|es|emos))(?:l[aeo]s?|me|te|se|nos){0,2}|se (?:tom|aplic|inyect|administr|suministr)an)(?![a-z])${NOT_A_MEDICINE}`;
-const DOSE_OR_FREQUENCY = "(?<![a-z])(?:cada cuant[oa]s?|cuantas veces|con que frecuencia|cuant[oa]s? (?:gotas|comprimidos|pastillas|capsulas|cucharadas|ml|mg|miligramos|dias|horas|tiempo)|por cuant[oa]s? (?:dias|horas|tiempo)|durante cuant[oa]s? (?:dias|horas|tiempo)|que cantidad|cuanta cantidad|hasta cuando|en ayunas|antes o despues de comer|con (?:la |las )?comidas?)(?![a-z])";
-const HOW_OR_WHEN = "(?<![a-z])(?:como|cuando|a que hora)(?: (?:se|lo|la|los|las|le|les|me|te|debo|deberia|debe|tengo que|tendria que|hay que|habria que|puedo|conviene)){0,4} ";
-const SHOULD = "(?<![a-z])(?:debo|debe|deberia|deberiamos|tengo que|tiene que|tendria que|hay que|habria que|conviene|convendria|es seguro|sigo|seguir|dejo de|dejar de)(?: (?:se|lo|la|los|las|le|les|me|te|que|yo)){0,2} ";
-const TAKING = `(?:tom|aplic|inyect|administr|suministr)(?:ar|ando)(?:l[aeo]s?|me|te|se|nos){0,2}(?![a-z])${NOT_A_MEDICINE}`;
-const GENERAL_CLINICAL = [new RegExp(`${HOW_OR_WHEN}${TAKES}`), new RegExp(`${SHOULD}${TAKING}`)];
-const [HAS_DOSE, HAS_TAKES] = [new RegExp(DOSE_OR_FREQUENCY), new RegExp(TAKES)];
+const AR = "(?:o|as|a|amos|an|e|es|emos|en|aba|abas|abamos|aban|aste|aron|are|aras|ara|aremos|aran|aria|arias|ariamos|arian|ase|ases|asen|ar|ando|ado|ada|ados|adas)";
+/** Verbos que son de un medicamento, por su raíz. */
+const SPECIFIC_VERB = new RegExp(`^(?:(?:tom|inyect|administr|suministr)${AR}|ing(?:ier|er|ir)[a-z]*)$`);
+/** Verbos que son de cualquier cosa, por su raíz: aplicar, usar, colocar, dar y poner (estos dos, irregulares). */
+const GENERIC_VERB = new RegExp(`^(?:(?:aplic|us|coloc)${AR}|(?:apliqu|coloqu)(?:e|es|emos|en)|doy|das|da|damos|dan|diste|dio|dimos|dieron|daba[a-z]*|dar[a-z]*|dier[a-z]*|dies[a-z]*|dando|dado`
+  + "|pongo|pones|pone|ponemos|ponen|ponia[a-z]*|pondr[a-z]*|poner|poniendo|ponga[a-z]*|puse|pusiste|puso|pusimos|pusieron|pusier[a-z]*|puesto|puesta)$");
+/** «Dele», «denle», «ponele»: formas que son un verbo solo con el pronombre pegado («de» y «den» sueltos son otra cosa). */
+const ONLY_WITH_PRONOUN = /^(?:de|den|demos|pon)$/;
+const PRONOUN_END = /^(.{2,}?)(me|te|se|nos|les|le|los|las|lo|la)(los|las|lo|la)?$/;
+const PRONOUNS = new Set(["se", "me", "te", "nos", "le", "les", "lo", "la", "los", "las"]);
+/** El pronombre de lo que se da o a quién: «le doy», «se lo pongo». «Te doy», «les doy» es a la farmacia. */
+const OF_THE_MEDICINE = new Set(["lo", "la", "los", "las", "le"]);
+const AUXILIARY = new Set(["debo", "debe", "debes", "deberia", "deberiamos", "tengo", "tiene", "tenes", "tendria", "que", "hay", "habria", "puedo", "puede", "podria", "conviene", "convendria", "voy", "vas", "va", "a", "sigo", "seguir", "necesito", "quiero", "toca"]);
+const ARTICLE = new Set(["el", "la", "los", "las", "un", "una", "unos", "unas", "mi", "mis", "tu", "tus", "su", "sus", "este", "esta", "estos", "estas", "ese", "esa", "esos", "esas", "otro", "otra", "algun", "alguna", "cada"]);
+/** Lo que sigue al verbo y no es su complemento: una preposición, un adverbio, otra oración. */
+const NOT_AN_OBJECT = new Set(["a", "al", "de", "del", "en", "con", "por", "para", "antes", "despues", "durante", "hasta", "desde", "sin", "si", "cuando", "como", "y", "o", "e", "que", "mas", "menos", "hoy", "ya", "tambien", "junto", "todo", "todos", "todas", "siempre", "ahora", "igual", "bien", "mal", "asi", "aca", "ahi", "yo", "nota"]);
+/** Un medicamento, dicho por su forma. Un nombre comercial no se puede reconocer: por eso, ante la duda, decide el verbo. */
+const MEDICINE = /^(?:jarabes?|gotas?|gotitas?|pastillas?|comprimidos?|capsulas?|cremas?|pomadas?|unguentos?|gel|geles|locion(?:es)?|spray|aerosol(?:es)?|inhalador(?:es)?|puff|parches?|ovulos?|supositorios?|ampollas?|inyeccion(?:es)?|inyectables?|antibioticos?|remedios?|medicamentos?|medicacion|medicinas?|analgesicos?|suspension|tabletas?|grageas?|colirios?|insulinas?|anticonceptiv[oa]s?|antiinflamatorios?|antialergicos?|antifebril(?:es)?|antitermicos?|dosis)$/;
+/** Lo que se toma, se da o se aplica y no es un medicamento. */
+const NOT_A_MEDICINE = /^(?:pedidos?|encargos?|turnos?|tarjetas?|presion|colectivo|taxi|subte|tren|datos|orden|ordenes|recetas?|muestras?|efectivo|transferencias?|debito|credito|obras?|prepagas?|vacunas?|descuentos?|cupon(?:es)?|promocion(?:es)?|promos?|beneficios?|reintegros?|codigos?)$/;
+const FREQUENCY = /(?<![a-z])(?:cada cuant[oa]s?|cuantas veces|con que frecuencia)(?![a-z])/;
+const DOSE_OR_FREQUENCY = /(?<![a-z])(?:cada cuant[oa]s?|cuantas veces|con que frecuencia|cuant[oa]s? (?:gotas|gotitas|comprimidos|pastillas|capsulas|cucharadas|cucharaditas|ml|mg|miligramos|mililitros|dias|horas|semanas|meses|tiempo)|por cuant[oa]s?|durante cuant[oa]s?|que (?:cantidad|dosis)|cuanta cantidad|hasta cuando|en ayunas|antes o despues de comer|con (?:la |las )?comidas?)(?![a-z])/;
+const HOW_OR_WHEN = /(?<![a-z])(?:como|cuando|cuant[oa]|a que hora|en que momento|de que (?:forma|manera)|debo|debe|deberia|deberiamos|tengo que|tiene que|tendria que|hay que|habria que|conviene|convendria|es seguro|sigo|seguir|dejo de|dejar de)(?![a-z])/g;
+/** Hasta cuántas palabras puede haber entre «cómo» o «cuándo» y el verbo: «¿a qué hora conviene que se lo dé?». Sin una coma en el medio. */
+const MAX_BETWEEN = 5;
+
+function clinicalClause(clause: string): boolean {
+  const strong = DOSE_OR_FREQUENCY.test(clause);
+  const asked = [...clause.matchAll(HOW_OR_WHEN)].map((m) => m.index + m[0].length);
+  if (!strong && asked.length === 0) return false;
+  const words = [...clause.matchAll(/[a-z0-9]+/g)].map((m) => ({ text: m[0], at: m.index }));
+  const medicineSaid = words.some((w) => MEDICINE.test(w.text));
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i].text, split = PRONOUN_END.exec(word);
+    // La palabra entera, o sin los pronombres pegados: «darselo» es «dar» con «se» y «lo».
+    const forms: Array<{ base: string; pronouns: string[] }> = [{ base: word, pronouns: [] }, ...(split ? [{ base: split[1], pronouns: [split[2], ...(split[3] ? [split[3]] : [])] }, ...(split[3] ? [{ base: split[1] + split[2], pronouns: [split[3]] }] : [])] : [])];
+    const found = forms.map((f) => ({ ...f, specific: SPECIFIC_VERB.test(f.base), generic: GENERIC_VERB.test(f.base) || (f.pronouns.length > 0 && ONLY_WITH_PRONOUN.test(f.base)) })).find((f) => f.specific || f.generic);
+    if (!found) continue;
+    // Los pronombres que lo acompañan: pegados, o antes del verbo y de lo que lo auxilia («se lo debo dar»).
+    const pronouns = [...found.pronouns];
+    let j = i - 1;
+    while (j >= 0 && AUXILIARY.has(words[j].text)) j--;
+    for (; j >= 0 && PRONOUNS.has(words[j].text); j--) pronouns.push(words[j].text);
+    // El complemento: lo que sigue al verbo, pasando el artículo.
+    let k = i + 1, object: string | null = null;
+    if (k < words.length && !NOT_AN_OBJECT.has(words[k].text) && !/^\d/.test(words[k].text)) { while (k < words.length && ARTICLE.has(words[k].text)) k++; object = k < words.length && !NOT_AN_OBJECT.has(words[k].text) ? words[k].text : null; }
+    if (object !== null && MEDICINE.test(object)) return true;
+    const other = object !== null && NOT_A_MEDICINE.test(object);
+    // Con una pregunta de dosis o de frecuencia en la cláusula, cualquier forma del verbo cuenta. Ante la duda, es clínica.
+    if (strong) { if (!other) return true; continue; }
+    // «Cómo», «cuándo», «cuánto»: tienen que ser de ese verbo (antes, cerca, y sin una coma en el medio).
+    if (!asked.some((end) => end <= words[i].at && !clause.slice(end, words[i].at).includes(",") && (clause.slice(end, words[i].at).match(/[a-z0-9]+/g) ?? []).length <= MAX_BETWEEN)) continue;
+    // «Toman», «aplican», «dan»: la farmacia. Cuentan solo con «se» («¿cómo se toman?»).
+    if (found.pronouns.length === 0 && /(?:an|en|ron)$/.test(found.base) && !pronouns.includes("se")) continue;
+    if (found.specific) { if (!other) return true; continue; }
+    if (object === null && (medicineSaid || pronouns.some((p) => OF_THE_MEDICINE.has(p)))) return true;
+  }
+  // «¿Cada cuánto va el jarabe?»: la frecuencia de un medicamento, con cualquier verbo.
+  return FREQUENCY.test(clause) && medicineSaid;
+}
 const plainClause = (text: string): string => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/\s+/g, " ").trim();
-const clinicalClause = (clause: string): boolean => (HAS_DOSE.test(clause) && HAS_TAKES.test(clause)) || GENERAL_CLINICAL.some((rx) => rx.test(clause));
-/** ¿Ese texto hace una consulta clínica, por palabras? Los espacios de más no cambian nada. */
+/** ¿Ese texto hace una consulta clínica, por palabras? Los espacios de más y los saltos de línea no cambian nada. */
 export const asksClinical = (text: string): boolean => CLINICAL.test(text.replace(/\s+/g, " ")) || plainClause(text).split(/[.?!;:]+/).some(clinicalClause);
 /** ¿Ese texto pide cancelar, por palabras? Aunque nombre además otro asunto. */
 export const saysCancellation = (text: string): boolean => MATTER_WORDS.some(([matter, rx]) => matter === "cancelacion" && rx.test(text));
