@@ -891,6 +891,10 @@ const NEAR_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
   const says = (exactText: string, extra: Partial<SimCase["expect"]> = {}) => ({ action: "reply" as const, reason: "ANSWERED_BY_CODE" as const, topic: "sucursales", exactText, needsHuman: false, modelCalls: 0, ...extra });
   const asks = { action: "reply" as const, reason: "BRANCH_ASKED" as const, topic: "sucursales", exactText: NEAR_ASK, needsHuman: false, modelCalls: 0 };
   const nearest = "La sucursal más cercana a esa dirección es TKL Ámbar (Calle Inventada 100). También tenés cerca TKL Jazmín (Avenida Ficticia 200).";
+  /** Lo que no puede decir una lista armada sin medir: cuál es la más cercana, ni ofrecer medirlo. */
+  const NOT_NEAREST = ["más cercana", "mas cercana", "más cerca", "queda", "También tenés cerca", NEAR_OFFER];
+  /** El servicio de mapas no contesta por esas direcciones. */
+  const DOWN = { ...GEO, places: { ...GEO.places, "Calle Caída 10, Villa Ficticia": { ok: false as const, reason: "error" as const }, "Calle Caída 10, Loma Falsa": { ok: false as const, reason: "error" as const } } };
   const written = ["Que sucursal tengo cerca de barrio imaginario?", "¿Qué sucursal me queda cerca de Barrio Imaginario?", "que sucursal tengo cerca de barrio imaginario", "Hola, tienen alguna sucursal por Barrio Imaginario?",
     "hay una farmacia de ustedes cerca de barrio imaginario?", "cual es la sucursal mas cercana a Barrio Imaginario", "Hola! estoy en barrio imaginario, que sucursal me queda cerca?", "sucursales cerca de Barrio Imaginario", "qe sucursal tengo serca de barrio imaginario?"];
   return [
@@ -909,7 +913,15 @@ const NEAR_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
       expect: { action: "reply", reason: "BRANCH_ASKED", topic: "sucursales", exactText: "¿En qué barrio o localidad queda?", modelCalls: 0 } },
     // Revisión de Codex: el servicio de mapas falla o no ubica la calle, y la localidad que dijo con la dirección ya alcanza para contestar con la planilla. No se le vuelve a preguntar.
     ...[["Calle Caída 10, Villa Ficticia", "falla"], ["Calle Desconocida 999, Villa Ficticia", "no-la-ubica"]].map(([place, why]): SimCase => ({ ...base, name: `cerca-de-una-direccion-con-localidad-el-mapa-${why}-${style}`, geo: { ...GEO, places: { ...GEO.places, "Calle Caída 10, Villa Ficticia": { ok: false, reason: "error" } } },
-      messages: [c(0, `¿Qué sucursal tengo cerca de ${place}?`)], expect: says("Cerca de Villa Ficticia tenés TKL Laurel (Calle Supuesta 900) y TKL Villa Ficticia (Calle Supuesta 400).", { geoSent: [place] }) })),
+      messages: [c(0, `¿Qué sucursal tengo cerca de ${place}?`)], expect: says("Cerca de Villa Ficticia tenés TKL Laurel (Calle Supuesta 900) y TKL Villa Ficticia (Calle Supuesta 400).", { geoSent: [place], textExcludes: NOT_NEAREST }) })),
+    // Precisión de Dirección: con el mapa caído se listan las sucursales de la localidad que dijo, sin afirmar ni sugerir cuál es la más cercana.
+    // Aunque pregunte por «la más cercana», aunque en la localidad haya una sola, y aunque la dirección la pase después.
+    ...["¿Cuál es la sucursal más cercana a Calle Caída 10, Villa Ficticia?", "cual me queda mas cerca de Calle Caída 10, Villa Ficticia?"].map((text, i): SimCase => ({ ...base, name: `cerca-el-mapa-falla-lista-las-de-la-localidad-sin-decir-cual-es-la-mas-cercana-${i + 1}-${style}`, geo: DOWN,
+      messages: [c(0, text)], expect: says("Cerca de Villa Ficticia tenés TKL Laurel (Calle Supuesta 900) y TKL Villa Ficticia (Calle Supuesta 400).", { geoSent: ["Calle Caída 10, Villa Ficticia"], textExcludes: NOT_NEAREST, needsHuman: false }) })),
+    { ...base, name: `cerca-el-mapa-falla-con-una-sola-en-la-localidad-${style}`, geo: DOWN, messages: [c(0, "¿Cuál es la sucursal más cercana a Calle Caída 10, Loma Falsa?")],
+      expect: says("Cerca de Loma Falsa tenés TKL Ámbar (Calle Inventada 100).", { geoSent: ["Calle Caída 10, Loma Falsa"], textExcludes: NOT_NEAREST }) },
+    { ...base, name: `cerca-el-mapa-falla-con-la-direccion-pasada-despues-${style}`, geo: DOWN, messages: [c(0, "¿Qué sucursal me queda más cerca?"), agente(1, NEAR_ASK), c(2, "Calle Caída 10, Villa Ficticia")],
+      expect: says("Cerca de Villa Ficticia tenés TKL Laurel (Calle Supuesta 900) y TKL Villa Ficticia (Calle Supuesta 400).", { geoSent: ["Calle Caída 10, Villa Ficticia"], textExcludes: NOT_NEAREST }) },
     { ...base, name: `cerca-de-una-direccion-sin-localidad-el-mapa-falla-pregunta-el-barrio-${style}`, geo: { ...GEO, places: { ...GEO.places, "Calle Caída 10": { ok: false, reason: "error" } } }, messages: [c(0, "¿Qué sucursal tengo cerca de Calle Caída 10?")],
       expect: { action: "reply", reason: "BRANCH_ASKED", topic: "sucursales", exactText: "¿En qué barrio o localidad queda?", modelCalls: 0 } },
     { ...base, name: `cerca-tampoco-con-el-barrio-pasa-a-una-persona-${style}`, messages: [c(0, "¿Qué sucursal me queda más cerca?"), agente(1, NEAR_ASK), c(2, "Calle Desconocida 999"), agente(3, "¿En qué barrio o localidad queda?"), c(4, "Villa Desconocida")],
