@@ -104,6 +104,11 @@ const SENSITIVE_ANSWER = /(?<![\p{L}])(?:token|clave|c[oó]digo|contrase[nñ]a|p
 export const READ_CONVERSATION = "leer la conversación";
 const NOT_YET = word("todav[ií]a no|no (?:la |lo )?s[eé]|no (?:la |lo )?tengo|despu[eé]s te (?:la |lo )?(?:paso|digo|mando)|ahora te (?:la |lo )?(?:paso|digo|mando)");
 const ADDS = word("agreg[a-záéíóú]*|sum[aá](?:me|le|les)|tambi[eé]n (?:quiero|necesito|llevo)|adem[aá]s");
+/**
+ * "Mejor uno y lo retiro", "que sean tres", "perdón, dos": cambia la cantidad sin volver a nombrar el producto. La cantidad tiene que
+ * quedar sola (al final, antes de una coma o de "y"): "mejor uno de estos días", "perdón, una consulta" no son esto.
+ */
+const CHANGES_QUANTITY = /(?<!\p{L})(?:mejor|que sean?|perd[oó]n|al final|en realidad)(?!\p{L})[,:]?\s+(?:que sean?\s+)?(un[oa]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|\d{1,2})(?=\s*(?:$|[,.;!\n]|y\s|nom[aá]s(?!\p{L})))/iu;
 const WHOLE_ORDER = word("pedido|compra|todo");
 /** "Sacame la crema", "sin el jarabe": una baja de un producto, dicha sin la palabra cancelar. */
 const REMOVES = word("sac[aá](?:me|lo|la|los|las|le)?|quit[aá](?:me|lo|la|los|las|le)?|sin (?:el|la|los|las)");
@@ -311,6 +316,11 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
     }
     if (!isActive(form)) return;
 
+    // "Mejor uno y lo retiro" (revisión de Codex): cambia la cantidad sin nombrar el producto, y puede venir en la respuesta a otra
+    // pregunta, que el modelo no llega a leer. Con un solo producto en el pedido, es de ese. Con más de uno, lo lee el operador.
+    const fewer = hasOrder(form) && !asks ? CHANGES_QUANTITY.exec(raw) : null;
+    if (fewer !== null) { if (active().length === 1) took(setItemField(form, active()[0].id, "quantity", fewer[1].toLowerCase(), meta)); else if (active().length > 1) form.itemsUnread = true; }
+
     // Modalidad. Sin que se le pregunte, solo si no es una consulta ("¿hacen envíos?").
     const answersLogistics = q !== null && (q.kind === "mode" || q.kind === "address" || q.kind === "pickup_branch");
     const mode = raw === "" || (asks && !answersLogistics) ? null : readMode(raw, q?.kind === "mode" || (q !== null && prefersDelivery(raw, previous)));
@@ -464,7 +474,8 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
             const target = x.rejected ? null : itemFor(product);
             if (target) took(removeItem(form, target.id, at)); else form.itemsUnread = true;
           } else if (x.kind === "correction") {
-            const target = x.rejected ? null : itemFor(product);
+            // Sin nombrar el producto y con un solo producto en el pedido, la cantidad nueva es de ese: no hay otro del que pueda ser.
+            const target = x.rejected ? null : itemFor(product) ?? (product === null && quantity !== null && presentation === null && concentration === null && active().length === 1 ? active()[0] : null);
             if (target) {
               if (quantity !== null) took(setItemField(form, target.id, "quantity", quantity, at));
               if (concentration !== null) took(setItemField(form, target.id, "concentration", concentration, at));

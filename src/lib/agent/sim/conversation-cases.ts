@@ -56,6 +56,11 @@ const reads = (kinds: string[], extra: { contraceptive?: boolean; intent?: strin
       .map((p) => ({ message: m.n, span: p, product: p, presentation: null, concentration: null, quantity: null, kind: "item", contraceptive: false }))) }),
   };
 };
+/** El pedido con sus cantidades ("dos jarabe inventado y una crema inventada"). Lo que el cliente contesta cuando se le pidió la dirección no llega al modelo: va tapado entero. */
+const QUANTITIES = (input: ExtractInput) => ({ items: input.messages.flatMap((m) => {
+  const text = readSafeText(m.text).toLowerCase();
+  return ["jarabe inventado", "crema inventada"].flatMap((p) => { const found = new RegExp(`(dos|una|un) ${p}`).exec(text); return found === null ? [] : [{ message: m.n, span: found[0], product: p, presentation: null, concentration: null, quantity: found[1], kind: "item", contraceptive: false }]; });
+}) });
 const SHIPPING = reads(["envios", "costo_envio"]);
 const INSURER = reads(["obras_sociales"]);
 const PLAN = reads(["obras_sociales", "envios"], { contraceptive: true });
@@ -616,11 +621,30 @@ export const CONVERSATIONS: Conversation[] = [
   },
   {
     name: "corrige-la-cantidad-y-pasa-a-retiro", about: "«Quiero dos» y después «mejor uno y lo retiro»: la ficha se corrige y no se piden más datos de envío",
-    knowledge: "envio_costo", base: DEFAULT_BASE, state: { branchId: null }, script: reads(["otra"], { intent: "pedido" }),
+    knowledge: "envio_costo", base: DEFAULT_BASE, state: { branchId: null }, script: { ...reads(["otra"], { intent: "pedido" }), extract: QUANTITIES },
     steps: [
-      c("Quiero dos jarabe inventado", { outcome: "aclaracion", pending: ["pedido: retiro o envío"], says: ["retirás"], human: false }),
-      c("con envío", { outcome: "aclaracion", pending: ["pedido: falta la dirección"], says: ["dirección"], human: false }),
-      c("Mejor uno y lo retiro", { outcome: "aclaracion", pending: ["pedido: en qué sucursal retira"], says: ["sucursal"], notSays: ["dirección", "costo del envío"], redundant: ["retirás o te lo enviamos"], note: ["jarabe inventado"] }),
+      c("Quiero dos jarabe inventado", { outcome: "aclaracion", pending: ["pedido: retiro o envío"], says: ["retirás"], human: false, note: ["jarabe inventado", "cantidad: dos"], noteNot: ["cantidad: falta confirmar"] }),
+      c("con envío", { outcome: "aclaracion", pending: ["pedido: falta la dirección"], says: ["dirección"], human: false, note: ["cantidad: dos"] }),
+      c("Mejor uno y lo retiro", { outcome: "aclaracion", pending: ["pedido: en qué sucursal retira"], says: ["sucursal"], notSays: ["dirección", "costo del envío"], redundant: ["retirás o te lo enviamos"],
+        note: ["jarabe inventado", "cantidad: uno", "retiro"], noteNot: ["cantidad: dos", "cantidad: falta confirmar", "envío a domicilio"] }),
+    ],
+  },
+  {
+    name: "corrige-la-cantidad-con-dos-productos", about: "Con dos productos en el pedido, «mejor uno» no dice de cuál: no se toca ninguna cantidad y queda para que el operador lea la conversación",
+    knowledge: "envio_costo", base: DEFAULT_BASE, state: { branchId: null }, script: { ...reads(["otra"], { intent: "pedido" }), extract: QUANTITIES },
+    steps: [
+      c("Quiero dos jarabe inventado y una crema inventada", { outcome: "aclaracion", says: ["retirás"], human: false, note: ["jarabe inventado", "cantidad: dos", "crema inventada", "cantidad: una"] }),
+      c("con envío", { outcome: "aclaracion", says: ["dirección"], human: false }),
+      c("Mejor uno y lo retiro", { outcome: "aclaracion", says: ["sucursal"], notSays: ["dirección"], note: ["cantidad: dos", "cantidad: una", "un cambio, que el agente no pudo leer"], noteNot: ["cantidad: uno"] }),
+    ],
+  },
+  {
+    name: "una-consulta-no-es-una-cantidad", about: "«Perdón, una consulta» o «mejor uno de estos días paso» en un pedido no cambian la cantidad",
+    knowledge: "envio_costo", base: DEFAULT_BASE, state: { branchId: null }, script: { ...reads(["otra"], { intent: "pedido" }), extract: QUANTITIES },
+    steps: [
+      c("Quiero dos jarabe inventado", { outcome: "aclaracion", says: ["retirás"], human: false, note: ["cantidad: dos"] }),
+      c("perdón, una consulta antes"),
+      c("mejor uno de estos días paso", { outcome: "aclaracion", note: ["cantidad: dos"], noteNot: ["cantidad: uno", "cantidad: una"] }),
     ],
   },
 ];

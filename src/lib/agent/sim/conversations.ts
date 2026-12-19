@@ -72,6 +72,8 @@ export interface TurnExpect {
   priority?: boolean;
   /** Fragmentos de la nota para el operador. */
   note?: string[];
+  /** Fragmentos que no pueden estar en la nota: un dato que el cliente corrigió, algo que ya no falta. */
+  noteNot?: string[];
   /** Lo que salió al servicio de mapas, exactamente y en orden. */
   geoSent?: string[];
   /** Fragmentos que no pueden salir al servicio de mapas: la frase entera, el plan, otro barrio. */
@@ -159,6 +161,7 @@ export function judge(expect: TurnExpect, got: { decision: Decision; reply: stri
   if (expect.human !== undefined && decision.needsHuman !== expect.human) differences.push(expect.human ? "no quedó marcada para el operador" : `quedó marcada para el operador y no hacía falta (${decision.reason})`);
   if (expect.priority !== undefined && decision.priority !== expect.priority) differences.push(`prioridad: esperaba ${expect.priority}`);
   for (const piece of expect.note ?? []) if (got.note === null || !fold(got.note).includes(fold(piece))) differences.push(`falta en la nota: "${piece}"`);
+  for (const piece of expect.noteNot ?? []) if (got.note !== null && fold(got.note).includes(fold(piece))) differences.push(`no tenía que estar en la nota: "${piece}"`);
   if (expect.geoSent !== undefined && JSON.stringify(expect.geoSent) !== JSON.stringify(got.geoSent)) differences.push(`al servicio de mapas salió ${JSON.stringify(got.geoSent)} y se esperaba ${JSON.stringify(expect.geoSent)}`);
   for (const piece of expect.geoNever ?? []) if (got.geoSent.some((sent) => fold(sent).includes(fold(piece)))) differences.push(`al servicio de mapas no tenía que salir: "${piece}"`);
   if (expect.modelCalls !== undefined && got.modelTasks.length !== expect.modelCalls) differences.push(`llamadas al modelo: ${got.modelTasks.length}, se esperaban ${expect.modelCalls}`);
