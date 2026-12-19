@@ -719,6 +719,8 @@ const FARE_LATER = " Te respondemos mañana desde las 9.";
 /** La consulta del costo, la dirección y el importe ya dicho. */
 const FARE_TOLD: SimMessage[] = [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Calle Inventada 1234"), agente(3, FARE_NEAR)];
 const COST_OF_WHAT = "¿Querés saber el precio de un producto o el costo del envío?";
+/** La pregunta aprobada para «hacen envíos? cuando cobran?», sin el saludo. */
+const WHEN_OR_COST_ASK = "Sí, hacemos envíos a domicilio. ¿Querés saber cuánto cuesta el envío o en qué momento se paga?";
 const HANDOFF_SAID = "Un compañero del equipo te responde en breve.";
 const FARE_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
   const base = { group: "costo de envío", knowledge: "envio_costo", state: { ...NO_BRANCH, ...mode, ...GEOREF_ON }, geo: FARE_PLACES, script: planReads(false) };
@@ -742,6 +744,26 @@ const FARE_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
     ...answers.map((text, i): SimCase => ({ ...base, name: `costo-envio-pasa-la-direccion-${i + 1}-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, text)], expect: tells(FARE_NEAR, { modelNeverSees: ["1234", "742", "1155550000", "Persona Inventada"] }) })),
     { ...base, name: `costo-envio-solo-sale-el-lugar-al-servicio-de-mapas-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Calle Inventada 1234, piso 3 B\nSoy Persona Inventada, tel 1155550000, DNI 30111222")],
       expect: tells(FARE_NEAR, { geoSent: ["Calle Inventada 1234"] }) },
+    // Precisión de Dirección: el «¡Hola!» de la pregunta de aclaración va solo si el cliente saludó, una sola vez, al inicio de la conversación.
+    // Acá se decide un solo turno, sin nada guardado de turnos anteriores: lo que ya se le dijo sale de los mensajes de la foto.
+    ...["hola, hacen envios? cuando cobran?", "Buenas! hacen envíos? cuando cobran?", "Buen día, ¿hacen envíos? ¿Cuándo cobran?"].map((text, i): SimCase => ({ ...base, name: `cuando-cobran-saluda-al-inicio-lleva-el-hola-${i + 1}-${style}`,
+      messages: [c(0, text)], expect: { ...asks(`¡Hola! ${WHEN_OR_COST_ASK}`), geoSent: [] } })),
+    { ...base, name: `cuando-cobran-saluda-en-un-mensaje-aparte-lleva-el-hola-${style}`, messages: [c(0, "Hola"), c(1, "hacen envios? cuando cobran?")], expect: { ...asks(`¡Hola! ${WHEN_OR_COST_ASK}`), geoSent: [] } },
+    ...["hacen envios? cuando cobran?", "¿Hacen envíos? ¿Cuándo cobran?"].map((text, i): SimCase => ({ ...base, name: `cuando-cobran-sin-saludar-no-lleva-el-hola-${i + 1}-${style}`,
+      messages: [c(0, text)], expect: { ...asks(WHEN_OR_COST_ASK), textExcludes: ["Hola"], geoSent: [] } })),
+    // Ya se le contestó algo, el agente o una persona del equipo: no es el inicio, aunque vuelva a saludar.
+    { ...base, name: `cuando-cobran-saluda-despues-del-saludo-del-agente-no-lleva-el-hola-${style}`, messages: [c(0, "Hola"), agente(1, GREETING), c(2, "hola, hacen envios? cuando cobran?")],
+      expect: { ...asks(WHEN_OR_COST_ASK), textExcludes: ["Hola"], geoSent: [] } },
+    { ...base, state: { ...base.state, segmentMinute: 100, nowMinute: 160 }, name: `cuando-cobran-saluda-despues-de-una-persona-no-lleva-el-hola-${style}`, messages: [c(0, "necesito ayuda"), operador(1, "Ya lo vemos."), c(101, "hola, hacen envios? cuando cobran?")],
+      expect: { ...asks(WHEN_OR_COST_ASK), textExcludes: ["Hola"], geoSent: [] } },
+    // Un tramo nuevo de la misma conversación tampoco es el inicio: haya quedado o no una respuesta en el tramo anterior.
+    { ...base, state: { ...base.state, segmentMinute: 100, nowMinute: 160 }, name: `cuando-cobran-saluda-en-otro-tramo-no-lleva-el-hola-1-${style}`,
+      messages: [c(0, "¿Me recomendás algo para la tos?"), agente(1, HANDOFF_SAID), c(101, "hola, hacen envios? cuando cobran?")], expect: { ...asks(WHEN_OR_COST_ASK), textExcludes: ["Hola"], geoSent: [] } },
+    { ...base, state: { ...base.state, segmentMinute: 100, nowMinute: 160 }, name: `cuando-cobran-saluda-en-otro-tramo-no-lleva-el-hola-2-${style}`,
+      messages: [c(0, "¿Me recomendás algo para la tos?"), c(101, "hola, hacen envios? cuando cobran?")], expect: { ...asks(WHEN_OR_COST_ASK), textExcludes: ["Hola"], geoSent: [] } },
+    // Una nota interna no es algo que se le haya dicho al cliente: sigue siendo el inicio.
+    { ...base, name: `cuando-cobran-saluda-con-una-nota-interna-antes-lleva-el-hola-${style}`, messages: [c(0, "Hola"), { from: "agente", minute: 1, text: "Sugerencia para el operador.", note: true }, c(2, "hola, hacen envios? cuando cobran?")],
+      expect: { ...asks(`¡Hola! ${WHEN_OR_COST_ASK}`), geoSent: [] } },
     // Precisión de Dirección: ya se le dijo el importe y pregunta otra vez cuánto sale, sin decir de qué. Puede ser el envío o un producto:
     // se le pregunta, una sola vez, antes de pasar a una persona.
     ...["¿Cuánto sale?", "y cuanto sale?", "cuanto es?", "Hola, ¿cuánto cuesta?", "¿Y el precio?", "q sale?"].map((text, i): SimCase => ({ ...base, name: `costo-envio-cuanto-sale-despues-del-importe-pregunta-de-que-${i + 1}-${style}`,

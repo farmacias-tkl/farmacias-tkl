@@ -396,7 +396,11 @@ export function whenOrCostTurn(s: ConversationSnapshot): WhenOrCost | null {
   }
   const told = before.some((m) => m.author === "agent" && m.text !== null && m.text.includes(SHIPPING_COVERAGE_START));
   if (!ambiguous || (!reach && !told)) return null;
-  return { kind: "ask", told: told && !reach, greets: GREETS.test(text) && !before.some((m) => m.author === "agent") };
+  // El «¡Hola!» va una sola vez, al inicio de la conversación (precisión de Dirección), y eso sale de la foto, no de una ficha guardada:
+  // si el agente o una persona del equipo ya le dijo algo, en este tramo o en uno anterior, o si la conversación viene de un tramo
+  // anterior, no es el inicio. Una nota interna y el menú automático no son una respuesta del equipo; ante un mensaje que no se sabe de quién es, no se saluda.
+  const started = s.messages.some((m) => !m.isInternalNote && ((m.author !== "customer" && m.author !== "bot") || (s.segmentStartAt !== null && m.at < s.segmentStartAt)));
+  return { kind: "ask", told: told && !reach, greets: GREETS.test(text) && !started };
 }
 /** El texto de esa pregunta: el aprobado; con el saludo si saludó y es lo primero que se le contesta; y sin repetir que hay envíos si ya se le dijo. */
 export const whenOrCostText = (ask: { told: boolean; greets: boolean }): string => (ask.told ? SHIPPING_WHEN_OR_COST_ASK : `${ask.greets ? `${SHIPPING_WHEN_OR_COST_GREETING} ` : ""}${SHIPPING_WHEN_OR_COST_TEXT}`);

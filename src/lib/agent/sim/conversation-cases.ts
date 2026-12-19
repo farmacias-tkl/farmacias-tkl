@@ -300,6 +300,35 @@ export const CONVERSATIONS: Conversation[] = [
       c("el costo", { outcome: "aclaracion", pending: ["costo del envío: falta la dirección, y lo confirma una persona"], says: ["hacemos envíos", "dirección", "te confirma el costo"], notSays: ["$", "¿Querés saber"], modelCalls: 0 }),
     ],
   },
+  // Precisión de Dirección: el «¡Hola!» va solo si el cliente saludó, una sola vez, al inicio de la conversación.
+  {
+    name: "cuando-cobran-el-hola-va-una-sola-vez", priority: "18/12-1", about: "Saludó y es lo primero que se le contesta: va el «¡Hola!». Lo que sigue en la conversación no vuelve a saludar, aunque el cliente salude otra vez",
+    ...fare,
+    steps: [
+      c("hola, hacen envios? cuando cobran?", asksWhenOrCost()),
+      c("hola, el costo", asksAddressOnly({ notSays: [...NO_PERSON_PROMISE, "Hola"] })),
+      c("Calle Inventada 1234", tellsFare("Calle Inventada 1234", { notSays: [...NO_PERSON_PROMISE, "Hola"] })),
+    ],
+  },
+  {
+    name: "cuando-cobran-despues-del-saludo-no-repite-el-hola", priority: "18/12-1", about: "Al «Hola» solo ya se le contestó con el saludo: la pregunta de aclaración que sigue va sin el «¡Hola!», aunque salude de nuevo",
+    ...fare,
+    steps: [
+      c("Hola", { outcome: "aclaracion", says: ["¡Hola! ¿En qué te puedo ayudar?"], human: false, modelCalls: 0 }),
+      c("hola, hacen envios? cuando cobran?", asksWhenOrCost({ says: [`Sí, hacemos envíos a domicilio. ${WHEN_OR_COST}`], notSays: [...NO_PERSON_PROMISE, "calle", "Hola"] })),
+    ],
+  },
+  {
+    name: "cuando-cobran-en-otro-tramo-no-lleva-el-hola", priority: "18/12-1", about: "La conversación se reabre y el cliente saluda: no es el inicio de la conversación, y no hay nada guardado del tramo anterior. Sale de los mensajes de la foto",
+    ...fare,
+    steps: [
+      c("hola, hacen envios? cuando cobran?", asksWhenOrCost()),
+      c("el pago", { outcome: "derivacion", human: true, notSays: ["Hola"] }),
+      { wait: 600 },
+      { reopen: true },
+      c("hola, hacen envios? cuando cobran?", asksWhenOrCost({ says: [`Sí, hacemos envíos a domicilio. ${WHEN_OR_COST}`], notSays: [...NO_PERSON_PROMISE, "calle", "Hola"] })),
+    ],
+  },
   // Revisión de Codex (20/12) sobre la pregunta de aclaración.
   ...["El costo y qué dosis tomo?", "¿cuánto jarabe inventado puedo tomar?"].map((answer, i): Conversation => ({
     name: `cuando-cobran-y-una-consulta-clinica-${i + 1}`, priority: "18/12-1", about: `Después de la pregunta aprobada, «${answer}» no es la respuesta: trae una consulta clínica, y pasa a una persona sin pedirle la calle`,

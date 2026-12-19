@@ -81,6 +81,38 @@ test("«hacen envíos? cuando cobran?» (Dirección, 20/12): se pregunta qué qu
   assert.equal(whenOrCostTurn(snap("hacen envios? cuando cobran?", { agent: whenOrCostText({ told: false, greets: false }) }, "cuando cobran?")), null);
 });
 
+test("precisión de Dirección: el «¡Hola!» va solo si el cliente saludó, una sola vez, al inicio de la conversación; sale del historial de la foto", () => {
+  const GREETED = "¡Hola! Sí, hacemos envíos a domicilio. ¿Querés saber cuánto cuesta el envío o en qué momento se paga?";
+  const text = (s: ConversationSnapshot) => { const turn = whenOrCostTurn(s); return turn?.kind === "ask" ? whenOrCostText(turn) : null; };
+  // Saludó y es lo primero que se le contesta en toda la conversación.
+  for (const said of ["hola, hacen envios? cuando cobran?", "Buenas! hacen envíos? cuando cobran?", "buen día, hacen envios y cuando cobran?"]) assert.equal(text(snap(said)), GREETED, said);
+  assert.equal(text(snap("Hola", "hacen envios? cuando cobran?")), GREETED);
+  // No saludó: sin el «¡Hola!».
+  assert.equal(text(snap("hacen envios? cuando cobran?")), GREETED.slice("¡Hola! ".length));
+  // Ya se le contestó algo antes en este tramo: no es el inicio, aunque vuelva a saludar.
+  assert.deepEqual(whenOrCostTurn(snap("Hola", { agent: "¡Hola! ¿En qué te puedo ayudar?" }, "hola, hacen envios? cuando cobran?")), { kind: "ask", told: false, greets: false });
+  // Un tramo nuevo de la misma conversación no es el inicio: lo que se le contestó en un tramo anterior está en la foto, y alcanza. No hace falta ninguna ficha guardada.
+  const later = snap("¿A qué hora cierran?", { agent: "Hoy TKL Inventada A abre de 8 a 20." }, "hola, hacen envios? cuando cobran?");
+  assert.deepEqual(whenOrCostTurn({ ...later, segmentStartAt: later.messages[2].at }), { kind: "ask", told: false, greets: false });
+  assert.equal(text({ ...later, segmentStartAt: later.messages[2].at }), GREETED.slice("¡Hola! ".length));
+  // Aunque en el tramo anterior no haya quedado ninguna respuesta en la foto.
+  const alone = snap("¿Me recomendás algo para la tos?", "hola, hacen envios? cuando cobran?");
+  assert.deepEqual(whenOrCostTurn({ ...alone, segmentStartAt: alone.messages[1].at }), { kind: "ask", told: false, greets: false });
+  // Lo mismo si antes lo atendió una persona del equipo.
+  const attended = snap("necesito ayuda", { agent: "Ya lo vemos." }, "hola, hacen envios? cuando cobran?");
+  (attended.messages[1] as { author: string }).author = "operator";
+  assert.deepEqual(whenOrCostTurn({ ...attended, segmentStartAt: attended.messages[2].at }), { kind: "ask", told: false, greets: false });
+  // Una nota interna del agente no es algo que se le haya dicho al cliente, y el menú automático tampoco es una respuesta del equipo.
+  const noted = snap("Hola", { agent: "Sugerencia para el operador." }, "hola, hacen envios? cuando cobran?");
+  (noted.messages[1] as { isInternalNote: boolean }).isInternalNote = true;
+  assert.equal(text(noted), GREETED);
+  const menu = snap("Hola", { agent: "Elegí una opción del menú." }, "hola, hacen envios? cuando cobran?");
+  (menu.messages[1] as { author: string }).author = "bot";
+  assert.equal(text(menu), GREETED);
+  // Y no se repite: después de la pregunta con el saludo, lo que sigue no vuelve a saludar.
+  assert.equal(whenOrCostTurn(snap("hola, hacen envios? cuando cobran?", { agent: GREETED }, "hola, cuando cobran?")), null);
+});
+
 test("lo que contesta a esa pregunta se lee con la pregunta, aunque sea corto", () => {
   const asked = ["hola, hacen envios? cuando cobran?", { agent: whenOrCostText({ told: false, greets: true }) }] as const;
   for (const said of ["el costo", "lo primero", "cuanto sale", "Cuánto cuesta el envío", "el precio", "costo", "cuanto cobran"]) assert.deepEqual(whenOrCostTurn(snap(...asked, said)), { kind: "cost" }, said);
