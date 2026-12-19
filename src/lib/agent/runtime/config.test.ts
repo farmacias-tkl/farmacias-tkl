@@ -53,6 +53,25 @@ test("los mapas se configuran por modo, y cada uso por separado", () => {
   assert.equal(geoUsesOf(c, "apagado"), null);
 });
 
+test("las ocho combinaciones de los tres interruptores llegan al motor tal cual, y las de otro modo no se mezclan", () => {
+  const BOOL = [false, true];
+  for (const nearness of BOOL) for (const zone of BOOL) for (const fare of BOOL) {
+    const uses = { nearness, zone, fare };
+    // En los otros modos, lo contrario: si se filtrara un modo en otro, se nota.
+    const opposite = { nearness: !nearness, zone: !zone, fare: !fare };
+    const c = parseRuntimeConfig(valid({ mode: "sombra", geo: { sombra: uses, sugerencias: opposite, respuestas: opposite } }))!;
+    const e = engineConfig(c, "sombra");
+    if (!nearness && !zone && !fare) {
+      // Los tres apagados: el motor no recibe ningún servicio de mapas.
+      assert.equal(e.geolocation, undefined); assert.equal(e.geoUses, undefined); assert.equal(geoUsesOf(c, "sombra"), null);
+    } else {
+      assert.equal(e.geolocation, "georef"); assert.deepEqual(e.geoUses, uses);
+    }
+    const other = engineConfig(c, "respuestas");
+    if (nearness && zone && fare) assert.equal(other.geoUses, undefined); else assert.deepEqual(other.geoUses, opposite);
+  }
+});
+
 test("lo que recibe el motor: los temas habilitados, el alcance con el proveedor, y el servicio de mapas solo si algún uso está prendido", () => {
   const off = parseRuntimeConfig(valid({ mode: "sombra", topics: ["horarios", "sucursales"], scopes: [{ accountId: "22", inboxId: "53", channel: "whatsapp" }] }))!;
   const e = engineConfig(off, "sombra");
