@@ -807,6 +807,31 @@ async function main() {
       assert.deepEqual(await sweep(production({ db: noDb, env: { AGENT_RUNTIME_MODE: "sombra", VERCEL_ENV: "preview" } }), { limit: 10 }), { mode: "apagado", pending: 0, ran: 0, turns: 0, failed: 0, purged: 0 });
     });
 
+    await check("guardar la configuración: el usuario se vuelve a leer dentro de la misma transacción, y dos guardados a la vez quedan en fila", async () => {
+      const { saveConfigLocked } = await import("./config-store");
+      const user = `INSERT INTO "User" (id, name, email, "passwordHash", role, active, "updatedAt")`;
+      await x(`${user} VALUES ('u-dir', 'Dirección Inventada', 'direccion@inventado.test', 'x', 'OWNER', true, now())`);
+      await x(`${user} VALUES ('u-dir2', 'Dirección Inventada Dos', 'direccion2@inventado.test', 'x', 'OWNER', true, now())`);
+      await x(`${user} VALUES ('u-baja', 'Baja Inventada', 'baja@inventado.test', 'x', 'OWNER', false, now())`);
+      await x(`${user} VALUES ('u-sup', 'Supervisión Inventada', 'supervision@inventado.test', 'x', 'SUPERVISOR', true, now())`);
+      const save = (userId: string, document: unknown) => root.$transaction((tx) => saveConfigLocked(tx, userId, document));
+      const before = await loadCurrentConfig(db);
+      // Una sesión abierta antes de la baja o del cambio de rol no alcanza: lo que vale es la fila de ahora.
+      for (const id of ["u-baja", "u-sup", "u-no-existe"]) assert.deepEqual(await save(id, shadowConfig()), { ok: false, code: "forbidden" });
+      assert.deepEqual(await save("u-dir", { ...shadowConfig(), sobra: 1 }), { ok: false, code: "invalid" });
+      assert.equal((await loadCurrentConfig(db))?.number, before?.number);
+      const one = await save("u-dir", { ...shadowConfig(), mode: "apagado" });
+      assert.deepEqual(one, { ok: true, number: (before?.number ?? 0) + 1, previousMode: before?.config?.mode ?? null });
+      // Dos a la vez, de dos personas: el primero todavía no terminó su transacción cuando llega el segundo, que espera y ve como anterior lo que guardó el primero.
+      const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+      const slow = root.$transaction(async (tx) => { const r = await saveConfigLocked(tx, "u-dir", shadowConfig()); await sleep(400); return r; });
+      await sleep(100);
+      const [first, second] = await Promise.all([slow, save("u-dir2", { ...shadowConfig(), mode: "apagado" })]);
+      assert.ok(first.ok && second.ok);
+      assert.equal(first.previousMode, "apagado"); assert.equal(second.number, first.number + 1); assert.equal(second.previousMode, "sombra");
+      await saveConfig(db, shadowConfig(), "u-1");
+    });
+
     // 5. La separación de la sombra
     await check("ninguna de las corridas dejó una acción para publicar", async () => {
       assert.equal(await n(`SELECT count(*) AS n FROM "AgentAction"`), 0);

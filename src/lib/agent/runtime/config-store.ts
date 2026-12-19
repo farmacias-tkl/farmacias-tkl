@@ -7,7 +7,9 @@
  * El texto que generó el agente (AgentTurn.text, note y decision) se guarda `retentionDays` días y
  * después se vacía. La fila queda, con sus códigos: sirve para contar.
  */
+import type { UserRole } from "@prisma/client";
 import { utcTimestampParam } from "../../call-center/metrics/business-time";
+import { canConfigureAgentRuntime } from "../../permissions";
 import { parseRuntimeConfig, type RuntimeConfig } from "./config";
 import { isMissingAgentTables, type RuntimeDb } from "./store";
 
@@ -38,6 +40,27 @@ export async function saveConfig(db: RuntimeDb, document: unknown, userId: strin
     `INSERT INTO "AgentRuntimeConfig" ("createdById", "document") VALUES ($1, $2::jsonb) RETURNING "number"`, userId, JSON.stringify(config),
   );
   return Number(rows[0].number);
+}
+
+export type LockedSave = { ok: true; number: number; previousMode: string | null } | { ok: false; code: "forbidden" | "invalid" };
+
+/**
+ * Guarda una versión nueva, para llamar DENTRO de una transacción. Vuelve a leer al usuario con su
+ * fila bloqueada: tiene que existir, estar activo y ser de Dirección en ese momento. Y pone en fila
+ * a los que guardan a la vez: el modo anterior que devuelve es el de la versión inmediatamente
+ * anterior a esta, no el que había cuando empezó el pedido.
+ */
+export async function saveConfigLocked(tx: RuntimeDb, userId: string, document: unknown): Promise<LockedSave> {
+  const config = parseRuntimeConfig(document);
+  if (config === null) return { ok: false, code: "invalid" };
+  const users = await tx.$queryRawUnsafe<Array<{ active: boolean; role: string }>>(`SELECT "active", "role"::text AS role FROM "User" WHERE "id" = $1 FOR UPDATE`, userId);
+  if (users[0] === undefined || users[0].active !== true || !canConfigureAgentRuntime({ role: users[0].role as UserRole })) return { ok: false, code: "forbidden" };
+  // De a uno: el que llega segundo espera acá hasta que el primero termina su transacción.
+  await tx.$executeRawUnsafe(`SELECT pg_advisory_xact_lock(hashtext('AgentRuntimeConfig'))`);
+  const previous = await tx.$queryRawUnsafe<Array<{ document: unknown }>>(`SELECT "document" FROM "AgentRuntimeConfig" ORDER BY "number" DESC LIMIT 1`);
+  const number = await saveConfig(tx, config, userId);
+  if (number === null) return { ok: false, code: "invalid" };
+  return { ok: true, number, previousMode: previous[0] === undefined ? null : parseRuntimeConfig(previous[0].document)?.mode ?? null };
 }
 
 export const DEFAULT_RETENTION_DAYS = 7;

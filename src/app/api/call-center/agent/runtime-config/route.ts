@@ -15,7 +15,7 @@ import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { readJsonBody } from "@/lib/agent/leak-test/http";
 import { configPost } from "@/lib/agent/runtime/config-handler";
-import { loadCurrentConfig, saveConfig } from "@/lib/agent/runtime/config-store";
+import { saveConfigLocked } from "@/lib/agent/runtime/config-store";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -28,17 +28,18 @@ export async function POST(req: NextRequest) {
   const { status, body } = await configPost({
     user,
     body: user ? await readJsonBody(req) : null,
-    previousMode: async () => (await loadCurrentConfig(prisma))?.config?.mode ?? null,
-    save: (config, audit) => prisma.$transaction(async (tx) => {
-      const number = await saveConfig(tx, config, (user as { id: string }).id);
-      if (number === null) throw new Error("INVALID");
+    // El usuario se vuelve a leer acá adentro, con su fila bloqueada: leer el cuerpo pudo tardar, y en el medio lo pueden haber dado de baja.
+    save: (config) => prisma.$transaction(async (tx) => {
+      const userId = (user as { id: string }).id;
+      const saved = await saveConfigLocked(tx, userId, config);
+      if (!saved.ok) { if (saved.code === "invalid") throw new Error("INVALID"); return { ok: false as const, code: "forbidden" as const }; }
       await tx.auditLog.create({
         data: {
-          userId: (user as { id: string }).id, action: "AGENT_RUNTIME_CONFIG_SAVED", entity: "AgentRuntimeConfig", entityId: String(number),
-          detail: JSON.parse(JSON.stringify({ previousMode: audit.previousMode, mode: config.mode, topics: config.topics, replyStyle: config.replyStyle, geo: config.geo, dailyCapMicroUsd: config.dailyCapMicroUsd, retentionDays: config.retentionDays })),
+          userId, action: "AGENT_RUNTIME_CONFIG_SAVED", entity: "AgentRuntimeConfig", entityId: String(saved.number),
+          detail: JSON.parse(JSON.stringify({ previousMode: saved.previousMode, mode: config.mode, topics: config.topics, replyStyle: config.replyStyle, geo: config.geo, dailyCapMicroUsd: config.dailyCapMicroUsd, retentionDays: config.retentionDays, maxAgeMinutes: config.maxAgeMinutes, scopes: config.scopes })),
         },
       });
-      return number;
+      return { ok: true as const, number: saved.number };
     }),
   });
   return NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });

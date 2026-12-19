@@ -17,7 +17,7 @@ function test(name: string, fn: () => Promise<void>) {
 const shadow = { ...DEFAULT_RUNTIME_CONFIG, mode: "sombra", topics: ["horarios"], scopes: [{ accountId: "22", inboxId: "53", channel: "whatsapp" }] };
 function deps(over: Partial<ConfigPostDeps> = {}) {
   const saved: unknown[] = [];
-  const d: ConfigPostDeps = { user: { id: "u-1", role: "OWNER" }, body: shadow, previousMode: async () => "apagado", save: async (config, audit) => { saved.push({ config, audit }); return 4; }, ...over };
+  const d: ConfigPostDeps = { user: { id: "u-1", role: "OWNER" }, body: shadow, save: async (config) => { saved.push(config); return { ok: true, number: 4 }; }, ...over };
   return { d, saved };
 }
 
@@ -52,10 +52,15 @@ test("apagar se puede siempre, también sin alcance", async () => {
   assert.equal(saved.length, 1);
 });
 
-test("Dirección guarda una versión nueva, con el modo anterior para el registro", async () => {
+test("Dirección guarda una versión nueva", async () => {
   const { d, saved } = deps();
   assert.deepEqual(await configPost(d), { status: 200, body: { data: { number: 4, mode: "sombra" } } });
-  assert.deepEqual((saved[0] as { audit: unknown }).audit, { previousMode: "apagado" });
+  assert.equal(saved.length, 1);
+});
+
+test("si al guardar el usuario ya no es Dirección o está dado de baja (cambió mientras llegaba el pedido), 403 y no queda nada", async () => {
+  const { d } = deps({ save: async () => ({ ok: false, code: "forbidden" }) });
+  assert.deepEqual(await configPost(d), { status: 403, body: { error: "Solo Dirección puede cambiar la configuración del agente." } });
 });
 
 test("si no se puede guardar, 500 sin el mensaje del error", async () => {
