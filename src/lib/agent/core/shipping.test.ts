@@ -1,6 +1,6 @@
 /** Las consultas de envío (17/12): cuáles contesta el código y cuáles no. Datos inventados. */
 import assert from "node:assert/strict";
-import { answersShippingAddress, isGeneralShippingTurn, SHIPPING_WHEN_OR_COST_ASK, shippingInfoText, shippingReason, whenOrCostText, whenOrCostTurn } from "./shipping";
+import { answersShippingAddress, isGeneralShippingTurn, isShippingCostFollowUp, SHIPPING_WHEN_OR_COST_ASK, shippingInfoText, shippingReason, whenOrCostText, whenOrCostTurn } from "./shipping";
 import type { ConversationSnapshot } from "./types";
 
 let passed = 0;
@@ -87,6 +87,40 @@ test("lo que contesta a esa pregunta se lee con la pregunta, aunque sea corto", 
   for (const said of ["las dos cosas", "cuanto sale y cuando se paga", "gracias", "tienen ibuprofeno?", "Calle Inventada 1234"]) assert.equal(whenOrCostTurn(snap(...asked, said)), null, said);
   // Con otra respuesta del agente en el medio ya no contesta a esa pregunta.
   assert.equal(whenOrCostTurn(snap(...asked, "gracias", { agent: "De nada." }, "el costo")), null);
+});
+
+test("revisión de Codex: la respuesta a la aclaración vale solo si explica el mensaje entero", () => {
+  const asked = ["hola, hacen envios? cuando cobran?", { agent: whenOrCostText({ told: false, greets: true }) }] as const;
+  // Una consulta clínica, u otra cosa pegada, no es la respuesta: no alcanza con encontrar «costo» o «cuánto».
+  for (const said of ["El costo y qué dosis tomo?", "¿cuánto jarabe inventado puedo tomar?", "cuánto sale el jarabe inventado", "el costo de la crema ficticia", "cuando llega", "cuanto tarda", "el costo? no, mejor paso por la sucursal", "lo primero que necesito es un jarabe inventado"]) {
+    assert.equal(whenOrCostTurn(snap(...asked, said)), null, said);
+  }
+  // Con relleno alrededor sigue siendo la respuesta.
+  for (const said of ["el costo por favor", "quería saber el costo", "el costo del envío, gracias", "Lo primero", "el precio del envio", "cuanto sale el envio?", "saber cuánto cuesta"]) assert.deepEqual(whenOrCostTurn(snap(...asked, said)), { kind: "cost" }, said);
+  for (const said of ["el momento del pago", "cuándo se paga, gracias", "quería saber cuándo se paga", "en que momento se paga"]) assert.deepEqual(whenOrCostTurn(snap(...asked, said)), { kind: "payment" }, said);
+  // Era el costo y pasa la dirección en el mismo mensaje, o en el siguiente sin esperar: sigue con el cálculo.
+  for (const said of [["El costo. Calle Inventada 1234"], ["el costo", "Calle Inventada 1234"], ["el costo, es Calle Inventada 1234"]]) assert.deepEqual(whenOrCostTurn(snap(...asked, ...said)), { kind: "cost" }, said.join(" | "));
+  assert.equal(whenOrCostTurn(snap(...asked, "el pago. Calle Inventada 1234")), null);
+});
+
+test("revisión de Codex: la aclaración no sale de un tramo que ya cerró", () => {
+  const closed = snap("hacen envios? cuando cobran?", "Hola");
+  assert.equal(whenOrCostTurn({ ...closed, segmentStartAt: closed.messages[1].at }), null);
+  // Y la respuesta a una pregunta del tramo anterior, tampoco.
+  const answered = snap("hacen envios? cuando cobran?", { agent: whenOrCostText({ told: false, greets: false }) }, "el costo");
+  assert.equal(whenOrCostTurn({ ...answered, segmentStartAt: answered.messages[2].at }), null);
+  assert.deepEqual(whenOrCostTurn(answered), { kind: "cost" });
+});
+
+test("revisión de Codex: «¿y cuánto sale?» es el costo del envío solo si eso es lo último que se le contestó", () => {
+  assert.equal(isShippingCostFollowUp(snap("hacen envios?", INFO, "y cuanto sale?")), true);
+  // Cambió de tema y se le contestó otra cosa: ya no es el envío.
+  assert.equal(isShippingCostFollowUp(snap("hacen envios?", INFO, "cuanto sale el jarabe inventado?", { agent: "Un compañero te confirma el precio de Jarabe inventado en breve." }, "y cuanto sale?")), false);
+  // Ya se le dijo el importe: no se le pide la calle de nuevo.
+  assert.equal(isShippingCostFollowUp(snap("hacen envios?", INFO, "Calle Inventada 1234", { agent: "El envío a esa dirección sale $6.000." }, "cuanto sale?")), false);
+  // Tampoco con lo de un tramo que ya cerró.
+  const reopened = snap("hacen envios?", INFO, "cuanto sale?");
+  assert.equal(isShippingCostFollowUp({ ...reopened, segmentStartAt: reopened.messages[2].at }), false);
 });
 
 console.log(`\nshipping: ${passed} ok, ${failures.length} fail`);

@@ -198,7 +198,8 @@ export async function runConversation(conversation: Conversation, knowledge: Sim
     // Lo guardado pasa por un JSON, como va a pasar por la base.
     const turn = await runTurn(snapshot, { model: counted, knowledge: knowledge.source, branchNames: { ...knowledge.branchNames }, ...(maps === null ? {} : { geo: maps.client }) }, stored === null ? null : JSON.parse(JSON.stringify(stored)) as StoredState);
     stored = turn.stored;
-    const reply = turn.decision.action === "reply" && turn.decision.text !== null ? turn.decision.text : null;
+    // Una derivación puede llevar un aviso para el cliente ("Un compañero te responde…", el de fuera de horario): también le llega, se revisa antes de enviar y queda en el historial.
+    const reply = (turn.decision.action === "reply" || turn.decision.action === "derive") && turn.decision.text !== null ? turn.decision.text : null;
     const geoSent = (maps?.calls ?? []).flatMap((call) => (call.kind === "locate" ? [call.text] : []));
     const got = { decision: turn.decision, reply, note: turn.order.note, modelTasks: tasks, geoSent };
     const checked = reply === null ? null : revalidate(turn.decision, withOrderForm(snapshot, turn.order.form), { knowledge: knowledge.source, branchNames: { ...knowledge.branchNames } }, turn.order.form);

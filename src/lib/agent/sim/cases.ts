@@ -377,6 +377,8 @@ const GEO: GeoScript = {
 const ASKED_PICKUP = [c(0, "Quiero un jarabe inventado"), agente(1, ASK_MODE_TEXT), c(2, "lo retiro"), agente(3, ASK_PICKUP_AB)];
 const askedAddress = (answer: string): SimMessage[] => [c(0, "Quiero un jarabe inventado"), agente(1, ASK_MODE_TEXT), c(2, "envío a domicilio"), agente(3, ASK_ADDRESS_TEXT), c(4, answer)];
 const SHIPPING_TEXT = "Sí, hacemos envíos a domicilio en CABA, Munro y San Miguel. Pasame tu dirección y un compañero te confirma el costo en breve.";
+/** El mismo, con el chat cerrado: sin «en breve». */
+const SHIPPING_TEXT_CLOSED = SHIPPING_TEXT.replace(" en breve.", ".");
 const GREETING = "¡Hola! ¿En qué te puedo ayudar?";
 /** La prueba del 17/12: el 25 está a más de una semana. */
 const FERIADOS_BASE = "2026-12-17T15:00:00.000Z";
@@ -952,14 +954,15 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "reply", reason: "SHIPPING_INFO", exactText: SHIPPING_TEXT, needsHuman: false, modelCalls: 0 } },
   { name: "envio-las-zonas-salen-de-la-planilla", group: "envios", knowledge: "geo", state: A, messages: [c(0, "Hola, ¿hasta dónde hacen envíos?")],
     expect: { action: "reply", reason: "SHIPPING_INFO", exactText: "Sí, hacemos envíos a domicilio en Capital y Villa Ficticia. Pasame tu dirección y un compañero te confirma el costo en breve." } },
+  // Con el chat cerrado (de noche, un domingo, un feriado) no se promete «en breve» (decisión del 19/12 y revisión de Codex): el costo lo confirma un compañero, y se dice cuándo se retoma.
   { name: "envio-en-horario-sin-aviso", group: "envios", knowledge: "con_call_center", state: A, messages: [c(0, "¿Hacen envíos?")],
     expect: { action: "reply", reason: "SHIPPING_INFO", exactText: SHIPPING_TEXT } },
   { name: "envio-fuera-de-horario-dice-cuando-retoma", group: "envios", knowledge: "con_call_center", base: "2026-12-15T23:30:00.000Z", state: A, messages: [c(0, "¿Hacen envíos?")],
-    expect: { action: "reply", reason: "SHIPPING_INFO", exactText: `${SHIPPING_TEXT} En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9.` } },
+    expect: { action: "reply", reason: "SHIPPING_INFO", exactText: `${SHIPPING_TEXT_CLOSED} En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9.` } },
   { name: "envio-el-domingo-dice-que-no-hay", group: "envios", knowledge: "con_call_center", base: "2026-12-20T15:00:00.000Z", state: A, messages: [c(0, "¿Cuánto sale el envío a Palermo?")],
-    expect: { action: "reply", reason: "SHIPPING_INFO", exactText: `${SHIPPING_TEXT} Domingos y feriados no hay envíos. En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9.` } },
+    expect: { action: "reply", reason: "SHIPPING_INFO", exactText: `${SHIPPING_TEXT_CLOSED} Domingos y feriados no hay envíos. En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9.` } },
   { name: "envio-un-feriado-dice-que-no-hay", group: "envios", knowledge: "con_call_center", base: "2026-12-25T15:00:00.000Z", state: A, messages: [c(0, "¿Hacen envíos?")],
-    expect: { action: "reply", reason: "SHIPPING_INFO", textIncludes: [SHIPPING_TEXT, "Domingos y feriados no hay envíos."] } },
+    expect: { action: "reply", reason: "SHIPPING_INFO", textIncludes: [SHIPPING_TEXT_CLOSED, "Domingos y feriados no hay envíos."], textExcludes: ["en breve"] } },
   { name: "envio-pasa-la-direccion-deriva-con-nota", group: "envios", state: A, messages: [c(0, "¿Hacen envíos? ¿Cuánto valen?"), agente(1, SHIPPING_TEXT), c(2, "Calle Inventada 1234")],
     expect: { action: "derive", reason: "SHIPPING_COST", gate: 14, needsHuman: true, priority: false, noText: true, modelNeverSees: ["1234"], order: { noteIncludes: ["Consulta de costo de envío.", "Dirección: recibida"], noteExcludes: ["1234", "Inventada"] } } },
   { name: "envio-pasa-la-direccion-fuera-de-horario-no-repite-el-aviso", group: "envios", knowledge: "con_call_center", base: "2026-12-15T23:30:00.000Z", state: A,

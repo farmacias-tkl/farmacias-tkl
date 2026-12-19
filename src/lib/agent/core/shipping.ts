@@ -212,18 +212,25 @@ export function isGeneralShippingTurn(s: ConversationSnapshot, daysAnswered?: (s
   return general && !turn.some((m) => bringsAddress(m.text as string));
 }
 
+/** Lo último que escribió el cliente sin que nadie le conteste, y lo público de antes: todo de este tramo. Lo de un tramo que cerró no cuenta. */
+function lastRun(s: ConversationSnapshot): { turn: SnapshotMessage[]; before: SnapshotMessage[] } {
+  const visible = s.messages.filter((m) => !m.isInternalNote && (s.segmentStartAt === null || m.at >= s.segmentStartAt));
+  let from = visible.length;
+  while (from > 0 && visible[from - 1].author === "customer") from--;
+  return { turn: visible.slice(from), before: visible.slice(0, from) };
+}
+
 /**
  * Ya se le dijo a dónde hay envíos, y ahora pregunta el costo y nada más ("¿y cuánto sale?", "Costo
  * del envío", "q valen?") (19/12): es la misma consulta que sigue, no una nueva. Con el costo
  * calculado por el código se le pide la dirección, sin repetir el alcance.
  */
 export function isShippingCostFollowUp(s: ConversationSnapshot): boolean {
-  let from = s.messages.length;
-  while (from > 0 && (s.messages[from - 1].author === "customer" || s.messages[from - 1].isInternalNote)) from--;
-  const turn = s.messages.slice(from).filter((m) => !m.isInternalNote);
+  const { turn, before } = lastRun(s);
   if (turn.length === 0 || turn.some((m) => m.text === null || m.attachment !== null || bringsAddress(m.text))) return false;
-  const told = s.messages.some((m, i) => i < from && m.author === "agent" && !m.isInternalNote && m.text !== null && (s.segmentStartAt === null || m.at >= s.segmentStartAt) && m.text.includes(SHIPPING_COVERAGE_START));
-  if (!told) return false;
+  // Tiene que ser lo último que se le contestó: si después se habló de otra cosa (un precio, el importe ya dicho), «¿y cuánto sale?» ya no es esto.
+  const previous = before[before.length - 1];
+  if (previous === undefined || previous.author !== "agent" || previous.text === null || !previous.text.includes(SHIPPING_COVERAGE_START)) return false;
   let cost = false;
   for (const sentence of turn.flatMap((m) => (m.text as string).split(SENTENCES))) {
     if (!SHIPPING_REACH.test(sentence) && isGeneralSentence(sentence, true)) cost = true;
@@ -243,11 +250,55 @@ export const SHIPPING_WHEN_OR_COST_ASK = "¿Querés saber cuánto cuesta el env�
 export const SHIPPING_WHEN_OR_COST_TEXT = `Sí, hacemos envíos a domicilio. ${SHIPPING_WHEN_OR_COST_ASK}`;
 export const SHIPPING_WHEN_OR_COST_GREETING = "¡Hola!";
 const AMBIGUOUS_WHEN = new RegExp(`^\\s*(?:y\\s+)?cu[aá]ndo\\s+(?:me\\s+|nos\\s+|lo\\s+|se\\s+)?cobr(?:an|a|[aá]s)(?:\\s+(?:el|los|por\\s+el|por\\s+los)\\s+${SHIPPING})?\\s*$`, "iu");
-const COST_ANSWER = word(`costos?|cu[aá]nto|precio|valor|tarifa|importe|sale|cuesta|lo primero|primero|la primera`);
-const PAYMENT_ANSWER = word("cu[aá]ndo|momento|pago|pagos|paga|pagan|pagar|pagarlo|abona|abonar|abono|lo segundo|segundo|la segunda");
+/** Lo que puede rodear a la respuesta sin cambiarla: "quería saber", "por favor", "gracias". */
+const ANSWER_FILLER = new Set("hola buenas si eso ok dale bueno gracias muchas por favor porfa queria quiero quisiera saber necesito consultar preguntar es era seria perdon disculpa ah".split(" "));
+const SHIPPING_WORD = "(?:envio|envios|delivery)";
+/** La respuesta entera, ya sin relleno, sin tildes ni signos: "el costo", "cuanto sale el envio", "lo primero". Con algo más ("el costo de la crema") no es esto. */
+const COST_ANSWER = new RegExp(`^(?:(?:(?:el|del|lo del|lo de) )?(?:costos?|precio|valor|importe|tarifa)(?: (?:del?|de los|por el) ${SHIPPING_WORD})?`
+  + `|cuanto (?:me |nos )?(?:sale|salen|saldria|cuesta|cuestan|costaria|vale|valen|cobran|es|seria|esta)(?: (?:el|los|un) ${SHIPPING_WORD})?`
+  + `|que (?:costo|precio|valor) tienen?(?: (?:el|los) ${SHIPPING_WORD})?|(?:lo |el |la )?primer[oa](?: opcion)?|(?:la )?opcion (?:1|uno))$`);
+const PAYMENT_ANSWER = new RegExp("^(?:(?:(?:el|del|lo del|lo de) )?(?:momento (?:del|de) )?pagos?|(?:el )?momento(?: en que se paga)?"
+  + "|(?:en que momento|cuando) (?:se |lo |la |hay que |tengo que |debo )?(?:paga|pago|pagar|pagan|abona|abonar|abono)|(?:lo |el |la )?segund[oa](?: opcion)?|(?:la )?opcion (?:2|dos))$");
 const GREETS = /^[\s¡!]*(?:hola+|holis|buenas|buen(?:os)?\s+d[ií]as?)(?!\p{L})/iu;
 /** Una respuesta a esa pregunta es corta: con más que esto es otra consulta. */
-const WHEN_OR_COST_ANSWER_MAX_WORDS = 10;
+const WHEN_OR_COST_ANSWER_MAX_WORDS = 14;
+/** Esa parte del mensaje, sin tildes, signos ni relleno en las puntas. */
+function answerCore(part: string): string {
+  const words = fold(part).split(/[^a-z0-9]+/).filter((w) => w !== "");
+  while (words.length > 0 && ANSWER_FILLER.has(words[0])) words.shift();
+  while (words.length > 0 && ANSWER_FILLER.has(words[words.length - 1])) words.pop();
+  return words.join(" ");
+}
+
+/**
+ * Lo que contestó a la pregunta, parte por parte: la opción, la dirección (lo que queda de esa oración sin la opción) o relleno.
+ * `null`: trae otra cosa, y no se adivina.
+ */
+function readAnswer(text: string): { cost: boolean; payment: boolean; address: string | null } | null {
+  let cost = false, payment = false;
+  const address: string[] = [];
+  const option = (part: string): boolean => {
+    const core = answerCore(part);
+    if (COST_ANSWER.test(core)) cost = true;
+    else if (PAYMENT_ANSWER.test(core)) payment = true;
+    else return core === "";
+    return true;
+  };
+  for (const sentence of text.split(SENTENCES)) {
+    if (bringsAddress(sentence)) {
+      // "El costo, es Calle Inventada 1234": la opción puede venir adelante de la dirección, separada por una coma. Al mapa va solo la dirección.
+      const comma = sentence.indexOf(",");
+      const head = comma === -1 ? "" : sentence.slice(0, comma);
+      const own = head !== "" && !bringsAddress(head) && answerCore(head) !== "" && option(head);
+      address.push((own ? sentence.slice(comma + 1) : sentence).trim().replace(/^(?:es|ser[ií]a|queda)\s+(?:en\s+)?/iu, ""));
+      continue;
+    }
+    for (const part of sentence.split(",")) if (!option(part)) return null;
+  }
+  return { cost, payment, address: address.length > 0 ? address.join("\n") : null };
+}
+/** La dirección que pasó junto con «el costo», como la escribió y sin la opción: es lo único de ese mensaje que puede salir al servicio de mapas. */
+export const costAnswerAddress = (s: ConversationSnapshot): string | null => (whenOrCostTurn(s)?.kind === "cost" ? readAnswer(lastRun(s).turn.map((m) => m.text as string).join("\n"))?.address ?? null : null);
 
 export type WhenOrCost =
   /** Hay que preguntarle qué quiso decir. `told`: ya se le dijo que hay envíos, va la pregunta sola. `greets`: saludó, y es lo primero que se le contesta. */
@@ -256,23 +307,22 @@ export type WhenOrCost =
   | { kind: "cost" } | { kind: "payment" };
 
 export function whenOrCostTurn(s: ConversationSnapshot): WhenOrCost | null {
-  let from = s.messages.length;
-  while (from > 0 && (s.messages[from - 1].author === "customer" || s.messages[from - 1].isInternalNote)) from--;
-  const turn = s.messages.slice(from).filter((m) => !m.isInternalNote);
-  if (turn.length === 0 || turn.some((m) => m.text === null || m.attachment !== null || bringsAddress(m.text))) return null;
-  const inSegment = (m: SnapshotMessage) => s.segmentStartAt === null || m.at >= s.segmentStartAt;
-  const before = s.messages.slice(0, from).filter((m) => !m.isInternalNote && inSegment(m));
+  const { turn, before } = lastRun(s);
+  if (turn.length === 0 || turn.some((m) => m.text === null || m.attachment !== null)) return null;
   const text = turn.map((m) => m.text as string).join("\n");
-  if (matterInText(text) !== null || insistsInText(text)) return null;
+  // Una consulta clínica, un reclamo o un asunto para una persona van antes: no se toman como la respuesta ni como esta consulta.
+  if (asksClinical(text) || matterInText(text) !== null || insistsInText(text)) return null;
   const asked = before.some((m) => m.author === "agent" && m.text !== null && m.text.includes(SHIPPING_WHEN_OR_COST_ASK));
   if (asked) {
     // Vale para lo que contesta enseguida: con otra cosa en el medio ya no es la respuesta a esa pregunta.
     const previous = before[before.length - 1];
     if (previous.author !== "agent" || previous.text === null || !previous.text.includes(SHIPPING_WHEN_OR_COST_ASK)) return null;
-    if (text.trim().split(/\s+/).length > WHEN_OR_COST_ANSWER_MAX_WORDS || text.split(SENTENCES).some((sentence) => AMBIGUOUS_WHEN.test(sentence))) return null;
-    const cost = COST_ANSWER.test(text), payment = PAYMENT_ANSWER.test(text);
-    return cost === payment ? null : cost ? { kind: "cost" } : { kind: "payment" };
+    if (text.trim().split(/\s+/).length > WHEN_OR_COST_ANSWER_MAX_WORDS) return null;
+    // La respuesta tiene que explicar el mensaje entero: cada parte es la opción, la dirección (si era el costo) o relleno. Con cualquier otra cosa, no se adivina.
+    const read = readAnswer(text);
+    return read === null || read.cost === read.payment || (read.payment && read.address !== null) ? null : read.cost ? { kind: "cost" } : { kind: "payment" };
   }
+  if (turn.some((m) => bringsAddress(m.text as string))) return null;
   let ambiguous = false, reach = false;
   // "hacen envíos y cuando cobran?": las dos preguntas en una oración.
   for (const sentence of text.split(SENTENCES).flatMap((part) => part.split(/,|\s+y\s+(?=cu[aá]ndo\s)/iu))) {

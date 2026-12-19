@@ -235,6 +235,10 @@ export function runGates(s: ConversationSnapshot, attachmentAside = false): Gate
   // que el agente ya contestó "te derivo" sigue siendo de una persona ("¿y el envío?"). Si el agente
   // ya le contestó la consulta general y le pidió la dirección (17/12), cuenta lo que escribió después.
   // Que la consulta general la conteste el código lo decide decide.ts (isGeneralShippingTurn).
+  // Lo que contesta a la pregunta de aclaración por «cuando cobran» (20/12): si era el momento del pago, es una consulta de envío para una
+  // persona, no la del costo. El motivo sale de acá, y la decisión usa el mismo: si no, la revisión antes de enviar la da por cambiada.
+  const whenOrCost = whenOrCostTurn(s);
+  if (whenOrCost?.kind === "payment") return { action: "derive", gate: 14, reason: "SHIPPING_QUERY", orderSummaryAllowed: true };
   const said = shippingSaid(s);
   const first = said.findIndex(asksShipping);
   if (first >= 0) return { action: "derive", gate: 14, reason: shippingReason(said.slice(first)), orderSummaryAllowed: true };
@@ -242,7 +246,7 @@ export function runGates(s: ConversationSnapshot, attachmentAside = false): Gate
   // Ya se le dijo a dónde hay envíos y pregunta el costo sin nombrar el envío ("¿y cuánto sale?", "q valen?"): sigue siendo esa consulta (19/12).
   if (isShippingCostFollowUp(s)) return { action: "derive", gate: 14, reason: "SHIPPING_COST", orderSummaryAllowed: true };
   // «cuando cobran?» después de saber que hay envíos, y lo que contesta a la pregunta de aclaración: es esa misma consulta (20/12).
-  if (whenOrCostTurn(s) !== null) return { action: "derive", gate: 14, reason: "SHIPPING_COST", orderSummaryAllowed: true };
+  if (whenOrCost !== null) return { action: "derive", gate: 14, reason: "SHIPPING_COST", orderSummaryAllowed: true };
 
   return { action: "pass" };
 }

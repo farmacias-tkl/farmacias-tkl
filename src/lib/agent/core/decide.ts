@@ -72,7 +72,7 @@ import { isWaiting, nextOrderStep, WAIT_MINUTES, waitNoticeText, type OrderReaso
 import { hasOrder, isActive, planOf, setField, type OrderForm } from "./order-form";
 import { ASK_ADDRESS_TEXT, ASK_MODE_TEXT, outOfHoursLead } from "./order-texts";
 import { isContraceptivePlan, namesContraceptive, PLAN_PICKUP_END, withContraceptivePlan, withoutVariantBase } from "./plans";
-import { answersShippingAddress, asksShipping, asksOnlyShippingCost, asksShippingAddress, bringsAddress, DEFAULT_SHIPPING_ZONES, isGeneralShippingTurn, isShippingCostFollowUp, whenOrCostText, whenOrCostTurn, NO_SHIPPING_DAYS_TEXT, planOrderShippingText, shippingInfoText, saysInProgress, shippingReason, shippingSaid, type ShippingReason } from "./shipping";
+import { answersShippingAddress, asksShipping, asksOnlyShippingCost, asksShippingAddress, bringsAddress, DEFAULT_SHIPPING_ZONES, isGeneralShippingTurn, costAnswerAddress, isShippingCostFollowUp, whenOrCostText, whenOrCostTurn, NO_SHIPPING_DAYS_TEXT, planOrderShippingText, shippingInfoText, saysInProgress, shippingReason, shippingSaid, type ShippingReason } from "./shipping";
 import {
   INTENTS, MATTERS, QUERY_KINDS, TOPICS, type AgentModel, type ClassifyOutput, type Intent, type KnowledgeSource, type Matter, type ModelEntry, type ModelFailure, type ModelMessage, type ModelResult,
   type ModelUsage, type SelectFailure, type Topic,
@@ -697,13 +697,24 @@ export function shippingInfoFor(s: ConversationSnapshot, knowledge: KnowledgeSou
   const todayISO = arDay(now);
   const answered = (text: string) => { const days = specialDaysAsked(text, todayISO, special); return days.days.length > 0 && !days.other; };
   if (asksForProduct(s.messages, s.segmentStartAt) || orderedInSegment(s.messages, s.segmentStartAt)) return null;
-  // Ya se le dijo a dónde hay envíos y ahora pregunta el costo: se le pide la dirección, sin repetir el alcance (19/12).
+  const callCenter = knowledge.callCenter?.(now) ?? null;
+  const today = callCenter?.days.find((day) => day.offset === 0) ?? null;
+  const todaySpecial = special.find((day) => day.date === todayISO);
+  // Lo de hoy: lo que dice la hoja, si hoy está. Si no, los domingos y feriados no hay. Sin la hoja del Call Center se sabe igual qué día es; el feriado, no.
+  const todayNotice = todaySpecial !== undefined ? specialShippingText(todaySpecial, todayISO)
+    : (today !== null ? today.holiday || today.dayName === "domingo" : new Date(now.getTime() - 3 * 3_600_000).getUTCDay() === 0) ? NO_SHIPPING_DAYS_TEXT : null;
+  // El aviso de un día sin envíos va con la pregunta de aclaración y con el pedido de la dirección, una vez: si ya se le dijo en este tramo, no se repite.
+  const withToday = (text: string): string | null => {
+    const out = todayNotice === null || saidInSegment(s).some((m) => m.author === "agent" && (m.text as string).includes(todayNotice)) ? text : `${text} ${todayNotice}`;
+    return out.length > MAX_REPLY_CHARS || leakCodes(out).length > 0 ? null : out;
+  };
   // «hacen envíos? cuando cobran?»: se le pregunta qué quiso decir, con el texto aprobado (Dirección, 20/12). Si contesta que era el costo, sigue como la pregunta por el costo.
   const whenOrCost = plan === null ? whenOrCostTurn(s) : null;
-  if (whenOrCost?.kind === "ask") return whenOrCostText(whenOrCost);
+  if (whenOrCost?.kind === "ask") return withToday(whenOrCostText(whenOrCost));
   if (whenOrCost?.kind === "payment") return null;
   const costAnswer = whenOrCost?.kind === "cost";
-  if (byCode && plan === null && (knowledge.deliveryZones?.() ?? []).length > 0 && !saysInProgress(shippingSaid(s)) && (costAnswer || isShippingCostFollowUp(s))) return SHIPPING_ASK_STREET;
+  // Era el costo, o ya se le dijo a dónde hay envíos y ahora pregunta el costo: se le pide la dirección, sin repetir el alcance (19/12).
+  if (byCode && plan === null && (knowledge.deliveryZones?.() ?? []).length > 0 && !saysInProgress(shippingSaid(s)) && (costAnswer || isShippingCostFollowUp(s))) return withToday(SHIPPING_ASK_STREET);
   if (!costAnswer && !isGeneralShippingTurn(s, answered)) return null;
   const visible = saidInSegment(s);
   const days = specialDaysAsked(visible.slice(lastIndex(visible, (m) => m.author !== "customer") + 1).map((m) => m.text as string).join("\n"), todayISO, special);
@@ -711,21 +722,19 @@ export function shippingInfoFor(s: ConversationSnapshot, knowledge: KnowledgeSou
   const loaded = knowledge.deliveryZones?.().map((zone) => zone.name) ?? [];
   const zones = loaded.length > 0 ? loaded : DEFAULT_SHIPPING_ZONES;
   if (!zones.every(isPlainName)) return null;
-  const callCenter = knowledge.callCenter?.(now) ?? null;
-  const today = callCenter?.days.find((day) => day.offset === 0) ?? null;
   // El barrio o la localidad que nombró en la consulta: si ahí hay envíos con seguridad, se le contesta por ese lugar (19/12).
   const named = areaSaid(visible.slice(lastIndex(visible, (m) => m.author !== "customer") + 1).map((m) => m.text as string).join("\n"), knownPlaces(knowledge)).area;
   const covered = (knowledge.deliveryZones?.() ?? []).map((zone) => [...zone.localities]);
   const to = byCode && loaded.length > 0 && named !== null && areaCovered(named, covered.length > 0 ? covered : DEFAULT_SHIPPING_ZONES.map((zone) => [zone])) ? named : null;
-  const info = shippingInfoText(zones, plan, byCode && loaded.length > 0, to);
+  const closed = callCenter !== null && today !== null && today.ranges !== null && !isOpenAt(today.ranges, callCenter.time);
+  // Con el chat cerrado no se promete «en breve» (19/12): el costo lo confirma un compañero, y se le dice cuándo se retoma.
+  const info = ((text: string) => (closed ? text.replace(/ en breve\.$/, ".") : text))(shippingInfoText(zones, plan, byCode && loaded.length > 0, to));
   // Si pregunta por un día, primero va lo de ese día, y lo demás sin el "sí" adelante: ese día puede no haber.
   const parts = days.days.length > 0 ? [...days.days.map((day) => specialShippingText(day, todayISO)), info.replace(/^Sí, h/, "H")] : [info];
-  const todaySpecial = special.find((day) => day.date === todayISO);
-  // Lo de hoy: lo que dice la hoja, si hoy está. Si no, los domingos y feriados no hay. Sin la hoja del Call Center se sabe igual qué día es; el feriado, no.
-  if (todaySpecial !== undefined) { if (days.days.length === 0) parts.push(specialShippingText(todaySpecial, todayISO)); }
-  else if (today !== null ? today.holiday || today.dayName === "domingo" : new Date(now.getTime() - 3 * 3_600_000).getUTCDay() === 0) parts.push(NO_SHIPPING_DAYS_TEXT);
+  // Lo de hoy, salvo que ya lo haya dicho por el día que preguntó.
+  if (todayNotice !== null && (todaySpecial === undefined || days.days.length === 0)) parts.push(todayNotice);
   // Con el costo calculado por el código falta solo un dato y no hace falta nadie: se pide sin anunciar que el chat está cerrado (19/12). El aviso va si después lo tiene que confirmar una persona.
-  if (!(byCode && loaded.length > 0) && callCenter !== null && today !== null && today.ranges !== null && !isOpenAt(today.ranges, callCenter.time) && !noticeAlreadySaid(s, knowledge, OUT_OF_HOURS_PREFIX, now)) {
+  if (!(byCode && loaded.length > 0) && closed && callCenter !== null && !noticeAlreadySaid(s, knowledge, OUT_OF_HOURS_PREFIX, now)) {
     const resumes = resumesText(callCenter.days, callCenter.time);
     if (resumes !== null) parts.push(outOfHoursLead(resumes));
   }
@@ -775,7 +784,9 @@ export function fareTurn(s: ConversationSnapshot, knowledge: KnowledgeSource, fo
   const places = knownPlaces(knowledge);
   // Con el plan del envío sin cargo ya nombrado, una dirección sola es para ese envío aunque no se le haya pedido (19/12).
   const forPlan = address && placeText(text, places)?.kind === "address" && planInTalk(s, knowledge, form) !== null;
-  if (!waiting && !forPlan && !(address && turn.some((m) => asksShipping(m.text as string)))) return null;
+  // "El costo. Calle Inventada 1234" después de la pregunta de aclaración: era el costo, y ya pasó la dirección (20/12).
+  const own = address ? costAnswerAddress(s) : null, clarified = own !== null;
+  if (!waiting && !forPlan && !clarified && !(address && turn.some((m) => asksShipping(m.text as string)))) return null;
   // Le habían pedido la dirección y contesta con otra cosa: una pregunta, un saludo, un cierre, "después te la paso".
   if (waiting && !address && (/[?¿]/.test(text) || STARTS_QUERY.test(text) || isGreetingOnly(text) || isClosingOnly(text) || !answersShippingAddress(s))) return null;
   const askedLocality = previous !== null && (previous.text as string).includes(SHIPPING_ASK_LOCALITY);
@@ -783,7 +794,7 @@ export function fareTurn(s: ConversationSnapshot, knowledge: KnowledgeSource, fo
   // El lugar de cada tanda, leído con la pregunta que contesta: el barrio se suma a la dirección que había dicho antes.
   const back = turnsBack(s);
   const placeOf = (i: number): PlaceText | null => {
-    const said = back[i];
+    const said = i === 0 && own !== null && back[0] !== undefined ? { ...back[0], text: own } : back[i];
     if (said === undefined) return null;
     const prior = said.asked !== null && said.asked.includes(SHIPPING_ASK_LOCALITY) ? placeOf(i + 1) : null;
     return prior !== null && prior.kind === "address" ? answeredPlace(said.text, prior.text, places) : shippingPlace(said.text, places);
@@ -970,7 +981,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   // La pregunta de aclaración por «cuando cobran» y su respuesta las lee el código en los dos modos (20/12).
   const whenOrCost = gate.action === "derive" && gate.gate === 14 && !insurerAside && (form === null || !hasOrder(form)) && (knowledgeOrNull === null || planInTalk(s, knowledgeOrNull, form) === null) ? whenOrCostTurn(s) : null;
   // Era el momento del pago: no hay un dato cargado para eso, lo contesta una persona.
-  if (whenOrCost?.kind === "payment") return derive("SHIPPING_QUERY", { gate: 14, topic: "envios", intent: "consulta", topicEnabled: s.config.enabledTopics.includes("envios") });
+  if (whenOrCost?.kind === "payment" && gate.action === "derive") return derive(gate.reason, { gate: 14, topic: "envios", intent: "consulta", topicEnabled: s.config.enabledTopics.includes("envios") });
   const fareGeo = s.clock === true || insurerAside || !faresByCode(s, knowledgeOrNull) ? null : geoFor(s.config, deps.geo, "fare");
   const fareAsked = gate.action === "derive" && gate.gate === 14 && gate.reason === "SHIPPING_COST" && fareGeo !== null && knowledgeOrNull !== null ? fareTurn(s, knowledgeOrNull, form) : null;
   // Con el plan y el barrio dichos no hace falta ubicar nada: va antes del cálculo, y no depende del servicio de mapas (19/12).

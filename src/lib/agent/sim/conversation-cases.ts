@@ -282,6 +282,82 @@ export const CONVERSATIONS: Conversation[] = [
       c("el costo", { outcome: "aclaracion", pending: ["costo del envío: falta la dirección, y lo confirma una persona"], says: ["hacemos envíos", "dirección", "te confirma el costo"], notSays: ["$", "¿Querés saber"], modelCalls: 0 }),
     ],
   },
+  // Revisión de Codex (20/12) sobre la pregunta de aclaración.
+  ...["El costo y qué dosis tomo?", "¿cuánto jarabe inventado puedo tomar?"].map((answer, i): Conversation => ({
+    name: `cuando-cobran-y-una-consulta-clinica-${i + 1}`, priority: "18/12-1", about: `Después de la pregunta aprobada, «${answer}» no es la respuesta: trae una consulta clínica, y pasa a una persona sin pedirle la calle`,
+    ...fare,
+    steps: [
+      c("hola, hacen envios? cuando cobran?", asksWhenOrCost()),
+      c(answer, { outcome: "derivacion", pending: ["consulta clínica: la contesta una persona"], notSays: ["calle", "altura", "$"], human: true, geoSent: [] }, reads(["otra"], { matter: "consulta_clinica" })),
+    ],
+  })),
+  {
+    name: "cuando-cobran-el-costo-con-la-direccion", priority: "18/12-1", about: "«El costo. Calle Inventada 1234»: era el costo y ya pasó la dirección, se le dice el importe sin pedírsela",
+    ...fare,
+    steps: [
+      c("hola, hacen envios? cuando cobran?", asksWhenOrCost()),
+      c("El costo. Calle Inventada 1234", tellsFare("Calle Inventada 1234")),
+    ],
+  },
+  {
+    name: "cuando-cobran-el-costo-con-la-direccion-despues-de-una-coma", priority: "18/12-1", about: "«el costo, es Calle Inventada 1234»: al servicio de mapas sale solo la dirección",
+    ...fare,
+    steps: [
+      c("hola, hacen envios? cuando cobran?", asksWhenOrCost()),
+      c("el costo, es Calle Inventada 1234", tellsFare("Calle Inventada 1234")),
+    ],
+  },
+  {
+    name: "cuando-cobran-un-domingo", priority: "18/12-1", about: "Un domingo, la aclaración aprobada va textual y con el aviso de que ese día no hay envíos, una sola vez",
+    ...fare, base: "2026-12-20T15:00:00.000Z",
+    steps: [
+      c("hola, hacen envios? cuando cobran?", asksWhenOrCost({ says: [`¡Hola! Sí, hacemos envíos a domicilio. ${WHEN_OR_COST} Domingos y feriados no hay envíos.`] })),
+      c("el costo", asksAddressOnly({ notSays: [...NO_PERSON_PROMISE, "Domingos"], modelCalls: 0 })),
+    ],
+  },
+  {
+    name: "cuando-cobran-un-domingo-ya-avisado", priority: "18/12-1", about: "Un domingo, si el aviso de que no hay envíos ya se le dijo, la aclaración no lo repite",
+    ...fare, base: "2026-12-20T15:00:00.000Z",
+    steps: [
+      c("hacen envios?", asksAddress({ says: ["hacemos envíos", "calle", "Domingos y feriados no hay envíos"] })),
+      c("cuando cobran?", { outcome: "aclaracion", says: [WHEN_OR_COST], notSays: [...NO_PERSON_PROMISE, "Domingos", "hacemos envíos"], human: false, geoSent: [], modelCalls: 0 }),
+    ],
+  },
+  {
+    name: "costo-con-el-historial-de-la-captura-un-domingo", priority: "18/12-1", about: "Un domingo, «Costo del envio» después de una respuesta que no traía el aviso: se pide la dirección y se avisa que ese día no hay envíos",
+    ...fare, base: "2026-12-20T15:00:00.000Z",
+    steps: [
+      c("hola, hacen envios? cuando cobran?"),
+      agente("Sí, hacemos envíos a domicilio en CABA y Villa Ficticia. Lo demás te lo confirma un compañero en breve."),
+      c("Costo del envio", asksAddressOnly({ says: ["calle", "altura", "Domingos y feriados no hay envíos"] })),
+    ],
+  },
+  {
+    name: "cuando-cobran-de-noche-sin-el-servicio-de-mapas", priority: "18/12-1", about: "Con el chat cerrado y sin el cálculo del costo: si era el costo, se le pide la dirección y se le dice cuándo se retoma, sin «en breve»",
+    knowledge: "envio_costo", base: NIGHT_BASE, state: { branchId: null }, script: SHIPPING,
+    steps: [
+      c("hola, hacen envios? cuando cobran?", asksWhenOrCost({ geoSent: undefined, notSays: [...NO_PERSON_PROMISE, ...NO_CLOSED_NOTICE, "calle"] })),
+      c("el costo", { outcome: "aclaracion", pending: ["costo del envío: falta la dirección, y lo confirma una persona"], says: ["dirección", "te confirma el costo", "Retomamos mañana a las 9"], notSays: ["en breve", "$"], modelCalls: 0 }),
+    ],
+  },
+  {
+    name: "cuanto-sale-despues-de-cambiar-de-tema", priority: "18/12-1", about: "Preguntó por envíos, después por el precio de un producto y se le contestó eso: «¿Y cuánto sale?» ya no es el costo del envío, no se le pide la calle",
+    ...fare,
+    steps: [
+      c("hacen envios?", asksAddress()),
+      c("cuanto sale el jarabe inventado?", { outcome: "derivacion", says: ["precio"], notSays: ["calle"], human: true }, reads(["precio"])),
+      c("¿Y cuánto sale?", { outcome: "aclaracion", pending: ["precio: falta el producto"], notSays: ["calle", "altura", "$"], geoSent: [] }, reads(["precio"])),
+    ],
+  },
+  {
+    name: "cuanto-sale-despues-del-importe", priority: "18/12-1", about: "Ya se le dijo el importe y repite «¿Cuánto sale?»: no se le pide la calle de nuevo",
+    ...fare,
+    steps: [
+      c("hacen envios?", asksAddress()),
+      c("Calle Inventada 1234", tellsFare("Calle Inventada 1234")),
+      c("¿Cuánto sale?", { outcome: "derivacion", notSays: ["Pasame tu calle", "necesito la calle"], redundant: ["calle y altura"], human: true }, reads(["precio"])),
+    ],
+  },
   {
     name: "aclara-el-costo-con-el-historial-de-la-captura", priority: "18/12-1", about: "Con la respuesta anterior tal como salió: «Costo del envio» aclara el motivo, se pide la dirección sin repetir la cobertura ni prometer una persona, y se dice el importe",
     ...fare,
