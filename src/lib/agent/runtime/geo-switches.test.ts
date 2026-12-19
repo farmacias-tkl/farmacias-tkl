@@ -6,8 +6,10 @@
  * prendidos; con los tres apagados no sale ninguna consulta. El mapa es de mentira y cuenta cada
  * consulta. Sin red y sin base. Todos los datos son inventados.
  *
- * Que el motor respete cada interruptor es del frente A (core/geo-locate.ts). En una rama donde el
- * motor todavía no los lee, esta prueba lo dice y no corre: vale con las dos ramas integradas.
+ * Que el motor respete cada interruptor es del frente A (core/geo-locate.ts). Con un motor que
+ * todavía no los lee, la operación no le arma el mapa salvo que los tres usos estén prendidos
+ * (engine-geo.ts): una combinación parcial queda sin mapa, así un uso apagado no consulta por
+ * otro recorrido. Esa parte corre siempre; la de cada uso por separado, con el motor que los lee.
  *
  *   npx tsx src/lib/agent/runtime/geo-switches.test.ts
  */
@@ -22,6 +24,7 @@ import { scriptedModel } from "../model/scripted";
 import { KNOWLEDGE } from "../sim/cases";
 import { buildSnapshot, type SimMessage } from "../sim/runner";
 import { DEFAULT_RUNTIME_CONFIG, engineConfig, parseRuntimeConfig, type ActiveMode, type GeoUses } from "./config";
+import { ENGINE_READS_GEO_SWITCHES } from "./engine-geo";
 import { runTurn } from "./turn";
 
 const BASE = new Date("2026-12-15T15:00:00.000Z");
@@ -44,13 +47,13 @@ const FLOWS: Record<keyof GeoUses, { messages: SimMessage[]; model: () => AgentM
 const USES = Object.keys(FLOWS) as Array<keyof GeoUses>;
 
 /** Las consultas al mapa de ese recorrido, con el motor configurado como lo configura la operación en ese modo. */
-async function consults(flow: keyof GeoUses, uses: GeoUses, mode: ActiveMode = "sombra"): Promise<{ n: number; failed: boolean }> {
+async function consults(flow: keyof GeoUses, uses: GeoUses, mode: ActiveMode = "sombra", perUse = ENGINE_READS_GEO_SWITCHES): Promise<{ n: number; failed: boolean }> {
   const knowledge = KNOWLEDGE.envio_costo();
   const opposite = { nearness: !uses.nearness, zone: !uses.zone, fare: !uses.fare };
   const others = Object.fromEntries((["sombra", "sugerencias", "respuestas"] as const).map((m) => [m, m === mode ? uses : opposite]));
   const runtime = parseRuntimeConfig({ ...DEFAULT_RUNTIME_CONFIG, mode, geo: others });
   assert.notEqual(runtime, null);
-  const engine = engineConfig(runtime!, mode);
+  const engine = engineConfig(runtime!, mode, perUse);
   const base = buildSnapshot(FLOWS[flow].messages, { branchId: null }, BASE);
   // De la configuración de la operación se toma lo del mapa, tal cual sale; el resto es lo del simulador.
   const { geolocation: _g, ...rest } = base.config as AgentConfig & { geoUses?: unknown };
@@ -63,12 +66,6 @@ async function consults(flow: keyof GeoUses, uses: GeoUses, mode: ActiveMode = "
 }
 
 async function main() {
-  const core = (await import("../core/geo-locate")) as Record<string, unknown>;
-  if (typeof core.geoOn !== "function") {
-    console.log("\nOMITIDA: el motor de esta rama todavía no lee los tres interruptores (llegan con el frente A). Vale con las dos ramas integradas.");
-    console.log("0 ok, 0 con error");
-    return;
-  }
   let passed = 0;
   const failures: string[] = [];
   const test = async (name: string, fn: () => Promise<void>) => {
@@ -76,6 +73,28 @@ async function main() {
     catch (e) { failures.push(name); console.error(`  ✗ ${name}: ${e instanceof Error ? e.message : String(e)}`); }
   };
   const BOOL = [false, true];
+  // Con un motor que no lee los interruptores (el de esta rama sin el frente A, o cualquiera al que se lo trate así).
+  for (const nearness of BOOL) for (const zone of BOOL) for (const fare of BOOL) {
+    const uses: GeoUses = { nearness, zone, fare };
+    const label = USES.filter((u) => uses[u]).join(" + ") || "ninguno";
+    if (nearness && zone && fare) continue;
+    await test(`motor que no lee los interruptores, prendido: ${label} → ningún recorrido consulta el mapa`, async () => {
+      for (const flow of USES) {
+        const r = await consults(flow, uses, "sombra", false);
+        assert.equal(r.failed, false, `${flow}: el turno no tiene que terminar en un fallo`);
+        assert.equal(r.n, 0, `${flow}: ${r.n} consultas al mapa`);
+      }
+    });
+  }
+  await test("motor que no lee los interruptores, los tres prendidos → los tres recorridos consultan el mapa", async () => {
+    for (const flow of USES) assert.ok((await consults(flow, { nearness: true, zone: true, fare: true }, "sombra", false)).n > 0, flow);
+  });
+  if (!ENGINE_READS_GEO_SWITCHES) {
+    console.log("\nEl motor de esta rama todavía no lee los tres interruptores (llegan con el frente A): cada uso por separado se prueba con las dos ramas integradas.");
+    console.log(`\n${passed} ok, ${failures.length} con error`);
+    if (failures.length > 0) process.exit(1);
+    return;
+  }
   for (const nearness of BOOL) for (const zone of BOOL) for (const fare of BOOL) {
     const uses: GeoUses = { nearness, zone, fare };
     const label = USES.filter((u) => uses[u]).join(" + ") || "ninguno";

@@ -122,10 +122,15 @@ export function effectiveMode(envMode: RuntimeMode, config: RuntimeConfig | null
   return RANK[config.mode] <= RANK[envMode] ? config.mode : envMode;
 }
 
-/** Los usos del mapa prendidos en ese modo. `null`: ninguno, y no se arma ningún servicio de mapas. */
-export function geoUsesOf(config: RuntimeConfig, mode: ConfigMode): GeoUses | null {
+/**
+ * Los usos del mapa prendidos en ese modo. `null`: ninguno, y no se arma ningún servicio de mapas.
+ * `perUse`: si el motor que va a decidir lee cada interruptor por separado (engine-geo.ts). Si no
+ * los lee, lo único que puede cumplir es todo o nada: con una combinación parcial no hay mapa.
+ */
+export function geoUsesOf(config: RuntimeConfig, mode: ConfigMode, perUse = true): GeoUses | null {
   if (mode === "apagado") return null;
   const uses = config.geo[mode];
+  if (!perUse) return uses.nearness && uses.zone && uses.fare ? { ...uses } : null;
   return uses.nearness || uses.zone || uses.fare ? { ...uses } : null;
 }
 
@@ -137,8 +142,8 @@ export type EngineConfig = AgentConfig & { geoUses?: GeoUses };
  * en sombra eso es lo que se quiere evaluar, y lo que se hace con la decisión no depende de él.
  * El servicio de mapas es Georef, el único autorizado para conversaciones reales.
  */
-export function engineConfig(config: RuntimeConfig, mode: ActiveMode): EngineConfig {
-  const geoUses = geoUsesOf(config, mode);
+export function engineConfig(config: RuntimeConfig, mode: ActiveMode, perUse = true): EngineConfig {
+  const geoUses = geoUsesOf(config, mode, perUse);
   return {
     mode: "reply",
     enabledTopics: [...config.topics],

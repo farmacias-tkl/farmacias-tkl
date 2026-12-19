@@ -70,6 +70,18 @@ test("los mapas se configuran por modo, y cada uso por separado", () => {
   assert.equal(geoUsesOf(c, "apagado"), null);
 });
 
+test("con un motor que no lee los interruptores, una combinación parcial no arma el mapa: un uso apagado no puede consultar por otro recorrido", () => {
+  for (const nearness of [false, true]) for (const zone of [false, true]) for (const fare of [false, true]) {
+    const config = parseRuntimeConfig(valid({ mode: "sombra", geo: { ...DEFAULT_RUNTIME_CONFIG.geo, sombra: { nearness, zone, fare } } }))!;
+    const all = nearness && zone && fare;
+    // Los tres prendidos es lo único que ese motor puede cumplir: usa el mapa para todo.
+    assert.deepEqual(geoUsesOf(config, "sombra", false), all ? { nearness, zone, fare } : null);
+    assert.equal(engineConfig(config, "sombra", false).geolocation, all ? "georef" : undefined);
+    // Con un motor que sí los lee, llega la combinación tal cual.
+    assert.deepEqual(geoUsesOf(config, "sombra", true), nearness || zone || fare ? { nearness, zone, fare } : null);
+  }
+});
+
 test("las ocho combinaciones de los tres interruptores llegan al motor tal cual, y las de otro modo no se mezclan", () => {
   const BOOL = [false, true];
   for (const nearness of BOOL) for (const zone of BOOL) for (const fare of BOOL) {

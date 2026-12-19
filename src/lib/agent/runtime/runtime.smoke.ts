@@ -705,9 +705,24 @@ async function main() {
       assert.equal(await saveCfg(db, shadowConfig({ geo: { ...DEFAULT_RUNTIME_CONFIG.geo, sombra: { nearness: true, zone: false, fare: false } } }), "u-1"), 6);
       await fresh("p6", 58);
       await runConversation("p6", workerFor("p6", production()));
-      assert.ok(geoBuilt > 0);
+      const { ENGINE_READS_GEO_SWITCHES } = await import("./engine-geo");
       const row = (await q<{ config: { version: number; geolocation: string | null; geoUses: unknown } }>(`SELECT config FROM "AgentTurn" WHERE "conversationId" = 'p6'`))[0];
-      assert.equal(row.config.version, 6); assert.equal(row.config.geolocation, "georef"); assert.deepEqual(row.config.geoUses, { nearness: true, zone: false, fare: false });
+      assert.equal(row.config.version, 6);
+      if (ENGINE_READS_GEO_SWITCHES) {
+        assert.ok(geoBuilt > 0);
+        assert.equal(row.config.geolocation, "georef"); assert.deepEqual(row.config.geoUses, { nearness: true, zone: false, fare: false });
+      } else {
+        // El motor de esta rama no lee los interruptores: con un solo uso prendido no se le arma el mapa, para que no lo use en los otros dos.
+        assert.equal(geoBuilt, 0);
+        assert.equal(row.config.geolocation ?? null, null);
+        await x(`UPDATE "AgentRuntimeConfig" SET document = jsonb_set(document, '{geo,sombra}', '{"nearness": true, "zone": true, "fare": true}'::jsonb) WHERE number = 6`);
+        // Con los tres prendidos sí: es lo único que ese motor puede cumplir. Se arma el contexto, sin decidir nada.
+        const built = await workerFor("p6", production()).context();
+        assert.ok(!("off" in built));
+        assert.ok(geoBuilt > 0);
+        const engine = (built as TurnContext).settings.config as { geolocation?: string; geoUses?: unknown };
+        assert.equal(engine.geolocation, "georef"); assert.deepEqual(engine.geoUses, { nearness: true, zone: true, fare: true });
+      }
     });
     await check("si el conocimiento no se puede leer, o no hay modelo en el servidor, queda como fallo con su código y no se decide a ciegas", async () => {
       await fresh("p7", 58);
@@ -857,6 +872,8 @@ async function main() {
       await saveCfg(db, shadowConfig(), "u-1");
     });
     await check("una llamada al modelo que no se pudo registrar igual cuenta contra el tope del día, por su máximo, y la siguiente no sale", async () => {
+      // Con margen de sobra en el tope: lo que se prueba acá no es el tope, es qué queda anotado.
+      await saveCfg(db, shadowConfig({ dailyCapMicroUsd: 50_000_000 }), "u-1");
       await open("q8"); await say("q8", "CUSTOMER", 58, PROMO);
       const before = await loadRuntimeSpend(db, new Date());
       const calls = tapped(async () => {});
@@ -867,6 +884,7 @@ async function main() {
       assert.equal(t.length, 1); assert.equal(t[0].unrecordedCalls, 1);
       const after = await loadRuntimeSpend(db, new Date());
       assert.equal(after.pricedMicroUsd, before.pricedMicroUsd); assert.equal(after.unpricedCalls, before.unpricedCalls + 1);
+      await saveCfg(db, shadowConfig(), "u-1");
     });
     await check("el servicio de mapas tampoco recibe nada si la prueba dejó de valer o el agente se apagó", async () => {
       await saveCfg(db, shadowConfig({ geo: { ...DEFAULT_RUNTIME_CONFIG.geo, sombra: { nearness: true, zone: true, fare: true } } }), "u-1");

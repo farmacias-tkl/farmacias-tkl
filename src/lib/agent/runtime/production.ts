@@ -28,6 +28,7 @@ import type { SimKnowledge } from "../sim/runner";
 import { loadRuntimeSpend, runtimeBudget } from "./budget";
 import { EMOZION_ACCOUNT_ID, effectiveMode, engineConfig, geoUsesOf, retentionDaysOf, type ConfigMode } from "./config";
 import { loadCurrentConfig, purgeTurnText } from "./config-store";
+import { ENGINE_READS_GEO_SWITCHES } from "./engine-geo";
 import { guardModel } from "./guard";
 import type { RuntimeRoot } from "./store";
 import { isMissingAgentTables, pendingConversations, requeueUnnoted } from "./store";
@@ -107,7 +108,7 @@ export function workerFor(conversationId: string, p: ProductionDeps): WorkerDeps
       return state === "ok";
     };
     const model = guardModel(inner, { now: p.now, deadline, callMaxMs: CALL_MAX_MS, recordFailed: () => recordFailed, allowed });
-    const maps = geoUsesOf(config, mode) !== null ? p.geo() : null;
+    const maps = geoUsesOf(config, mode, ENGINE_READS_GEO_SWITCHES) !== null ? p.geo() : null;
     // Lo que no puede salir vuelve como una falla del servicio: el motor sigue sin el mapa.
     const geo: GeoClient | null = maps === null ? null : {
       locate: async (place, around) => ((await allowed()) ? maps.locate(place, around) : { ok: false, reason: "error" }),
@@ -121,7 +122,7 @@ export function workerFor(conversationId: string, p: ProductionDeps): WorkerDeps
         // La cuenta es la que comprobó la ingesta, no la que diga la configuración.
         accountId: EMOZION_ACCOUNT_ID,
         channels: Object.fromEntries(config.scopes.map((s) => [s.inboxId, s.channel])),
-        agentSenderId: config.agentSenderId, masterSwitch: true, config: engineConfig(config, mode), branchNames: knowledge.branchNames,
+        agentSenderId: config.agentSenderId, masterSwitch: true, config: engineConfig(config, mode, ENGINE_READS_GEO_SWITCHES), branchNames: knowledge.branchNames,
       },
       knowledgeVersion: knowledge.source?.version ?? null,
       configVersion: current.number,
