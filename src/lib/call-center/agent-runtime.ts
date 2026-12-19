@@ -6,8 +6,12 @@
  * NO PUBLICA NADA: no importa ningún adaptador del canal ni llama a Emozion. Lo único que sale es
  * hacia el modelo (el texto ya filtrado, como en la página Probar) y, si la configuración lo
  * prende, hacia Georef. Con el agente apagado no sale nada ni se lee ninguna conversación.
+ *
+ * Hacia el modelo sale solo con la prueba de fuga aprobada y vigente para el filtro de ahora: la
+ * misma regla que frena la evaluación (eval/assemble.ts).
  */
 import type { PrismaClient } from "@prisma/client";
+import { loadLeakClearance } from "../agent/eval/assemble";
 import { georefClient } from "../agent/geo/georef";
 import { anthropicModel } from "../agent/model/anthropic";
 import { buildAgentClient } from "../agent/model/client";
@@ -16,6 +20,11 @@ import { runAfterMessage, sweep } from "../agent/runtime/production";
 import type { RuntimeRoot } from "../agent/runtime/store";
 import { loadTryKnowledge } from "../agent/try/knowledge";
 import { modelCallRecorder } from "../agent/usage/record";
+
+/** ¿La prueba de fuga permite mandar conversaciones reales al modelo? Si la base falla, tira (y entonces no sale nada). */
+export async function leakClearance(prisma: PrismaClient): Promise<{ ok: boolean }> {
+  return { ok: (await loadLeakClearance(prisma)).ok };
+}
 
 export function productionDeps(prisma: PrismaClient, enteredAt: Date): ProductionDeps {
   return {
@@ -33,6 +42,7 @@ export function productionDeps(prisma: PrismaClient, enteredAt: Date): Productio
       catch { return null; }
     },
     geo: () => georefClient(),
+    leakGate: () => leakClearance(prisma),
   };
 }
 

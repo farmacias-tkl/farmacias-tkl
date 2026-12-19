@@ -11,6 +11,10 @@
  * Apagado si: la variable del servidor no dice "sombra"; el despliegue no es producción; no hay
  * configuración, o la última no es válida; o la configuración dice apagado. Apagado no se llama
  * al modelo, no se leen conversaciones y no se escribe nada.
+ *
+ * Prendido, cada decisión comprueba además que la prueba de fuga esté aprobada y vigente para el
+ * filtro de ahora (21/12): si no lo está, o no se puede comprobar, la conversación no sale al
+ * modelo y el mensaje queda registrado con ese motivo. Es la misma regla que frena la evaluación.
  */
 import type { AgentModel } from "../core/model";
 import type { GeoClient } from "../core/geo";
@@ -23,7 +27,7 @@ import { guardModel } from "./guard";
 import type { RuntimeRoot } from "./store";
 import { pendingConversations } from "./store";
 import { runtimeMode } from "./trigger";
-import { runConversation, type Off, type TurnContext, type WorkerDeps, type WorkerOutcome } from "./worker";
+import { runConversation, type LeakState, type Off, type TurnContext, type WorkerDeps, type WorkerOutcome } from "./worker";
 
 /** El plazo de una corrida entera, desde que entra el pedido: lo que queda hasta los 60 segundos de la función es para registrar. */
 export const RUN_BUDGET_MS = 45_000;
@@ -47,6 +51,11 @@ export interface ProductionDeps {
   knowledge(): Promise<SimKnowledge | null>;
   /** El servicio de mapas (Georef). `null`: no se puede usar. */
   geo(): GeoClient | null;
+  /**
+   * ¿La prueba de fuga está aprobada y vigente para el filtro de ahora (el código del filtro, el
+   * control final y la lista de obras sociales)? Si no se puede comprobar, tira: se toma como que no.
+   */
+  leakGate(): Promise<{ ok: boolean }>;
 }
 
 const OFF: Off = { off: true };
@@ -73,7 +82,14 @@ export function workerFor(conversationId: string, p: ProductionDeps): WorkerDeps
     const record: ModelCallRecorder = async (call) => { try { await write(call); } catch { recordFailed = true; } };
     const inner = p.model(conversationId, record);
     if (inner === null) throw new ModelUnavailable();
-    const model = guardModel(inner, { now: p.now, deadline, callMaxMs: CALL_MAX_MS, recordFailed: () => recordFailed });
+    // La prueba de fuga se comprueba una vez por contexto, cuando el trabajador la pide. Hasta que diga que sí, el modelo no deja salir nada.
+    let cleared = false;
+    let asked: Promise<LeakState> | null = null;
+    const leakGate = () => (asked ??= (async (): Promise<LeakState> => {
+      try { cleared = (await p.leakGate()).ok === true; return cleared ? "ok" : "LEAK_GATE"; }
+      catch { console.error("[agent-runtime] no se pudo comprobar la prueba de fuga"); return "LEAK_GATE_ERROR"; }
+    })());
+    const model = guardModel(inner, { now: p.now, deadline, callMaxMs: CALL_MAX_MS, recordFailed: () => recordFailed, cleared: () => cleared });
     const geo = geoUsesOf(config, mode) !== null ? p.geo() : null;
     const style = config.replyStyle === "redactado" ? "redactado" as const : undefined;
     return {
@@ -90,6 +106,7 @@ export function workerFor(conversationId: string, p: ProductionDeps): WorkerDeps
       // El cliente recibe lo que el agente decide solo cuando el agente publica respuestas.
       carryState: mode === "respuestas",
       canSpend: async () => runtimeBudget(await loadRuntimeSpend(p.db, p.now()), config.dailyCapMicroUsd, style).canRun,
+      leakGate,
     };
   };
   const sha = p.env.VERCEL_GIT_COMMIT_SHA;

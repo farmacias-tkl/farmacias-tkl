@@ -47,7 +47,16 @@ export interface TurnContext {
   carryState: boolean;
   /** ¿Queda margen en el tope de gasto del día para decidir una vez más? Se pregunta antes de cada decisión, también de un reintento. */
   canSpend(): Promise<boolean>;
+  /**
+   * ¿La prueba de fuga está aprobada y vigente para el filtro de ahora? Se pregunta antes de cada
+   * decisión, también de decidir de nuevo: sin eso no sale ninguna conversación real al modelo,
+   * tampoco en sombra. `LEAK_GATE`: no está aprobada o dejó de valer. `LEAK_GATE_ERROR`: no se
+   * pudo comprobar, y entonces tampoco sale.
+   */
+  leakGate(): Promise<LeakState>;
 }
+
+export type LeakState = "ok" | "LEAK_GATE" | "LEAK_GATE_ERROR";
 
 /** El agente está apagado: por la variable del servidor, por la configuración, o porque no hay una configuración válida. */
 export type Off = { off: true };
@@ -85,7 +94,9 @@ const configOf = (s: ConversationSnapshot, configVersion: number | null) => ({
 });
 
 /** Por qué una conversación con trabajo no se decidió: no se llamó al modelo. */
-type Skip = "STALE" | "BUDGET" | "SWITCHED_OFF";
+type Skip = "STALE" | "BUDGET" | "SWITCHED_OFF" | "LEAK_GATE" | "LEAK_GATE_ERROR";
+/** Después de estos no se sigue en la misma corrida: lo que quede pendiente lo toma la siguiente. */
+const STOPS: ReadonlySet<Skip> = new Set(["SWITCHED_OFF", "LEAK_GATE", "LEAK_GATE_ERROR"]);
 class Skipped extends Error { constructor(readonly why: Skip) { super(why); this.name = "Skipped"; } }
 
 /** El momento del mensaje que dispara el trabajo. */
@@ -147,6 +158,9 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
         // Un mensaje viejo (quedó de antes de prender el agente, o de una caída larga) no se decide.
         const at = triggerAt(snapshot);
         if (at !== null && w.now().getTime() - at.getTime() > first.maxAgeMs) throw new Skipped("STALE");
+        // Sin la prueba de fuga aprobada y vigente no sale nada al modelo. Va antes del tope: no reserva gasto.
+        const leak = await first.leakGate();
+        if (leak !== "ok") throw new Skipped(leak);
         if (!(await first.canSpend())) throw new Skipped("BUDGET");
         let context: TurnContext = first;
         let last: { snapshot: ConversationSnapshot; result: TurnResult } | null = null;
@@ -157,7 +171,9 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
             if (n === 2) {
               const next = await w.context();
               if (isOff(next)) throw new Skipped("SWITCHED_OFF");
-              // Decidir de nuevo vuelve a gastar: el tope se mira otra vez.
+              // Decidir de nuevo vuelve a mandar la conversación al modelo y a gastar: la prueba de fuga y el tope se miran otra vez.
+              const leakNow = await next.leakGate();
+              if (leakNow !== "ok") throw new Skipped(leakNow);
               if (!(await next.canSpend())) throw new Skipped("BUDGET");
               context = next;
               const again = await loadConversation(w.db, conversationId);
@@ -193,7 +209,7 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
       } catch (e) {
         if (e instanceof LeaseLost) { lostLease = true; break; }
         const blank = { action: null, reason: null, gate: null, topic: null, template: null, needsHuman: false, priority: false, text: null, note: null, decision: null, redecided: null, knowledgeVersion: null, config: null };
-        // No se decidió y no se llamó al modelo (vencido, sin margen en el tope, o apagado en el medio): queda registrado y el mensaje se da por visto.
+        // No se decidió y no se llamó al modelo (vencido, sin la prueba de fuga, sin margen en el tope, o apagado en el medio): queda registrado y el mensaje se da por visto.
         if (e instanceof Skipped && trigger !== null) {
           try {
             const { behind } = await finishTurn(w.db, {
@@ -201,7 +217,7 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
               turn: { ...blank, id: randomUUID(), triggerMessageId: trigger, segmentStartAt: segment, mode, status: "DESCARTADO", checkAction: "discard", checkReason: e.why, agentVersion: w.agentVersion, failure: null, ms: Date.now() - started },
             });
             skipped++;
-            if (behind && e.why !== "SWITCHED_OFF") { claimed = await renew(w.db, conversationId, token, LEASE_MS); continue; }
+            if (behind && !STOPS.has(e.why)) { claimed = await renew(w.db, conversationId, token, LEASE_MS); continue; }
           } catch (again) { if (again instanceof LeaseLost) lostLease = true; else failed = true; }
           break;
         }

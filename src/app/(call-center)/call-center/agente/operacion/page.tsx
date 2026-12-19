@@ -8,6 +8,7 @@ import { CONFIG_TOPICS, DEFAULT_RUNTIME_CONFIG, effectiveMode, type ConfigMode }
 import { DEFAULT_RETENTION_DAYS, loadCurrentConfig, recentTurns, turnTotals, type CurrentConfig, type TurnRow } from "@/lib/agent/runtime/config-store";
 import { runtimeMode } from "@/lib/agent/runtime/trigger";
 import { ACTION_LABELS, REASON_LABELS } from "@/lib/agent/try/display";
+import { loadLeakClearance } from "@/lib/agent/eval/assemble";
 import ConfigForm from "./ConfigForm";
 
 export const metadata = { title: "Call Center — Operación del agente" };
@@ -20,6 +21,7 @@ const TOPIC_TEXT: Record<string, string> = {
 };
 const STATUS_TEXT: Record<string, string> = { DECIDIDO: "Decidido", REEMPLAZADO: "Reemplazado por un mensaje posterior", DESCARTADO: "Descartado", FALLO: "Fallo técnico" };
 const CHECK_TEXT: Record<string, string> = {
+  LEAK_GATE: "La prueba de fuga no está aprobada y vigente: no se mandó al modelo", LEAK_GATE_ERROR: "No se pudo comprobar la prueba de fuga: no se mandó al modelo",
   STALE: "El mensaje ya era viejo: no se decidió", BUDGET: "Sin margen en el tope de gasto del día: no se decidió", SWITCHED_OFF: "El agente se apagó mientras decidía",
   HUMAN_ASSIGNED: "Una persona tomó la conversación",
 };
@@ -70,6 +72,12 @@ export default async function AgentOperationPage() {
     ready = false;
     console.error("[agente] no se pudo leer la operación del agente");
   }
+  // La prueba de fuga: sin ella aprobada y vigente, ninguna conversación real sale al modelo. Si no se puede leer, se muestra como sin comprobar.
+  let leak: "ok" | "blocked" | "unknown" = "unknown";
+  if (ready) {
+    try { leak = (await loadLeakClearance(prisma)).ok ? "ok" : "blocked"; }
+    catch { console.error("[agente] no se pudo leer la prueba de fuga"); }
+  }
   const config = current?.config ?? null;
   const effective = effectiveMode(envMode, config);
   const decided = totals.reduce((sum, r) => sum + r.n, 0);
@@ -88,12 +96,18 @@ export default async function AgentOperationPage() {
         <>
           <section className="mt-6 rounded-lg border border-gray-200 bg-white p-4">
             <h2 className="text-sm font-semibold text-gray-800">Estado</h2>
-            <dl className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <dl className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-5">
               <div><dt className="text-xs text-gray-500">Modo que vale ahora</dt><dd className="text-lg font-semibold text-gray-900">{MODE_TEXT[effective]}</dd></div>
               <div><dt className="text-xs text-gray-500">Interruptor del servidor</dt><dd className="text-sm font-medium text-gray-900">{envMode === "sombra" ? "Permite hasta sombra" : "Apagado"}</dd></div>
               <div><dt className="text-xs text-gray-500">Configuración</dt><dd className="text-sm font-medium text-gray-900">{current === null ? "Ninguna guardada" : config === null ? `Versión ${current.number}: no es válida` : `Versión ${current.number}: ${MODE_TEXT[config.mode]}`}</dd></div>
+              <div><dt className="text-xs text-gray-500">Prueba de fuga</dt><dd className="text-sm font-medium text-gray-900">{leak === "ok" ? "Aprobada y vigente" : leak === "blocked" ? "Sin aprobar o vencida" : "No se pudo comprobar"}</dd></div>
               <div><dt className="text-xs text-gray-500">Gasto de hoy</dt><dd className="text-sm font-medium tabular-nums text-gray-900">{spent === null ? "—" : usd(spent)}{config ? ` de ${usd(config.dailyCapMicroUsd)}` : ""}</dd></div>
             </dl>
+            {effective !== "apagado" && leak !== "ok" && (
+              <p className="mt-3 rounded-md border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">
+                Mientras la prueba de fuga no esté aprobada y vigente para el filtro de ahora, el agente no manda ninguna conversación al modelo: cada mensaje queda registrado como descartado por ese motivo.
+              </p>
+            )}
             {effective === "apagado" && (
               <p className="mt-3 text-xs text-gray-600">
                 Apagado: no se decide ninguna conversación ni se llama al modelo.

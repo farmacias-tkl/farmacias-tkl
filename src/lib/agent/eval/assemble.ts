@@ -75,22 +75,33 @@ export type CurrentConditions =
   | { ok: true; conditions: EvalConditions; insurers: readonly PiiFilterInsurer[]; content: KnowledgeContent; leakRun: number }
   | { ok: false; code: "no_knowledge" | "knowledge_invalid" | "leak_gate" };
 
+/**
+ * ¿La prueba de fuga permite mandar conversaciones reales al modelo, con el filtro de ahora?
+ * La regla de paso (leak-test/review.ts) y, además, que no haya una fuga marcada en una evaluación
+ * después de que empezó la prueba vigente (revisión del 13/12, M4). La usan la evaluación y el
+ * agente sobre conversaciones reales: es una sola regla. Si la base falla, tira.
+ */
+export async function loadLeakClearance(prisma: PrismaClient): Promise<{ ok: true; runNumber: number } | { ok: false }> {
+  const gate = await loadLeakTestGate(prisma);
+  if (!gate.ok) return { ok: false };
+  // La marca detiene la corrida en el acto, así que su hora es la de la detención.
+  const marked = await prisma.agentEvalRun.findMany({ where: { stopReason: "LEAK_MARKED" }, select: { closedAt: true } });
+  if (marked.length > 0) {
+    const leakTest = await prisma.agentLeakTestRun.findUnique({ where: { number: gate.runNumber }, select: { startedAt: true } });
+    if (leakMarkBlocks(marked.map((r) => r.closedAt), leakTest?.startedAt ?? null)) return { ok: false };
+  }
+  return { ok: true, runNumber: gate.runNumber };
+}
+
 /** Con qué se evaluaría ahora: el filtro, el conocimiento, las instrucciones, y si la prueba de fuga lo permite. */
 export async function loadCurrentConditions(prisma: PrismaClient, style?: "redactado"): Promise<CurrentConditions> {
   let knowledge;
   try { knowledge = await loadCurrentKnowledge(prisma); }
   catch (e) { if (e instanceof KnowledgeInvalidError) return { ok: false, code: "knowledge_invalid" }; throw e; }
   if (!knowledge) return { ok: false, code: "no_knowledge" };
-  const gate = await loadLeakTestGate(prisma);
+  // La prueba de fuga, y que no haya una fuga marcada después de que empezó. Se comprueba al armar y antes de cada tanda.
+  const gate = await loadLeakClearance(prisma);
   if (!gate.ok) return { ok: false, code: "leak_gate" };
-  // Si en una evaluación alguien marcó que quedó un dato, hace falta una prueba de fuga iniciada
-  // después de esa marca (revisión del 13/12, M4). La marca detiene la corrida en el acto, así
-  // que su hora es la de la detención. Se comprueba al armar y antes de cada tanda.
-  const marked = await prisma.agentEvalRun.findMany({ where: { stopReason: "LEAK_MARKED" }, select: { closedAt: true } });
-  if (marked.length > 0) {
-    const leakTest = await prisma.agentLeakTestRun.findUnique({ where: { number: gate.runNumber }, select: { startedAt: true } });
-    if (leakMarkBlocks(marked.map((r) => r.closedAt), leakTest?.startedAt ?? null)) return { ok: false, code: "leak_gate" };
-  }
   const content = contentOf(knowledge.document);
   const insurers = knowledgeSource(content, knowledge.number).insurers;
   return {

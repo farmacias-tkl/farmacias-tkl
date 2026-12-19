@@ -119,7 +119,7 @@ async function main() {
       verify: (i) => { modelCalls++; return model.verify(i); }, extract: (i) => { modelCalls++; return model.extract(i); },
     });
     const context = async (): Promise<TurnContext> => ({
-      mode: "sombra", configVersion: 3, maxAgeMs: 24 * 60 * 60_000, carryState: true, canSpend: async () => true,
+      mode: "sombra", configVersion: 3, maxAgeMs: 24 * 60 * 60_000, carryState: true, canSpend: async () => true, leakGate: async () => "ok",
       deps: { model: counted(rulesModel()), knowledge: knowledge.source, branchNames: knowledge.branchNames },
       settings: {
         accountId: "22", channels: { "53": "whatsapp" }, agentSenderId: "133", masterSwitch: true, branchNames: knowledge.branchNames,
@@ -434,6 +434,7 @@ async function main() {
       },
       recorder: (source: "sombra" | null) => modelCallRecorder(db as never, source as never),
       knowledge: async () => knowledge,
+      leakGate: async () => ({ ok: true }),
       geo: () => { geoBuilt++; return null; },
       ...over,
     }) as never;
@@ -554,6 +555,57 @@ async function main() {
       await x(`UPDATE "AgentTurn" SET "createdAt" = timezone('utc', now()) - interval '2 days' WHERE "conversationId" = 'p1'`);
       const r = await sweep(production({ now: () => new Date(), enteredAt: new Date() }), { limit: 10 });
       assert.equal(r.mode, "apagado"); assert.ok(r.purged > 0); assert.equal(r.ran, 0);
+    });
+
+    // ── La prueba de fuga como condición (21/12) ─────────────────────────────────────────
+    await check("sin una prueba de fuga aprobada y vigente no sale nada al modelo, tampoco en sombra, y queda registrado por qué", async () => {
+      assert.equal(await saveConfig(db, shadowConfig(), "u-1"), 8);
+      clock = at(60);
+      await fresh("q1", 58);
+      const before = await n(`SELECT count(*) AS n FROM "AgentModelCall"`);
+      let built = 0;
+      await runConversation("q1", workerFor("q1", production({ leakGate: async () => ({ ok: false }), model: () => { built++; return rulesModel(); } })));
+      const t = await turns("q1");
+      assert.equal(t.length, 1); assert.equal(t[0].status, "DESCARTADO"); assert.equal(t[0].checkReason, "LEAK_GATE"); assert.equal(t[0].action, null); assert.equal(t[0].text, null);
+      assert.equal(await n(`SELECT count(*) AS n FROM "AgentModelCall"`), before);
+      const s = await state("q1"); assert.equal(s.doneSeq, s.dirtySeq);
+      // El modelo que se llega a armar con la prueba sin aprobar no deja salir nada.
+      const context = await workerFor("q1", production({ leakGate: async () => ({ ok: false }), model: () => { built++; return { classify: async () => { throw new Error("salió una llamada"); } } as never; } })).context();
+      assert.ok(!("off" in context));
+      // Sin haber consultado la prueba, y después de consultarla con resultado negativo: en los dos casos la llamada no sale.
+      assert.deepEqual(await (context as TurnContext).deps.model.classify({} as never), { ok: false, failure: "error", usage: null });
+      assert.equal(await (context as TurnContext).leakGate(), "LEAK_GATE");
+      assert.deepEqual(await (context as TurnContext).deps.model.classify({} as never), { ok: false, failure: "error", usage: null });
+    });
+    await check("si la prueba de fuga no se puede verificar, se bloquea igual y queda otro motivo", async () => {
+      await fresh("q2", 58);
+      const before = await n(`SELECT count(*) AS n FROM "AgentModelCall"`);
+      await runConversation("q2", workerFor("q2", production({ leakGate: async () => { throw new Error("la base no respondió"); } })));
+      const t = await turns("q2");
+      assert.equal(t.length, 1); assert.equal(t[0].status, "DESCARTADO"); assert.equal(t[0].checkReason, "LEAK_GATE_ERROR");
+      assert.equal(await n(`SELECT count(*) AS n FROM "AgentModelCall"`), before);
+    });
+    await check("la prueba de fuga se mira otra vez antes de decidir de nuevo: si dejó de estar vigente en el medio, la segunda vuelta no sale", async () => {
+      await fresh("q3", 58);
+      let asked = 0, calls = 0, atCheck = -1, done = false;
+      const base = (production() as unknown as { model(id: string, record: never): AgentModel }).model;
+      const p = production({
+        leakGate: async () => ({ ok: ++asked <= 1 }),
+        model: (id: string, record: never) => {
+          const m = base(id, record);
+          return { classify: (i) => { calls++; return m.classify(i); }, draft: (i) => { calls++; return m.draft(i); }, verify: (i) => { calls++; return m.verify(i); }, extract: (i) => { calls++; return m.extract(i); } } as AgentModel;
+        },
+      });
+      // Llega otro mensaje mientras decide: la revisión pide decidir de nuevo, y para entonces la prueba ya no vale.
+      await runConversation("q3", { ...workerFor("q3", p), afterDecide: async () => { if (done) return; done = true; atCheck = calls; await say("q3", "CUSTOMER", 59, "¿y la Inventada B?"); } });
+      const t = await turns("q3");
+      assert.ok(atCheck > 0); assert.equal(calls, atCheck); assert.equal(asked, 2);
+      assert.equal(t.length, 1); assert.equal(t[0].status, "DESCARTADO"); assert.equal(t[0].checkReason, "LEAK_GATE"); assert.equal(t[0].text, null);
+      await x(`UPDATE "AgentConversationState" SET "doneSeq" = "dirtySeq" WHERE "conversationId" = 'q3'`);
+    });
+    await check("con las piezas del servidor: en una base sin ninguna prueba de fuga, la compuerta bloquea", async () => {
+      const { leakClearance } = await import("../../call-center/agent-runtime");
+      assert.deepEqual(await leakClearance(db), { ok: false });
     });
 
     // 5. La separación de la sombra

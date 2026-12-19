@@ -70,6 +70,20 @@ test("si una llamada no se pudo registrar, no sale ninguna más", async () => {
   assert.deepEqual(calls, ["classify"]);
 });
 
+test("sin la prueba de fuga aprobada no sale ninguna llamada, de ninguna tarea, y se avisa por qué", async () => {
+  const { calls, model } = fake();
+  let cleared = false;
+  const why: string[] = [];
+  const g = guardModel(model, options({ cleared: () => cleared, onBlocked: (_task, w) => { why.push(w); } }));
+  for (const task of ["classify", "draft", "verify", "extract", "understand", "compose"] as const) assert.equal(((await g[task]!({} as never)) as { ok: boolean }).ok, false);
+  assert.deepEqual(calls, []);
+  assert.deepEqual([...new Set(why)], ["sin_prueba_de_fuga"]);
+  // Una llamada frenada no gasta su turno: con la prueba aprobada, sale.
+  cleared = true;
+  assert.equal((await g.classify({} as never)).ok, true);
+  assert.deepEqual(calls, ["classify"]);
+});
+
 test("un modelo sin las tareas del modo redactado sigue sin tenerlas", () => {
   const { model } = fake();
   const g = guardModel({ classify: model.classify, draft: model.draft, verify: model.verify, extract: model.extract }, options());
