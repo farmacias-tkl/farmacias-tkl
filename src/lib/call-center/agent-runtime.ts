@@ -22,9 +22,12 @@ import type { RuntimeRoot } from "../agent/runtime/store";
 import { loadTryKnowledge } from "../agent/try/knowledge";
 import { modelCallRecorder } from "../agent/usage/record";
 
-/** ¿La prueba de fuga permite mandar conversaciones reales al modelo? Si la base falla, tira (y entonces no sale nada). */
-export async function leakClearance(prisma: PrismaClient): Promise<{ ok: boolean }> {
-  return { ok: (await loadLeakClearance(prisma)).ok };
+/**
+ * ¿La prueba de fuga permite mandar conversaciones reales al modelo con esa lista de obras sociales
+ * (su huella; `null`: ninguna)? Si la base falla, tira (y entonces no sale nada).
+ */
+export async function leakClearance(prisma: PrismaClient, insurers: string | null): Promise<{ ok: boolean }> {
+  return { ok: (await loadLeakClearance(prisma, { insurers })).ok };
 }
 
 export function productionDeps(prisma: PrismaClient, enteredAt: Date): ProductionDeps {
@@ -43,7 +46,7 @@ export function productionDeps(prisma: PrismaClient, enteredAt: Date): Productio
       catch { return null; }
     },
     geo: () => georefClient(),
-    leakGate: () => leakClearance(prisma),
+    leakGate: (insurers) => leakClearance(prisma, insurers),
   };
 }
 

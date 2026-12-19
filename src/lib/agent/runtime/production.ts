@@ -13,11 +13,16 @@
  * al modelo, no se leen conversaciones y no se escribe nada.
  *
  * Prendido, cada decisión comprueba además que la prueba de fuga esté aprobada y vigente para el
- * filtro de ahora (21/12): si no lo está, o no se puede comprobar, la conversación no sale al
- * modelo y el mensaje queda registrado con ese motivo. Es la misma regla que frena la evaluación.
+ * filtro que recibe ese turno: el código de ahora y la lista de obras sociales del conocimiento que
+ * se le pasó al motor, no la que esté vigente al preguntar (21/12). Y lo comprueba, junto con que
+ * el agente siga prendido, antes de CADA salida al modelo o al mapa: si se marca una fuga o
+ * Dirección apaga el agente entre una llamada y la siguiente, la siguiente no sale. Si no se puede
+ * comprobar, tampoco. El mensaje queda registrado con el motivo. Es la misma regla que frena la
+ * evaluación.
  */
 import type { AgentModel } from "../core/model";
 import type { GeoClient } from "../core/geo";
+import { insurersFingerprint } from "../leak-test/identity";
 import type { ModelCallRecorder, ModelCallSource } from "../usage/record";
 import type { SimKnowledge } from "../sim/runner";
 import { loadRuntimeSpend, runtimeBudget } from "./budget";
@@ -52,10 +57,11 @@ export interface ProductionDeps {
   /** El servicio de mapas (Georef). `null`: no se puede usar. */
   geo(): GeoClient | null;
   /**
-   * ¿La prueba de fuga está aprobada y vigente para el filtro de ahora (el código del filtro, el
-   * control final y la lista de obras sociales)? Si no se puede comprobar, tira: se toma como que no.
+   * ¿La prueba de fuga está aprobada y vigente para el código del filtro de ahora y para ESA lista
+   * de obras sociales (su huella; `null`: el turno no tiene conocimiento, y nunca está aprobada)?
+   * Si no se puede comprobar, tira: se toma como que no.
    */
-  leakGate(): Promise<{ ok: boolean }>;
+  leakGate(insurers: string | null): Promise<{ ok: boolean }>;
 }
 
 const OFF: Off = { off: true };
@@ -82,15 +88,29 @@ export function workerFor(conversationId: string, p: ProductionDeps): WorkerDeps
     const record: ModelCallRecorder = async (call) => { try { await write(call); } catch { recordFailed = true; } };
     const inner = p.model(conversationId, record);
     if (inner === null) throw new ModelUnavailable();
-    // La prueba de fuga se comprueba una vez por contexto, cuando el trabajador la pide. Hasta que diga que sí, el modelo no deja salir nada.
-    let cleared = false;
-    let asked: Promise<LeakState> | null = null;
-    const leakGate = () => (asked ??= (async (): Promise<LeakState> => {
-      try { cleared = (await p.leakGate()).ok === true; return cleared ? "ok" : "LEAK_GATE"; }
-      catch { console.error("[agent-runtime] no se pudo comprobar la prueba de fuga"); return "LEAK_GATE_ERROR"; }
-    })());
-    const model = guardModel(inner, { now: p.now, deadline, callMaxMs: CALL_MAX_MS, recordFailed: () => recordFailed, cleared: () => cleared });
-    const geo = geoUsesOf(config, mode) !== null ? p.geo() : null;
+    // La lista de obras sociales que recibe el filtro en este turno: la aprobación se pide para esta, no para la que esté vigente al preguntar.
+    const insurers = knowledge.source === null ? null : insurersFingerprint(knowledge.source.insurers);
+    const leakGate = async (): Promise<LeakState> => {
+      try {
+        if ((await currentMode(p)).mode === "apagado") return "SWITCHED_OFF";
+        return (await p.leakGate(insurers)).ok === true ? "ok" : "LEAK_GATE";
+      } catch { console.error("[agent-runtime] no se pudo comprobar la prueba de fuga"); return "LEAK_GATE_ERROR"; }
+    };
+    // Se pregunta antes de cada salida, al modelo o al mapa. La primera vez que dice que no, no sale nada más en este contexto.
+    let stopped: Exclude<LeakState, "ok"> | null = null;
+    const allowed = async (): Promise<boolean> => {
+      if (stopped !== null) return false;
+      const state = await leakGate();
+      if (state !== "ok") stopped = state;
+      return state === "ok";
+    };
+    const model = guardModel(inner, { now: p.now, deadline, callMaxMs: CALL_MAX_MS, recordFailed: () => recordFailed, allowed });
+    const maps = geoUsesOf(config, mode) !== null ? p.geo() : null;
+    // Lo que no puede salir vuelve como una falla del servicio: el motor sigue sin el mapa.
+    const geo: GeoClient | null = maps === null ? null : {
+      locate: async (place, around) => ((await allowed()) ? maps.locate(place, around) : { ok: false, reason: "error" }),
+      drivingKm: async (from, to) => ((await allowed()) ? maps.drivingKm(from, to) : null),
+    };
     const style = config.replyStyle === "redactado" ? "redactado" as const : undefined;
     return {
       mode,
@@ -107,6 +127,7 @@ export function workerFor(conversationId: string, p: ProductionDeps): WorkerDeps
       carryState: mode === "respuestas",
       canSpend: async () => runtimeBudget(await loadRuntimeSpend(p.db, p.now()), config.dailyCapMicroUsd, style).canRun,
       leakGate,
+      stopped: () => stopped,
     };
   };
   const sha = p.env.VERCEL_GIT_COMMIT_SHA;

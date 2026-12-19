@@ -49,15 +49,21 @@ export interface TurnContext {
   /** ¿Queda margen en el tope de gasto del día para decidir una vez más? Se pregunta antes de cada decisión, también de un reintento. */
   canSpend(): Promise<boolean>;
   /**
-   * ¿La prueba de fuga está aprobada y vigente para el filtro de ahora? Se pregunta antes de cada
-   * decisión, también de decidir de nuevo: sin eso no sale ninguna conversación real al modelo,
-   * tampoco en sombra. `LEAK_GATE`: no está aprobada o dejó de valer. `LEAK_GATE_ERROR`: no se
-   * pudo comprobar, y entonces tampoco sale.
+   * ¿La prueba de fuga está aprobada y vigente para el filtro de este contexto (el código del
+   * filtro y la lista de obras sociales que recibe el motor)? Se pregunta antes de cada decisión,
+   * también de decidir de nuevo: sin eso no sale ninguna conversación real al modelo, tampoco en
+   * sombra. `LEAK_GATE`: no está aprobada o dejó de valer. `LEAK_GATE_ERROR`: no se pudo
+   * comprobar, y entonces tampoco sale. `SWITCHED_OFF`: el agente se apagó.
    */
   leakGate(): Promise<LeakState>;
+  /**
+   * Si en el medio de la decisión una salida (al modelo o al mapa) quedó frenada porque el agente
+   * se apagó o la prueba dejó de valer, el motivo. La decisión que salió así no vale: se descarta.
+   */
+  stopped(): Exclude<LeakState, "ok"> | null;
 }
 
-export type LeakState = "ok" | "LEAK_GATE" | "LEAK_GATE_ERROR";
+export type LeakState = "ok" | "LEAK_GATE" | "LEAK_GATE_ERROR" | "SWITCHED_OFF";
 
 /** El agente está apagado: por la variable del servidor, por la configuración, o porque no hay una configuración válida. */
 export type Off = { off: true };
@@ -188,6 +194,9 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
               shot = fresh;
             }
             const result = await runTurn(shot, context.deps, prior);
+            // Alguna salida quedó frenada en el medio: lo que el motor armó con esa falla no es una decisión.
+            const stopped = context.stopped();
+            if (stopped !== null) throw new Skipped(stopped);
             last = { snapshot: shot, result };
             return { decision: result.decision, form: result.order.form, value: result };
           },

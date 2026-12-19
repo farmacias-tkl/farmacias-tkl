@@ -70,18 +70,35 @@ test("si una llamada no se pudo registrar, no sale ninguna más", async () => {
   assert.deepEqual(calls, ["classify"]);
 });
 
-test("sin la prueba de fuga aprobada no sale ninguna llamada, de ninguna tarea, y se avisa por qué", async () => {
+test("sin autorización no sale ninguna llamada, de ninguna tarea, y se avisa por qué", async () => {
   const { calls, model } = fake();
-  let cleared = false;
+  let allowed = false;
   const why: string[] = [];
-  const g = guardModel(model, options({ cleared: () => cleared, onBlocked: (_task, w) => { why.push(w); } }));
+  const g = guardModel(model, options({ allowed: async () => allowed, onBlocked: (_task, w) => { why.push(w); } }));
   for (const task of ["classify", "draft", "verify", "extract", "understand", "compose"] as const) assert.equal(((await g[task]!({} as never)) as { ok: boolean }).ok, false);
   assert.deepEqual(calls, []);
-  assert.deepEqual([...new Set(why)], ["sin_prueba_de_fuga"]);
-  // Una llamada frenada no gasta su turno: con la prueba aprobada, sale.
-  cleared = true;
+  assert.deepEqual([...new Set(why)], ["no_autorizada"]);
+  // Una llamada frenada no gasta su turno: con la autorización, sale.
+  allowed = true;
   assert.equal((await g.classify({} as never)).ok, true);
   assert.deepEqual(calls, ["classify"]);
+});
+
+test("la autorización se pregunta antes de cada llamada: la que valía para la primera no vale para la segunda", async () => {
+  const { calls, model } = fake();
+  let asked = 0;
+  const g = guardModel(model, options({ allowed: async () => ++asked <= 1 }));
+  assert.equal((await g.classify({} as never)).ok, true);
+  assert.equal((await g.draft({} as never)).ok, false);
+  assert.equal((await g.verify({} as never)).ok, false);
+  assert.deepEqual(calls, ["classify"]); assert.equal(asked, 3);
+});
+
+test("si la autorización no se puede comprobar, la llamada no sale", async () => {
+  const { calls, model } = fake();
+  const g = guardModel(model, options({ allowed: async () => { throw new Error("la base no respondió"); } }));
+  assert.equal((await g.classify({} as never)).ok, false);
+  assert.deepEqual(calls, []);
 });
 
 test("un modelo sin las tareas del modo redactado sigue sin tenerlas", () => {

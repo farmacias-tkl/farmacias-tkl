@@ -157,6 +157,21 @@ async function main() {
     }
     assert.deepEqual(await leak.closeLeakTestRun(prisma, { runId: leakRun.runId, actorUserId: ana.id, now: NOW }), { ok: true });
     assert.deepEqual(await leak.loadLeakTestGate(prisma), { ok: true, runNumber: 1 });
+    // El agente sobre conversaciones reales pregunta por la lista de obras sociales que le tocó a ese turno:
+    // la aprobación vale solo si esa lista es la vigente, que es la de la prueba aprobada.
+    {
+      const { knowledgeSource } = await import("../knowledge/source");
+      const { contentOf } = await import("../knowledge/schema");
+      const { loadCurrentKnowledge } = await import("../knowledge/service");
+      const { insurersFingerprint } = await import("../leak-test/identity");
+      const current = await loadCurrentKnowledge(prisma);
+      assert.ok(current);
+      const mine = insurersFingerprint(knowledgeSource(contentOf(current.document), current.number).insurers);
+      assert.deepEqual(await assemble.loadLeakClearance(prisma, { insurers: mine }), { ok: true, runNumber: 1 });
+      assert.deepEqual(await assemble.loadLeakClearance(prisma, { insurers: insurersFingerprint([]) }), { ok: false });
+      assert.deepEqual(await assemble.loadLeakClearance(prisma, { insurers: null }), { ok: false });
+      assert.deepEqual(await assemble.loadLeakClearance(prisma), { ok: true, runNumber: 1 });
+    }
     before = await originals();
 
     let runId = "";
