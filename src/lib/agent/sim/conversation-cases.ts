@@ -825,6 +825,52 @@ export const CONVERSATIONS: Conversation[] = [
     ],
   })),
 
+  // ── Clase 3 (Dirección, 21/12) · Lo que devuelve el mapa tiene que estar donde el cliente dijo ──
+  // Ante la contradicción no se cotiza, no se confirma el envío sin cargo, no se dice la zona ni la sucursal más cercana.
+  ...((): Conversation[] => {
+    const inTown = { ok: true as const, point: { lat: -34.56, lng: -58.51 }, precise: true, areas: ["Villa Ficticia", "Partido Inventado", "Buenos Aires"] };
+    const geo: GeoScript = { ...PLACES, places: { ...PLACES.places, "Calle Inventada 1234, Villa Ficticia": NEAR_POINT, "Calle Inventada 1234, Recoleta": inTown, "Calle Inventada 1234, Palermo": NEAR_POINT,
+      "Calle Compartida 500, Villa Ficticia": { ok: false, reason: "ambiguous", options: [{ point: { lat: -34.7, lng: -58.3 }, areas: ["Otra Localidad", "Otro Partido", "Buenos Aires"] }, { point: NEAR_POINT.point, areas: CITY }] } } };
+    const notThere = (sent: string, extra: Partial<TurnExpect> = {}): TurnExpect => ({ outcome: "aclaracion", pending: ["costo del envío: la dirección no se ubica en esa localidad"], says: ["¿"], notSays: ["$", "sin cargo", "más cercana"], human: false, geoSent: [sent], ...extra });
+    return [
+      { name: "mapa-en-otro-lado-que-el-barrio-dicho", about: "Lo que informó Codex: dijo Villa Ficticia y el mapa ubica esa calle en la ciudad. No se cotiza: se le pregunta, y con el barrio que coincide con el mapa, el importe",
+        ...fare, geo,
+        steps: [
+          c("Estoy en Villa Ficticia, ¿hacen envíos?", { outcome: "aclaracion", says: ["hacemos envíos a Villa Ficticia", "calle"], human: false, geoSent: [] }),
+          c("Calle Inventada 1234", notThere("Calle Inventada 1234, Villa Ficticia")),
+          c("Palermo", tellsFare("Calle Inventada 1234, Palermo")),
+        ] },
+      ...["¿Cuánto sale el envío a Calle Inventada 1234, Villa Ficticia?", "Hola, cuánto me sale el envío? Estoy en Calle Inventada 1234, Villa Ficticia"].map((text, i): Conversation => ({
+        name: `mapa-en-otro-lado-en-un-solo-mensaje-${i + 1}`, about: "La calle y la localidad en la consulta, y el mapa la ubica en otro lado: no se cotiza", ...fare, geo,
+        steps: [c(text, notThere("Calle Inventada 1234, Villa Ficticia", { pending: undefined }))] })),
+      { name: "mapa-fuera-de-la-ciudad-que-dijo", about: "Al revés: dijo un barrio de la ciudad y el mapa ubica la calle en otra localidad. No se dice el costo de esa otra zona", ...fare, geo,
+        steps: [
+          c("¿Cuánto sale el envío?", asksAddress()),
+          c("Calle Inventada 1234, Recoleta", notThere("Calle Inventada 1234, Recoleta", { pending: undefined, notSays: ["$", "sin cargo", "Villa Ficticia", "compañero"] })),
+        ] },
+      { name: "mapa-con-mas-de-un-lugar-y-ninguno-donde-dijo", about: "El mapa devuelve dos lugares con esa calle y ninguno está en la localidad que dijo: no se elige el que tiene envío", ...fare, geo,
+        steps: [
+          c("Estoy en Villa Ficticia, ¿hacen envíos?", { outcome: "aclaracion", says: ["calle"], human: false, geoSent: [] }),
+          c("Calle Compartida 500", notThere("Calle Compartida 500, Villa Ficticia")),
+        ] },
+      { name: "mapa-en-otro-lado-con-el-plan", about: "Con el plan y el envío a Villa Ficticia, el mapa ubica la calle en la ciudad: no se confirma el envío sin cargo", ...fare, geo, script: PLAN,
+        steps: [
+          c("Con Obra Social Alfa, las pastillas anticonceptivas tienen envío?", { outcome: "completa", says: ["sin cargo"], human: false }),
+          c("Es para Villa Ficticia", { outcome: "aclaracion", says: ["calle"], notSays: ["es sin cargo"], geoSent: [] }),
+          c("Calle Inventada 1234", notThere("Calle Inventada 1234, Villa Ficticia", { pending: undefined })),
+        ] },
+      { name: "mapa-en-otro-lado-en-la-cercania", about: "Para la sucursal más cercana, la calle con su localidad y el mapa la ubica en otro lado: no se dice cuál es la más cercana; van las sucursales de la localidad que dijo",
+        ...fare, geo,
+        steps: [c("¿Qué sucursal me queda más cerca de Calle Inventada 1234, Villa Ficticia?", { outcome: "completa", says: ["Villa Ficticia"], notSays: ["más cercana", "Ámbar"], human: false, geoSent: ["Calle Inventada 1234, Villa Ficticia"] })] },
+      { name: "mapa-en-otro-lado-en-un-pedido-con-envio", about: "En un pedido con envío, la dirección con su localidad y el mapa la ubica en otro lado: la ficha no anota la zona ni la tarifa de otro lugar",
+        knowledge: "envio_costo", base: DEFAULT_BASE, state: GEOREF, geo, script: { ...reads(["otra"], { intent: "pedido" }), extract: QUANTITIES },
+        steps: [
+          c("Quiero dos jarabe inventado con envío a domicilio", { outcome: "aclaracion", says: ["dirección"], geoSent: [] }),
+          c("Calle Inventada 1234, Villa Ficticia", { outcome: "aclaracion", geoSent: ["Calle Inventada 1234, Villa Ficticia"], note: ["Dirección: recibida"], noteNot: ["zona CABA", "6.000", "Distancia"] }),
+        ] },
+    ];
+  })(),
+
   // ── Contrastes: consultas parecidas que tienen que terminar distinto ───────────────────────────
   {
     name: "costo-del-envio-no-es-donde-esta-mi-envio", about: "«¿Cuánto sale el envío?» se contesta; «¿Dónde está mi envío?» es de una persona", ...fare,

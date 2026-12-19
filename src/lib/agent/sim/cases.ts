@@ -791,6 +791,28 @@ const FARE_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
     // Dónde está esa persona, dicho como un lugar, sí es el destino.
     { ...base, name: `destinatario-que-vive-en-la-localidad-${style}`, messages: [c(0, "hacen envios?"), agente(1, FARE_INFO), c(2, "Es para mi hermana que vive en Villa Ficticia"), agente(3, FARE_ASK_AGAIN), c(4, "Avenida Falsa 800")],
       expect: person("En Villa Ficticia el costo te lo confirma un compañero.", { geoSent: ["Avenida Falsa 800, Villa Ficticia"] }) },
+    // Clase 3 (Dirección, 21/12): lo que devuelve el mapa tiene que estar donde el cliente dijo. El caso de la revisión (dijo Villa Ficticia y el mapa
+    // devuelve un punto de la ciudad) y la misma clase al revés, en un solo mensaje y con más de un lugar: no se cotiza otra dirección, se le pregunta.
+    ...((): SimCase[] => {
+      const inCity = { ok: true as const, point: { lat: -34.605, lng: -58.405 }, precise: true, areas: CITY_AREAS };
+      const inTown = { ok: true as const, point: { lat: -34.56, lng: -58.51 }, precise: true, areas: ["Villa Ficticia", "Partido Inventado", "Buenos Aires"] };
+      const geo = { ...FARE_PLACES, places: { ...FARE_PLACES.places, "Calle Inventada 1234, Villa Ficticia": inCity, "Calle Inventada 1234, Recoleta": inTown, "Calle Inventada 1234, Palermo": inCity,
+        "Calle Compartida 500, Villa Ficticia": { ok: false as const, reason: "ambiguous" as const, options: [{ point: { lat: -34.7, lng: -58.3 }, areas: ["Otra Localidad", "Otro Partido", "Buenos Aires"] }, { point: inCity.point, areas: CITY_AREAS }] } } };
+      const elsewhere = (name: string, messages: SimMessage[], sent: string): SimCase => ({ ...base, geo, name: `mapa-en-otro-lado-${name}-${style}`, messages, expect: { ...asks(FARE_ASK_LOCALITY), geoSent: [sent], geoRoutes: 0 } });
+      return [
+        elsewhere("barrio-antes", [c(0, "Estoy en Villa Ficticia, ¿hacen envíos?"), agente(1, "Sí, hacemos envíos a Villa Ficticia. Pasame tu calle y altura, o una esquina, y te digo el costo."), c(2, "Calle Inventada 1234")], "Calle Inventada 1234, Villa Ficticia"),
+        elsewhere("seguidos", [c(0, "Estoy en Villa Ficticia, ¿hacen envíos?"), c(1, "Calle Inventada 1234")], "Calle Inventada 1234, Villa Ficticia"),
+        elsewhere("en-la-consulta", [c(0, "¿Cuánto sale el envío a Calle Inventada 1234, Villa Ficticia?")], "Calle Inventada 1234, Villa Ficticia"),
+        elsewhere("al-pasar-la-direccion", [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Calle Inventada 1234, Villa Ficticia")], "Calle Inventada 1234, Villa Ficticia"),
+        elsewhere("dijo-la-ciudad", [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Calle Inventada 1234, Recoleta")], "Calle Inventada 1234, Recoleta"),
+        elsewhere("mas-de-un-lugar", [c(0, "Estoy en Villa Ficticia, ¿hacen envíos?"), c(1, "Calle Compartida 500")], "Calle Compartida 500, Villa Ficticia"),
+        // Ya se le había preguntado el barrio, y lo que dice sigue sin coincidir con el mapa: una persona, sin importe.
+        { ...base, geo, name: `mapa-en-otro-lado-despues-de-preguntar-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Calle Inventada 1234"), agente(3, FARE_ASK_LOCALITY), c(4, "Villa Ficticia")],
+          expect: person("El costo del envío a esa dirección te lo confirma un compañero.", { geoSent: ["Calle Inventada 1234, Villa Ficticia"], geoRoutes: 0 }) },
+        // Dentro de la ciudad, la altura puede ser de otro barrio que el que dijo: alcanza con que esté en la ciudad.
+        { ...base, geo, name: `mapa-en-otro-barrio-de-la-ciudad-vale-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Calle Inventada 1234, Palermo")], expect: tells(FARE_NEAR, { geoSent: ["Calle Inventada 1234, Palermo"] }) },
+      ];
+    })(),
     // Precisión de Dirección: el «¡Hola!» de la pregunta de aclaración va solo si el cliente saludó, una sola vez, al inicio de la conversación.
     // Acá se decide un solo turno, sin nada guardado de turnos anteriores: lo que ya se le dijo sale de los mensajes de la foto.
     ...["hola, hacen envios? cuando cobran?", "Buenas! hacen envíos? cuando cobran?", "Buen día, ¿hacen envíos? ¿Cuándo cobran?"].map((text, i): SimCase => ({ ...base, name: `cuando-cobran-saluda-al-inicio-lleva-el-hola-${i + 1}-${style}`,

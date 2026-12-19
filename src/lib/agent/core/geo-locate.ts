@@ -5,8 +5,14 @@
  * salen solo una sucursal, una zona, una distancia y un tipo de resultado.
  *
  * Apagada, o sin servicio de mapas, no se llama a nadie y el agente sigue como siempre.
+ *
+ * Lo que devuelve el mapa tiene que estar donde el cliente dijo (Dirección, 21/12). Si con la calle dijo
+ * un barrio o una localidad y el punto que vuelve está en otro lado, eso no es su dirección: queda como
+ * no ubicada, para todos los usos (el costo, el envío sin cargo, la zona de un pedido, la sucursal más
+ * cercana). El control está en `locateMessage`, que es por donde pasan todos.
  */
 import { DEFAULT_DOUBT_KM, MAX_ROUTE_KM, deliveryQuote, haversineKm, inSomeZone, localityKey, nearestBranches, zoneOf, type DeliveryZone, type GeoClient, type GeoLookup, type GeoPoint } from "./geo";
+import { areaKey, isPublicPlace, samePlaceName, searchArea } from "./geo-areas";
 import { placeText, type PlaceAsk, type PlaceText } from "./geo-place";
 import type { KnowledgeSource } from "./model";
 import { straightQuote } from "./shipping-fare";
@@ -35,11 +41,41 @@ export function geoFor(config: GeoConfig, client: GeoClient | null | undefined, 
   return geoOn(config, use) && client ? client : null;
 }
 
+/**
+ * ¿Ese lugar del mapa (su localidad, su partido o comuna y su provincia) está en el barrio o la localidad que dijo el cliente?
+ * Un barrio de la ciudad, o la ciudad: alcanza con que esté en la ciudad (la altura puede ser de otro barrio). Una localidad:
+ * ella, o su partido si el mapa no dice la localidad. Un partido: cualquier localidad de ese partido. Si el mapa no dice dónde
+ * está (nada, o solo la provincia), no hay con qué comparar y queda como estaba.
+ */
+export function inSaidPlace(locality: string, areas: readonly string[]): boolean {
+  const narrow = areas.filter((area) => localityKey(area) !== "");
+  if (narrow.length === 0) return true;
+  const inCity = narrow.some((area) => areaKey(area) === "caba" || /^comuna \d+$/.test(areaKey(area)) || (isPublicPlace(area) && searchArea(area).province === "02"));
+  const said = searchArea(locality);
+  if (said.province === "02") return inCity;
+  if (narrow.some((area) => areaKey(area) === "caba" || /^comuna \d+$/.test(areaKey(area)))) return false;
+  if (said.locality !== null && narrow.some((area) => samePlaceName(area, said.locality as string))) return true;
+  // El partido solo: es de ahí si el mapa no nombra otra localidad.
+  return said.partido !== null && narrow.some((area) => samePlaceName(area, said.partido as string)) && (said.locality === null || narrow.every((area) => samePlaceName(area, said.partido as string)));
+}
+/** Lo que devolvió el mapa, si está donde el cliente dijo. Con más de un lugar, quedan los que están ahí: uno solo, es ese. */
+function whereSaid(found: GeoLookup, locality: string): GeoLookup {
+  if (found.ok) return inSaidPlace(locality, found.areas) ? found : { ok: false, reason: "not_found" };
+  if (found.reason !== "ambiguous" || found.options === undefined) return found;
+  const options = found.options.filter((option) => inSaidPlace(locality, option.areas));
+  if (options.length === found.options.length) return found;
+  return options.length === 0 ? { ok: false, reason: "not_found" } : options.length === 1 ? { ok: true, point: options[0].point, precise: true, areas: options[0].areas } : { ok: false, reason: "ambiguous", options };
+}
+
 /** Ubica el lugar que nombra el mensaje. `null`: el mensaje no nombra un lugar (o no del tipo pedido) y no salió nada. */
 export async function locateMessage(geo: GeoClient, message: string | PlaceText | null, only?: "address", known: readonly string[] = []): Promise<GeoLookup | null> {
   const place = typeof message === "string" ? placeText(message, known) : message;
   if (place === null || (only !== undefined && place.kind !== only)) return null;
-  try { return await geo.locate(place, known); } catch { return { ok: false, reason: "error" }; }
+  try {
+    const found = await geo.locate(place, known);
+    // Con la localidad dicha, el resultado tiene que estar ahí: si no, no es su dirección (ni importe, ni gratuidad, ni la más cercana).
+    return place.locality === undefined ? found : whereSaid(found, place.locality);
+  } catch { return { ok: false, reason: "error" }; }
 }
 
 export interface Nearest {

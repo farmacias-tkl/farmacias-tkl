@@ -71,6 +71,61 @@ test("clase 2 (Dirección, 21/12): quien lo recibe no sale al servicio de mapas,
   }
 });
 
+test("clase 3 (Dirección, 21/12): lo que devuelve el mapa tiene que estar donde el cliente dijo; si no, no se ubicó", async () => {
+  const CITY = ["Buenos Aires", "Comuna 2", "Ciudad Autónoma de Buenos Aires"];
+  const at = (areas: string[]) => ({ ok: true as const, point: { lat: -34.61, lng: -58.41 }, precise: true, areas });
+  const KNOWN = ["CABA", "Villa Ficticia"];
+  const zones = [...ZONES, { name: "Villa Ficticia", originBranchId: "suc-a", localities: ["Villa Ficticia"], fare: { limitKm: 5, upTo: 6000, beyond: 8000 } }];
+  const cases: Array<[string, string[], boolean]> = [
+    // Lo que informó Codex: dijo Villa Ficticia y el mapa devuelve un punto de la ciudad.
+    ["Calle Inventada 1234, Villa Ficticia", CITY, false],
+    ["Calle Inventada 1234, Villa Ficticia", ["Villa Ficticia", "Partido Inventado", "Buenos Aires"], true],
+    ["Calle Inventada 1234, Villa Ficticia", ["Otra Localidad", "Partido Inventado", "Buenos Aires"], false],
+    // Un barrio de la ciudad, o la ciudad: alcanza con que el punto esté en la ciudad (la altura puede ser de otro barrio).
+    ["Calle Inventada 1234, Recoleta", CITY, true],
+    ["Calle Inventada 1234, Recoleta", ["Palermo", "Comuna 14", "Ciudad Autónoma de Buenos Aires"], true],
+    ["Calle Inventada 1234, Recoleta", ["Recoleta", "Comuna 2", "Buenos Aires"], true],
+    ["Calle Inventada 1234, Recoleta", ["Villa Ficticia", "Partido Inventado", "Buenos Aires"], false],
+    ["Calle Inventada 1234, CABA", CITY, true],
+    ["Calle Inventada 1234, CABA", ["Munro", "Vicente López", "Buenos Aires"], false],
+    ["Calle Inventada 1234, Once", CITY, true],
+    // Una localidad de la lista pública: ella, o su partido si el mapa no dice la localidad. Otra localidad del mismo partido no.
+    ["Calle Inventada 1234, Munro", ["Munro", "Vicente López", "Buenos Aires"], true],
+    ["Calle Inventada 1234, Munro", ["Vicente López", "Buenos Aires"], true],
+    ["Calle Inventada 1234, Munro", ["Olivos", "Vicente López", "Buenos Aires"], false],
+    ["Calle Inventada 1234, Munro", CITY, false],
+    // Un partido entero: cualquier localidad de ese partido.
+    ["Calle Inventada 1234, Pilar", ["Localidad Inventada", "Pilar", "Buenos Aires"], true],
+    ["Calle Inventada 1234, Pilar", ["Localidad Inventada", "Escobar", "Buenos Aires"], false],
+    ["Calle Inventada 1234, Pilar", CITY, false],
+    // Si el mapa no dice dónde está, no hay con qué comparar: queda como estaba.
+    ["Calle Inventada 1234, Villa Ficticia", [], true],
+    ["Calle Inventada 1234, Villa Ficticia", ["Buenos Aires"], true],
+  ];
+  for (const [text, areas, ok] of cases) {
+    const { client, calls } = scriptedGeoClient({ places: { [text]: at(areas) } });
+    const found = await locateMessage(client, text, undefined, KNOWN);
+    assert.deepEqual(sentTo(calls), [text], text);
+    assert.deepEqual(found, ok ? at(areas) : { ok: false, reason: "not_found" }, `${text} → ${areas.join(", ")}`);
+  }
+  // Sin una localidad dicha no hay nada que contradecir.
+  const alone = scriptedGeoClient({ places: { "Calle Inventada 1234": at(CITY) } });
+  assert.equal((await locateMessage(alone.client, "Calle Inventada 1234", undefined, KNOWN))?.ok, true);
+  // Con la contradicción no se cotiza, no se dice la zona ni se mide la distancia, y no hay sucursal más cercana.
+  const wrong = scriptedGeoClient({ places: { "Calle Inventada 1234, Villa Ficticia": at(CITY) }, km: { "-34.61,-58.41": 3.2 } });
+  const info = await deliveryFor(wrong.client, "Calle Inventada 1234, Villa Ficticia", { ...KNOWLEDGE, zones, known: KNOWN });
+  assert.deepEqual(info, { result: "no_ubicada", zone: null, originBranchId: null, km: null, fare: null });
+  assert.equal(wrong.calls.some((c) => c.kind === "route"), false);
+  const near = await nearestToMessage(wrong.client, "Calle Inventada 1234, Villa Ficticia", [{ id: "suc-a", point: { lat: -34.6, lng: -58.4 } }], KNOWN);
+  assert.deepEqual(near.ids, []);
+  // Más de un lugar con esa dirección: valen solo los que están donde dijo. Uno solo, es ese; ninguno, no se ubicó.
+  const options = [{ point: { lat: -34.61, lng: -58.41 }, areas: CITY }, { point: { lat: -34.56, lng: -58.51 }, areas: ["Villa Ficticia", "Partido Inventado", "Buenos Aires"] }];
+  const twice = scriptedGeoClient({ places: { "Calle Inventada 1234, Villa Ficticia": { ok: false, reason: "ambiguous", options }, "Calle Inventada 1234, Munro": { ok: false, reason: "ambiguous", options } } });
+  assert.deepEqual(await locateMessage(twice.client, "Calle Inventada 1234, Villa Ficticia", undefined, KNOWN), { ok: true, point: options[1].point, precise: true, areas: options[1].areas });
+  assert.deepEqual(await locateMessage(twice.client, "Calle Inventada 1234, Munro", undefined, KNOWN), { ok: false, reason: "not_found" });
+  assert.equal((await deliveryFor(twice.client, "Calle Inventada 1234, Villa Ficticia", { ...KNOWLEDGE, zones, known: KNOWN }))?.zone, "Villa Ficticia");
+});
+
 test("el envío: de la respuesta quedan la zona, la sucursal de salida, la distancia y la tarifa; las coordenadas del cliente no", async () => {
   const { client, calls } = scriptedGeoClient({ places: { "Calle Inventada 1234": HOME }, km: { "-34.61,-58.41": 3.24 } });
   const info = await deliveryFor(client, "Calle Inventada 1234, piso 3", KNOWLEDGE);
