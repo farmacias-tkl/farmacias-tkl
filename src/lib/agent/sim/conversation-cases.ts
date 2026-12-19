@@ -1064,6 +1064,22 @@ export const CONVERSATIONS: Conversation[] = [
     ];
   })(),
 
+  // ── Sucursales por localidad con el mapa apagado, tercera pasada (23/12) · La configuración de diciembre ──
+  // Lo que informó Codex. Sin mapa, la lista de sucursales sale de la localidad que el cliente AFIRMÓ para esa consulta: ni de una que negó,
+  // ni de otra que nombró al pasar (dónde trabaja), y una negación que habla de otra cosa no borra el lugar.
+  ...((): Conversation[] => {
+    const off = { knowledge: "envio_costo", base: DEFAULT_BASE, state: { branchId: null, geolocation: "georef" as const, geoUses: { nearness: false, zone: false, fare: false }, enabledTopics: ["horarios", "promociones", "obras_sociales", "retiro", "servicios", "tienda_online", "medios_de_pago", "atencion_por_chat", "sucursales"] }, script: SHIPPING };
+    const asksWhere = (extra: Partial<TurnExpect> = {}): TurnExpect => ({ outcome: "aclaracion", says: ["¿En qué barrio o localidad"], notSays: ["Cerca de", "Laurel", "Rosal", "Ámbar"], human: false, geoSent: [], ...extra });
+    const lists = (place: string, branch: string, not: string[], extra: Partial<TurnExpect> = {}): TurnExpect => ({ outcome: "completa", says: [`Cerca de ${place}`, branch], notSays: not, human: false, geoSent: [], ...extra });
+    return [
+      ...["¿Qué sucursal me queda cerca? No estoy en Villa Ficticia", "que sucursal tengo cerca?  no vivo en Villa Ficticia", "No soy de Villa Ficticia. ¿Cuál es la sucursal más cercana?", "¿Qué sucursal me queda cerca? En Villa Ficticia no"].map((text, i): Conversation => ({
+        name: `sin-mapa-no-lista-la-localidad-que-nego-${i + 1}`, about: `Lo que informó Codex: «${text}». No lista las de Villa Ficticia: pregunta dónde está`, ...off,
+        steps: [c(text, asksWhere())] })),
+      { name: "sin-mapa-lista-la-localidad-que-afirma-despues-de-negar-otra", about: "El control: niega una y afirma otra. Lista las de la que afirmó", ...off,
+        steps: [c("¿Qué sucursal me queda cerca? No estoy en Villa Ficticia, estoy en Pueblo Inventado", lists("Pueblo Inventado", "Rosal", ["Laurel"]))] },
+    ];
+  })(),
+
   // ── Contrastes: consultas parecidas que tienen que terminar distinto ───────────────────────────
   {
     name: "costo-del-envio-no-es-donde-esta-mi-envio", about: "«¿Cuánto sale el envío?» se contesta; «¿Dónde está mi envío?» es de una persona", ...fare,
