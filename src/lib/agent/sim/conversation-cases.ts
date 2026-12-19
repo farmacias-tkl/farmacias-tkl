@@ -1083,6 +1083,18 @@ export const CONVERSATIONS: Conversation[] = [
       ...["¿Qué sucursal me queda cerca de Calle Melliza 300, Pueblo Inventado, perdón, en Villa Ficticia?", "¿Qué sucursal me queda cerca de Calle Melliza 300, Pueblo Inventado? Digo, Villa Ficticia"].map((text, i): Conversation => ({
         name: `sin-mapa-la-localidad-de-la-direccion-corregida-${i + 1}`, about: "El control: una corrección con todas las letras sí cambia la localidad de la dirección", ...off,
         steps: [c(text, lists("Villa Ficticia", "Laurel", ["Rosal"]))] })),
+      // El límite que queda (informado a Dirección): una localidad en la misma oración que una negación no se lee. «En Villa Ficticia no tengo
+      // auto» y «En Villa Ficticia no vivo» se escriben igual, y saber cuál niega el lugar es entender el verbo: no hay un criterio seguro.
+      // Ante la duda no se listan las sucursales de un lugar que quizá negó: se pregunta el barrio, una vez, y con la respuesta se contesta.
+      ...["¿Qué sucursal me queda cerca de Calle Caída 10? En Villa Ficticia no tengo auto", "Qué sucursal tengo cerca? Estoy en Villa Ficticia y no tengo cómo moverme"].map((text, i): Conversation => ({
+        name: `sin-mapa-una-localidad-junto-a-una-negacion-se-pregunta-una-vez-${i + 1}`, about: `Lo que informó Codex: «${text}». La negación no es del lugar, pero no se puede saber sin entender el verbo: pregunta el barrio una vez y contesta con la respuesta`, ...off,
+        steps: [c(text, asksWhere()), c("Villa Ficticia", lists("Villa Ficticia", "Laurel", ["Rosal", "¿En qué barrio"]))] })),
+      ...["En Villa Ficticia no vivo más. ¿Qué sucursal me queda cerca?", "¿Qué sucursal tengo cerca? A Villa Ficticia no voy", "Qué sucursal me queda cerca? Vivía en Villa Ficticia y ya no vivo ahí", "¿Cuál me queda más cerca? En Villa Ficticia no me queda cómodo"].map((text, i): Conversation => ({
+        name: `sin-mapa-una-localidad-junto-a-una-negacion-que-si-la-niega-${i + 1}`, about: `El contraste que explica el límite: «${text}» tiene la misma forma y sí niega el lugar. No se listan las de Villa Ficticia`, ...off,
+        steps: [c(text, asksWhere())] })),
+      ...["¿Cuál me queda más cerca? Vivo en Villa Ficticia, no manejo", "Estoy en Villa Ficticia. No tengo auto. ¿Qué sucursal me queda cerca?"].map((text, i): Conversation => ({
+        name: `sin-mapa-una-negacion-en-otra-oracion-no-borra-el-barrio-${i + 1}`, about: `«${text}»: la negación está en otra oración. Se listan las de Villa Ficticia`, ...off,
+        steps: [c(text, lists("Villa Ficticia", "Laurel", ["Rosal"]))] })),
     ];
   })(),
 
