@@ -20,6 +20,13 @@
  * comprobar, tampoco. El mensaje queda registrado con el motivo. Es la misma regla que frena la
  * evaluación. Antes de cada consulta al mapa se mira además que los usos del mapa sigan como cuando
  * empezó la decisión: si Dirección apagó alguno en el medio, esa decisión no consulta más el mapa.
+ *
+ * La pausa del operador (la etiqueta `ia_pausa`) y una persona asignada frenan igual: se leen de la
+ * base antes de CADA salida al modelo o al mapa, no solo al empezar. Con una persona asignada no
+ * sale nada, tampoco para leer un pedido. Y si el mensaje que disparó la decisión ya traía la
+ * pausa y la base todavía no la tiene (el aviso de la etiqueta llega aparte), vale la del mensaje.
+ * Lo que no se ve desde acá es una pausa que todavía no llegó a la plataforma por ningún evento:
+ * eso lo cubre la consulta en vivo a Emozion, que es condición para publicar.
  */
 import type { AgentModel } from "../core/model";
 import type { GeoClient } from "../core/geo";
@@ -32,9 +39,9 @@ import { loadCurrentConfig, purgeTurnText } from "./config-store";
 import { ENGINE_READS_GEO_SWITCHES } from "./engine-geo";
 import { guardModel } from "./guard";
 import type { RuntimeRoot } from "./store";
-import { isMissingAgentTables, pendingConversations, requeueUnnoted } from "./store";
+import { heldBack, isMissingAgentTables, pendingConversations, requeueUnnoted } from "./store";
 import { runtimeMode } from "./trigger";
-import { runConversation, type LeakState, type Off, type TurnContext, type WorkerDeps, type WorkerOutcome } from "./worker";
+import { runConversation, type LeakState, type Off, type Stop, type TurnContext, type WorkerDeps, type WorkerOutcome } from "./worker";
 
 /** El plazo de una corrida entera, desde que entra el pedido: lo que queda hasta los 60 segundos de la función es para registrar. */
 export const RUN_BUDGET_MS = 45_000;
@@ -76,7 +83,10 @@ export async function currentMode(p: Pick<ProductionDeps, "db" | "env">): Promis
   return { mode: effectiveMode(envMode, current?.config ?? null), current };
 }
 
-export function workerFor(conversationId: string, p: ProductionDeps): WorkerDeps {
+/** Lo que traía el propio evento que disparó la decisión y puede no estar todavía en la base: la etiqueta de pausa. */
+export interface SeenInEvent { labels?: readonly string[] }
+
+export function workerFor(conversationId: string, p: ProductionDeps, seen?: SeenInEvent): WorkerDeps {
   const deadline = new Date(p.enteredAt.getTime() + RUN_BUDGET_MS);
   const context = async (): Promise<TurnContext | Off> => {
     const { mode, current } = await currentMode(p);
@@ -101,10 +111,13 @@ export function workerFor(conversationId: string, p: ProductionDeps): WorkerDeps
       } catch { console.error("[agent-runtime] no se pudo comprobar la prueba de fuga"); return "LEAK_GATE_ERROR"; }
     };
     // Se pregunta antes de cada salida, al modelo o al mapa. La primera vez que dice que no, no sale nada más en este contexto.
-    let stopped: Exclude<LeakState, "ok"> | null = null;
+    let stopped: Stop | null = null;
     const allowed = async (): Promise<boolean> => {
       if (stopped !== null) return false;
-      const state = await leakGate();
+      let state: Stop | "ok" = await leakGate();
+      // Y que la conversación siga siendo del agente: si el operador la pausó o la tomó una persona mientras se
+      // decidía, no sale nada más. Si no se puede leer, tampoco.
+      if (state === "ok") { try { state = (await heldBack(p.db, conversationId, config.agentSenderId)) ?? "ok"; } catch { state = "GONE"; } }
       if (state !== "ok") stopped = state;
       return state === "ok";
     };
@@ -154,15 +167,15 @@ export function workerFor(conversationId: string, p: ProductionDeps): WorkerDeps
   const sha = p.env.VERCEL_GIT_COMMIT_SHA;
   // Una decisión empieza solo si le quedan, al menos, dos llamadas enteras de margen: no se decide a medias.
   const startBy = new Date(deadline.getTime() - 2 * CALL_MAX_MS);
-  return { db: p.db, context, now: p.now, deadline: startBy, agentVersion: typeof sha === "string" && /^[0-9a-f]{7,40}$/.test(sha) ? sha.slice(0, 12) : null };
+  return { db: p.db, context, now: p.now, deadline: startBy, agentVersion: typeof sha === "string" && /^[0-9a-f]{7,40}$/.test(sha) ? sha.slice(0, 12) : null, ...(seen?.labels?.length ? { eventLabels: [...seen.labels] } : {}) };
 }
 
 /** Llegó un mensaje del cliente a esa conversación (ya anotado): se decide ahora. Apagado, no hace nada. */
-export async function runAfterMessage(externalConversationId: string, p: ProductionDeps): Promise<WorkerOutcome | null> {
+export async function runAfterMessage(externalConversationId: string, p: ProductionDeps, seen?: SeenInEvent): Promise<WorkerOutcome | null> {
   if ((await currentMode(p)).mode === "apagado") return null;
   const rows = await p.db.$queryRawUnsafe<Array<{ id: string }>>(`SELECT id FROM "Conversation" WHERE "externalConversationId" = $1 LIMIT 1`, externalConversationId);
   if (rows[0] === undefined) return null;
-  return runConversation(rows[0].id, workerFor(rows[0].id, p));
+  return runConversation(rows[0].id, workerFor(rows[0].id, p, seen));
 }
 
 export interface SweepResult { mode: ConfigMode; pending: number; ran: number; turns: number; failed: number; purged: number }

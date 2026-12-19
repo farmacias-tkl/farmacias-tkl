@@ -12,4 +12,6 @@ export const SKIP_TEXT: Record<Skip, string> = {
   SWITCHED_OFF: "El agente se apagó mientras decidía: la decisión no vale",
   ATTEMPTS: "Ese mensaje ya falló tres veces: no se intenta de nuevo",
   GONE: "La conversación dejó de poder leerse mientras se decidía",
+  PAUSED: "El operador pausó la conversación mientras se decidía: no se mandó, o se dejó de mandar, al modelo",
+  HUMAN_ASSIGNED: "Una persona tiene la conversación: no se mandó, o se dejó de mandar, al modelo",
 };

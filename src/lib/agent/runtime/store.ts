@@ -24,7 +24,11 @@
  * la base, pasada a UTC.
  */
 import { utcTimestampParam } from "../../call-center/metrics/business-time";
-import type { RuntimeConversation, RuntimeMessage } from "./snapshot";
+import { PAUSE_LABEL } from "../core/gate-patterns";
+import { assigneeOf, type RuntimeConversation, type RuntimeMessage } from "./snapshot";
+
+/** ¿La lista de etiquetas trae la de pausa? Igual que la compuerta del motor: sin mirar mayúsculas ni espacios. */
+export const hasPause = (labels: readonly string[] | null | undefined): boolean => (labels ?? []).some((l) => typeof l === "string" && l.trim().toLowerCase() === PAUSE_LABEL);
 
 /** Lo que este archivo usa de Prisma. */
 export interface RuntimeDb {
@@ -109,6 +113,20 @@ export async function requeueUnnoted(db: RuntimeDb, maxAgeMinutes: number): Prom
        )`,
     maxAgeMinutes,
   );
+}
+
+/**
+ * ¿Algo frena ahora las salidas de esa conversación? `PAUSED`: tiene la etiqueta de pausa.
+ * `HUMAN_ASSIGNED`: la tiene una persona. `GONE`: ya no está. Lee una sola fila, por su clave: se
+ * pregunta antes de cada salida al modelo o al mapa.
+ */
+export async function heldBack(db: RuntimeDb, conversationId: string, agentSenderId: string | null): Promise<"PAUSED" | "HUMAN_ASSIGNED" | "GONE" | null> {
+  const rows = await db.$queryRawUnsafe<Array<Pick<RuntimeConversation, "status" | "externalAssigneeId" | "externalAssigneeType" | "assignedToUserId" | "externalLabels">>>(
+    `SELECT status::text AS status, "externalAssigneeId", "externalAssigneeType", "assignedToUserId", "externalLabels" FROM "Conversation" WHERE id = $1`, conversationId);
+  const row = rows[0];
+  if (row === undefined) return "GONE";
+  if (hasPause(row.externalLabels)) return "PAUSED";
+  return assigneeOf(row, agentSenderId).kind === "human" ? "HUMAN_ASSIGNED" : null;
 }
 
 /** ¿Ese mensaje se decidió cuando la conversación figuraba resuelta? El mensaje que reabre puede llegar antes que el cambio de estado. */

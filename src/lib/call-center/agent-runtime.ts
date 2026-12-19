@@ -16,7 +16,7 @@ import { georefClient } from "../agent/geo/georef";
 import { anthropicModel } from "../agent/model/anthropic";
 import { buildAgentClient } from "../agent/model/client";
 import { failureCode } from "../agent/runtime/failure-code";
-import type { ProductionDeps } from "../agent/runtime/production";
+import type { ProductionDeps, SeenInEvent } from "../agent/runtime/production";
 import { runAfterMessage, sweep } from "../agent/runtime/production";
 import type { RuntimeRoot } from "../agent/runtime/store";
 import { loadTryKnowledge } from "../agent/try/knowledge";
@@ -51,8 +51,8 @@ export function productionDeps(prisma: PrismaClient, enteredAt: Date): Productio
 }
 
 /** Después de guardar un mensaje del cliente: decide esa conversación. Nunca tira: un error del agente no es un error de la ingesta. */
-export async function decideAfterMessage(prisma: PrismaClient, externalConversationId: string, enteredAt: Date): Promise<void> {
-  try { await runAfterMessage(externalConversationId, productionDeps(prisma, enteredAt)); }
+export async function decideAfterMessage(prisma: PrismaClient, externalConversationId: string, enteredAt: Date, seen?: SeenInEvent): Promise<void> {
+  try { await runAfterMessage(externalConversationId, productionDeps(prisma, enteredAt), seen); }
   catch (e) {
     const code = failureCode(e);
     console.error("[agent-runtime]", code);

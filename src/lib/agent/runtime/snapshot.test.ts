@@ -82,6 +82,10 @@ test("una persona que tomó la conversación desde la bandeja de la plataforma c
   assert.equal(unknown?.assignee.kind, "unknown");
   // Lo que dice Emozion va primero.
   assert.deepEqual(buildRuntimeSnapshot(conversation({ status: "ASIGNADA", assignedToUserId: "u-operador", externalAssigneeId: "165", externalAssigneeType: "USER" }), rows, settings(), at(2))?.assignee, { kind: "human", id: "165" });
+  // Salvo que en Emozion siga figurando un bot (el del menú, el propio agente, o algo que no se sabe qué es): la persona que la tomó acá va primero.
+  for (const [id, type] of [["37", "AGENT_BOT"], ["133", "AGENT_BOT"], ["9", null]] as const) {
+    assert.deepEqual(buildRuntimeSnapshot(conversation({ status: "ASIGNADA", assignedToUserId: "u-operador", externalAssigneeId: id, externalAssigneeType: type }), rows, settings(), at(2))?.assignee, { kind: "human", id: "tkl:u-operador" });
+  }
 });
 
 test("con una persona asignada el agente calla: la compuerta lo ve en la foto", () => {

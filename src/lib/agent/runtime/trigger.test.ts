@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { agentWorkOf, noteAgentWork, noteCustomerMessage, runtimeMode } from "./trigger";
+import { agentWorkOf, noteAgentWork, noteCustomerMessage, pauseSeenIn, runtimeMode } from "./trigger";
 
 let passed = 0;
 const failures: string[] = [];
@@ -101,6 +101,14 @@ test("nada de lo que corre en sombra puede publicar: no importa un adaptador del
     assert.equal(/\bfetch\s*\(/.test(code), false, `${f}: hace un pedido a un servicio`);
     assert.equal(/sendMessage|addInternalNote|addLabels|sendTemplate|\.assign\(|\.resolve\(conv/.test(code), false, `${f}: llama a una acción del canal`);
   }
+});
+
+test("la pausa que viene en el propio evento se toma tal cual: solo la etiqueta de pausa, y sin etiquetas no hay nada", () => {
+  assert.deepEqual(pauseSeenIn(["sucursal-inventada", "ia_pausa"]), ["ia_pausa"]);
+  assert.deepEqual(pauseSeenIn([" IA_Pausa "]), ["ia_pausa"]);
+  assert.deepEqual(pauseSeenIn(["sucursal-inventada", "ia_derivado"]), []);
+  assert.deepEqual(pauseSeenIn([]), []);
+  assert.deepEqual(pauseSeenIn(null), []);
 });
 
 test("lo que arma al agente con las piezas del servidor tampoco conoce el canal ni a Emozion", () => {

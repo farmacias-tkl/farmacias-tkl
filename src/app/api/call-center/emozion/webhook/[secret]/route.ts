@@ -37,7 +37,7 @@ import {
 // r2-config (no r2): el webhook NO debe cargar @aws-sdk/client-s3 (B6.3-C2c).
 import { getR2Config } from "@/lib/integrations/r2-config";
 import { safeErrorCode } from "@/lib/call-center/safe-error";
-import { EMOZION_ACCOUNT_ID, agentWorkOf, noteAgentWork, runtimeMode } from "@/lib/agent/runtime/trigger";
+import { EMOZION_ACCOUNT_ID, agentWorkOf, noteAgentWork, pauseSeenIn, runtimeMode } from "@/lib/agent/runtime/trigger";
 import { afterResponse } from "@/lib/after-response";
 
 /** ¿Config R2 completa? (para el gate de captura "on", E3). Nunca expone valores. */
@@ -330,7 +330,11 @@ export async function POST(req: NextRequest, { params }: { params: { secret: str
           // Si esta corrida no llega, lo toma el barrido periódico.
           if (noted) {
             const conversation = externalConversationId;
-            afterResponse(import("@/lib/call-center/agent-runtime").then((m) => m.decideAfterMessage(prisma, conversation, enteredAt)));
+            // La pausa del operador que venga en este mismo evento: la base puede no tenerla todavía.
+            const raw = env.conversation?.labels;
+            // La lista cruda del evento, entera: la ingesta la recorta a un máximo y la pausa podría quedar afuera.
+            const seen = { labels: pauseSeenIn(Array.isArray(raw) ? (raw as string[]) : null) };
+            afterResponse(import("@/lib/call-center/agent-runtime").then((m) => m.decideAfterMessage(prisma, conversation, enteredAt, seen)));
           }
         } catch (e) {
           console.error("[emozion-webhook] agent note failed:", JSON.stringify({ eventId, code: safeErrorCode(e, "route.agent") }));

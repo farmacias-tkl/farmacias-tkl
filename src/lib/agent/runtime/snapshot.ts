@@ -61,14 +61,16 @@ export interface RuntimeSettings {
 
 const STATUS: Readonly<Record<RuntimeConversation["status"], ChannelConversationStatus>> = { PENDIENTE: "pending", SIN_ASIGNAR: "open", ASIGNADA: "open", RESUELTA: "resolved" };
 
-function assigneeOf(c: RuntimeConversation, agentSenderId: string | null): ChannelAssignee {
+export function assigneeOf(c: Pick<RuntimeConversation, "status" | "externalAssigneeId" | "externalAssigneeType" | "assignedToUserId">, agentSenderId: string | null): ChannelAssignee {
+  // Una persona asignada en Emozion: es lo que dice el canal.
+  if (c.externalAssigneeId !== null && c.externalAssigneeType === "USER") return { kind: "human", id: c.externalAssigneeId };
+  // La tomó alguien desde la bandeja de la plataforma: es de una persona aunque todavía no haya escrito, y
+  // aunque en Emozion siga figurando un bot (tomarla acá no le saca el asignado allá).
+  if (c.assignedToUserId != null) return { kind: "human", id: `tkl:${c.assignedToUserId}` };
   if (c.externalAssigneeId === null) {
-    // La tomó alguien desde la bandeja de la plataforma: es de una persona aunque todavía no haya escrito.
-    if (c.assignedToUserId != null) return { kind: "human", id: `tkl:${c.assignedToUserId}` };
     // Asignada, sin saber a quién: no se supone que no hay nadie.
     return c.status === "ASIGNADA" ? { kind: "unknown" } : { kind: "none" };
   }
-  if (c.externalAssigneeType === "USER") return { kind: "human", id: c.externalAssigneeId };
   if (c.externalAssigneeType === "AGENT_BOT") return agentSenderId !== null && c.externalAssigneeId === agentSenderId ? { kind: "agent" } : { kind: "bot", id: c.externalAssigneeId };
   return { kind: "unknown" };
 }

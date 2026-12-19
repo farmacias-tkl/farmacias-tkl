@@ -896,6 +896,54 @@ async function main() {
       assert.equal(t.length, 1); assert.equal(t[0].status, "DESCARTADO"); assert.equal(t[0].checkReason, "SWITCHED_OFF"); assert.equal(t[0].text, null);
       await saveCfg(db, shadowConfig(), "u-1");
     });
+    await check("el operador pausa la conversación entre una llamada al modelo y la siguiente: la siguiente no sale, y la decisión queda descartada con ese motivo", async () => {
+      // Con margen de sobra en el tope: lo que se prueba en estas tres no es el tope.
+      await saveCfg(db, shadowConfig({ dailyCapMicroUsd: 50_000_000 }), "u-1");
+      await open("q7p"); await say("q7p", "CUSTOMER", 58, PROMO);
+      const cut = tapped(async (calls) => { if (calls === 1) await x(`UPDATE "Conversation" SET "externalLabels" = ARRAY['sucursal-inventada', 'ia_pausa'] WHERE id = 'q7p'`); });
+      await runConversation("q7p", workerFor("q7p", production({ model: cut.model })));
+      assert.equal(cut.out.calls, 1);
+      const t = await turns("q7p");
+      assert.equal(t.length, 1); assert.equal(t[0].status, "DESCARTADO"); assert.equal(t[0].checkReason, "PAUSED"); assert.equal(t[0].text, null); assert.equal(t[0].note, null);
+    });
+    await check("con una persona asignada no sale nada al modelo, tampoco para leer un pedido, y queda registrado por qué", async () => {
+      const ORDER = "Quiero un jarabe inventado para retirar";
+      // Sin nadie asignado, ese mismo mensaje sí llama al modelo: si no, esta prueba no prueba nada.
+      await open("q7g"); await say("q7g", "CUSTOMER", 58, ORDER);
+      const free = tapped(async () => {});
+      await runConversation("q7g", workerFor("q7g", production({ model: free.model })));
+      assert.ok(free.out.calls > 0, `sin nadie asignado hace ${free.out.calls} llamadas`);
+      await open("q7h");
+      await x(`UPDATE "Conversation" SET status = 'ASIGNADA', "externalAssigneeId" = '165', "externalAssigneeType" = 'USER' WHERE id = 'q7h'`);
+      await say("q7h", "CUSTOMER", 58, ORDER);
+      const held = tapped(async () => {});
+      await runConversation("q7h", workerFor("q7h", production({ model: held.model })));
+      assert.equal(held.out.calls, 0);
+      const t = await turns("q7h");
+      assert.equal(t.length, 1); assert.equal(t[0].text, null); assert.equal(t[0].note, null);
+      assert.ok((t[0].status === "DECIDIDO" && t[0].reason === "HUMAN_ASSIGNED") || (t[0].status === "DESCARTADO" && t[0].checkReason === "HUMAN_ASSIGNED"), `${t[0].status} ${t[0].reason} ${t[0].checkReason}`);
+      const s = await state("q7h");
+      assert.equal(s.dirtySeq, s.doneSeq);
+    });
+    await check("la pausa que viene en el propio mensaje, y todavía no está en la base: no sale nada al modelo y el mensaje queda visto como pausado", async () => {
+      await open("q7e"); await say("q7e", "CUSTOMER", 58, PROMO);
+      assert.deepEqual((await q<{ l: string[] }>(`SELECT "externalLabels" AS l FROM "Conversation" WHERE id = 'q7e'`))[0].l, []);
+      const calls = tapped(async () => {});
+      const r = await runAfterMessage("ext-q7e", production({ model: calls.model }), { labels: ["ia_pausa"] });
+      assert.deepEqual(r, { ran: true, turns: 1, skipped: 0, failed: false, lostLease: false });
+      assert.equal(calls.out.calls, 0);
+      const t = await turns("q7e");
+      assert.equal(t.length, 1); assert.equal(t[0].status, "DECIDIDO"); assert.equal(t[0].action, "silent"); assert.equal(t[0].reason, "PAUSED"); assert.equal(t[0].text, null);
+      // El barrido no lo decide de nuevo sin la pausa: ese mensaje ya quedó visto.
+      const s = await state("q7e");
+      assert.equal(s.dirtySeq, s.doneSeq);
+      // Sin la marca del evento, la misma conversación sí se decide: la prueba no pasa por otra cosa.
+      await open("q7f"); await say("q7f", "CUSTOMER", 58, PROMO);
+      const free = tapped(async () => {});
+      await runAfterMessage("ext-q7f", production({ model: free.model }));
+      assert.ok(free.out.calls > 0);
+      await saveCfg(db, shadowConfig(), "u-1");
+    });
     await check("una llamada al modelo que no se pudo registrar igual cuenta contra el tope del día, por su máximo, y la siguiente no sale", async () => {
       // Con margen de sobra en el tope: lo que se prueba acá no es el tope, es qué queda anotado.
       await saveCfg(db, shadowConfig({ dailyCapMicroUsd: 50_000_000 }), "u-1");

@@ -13,7 +13,8 @@
  * de worker.ts, y ninguno de los dos publica nada. Los modos que publican (sugerencias internas y
  * respuestas) todavía no existen: pedirlos por la variable es quedar apagado.
  */
-import { isMissingAgentTables, markDirtyByExternalId, markDirtyKnownByExternalId, type RuntimeDb } from "./store";
+import { PAUSE_LABEL } from "../core/gate-patterns";
+import { hasPause, isMissingAgentTables, markDirtyByExternalId, markDirtyKnownByExternalId, type RuntimeDb } from "./store";
 
 export type RuntimeMode = "apagado" | "sombra";
 
@@ -26,6 +27,16 @@ export const EMOZION_ACCOUNT_ID = "22";
 
 export function runtimeMode(env: Readonly<Record<string, string | undefined>>): RuntimeMode {
   return env.AGENT_RUNTIME_MODE === "sombra" && env.VERCEL_ENV === "production" ? "sombra" : "apagado";
+}
+
+/**
+ * La pausa del operador, si el propio evento la trae. La ingesta no toma las etiquetas de un
+ * mensaje (llegan con otro evento, que puede venir después): para que una conversación recién
+ * pausada no salga al modelo, el disparo se la pasa al trabajador. Solo la pausa: el resto de las
+ * etiquetas sigue saliendo de la base.
+ */
+export function pauseSeenIn(labels: readonly string[] | null | undefined): string[] {
+  return hasPause(labels) ? [PAUSE_LABEL] : [];
 }
 
 /** `message`: puede haber un mensaje del cliente sin decidir. `reopening`: la conversación se abrió. */

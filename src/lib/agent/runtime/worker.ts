@@ -66,12 +66,18 @@ export interface TurnContext {
    * Si en el medio de la decisión una salida (al modelo o al mapa) quedó frenada porque el agente
    * se apagó o la prueba dejó de valer, el motivo. La decisión que salió así no vale: se descarta.
    */
-  stopped(): Exclude<LeakState, "ok"> | null;
+  stopped(): Stop | null;
   /** Cuántas llamadas al modelo de este contexto salieron y no se pudieron anotar en el registro de consumo. */
   unrecorded?(): number;
 }
 
 export type LeakState = "ok" | "LEAK_GATE" | "LEAK_GATE_ERROR" | "SWITCHED_OFF";
+/**
+ * Por qué quedó frenada una salida en el medio de una decisión: lo de la prueba de fuga y el
+ * apagado, o que la conversación dejó de ser del agente (`PAUSED`: el operador la pausó;
+ * `HUMAN_ASSIGNED`: la tomó una persona; `GONE`: ya no se puede leer).
+ */
+export type Stop = Exclude<LeakState, "ok"> | "PAUSED" | "HUMAN_ASSIGNED" | "GONE";
 
 /** El agente está apagado: por la variable del servidor, por la configuración, o porque no hay una configuración válida. */
 export type Off = { off: true };
@@ -85,6 +91,11 @@ export interface WorkerDeps {
   agentVersion: string | null;
   /** Hasta cuándo puede empezar una decisión nueva. Lo que no entra queda pendiente para la corrida siguiente. */
   deadline?: Date;
+  /**
+   * Etiquetas que traía el propio evento que disparó esta corrida y que pueden no estar todavía en
+   * la base (la pausa del operador): se suman a las de la conversación al armar cada foto.
+   */
+  eventLabels?: readonly string[];
   /** Solo para las pruebas: corre justo después de decidir y antes de guardar. */
   afterDecide?(): Promise<void>;
 }
@@ -106,7 +117,7 @@ const configOf = (s: ConversationSnapshot, configVersion: number | null) => ({
  * Por qué una conversación con trabajo no se decidió. `ATTEMPTS`: ese mensaje ya tuvo sus intentos
  * y ninguno terminó. `GONE`: al decidir de nuevo, la conversación ya no se pudo leer.
  */
-export type Skip = "STALE" | "BUDGET" | "SWITCHED_OFF" | "LEAK_GATE" | "LEAK_GATE_ERROR" | "ATTEMPTS" | "GONE";
+export type Skip = "STALE" | "BUDGET" | "SWITCHED_OFF" | "LEAK_GATE" | "LEAK_GATE_ERROR" | "ATTEMPTS" | "GONE" | "PAUSED" | "HUMAN_ASSIGNED";
 /** Después de estos no se sigue en la misma corrida: lo que quede pendiente lo toma la siguiente. */
 const STOPS: ReadonlySet<Skip> = new Set(["SWITCHED_OFF", "LEAK_GATE", "LEAK_GATE_ERROR"]);
 class Skipped extends Error { constructor(readonly why: Skip) { super(why); this.name = "Skipped"; } }
@@ -139,6 +150,10 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
   if (claimed === null) return { ran: false, reason: "idle_or_busy" };
   let turns = 0, skipped = 0, failed = false, lostLease = false;
   let previous: string | null = null;
+  // La foto, con lo que traía el evento que disparó esta corrida sumado a lo que hay en la base.
+  const extra = w.eventLabels ?? [];
+  const shotOf = (loaded: NonNullable<Awaited<ReturnType<typeof loadConversation>>>, settings: RuntimeSettings) => buildRuntimeSnapshot(
+    extra.length === 0 ? loaded.conversation : { ...loaded.conversation, externalLabels: [...new Set([...loaded.conversation.externalLabels, ...extra])] }, loaded.messages, settings, w.now());
   try {
     for (let round = 1; round <= MAX_ROUNDS && claimed !== null; round++) {
       const seq = claimed.dirtySeq;
@@ -160,7 +175,7 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
         // Se apagó: no se decide nada más. Lo pendiente queda anotado.
         if (isOff(first)) break;
         mode = first.mode;
-        const snapshot = loaded === null ? null : buildRuntimeSnapshot(loaded.conversation, loaded.messages, first.settings, w.now());
+        const snapshot = loaded === null ? null : shotOf(loaded, first.settings);
         // Ese mensaje ya se decidió (un evento repetido)... salvo que se haya decidido cuando la conversación todavía
         // figuraba resuelta y ahora esté abierta: el mensaje que reabre puede llegar antes que el cambio de estado.
         const repeated = snapshot !== null && snapshot.triggerMessageId === claimed.lastTriggerMessageId
@@ -205,7 +220,7 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
               context = next;
               used.push(next);
               const again = await loadConversation(w.db, conversationId);
-              const fresh = again === null ? null : buildRuntimeSnapshot(again.conversation, again.messages, context.settings, w.now());
+              const fresh = again === null ? null : shotOf(again, context.settings);
               // La conversación ya no se puede leer (no está, o pasó el máximo de mensajes): no se decide con la foto vieja.
               if (fresh === null) throw new Skipped("GONE");
               shot = fresh;
@@ -223,7 +238,7 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
             // Se apagó mientras decidía: lo decidido no se ejecuta.
             if (isOff(fresh)) return { action: "discard", reason: "SWITCHED_OFF" } as unknown as Revalidation;
             const again = await loadConversation(w.db, conversationId);
-            const now = again === null ? null : buildRuntimeSnapshot(again.conversation, again.messages, fresh.settings, w.now());
+            const now = again === null ? null : shotOf(again, fresh.settings);
             // La conversación ya no está, o quedó sin nada del cliente: no se ejecuta nada.
             if (now === null) return { action: "discard", reason: "OTHER_CONVERSATION" };
             return revalidate(decision, withOrderForm(now, form), { knowledge: fresh.deps.knowledge, branchNames: fresh.deps.branchNames }, form);
