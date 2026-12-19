@@ -30,7 +30,7 @@ import { rulesModel } from "../model/rules";
 import { scriptedModel } from "../model/scripted";
 import { KNOWLEDGE } from "../sim/cases";
 import { DEFAULT_TOPICS } from "../sim/runner";
-import { applyDelivery, claim, markDirty, pendingConversations, release, MAX_FAILURES, type RuntimeRoot } from "./store";
+import { applyDelivery, claim, enteredAt, finishTurn, markDirty, pendingConversations, release, MAX_FAILURES, type RuntimeRoot } from "./store";
 import { STORED_STATE_VERSION } from "./turn";
 import { runConversation, type TurnContext, type WorkerDeps } from "./worker";
 
@@ -682,7 +682,7 @@ async function main() {
       const noDb = { $queryRawUnsafe: async () => { throw new Error("no debería leer"); }, $executeRawUnsafe: async () => { throw new Error("no debería escribir"); }, $transaction: async () => { throw new Error("no"); } };
       assert.equal((await currentMode({ db: noDb as never, env: { VERCEL_ENV: "production" } })).mode, "apagado");
       assert.equal((await currentMode({ db: noDb as never, env: { AGENT_RUNTIME_MODE: "sombra", VERCEL_ENV: "preview" } })).mode, "apagado");
-      assert.deepEqual(await sweep(production({ db: noDb, env: {} }), { limit: 10 }), { mode: "apagado", pending: 0, ran: 0, turns: 0, failed: 0, purged: 0, recovered: 0 });
+      assert.deepEqual(await sweep(production({ db: noDb, env: {} }), { limit: 10 }), { mode: "apagado", pending: 0, ran: 0, turns: 0, failed: 0, purged: 0, recovered: 0, behind: 0 });
     });
     await check("en sombra, con todo armado: decide, registra las llamadas al modelo marcadas como sombra y no publica", async () => {
       const r = await runAfterMessage("ext-p1", production());
@@ -1417,6 +1417,28 @@ async function main() {
       assert.notEqual(await payloadOf("ev-c7"), "null");
       await x(`DELETE FROM "WebhookEvent" WHERE id = 'ev-c7'`);
     });
+    await check("un lote lleno de marcas que no se pueden anotar no tapa a las que vienen detrás: la siguiente se recupera en la misma pasada", async () => {
+      await settle();
+      const { recoverLostNotes: recover } = await import("./lost-notes");
+      // Tres marcas más viejas de conversaciones que no están (no se pueden anotar) y, detrás, la de un mensaje que sí.
+      for (const i of [1, 2, 3]) await event(`ev-lt${i}`, `lt-no-existe-${i}`, `e-lt${i}`, MARK, `${10 - i} minutes`);
+      await open("lt"); const m = await say("lt", "CUSTOMER", 58, PROMO, false);
+      await event("ev-lt", "lt", await extOf(m), MARK, "1 minute");
+      const waiting = async () => { const s = await state("lt"); return s !== undefined && s.dirtySeq > s.doneSeq; };
+      try {
+        assert.equal(await waiting(), false);
+        const r = await recover(db, { maxAgeMinutes: 120, limit: 2 });
+        assert.equal(r.noted, 1);
+        assert.equal(await payloadOf("ev-lt"), "null");
+        assert.equal(await waiting(), true);
+        // Las que no se pudieron anotar siguen con su marca, para la pasada siguiente.
+        for (const i of [1, 2, 3]) assert.notEqual(await payloadOf(`ev-lt${i}`), "null");
+      } finally {
+        // Pase lo que pase: estas marcas no pueden quedar para las comprobaciones que siguen.
+        await x(`DELETE FROM "WebhookEvent" WHERE id LIKE 'ev-lt%'`);
+        await settle();
+      }
+    });
     await check("con la variable del servidor apagada el barrido no mira los eventos: apagado, ni una consulta más que antes", async () => {
       const asked: string[] = [];
       const spy = {
@@ -1480,6 +1502,199 @@ async function main() {
       assert.ok(calls.out.calls > 0, "el segundo mensaje, sin pausa, se decide");
       const t = await turns("c10");
       assert.equal(t.length, 1); assert.equal(t[0].triggerMessageId, b); assert.equal(t[0].status, "DECIDIDO");
+    });
+    // ── Segunda comprobación dirigida de Codex (19/12): la base atrasada respecto de lo ya recibido, las marcas y la segunda vuelta ──
+    /** Un evento de esa conversación, de cualquier tipo, sin marca. */
+    const eventOf = (id: string, conv: string, type: string, status: "RECEIVED" | "ERROR" | "PROCESSED" = "RECEIVED") => x(
+      `INSERT INTO "WebhookEvent" (id, source, "eventType", "accountId", "externalConversationId", payload, status, attempts, "receivedAt")
+       VALUES ($1, 'EMOZION', $2, 22, $3, '{"event":"inventado"}'::jsonb, $4::"WebhookEventStatus", 0, timezone('utc', now()))`, id, type, `ext-${conv}`, status);
+    const queued = async (id: string) => { const s = await state(id); return s.dirtySeq > s.doneSeq; };
+    await check("llegó un cambio de la conversación que la ingesta todavía no procesó: la base está atrasada y nadie decide; el trabajo queda anotado y se decide cuando la base se pone al día", async () => {
+      await settle();
+      await open("dc1"); const m = await say("dc1", "CUSTOMER", 58, PROMO);
+      await eventOf("ev-dc1", "dc1", "conversation_updated");
+      const calls = tapped(async () => {});
+      const r = await runConversation("dc1", workerFor("dc1", production({ model: calls.model })));
+      assert.equal(calls.out.calls, 0);
+      assert.deepEqual(await turns("dc1"), []);
+      assert.equal(await queued("dc1"), true);
+      assert.equal(r.ran && r.behind, true);
+      // Un evento que falló y todavía puede reintentarse también deja la base atrasada.
+      await x(`UPDATE "WebhookEvent" SET status = 'ERROR' WHERE id = 'ev-dc1'`);
+      const swept = await sweep(production({ model: calls.model }), { limit: 10 }) as unknown as { behind: number };
+      assert.equal(calls.out.calls, 0);
+      assert.equal(swept.behind, 1);
+      assert.deepEqual(await turns("dc1"), []);
+      // La ingesta lo procesó: ahora sí.
+      await x(`UPDATE "WebhookEvent" SET status = 'PROCESSED', payload = 'null'::jsonb WHERE id = 'ev-dc1'`);
+      await sweep(production({ model: calls.model }), { limit: 10 });
+      assert.ok(calls.out.calls > 0);
+      const t = await turns("dc1");
+      assert.equal(t.length, 1); assert.equal(t[0].triggerMessageId, m); assert.equal(t[0].status, "DECIDIDO");
+    });
+    await check("un aviso de entrega sin procesar no atrasa nada: no trae nada que cambie una decisión", async () => {
+      await settle();
+      await open("dc1b"); await say("dc1b", "CUSTOMER", 58, PROMO);
+      await eventOf("ev-dc1b", "dc1b", "message_updated");
+      const calls = tapped(async () => {});
+      await runConversation("dc1b", workerFor("dc1b", production({ model: calls.model })));
+      assert.ok(calls.out.calls > 0);
+      assert.equal((await turns("dc1b"))[0].status, "DECIDIDO");
+    });
+    await check("mientras se decide llega un cambio de la conversación y la ingesta lo procesa enseguida: la decisión espera un instante y sigue", async () => {
+      await settle();
+      await open("dc2"); await say("dc2", "CUSTOMER", 58, PROMO);
+      const cut = tapped(async (calls) => {
+        if (calls !== 1) return;
+        await eventOf("ev-dc2", "dc2", "conversation_updated");
+        setTimeout(() => { x(`UPDATE "WebhookEvent" SET status = 'PROCESSED', payload = 'null'::jsonb WHERE id = 'ev-dc2'`).then(() => {}, () => {}); }, 350);
+      });
+      await runConversation("dc2", workerFor("dc2", production({ model: cut.model })));
+      assert.ok(cut.out.calls > 1, "la decisión siguió");
+      const t = await turns("dc2");
+      assert.equal(t.length, 1); assert.equal(t[0].status, "DECIDIDO");
+    });
+    await check("mientras se decide llega un cambio de la conversación que la ingesta no llega a procesar: no sale ninguna llamada más, no queda nada guardado y el trabajo sigue anotado", async () => {
+      await settle();
+      await open("dc3"); await say("dc3", "CUSTOMER", 58, PROMO);
+      const cut = tapped(async (calls) => { if (calls === 1) await eventOf("ev-dc3", "dc3", "conversation_updated"); });
+      const r = await runConversation("dc3", workerFor("dc3", production({ model: cut.model })));
+      assert.equal(cut.out.calls, 1);
+      assert.deepEqual(await turns("dc3"), []);
+      assert.equal(await queued("dc3"), true);
+      assert.equal((await state("dc3")).leaseToken, null);
+      assert.equal(r.ran && r.behind, true);
+      await x(`DELETE FROM "WebhookEvent" WHERE id = 'ev-dc3'`);
+    });
+    await check("mientras se decide llega de nuevo ese mensaje con la pausa y, detrás, otro evento sin ella: la marca más nueva no tapa la pausa, y no sale ninguna llamada más", async () => {
+      await settle();
+      await open("dc4"); const a = await say("dc4", "CUSTOMER", 58, PROMO); const extA = await extOf(a);
+      const cut = tapped(async (calls) => {
+        if (calls !== 1) return;
+        await event("ev-n4a", "dc4", extA, { ...MARK, paused: true }, "0 minutes");
+        await event("ev-dc4b", "dc4", "e-dc4-otro", MARK, "0 minutes");
+      });
+      await runConversation("dc4", workerFor("dc4", production({ model: cut.model })));
+      assert.equal(cut.out.calls, 1);
+      assert.deepEqual(await turns("dc4"), []);
+      // El barrido recupera los dos avisos: el de la pausa deja ese mensaje como visto, y no se decide.
+      await sweep(production({ model: cut.model }), { limit: 10 });
+      assert.equal(cut.out.calls, 1);
+      assert.equal((await turns("dc4")).filter((t) => t.status === "DECIDIDO").length, 0);
+      assert.equal(await queued("dc4"), false);
+      assert.equal(await payloadOf("ev-n4a"), "null"); assert.equal(await payloadOf("ev-dc4b"), "null");
+    });
+    await check("la marca con la pausa del mensaje que se decidiría frena aunque detrás haya muchas marcas sin ella", async () => {
+      await settle();
+      await open("dc5"); const a = await say("dc5", "CUSTOMER", 58, PROMO); const extA = await extOf(a);
+      await event("ev-dc5-0", "dc5", extA, { ...MARK, paused: true }, "2 minutes");
+      for (let i = 1; i <= 21; i++) await event(`ev-dc5-${i}`, "dc5", `e-dc5-otro-${i}`, MARK, "1 minute");
+      const calls = tapped(async () => {});
+      await runConversation("dc5", workerFor("dc5", production({ model: calls.model })));
+      assert.equal(calls.out.calls, 0);
+      const t = await turns("dc5");
+      assert.equal(t.length, 1); assert.equal(t[0].status, "DESCARTADO"); assert.equal(t[0].checkReason, "PAUSED"); assert.equal(t[0].text, null);
+      await x(`DELETE FROM "WebhookEvent" WHERE id LIKE 'ev-dc5-%'`);
+    });
+    await check("mientras se decide entra otro mensaje con una persona que solo figura en su evento: la segunda vuelta tampoco lo decide, ni con una respuesta que no necesita al modelo", async () => {
+      await settle();
+      // Después de un saludo entra un reclamo: la segunda vuelta se decide por regla, sin llamar al modelo, así que no pasa por el control de antes de cada salida.
+      const twice = async (id: string, marker: Record<string, unknown> | null) => {
+        await open(id); await say(id, "CUSTOMER", 57, "Hola");
+        let entered: string | null = null;
+        let before = -1;
+        const tap = tapped(async () => {});
+        const w: WorkerDeps = { ...workerFor(id, production({ model: tap.model })), afterDecide: async () => {
+          if (entered !== null) return;
+          // El mensaje ya está en la base; su aviso todavía no quedó anotado.
+          entered = await say(id, "CUSTOMER", 58, "Quiero hacer un reclamo", false);
+          before = tap.out.calls;
+          if (marker !== null) await event(`ev-${id}`, id, await extOf(entered), marker, "0 minutes");
+        } };
+        await runConversation(id, w);
+        const t = await turns(id);
+        return { entered, t, last: t[t.length - 1], after: tap.out.calls - before };
+      };
+      // Sin nada en el evento, el segundo mensaje queda decidido, con su texto y sin ninguna llamada: si no, esta prueba no prueba nada.
+      const free = await twice("dc6c", null);
+      assert.equal(free.after, 0, "la segunda vuelta no llama al modelo");
+      assert.equal(free.last.triggerMessageId, free.entered); assert.equal(free.last.status, "DECIDIDO"); assert.ok(free.last.text, "la decisión por regla tiene texto");
+      const held = await twice("dc6", { ...MARK, human: true });
+      assert.equal(held.after, 0);
+      assert.ok(held.t.every((r) => r.text === null), "no queda ningún texto");
+      assert.equal(held.last.triggerMessageId, held.entered); assert.equal(held.last.status, "DESCARTADO"); assert.equal(held.last.checkReason, "HUMAN_ASSIGNED");
+      await x(`DELETE FROM "WebhookEvent" WHERE id = 'ev-dc6'`);
+    });
+    await check("una respuesta que no necesita al modelo tampoco se guarda si, mientras se armaba, llegó un cambio de la conversación que la ingesta todavía no procesó", async () => {
+      await settle();
+      // Sin ese evento, el saludo queda guardado con su texto: si no, esta prueba no prueba nada.
+      await open("dc6b"); await say("dc6b", "CUSTOMER", 58, "Hola");
+      let landed = false;
+      const w: WorkerDeps = { ...workerFor("dc6b", production()), afterDecide: async () => { if (!landed) { landed = true; await eventOf("ev-dc6b", "dc6b", "conversation_updated"); } } };
+      const r = await runConversation("dc6b", w);
+      assert.ok(landed);
+      assert.deepEqual(await turns("dc6b"), []);
+      assert.equal(await queued("dc6b"), true);
+      assert.equal(r.ran && r.behind, true);
+      await x(`UPDATE "WebhookEvent" SET status = 'PROCESSED', payload = 'null'::jsonb WHERE id = 'ev-dc6b'`);
+      await runConversation("dc6b", workerFor("dc6b", production()));
+      const t = await turns("dc6b");
+      assert.equal(t.length, 1); assert.equal(t[0].status, "DECIDIDO"); assert.ok(t[0].text, "el saludo tiene texto");
+    });
+    await check("se perdió el aviso de un mensaje con texto y pausa, y detrás entra uno vacío sin ella: el aviso del segundo no borra la pausa del primero", async () => {
+      await settle();
+      await open("dc7"); const a = await say("dc7", "CUSTOMER", 57, PROMO, false); const b = await say("dc7", "CUSTOMER", 58, "", false);
+      await event("ev-n7a", "dc7", await extOf(a), { ...MARK, paused: true }, "2 minutes");
+      await event("ev-dc7b", "dc7", await extOf(b), MARK, "1 minute");
+      assert.equal(await lost.noteEventWork(db as never, { mode: "sombra", work: "message", externalConversationId: "ext-dc7", inboxId: "53", held: null }), true);
+      assert.equal((await state("dc7")).lastTriggerMessageId, a);
+      const calls = tapped(async () => {});
+      await sweep(production({ model: calls.model }), { limit: 10 });
+      assert.equal(calls.out.calls, 0);
+      assert.equal(await payloadOf("ev-n7a"), "null"); assert.equal(await payloadOf("ev-dc7b"), "null");
+    });
+    await check("ese mensaje se está guardando como decidido con la conversación resuelta justo cuando llega de nuevo con la pausa: la anulación espera a que quede guardado", async () => {
+      await settle();
+      await open("dc8"); const m = await say("dc8", "CUSTOMER", 58, PROMO); const ext = await extOf(m);
+      const token = "permiso-dc8";
+      const claimed = await claim(root, "dc8", token, 60_000);
+      assert.ok(claimed);
+      let saved!: () => void; const reached = new Promise<void>((r) => { saved = r; });
+      let commit!: () => void; const gate = new Promise<void>((r) => { commit = r; });
+      // Quien guarda la decisión tarda en confirmar: la fila de estado queda tomada mientras tanto.
+      const slow = {
+        $queryRawUnsafe: (sql: string, ...p: unknown[]) => db.$queryRawUnsafe(sql, ...p),
+        $executeRawUnsafe: (sql: string, ...p: unknown[]) => db.$executeRawUnsafe(sql, ...p),
+        $transaction: (fn: Parameters<RuntimeRoot["$transaction"]>[0]) => root.$transaction(async (tx) => { const out = await fn(tx); saved(); await gate; return out; }),
+      } as unknown as RuntimeRoot;
+      const resolved = {
+        id: "t-dc8", triggerMessageId: m, segmentStartAt: null, mode: "sombra", status: "DECIDIDO", action: "silent", reason: "RESOLVED", gate: null, topic: null, template: null, needsHuman: false, priority: false,
+        text: null, note: null, decision: null, checkAction: "keep", checkReason: null, redecided: null, agentVersion: "prueba", knowledgeVersion: null, config: null, failure: null, ms: 1,
+      };
+      const finishing = finishTurn(slow, { conversationId: "dc8", token, seq: claimed.dirtySeq, stored: null, segmentStartAt: null, turn: resolved as never });
+      await reached;
+      const holding = hold("dc8", ext);
+      await new Promise((r) => setTimeout(r, 300));
+      commit();
+      await finishing;
+      assert.equal(await holding, true);
+      const t = await turns("dc8");
+      assert.equal(t.length, 1); assert.equal(t[0].status, "DESCARTADO"); assert.equal(t[0].checkReason, "PAUSED"); assert.equal(t[0].reason, null);
+    });
+    await check("mientras se decide la conversación pasa a tener un asignado del que no se sabe el tipo: no se supone que es un bot, y no sale ninguna llamada más", async () => {
+      await settle();
+      await open("dc9"); await say("dc9", "CUSTOMER", 58, PROMO);
+      const cut = tapped(async (calls) => { if (calls === 1) await x(`UPDATE "Conversation" SET "externalAssigneeId" = '901', "externalAssigneeType" = NULL WHERE id = 'dc9'`); });
+      await runConversation("dc9", workerFor("dc9", production({ model: cut.model })));
+      assert.equal(cut.out.calls, 1);
+      const t = await turns("dc9");
+      assert.equal(t.length, 1); assert.equal(t[0].status, "DESCARTADO"); assert.equal(t[0].checkReason, "HUMAN_ASSIGNED"); assert.equal(t[0].text, null);
+    });
+    await check("la hora de entrada de un mensaje no la da un evento que se ignoró (otra cuenta con los mismos identificadores)", async () => {
+      await open("dc10"); const m = await say("dc10", "CUSTOMER", 58, PROMO, false); const ext = await extOf(m);
+      await x(`INSERT INTO "WebhookEvent" (id, source, "eventType", "accountId", "externalConversationId", "externalMessageId", status, attempts, "receivedAt")
+               VALUES ('ev-n10x', 'EMOZION', 'message_created', 99, 'ext-dc10', $1, 'IGNORED', 0, $2::timestamp)`, ext, iso(at(-2000)));
+      assert.equal((await enteredAt(db, m))?.getTime(), at(58).getTime());
     });
     await check("un mensaje que entró a la plataforma antes de la configuración vigente no se decide con ella, aunque la ingesta lo haya guardado después", async () => {
       await settle();
@@ -1707,10 +1922,10 @@ async function main() {
     await check("el barrido en un despliegue anterior al gate (sin las tablas) no falla, y fuera de producción no toca la base", async () => {
       const missing = Object.assign(new Error("Raw query failed. Code: `42P01`. Message: `relation \"AgentRuntimeConfig\" does not exist`"), { code: "P2010", meta: { code: "42P01" } });
       const noTables = { $queryRawUnsafe: async () => { throw missing; }, $executeRawUnsafe: async () => { throw missing; }, $transaction: async () => { throw missing; } };
-      assert.deepEqual(await sweep(production({ db: noTables, env: { VERCEL_ENV: "production" } }), { limit: 10 }), { mode: "apagado", pending: 0, ran: 0, turns: 0, failed: 0, purged: 0, recovered: 0 });
-      assert.deepEqual(await sweep(production({ db: noTables, env: ON }), { limit: 10 }), { mode: "apagado", pending: 0, ran: 0, turns: 0, failed: 0, purged: 0, recovered: 0 });
+      assert.deepEqual(await sweep(production({ db: noTables, env: { VERCEL_ENV: "production" } }), { limit: 10 }), { mode: "apagado", pending: 0, ran: 0, turns: 0, failed: 0, purged: 0, recovered: 0, behind: 0 });
+      assert.deepEqual(await sweep(production({ db: noTables, env: ON }), { limit: 10 }), { mode: "apagado", pending: 0, ran: 0, turns: 0, failed: 0, purged: 0, recovered: 0, behind: 0 });
       const noDb = { $queryRawUnsafe: async () => { throw new Error("no debería leer"); }, $executeRawUnsafe: async () => { throw new Error("no debería escribir"); }, $transaction: async () => { throw new Error("no"); } };
-      assert.deepEqual(await sweep(production({ db: noDb, env: { AGENT_RUNTIME_MODE: "sombra", VERCEL_ENV: "preview" } }), { limit: 10 }), { mode: "apagado", pending: 0, ran: 0, turns: 0, failed: 0, purged: 0, recovered: 0 });
+      assert.deepEqual(await sweep(production({ db: noDb, env: { AGENT_RUNTIME_MODE: "sombra", VERCEL_ENV: "preview" } }), { limit: 10 }), { mode: "apagado", pending: 0, ran: 0, turns: 0, failed: 0, purged: 0, recovered: 0, behind: 0 });
     });
 
     await check("guardar la configuración: el usuario se vuelve a leer dentro de la misma transacción, y dos guardados a la vez quedan en fila", async () => {

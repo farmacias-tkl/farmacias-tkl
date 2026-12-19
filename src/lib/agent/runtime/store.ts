@@ -94,6 +94,34 @@ const holdOf = (marker: unknown): Hold | null => {
 /** Los eventos de mensajes de una conversación que todavía llevan su marca, estén procesados o no. */
 const MARKED_EVENTS = (conversation: string) => `e."externalConversationId" = ${conversation} AND e."eventType" = 'message_created'
   AND e.payload -> '${AGENT_MARKER_KEY}' IS NOT NULL AND e."receivedAt" > ${NOW} - interval '${MARKER_SCAN_HOURS} hours'`;
+/** De esos, los que traían la pausa o una persona. */
+const HELD_MARK = `((e.payload -> '${AGENT_MARKER_KEY}' ->> 'paused') = 'true' OR (e.payload -> '${AGENT_MARKER_KEY}' ->> 'human') = 'true')`;
+/**
+ * Los eventos de una conversación que ya llegaron y la ingesta todavía no procesó: los que están
+ * entrando y los que fallaron (pueden reintentarse durante ese mismo plazo). Mientras haya uno, la
+ * base está ATRASADA respecto de lo que ya se recibió: puede faltarle una pausa, una persona
+ * asignada, un cierre o un mensaje. Un aviso de entrega no cuenta: no trae nada que cambie una decisión.
+ */
+const UNPROCESSED_EVENTS = (conversation: string) => `e."externalConversationId" = ${conversation} AND e.status IN ('RECEIVED', 'ERROR')
+  AND e."eventType" <> 'message_updated' AND e."receivedAt" > ${NOW} - interval '${MARKER_SCAN_HOURS} hours'`;
+/**
+ * La base no está al día con lo que ya se recibió de esa conversación: no se decide ni sale nada
+ * hasta que lo esté. No es un motivo para descartar el mensaje: el trabajo queda anotado y se
+ * decide después.
+ */
+export type Behind = "BEHIND";
+/** Cuántas veces se vuelve a mirar si la base se puso al día antes de dejar el trabajo para después, y cada cuánto. */
+export const BEHIND_TRIES = 4;
+export const BEHIND_WAIT_MS = 300;
+/**
+ * Espera un instante a que la base se ponga al día: lo normal es que la ingesta procese un evento
+ * en milisegundos. Si después de eso sigue atrasada, devuelve `BEHIND`.
+ */
+export async function settled<T>(read: () => Promise<T | Behind>, wait: (ms: number) => Promise<void> = (ms) => new Promise((done) => setTimeout(done, ms))): Promise<T | Behind> {
+  let state = await read();
+  for (let i = 0; i < BEHIND_TRIES && state === "BEHIND"; i++) { await wait(BEHIND_WAIT_MS); state = await read(); }
+  return state;
+}
 
 /** Un mensaje con algo adentro (texto o adjunto): lo que la foto toma como disparador (snapshot.ts). */
 const HAS_CONTENT = `(m.body ~ '\\S' OR m."mediaType" IS NOT NULL OR m."mediaUrl" IS NOT NULL OR EXISTS (SELECT 1 FROM "ConversationAttachment" f WHERE f."messageId" = m.id))`;
@@ -116,17 +144,19 @@ const LAST_CUSTOMER = `m.author = 'CUSTOMER' AND NOT m."isPrivate" ORDER BY m."s
  * Si ese mensaje ya se había decidido cuando la conversación figuraba resuelta (y entonces la
  * apertura lo decidiría de nuevo), esa decisión queda anulada con el motivo: la apertura no lo
  * decide aunque la corrida inmediata de este evento no llegue.
+ *
+ * Son dos sentencias, en ese orden. La primera escribe la fila de estado: si alguien está guardando
+ * justo la decisión de ese mensaje (finishTurn, que tiene esa fila tomada), espera a que termine. La
+ * segunda, que empieza después, ya ve esa decisión guardada y la anula. Al revés (quien guarda llega
+ * después) no hay nada que anular: ya no tiene el permiso y no guarda. Si el proceso se corta entre
+ * las dos, la marca del evento sigue (se saca recién cuando esto termina) y el barrido lo repite.
  */
 export async function markHeldByExternalId(db: RuntimeDb, externalConversationId: string, inboxId: string | null, externalMessageId: string | null, why: Hold): Promise<boolean> {
-  const changed = await db.$executeRawUnsafe(
+  const rows = await db.$queryRawUnsafe<Array<{ conversationId: string; seen: string | null }>>(
     `WITH conv AS (SELECT c.id FROM "Conversation" c WHERE c."externalConversationId" = $1),
        last_any AS (SELECT m."externalMessageId" AS ext FROM "ConversationMessage" m JOIN conv ON m."conversationId" = conv.id WHERE ${LAST_CUSTOMER}),
        last_content AS (SELECT m.id, m."externalMessageId" AS ext FROM "ConversationMessage" m JOIN conv ON m."conversationId" = conv.id WHERE ${HAS_CONTENT} AND ${LAST_CUSTOMER}),
-       seen AS (SELECT lc.id FROM last_content lc WHERE $3::text IS NOT NULL AND ($3::text = lc.ext OR $3::text = (SELECT ext FROM last_any))),
-       voided AS (
-         UPDATE "AgentTurn" t SET "status" = 'DESCARTADO', "action" = NULL, "reason" = NULL, "gate" = NULL, "topic" = NULL, "template" = NULL, "needsHuman" = false, "priority" = false,
-           "text" = NULL, "note" = NULL, "decision" = NULL, "checkAction" = 'discard', "checkReason" = $4, "redecided" = NULL
-         WHERE t."conversationId" = (SELECT id FROM conv) AND t."triggerMessageId" = (SELECT id FROM seen) AND t."reason" = 'RESOLVED' RETURNING 1)
+       seen AS (SELECT lc.id FROM last_content lc WHERE $3::text IS NOT NULL AND ($3::text = lc.ext OR $3::text = (SELECT ext FROM last_any)))
      INSERT INTO "AgentConversationState" ("conversationId", "inboxId", "dirtySeq", "lastTriggerMessageId", "updatedAt")
      SELECT conv.id, $2, 1, (SELECT id FROM seen), ${NOW} FROM conv
      ON CONFLICT ("conversationId") DO UPDATE SET "dirtySeq" = "AgentConversationState"."dirtySeq" + 1,
@@ -134,10 +164,21 @@ export async function markHeldByExternalId(db: RuntimeDb, externalConversationId
        "lastTriggerMessageId" = COALESCE(EXCLUDED."lastTriggerMessageId", "AgentConversationState"."lastTriggerMessageId"),
        "leaseToken" = CASE WHEN EXCLUDED."lastTriggerMessageId" IS NULL THEN "AgentConversationState"."leaseToken" END,
        "leaseUntil" = CASE WHEN EXCLUDED."lastTriggerMessageId" IS NULL THEN "AgentConversationState"."leaseUntil" END,
-       "updatedAt" = ${NOW}`,
-    externalConversationId, inboxId, externalMessageId, why,
+       "updatedAt" = ${NOW}
+     RETURNING "conversationId", (SELECT id FROM seen) AS seen`,
+    externalConversationId, inboxId, externalMessageId,
   );
-  return changed > 0;
+  const row = rows[0];
+  if (row === undefined) return false;
+  if (row.seen !== null) {
+    await db.$executeRawUnsafe(
+      `UPDATE "AgentTurn" SET "status" = 'DESCARTADO', "action" = NULL, "reason" = NULL, "gate" = NULL, "topic" = NULL, "template" = NULL, "needsHuman" = false, "priority" = false,
+         "text" = NULL, "note" = NULL, "decision" = NULL, "checkAction" = 'discard', "checkReason" = $3, "redecided" = NULL
+       WHERE "conversationId" = $1 AND "triggerMessageId" = $2 AND "reason" = 'RESOLVED'`,
+      row.conversationId, row.seen, why,
+    );
+  }
+  return true;
 }
 
 /**
@@ -186,53 +227,77 @@ export async function requeueUnnoted(db: RuntimeDb, maxAgeMinutes: number): Prom
  * pausa se lo sacó. Lee una sola fila, por su clave: se pregunta antes de cada salida al modelo o
  * al mapa.
  *
- * Mira además el último mensaje de esa conversación cuyo aviso todavía no quedó anotado (su evento
- * conserva la marca; puede no estar procesado todavía): si ese evento traía la pausa o una persona,
- * frena igual, aunque la base y el permiso todavía no lo reflejen.
+ * Un asignado del que no se sabe el tipo frena igual que una persona: no se supone que es un bot
+ * (es lo mismo que entiende la ingesta de un evento, y la compuerta del motor al empezar).
+ *
+ * Mira además los eventos de esa conversación, que pueden no estar reflejados en la base todavía:
+ *  - el último mensaje cuyo aviso todavía no quedó anotado (su evento conserva la marca): si traía
+ *    la pausa o una persona, frena igual;
+ *  - cualquier otra marca pendiente con la pausa o una persona, o cualquier evento recibido y sin
+ *    procesar: la base está atrasada (`BEHIND`) y no sale nada hasta que se ponga al día.
  */
-export async function heldBack(db: RuntimeDb, conversationId: string, agentSenderId: string | null, token?: string | null): Promise<Hold | "GONE" | null> {
-  const rows = await db.$queryRawUnsafe<Array<Pick<RuntimeConversation, "status" | "externalAssigneeId" | "externalAssigneeType" | "assignedToUserId" | "externalLabels"> & { leaseToken: string | null; marker: unknown }>>(
+export async function heldBack(db: RuntimeDb, conversationId: string, agentSenderId: string | null, token?: string | null): Promise<Hold | "GONE" | Behind | null> {
+  const rows = await db.$queryRawUnsafe<Array<Pick<RuntimeConversation, "status" | "externalAssigneeId" | "externalAssigneeType" | "assignedToUserId" | "externalLabels"> & { leaseToken: string | null; marker: unknown; held: boolean; behind: boolean }>>(
     `SELECT c.status::text AS status, c."externalAssigneeId", c."externalAssigneeType", c."assignedToUserId", c."externalLabels", st."leaseToken",
-       (SELECT e.payload -> '${AGENT_MARKER_KEY}' FROM "WebhookEvent" e WHERE ${MARKED_EVENTS(`c."externalConversationId"`)} ORDER BY e."receivedAt" DESC, e.id DESC LIMIT 1) AS marker
+       (SELECT e.payload -> '${AGENT_MARKER_KEY}' FROM "WebhookEvent" e WHERE ${MARKED_EVENTS(`c."externalConversationId"`)} ORDER BY e."receivedAt" DESC, e.id DESC LIMIT 1) AS marker,
+       EXISTS (SELECT 1 FROM "WebhookEvent" e WHERE ${MARKED_EVENTS(`c."externalConversationId"`)} AND ${HELD_MARK}) AS held,
+       EXISTS (SELECT 1 FROM "WebhookEvent" e WHERE ${UNPROCESSED_EVENTS(`c."externalConversationId"`)}) AS behind
      FROM "Conversation" c LEFT JOIN "AgentConversationState" st ON st."conversationId" = c.id WHERE c.id = $1`, conversationId);
   const row = rows[0];
   if (row === undefined) return "GONE";
   if (token != null && row.leaseToken !== token) return "GONE";
   if (hasPause(row.externalLabels)) return "PAUSED";
-  if (assigneeOf(row, agentSenderId).kind === "human") return "HUMAN_ASSIGNED";
-  return holdOf(row.marker);
+  const assignee = assigneeOf(row, agentSenderId).kind;
+  if (assignee === "human" || assignee === "unknown") return "HUMAN_ASSIGNED";
+  return holdOf(row.marker) ?? (row.held === true || row.behind === true ? "BEHIND" : null);
 }
 
 /**
- * ¿Hay un mensaje de esa conversación cuyo aviso todavía no quedó anotado y cuyo evento traía la
- * pausa o una persona? Vale el último que entró y, además, cualquiera de `messageExternalIds` (el
- * mensaje que se está por decidir): antes de decidir se pregunta acá, para que tampoco se arme una
- * respuesta que no necesita al modelo.
+ * Antes de decidir, y antes de guardar lo decidido: ¿lo que ya se recibió de esa conversación frena
+ * al mensaje que se está por decidir (`messageExternalIds`), aunque la base todavía no lo refleje?
+ * Así tampoco se arma una respuesta que no necesita al modelo.
+ *
+ *  - La pausa o la persona (`Hold`): el último mensaje que entró cuyo aviso todavía no quedó
+ *    anotado la traía, o la traía el evento de alguno de `messageExternalIds`. Ese mensaje no se decide.
+ *  - `BEHIND`: hay otra marca pendiente con la pausa o una persona (de otro mensaje: falta que su
+ *    aviso quede anotado para saber a cuál le toca), o hay un evento recibido y sin procesar. La
+ *    base está atrasada: no se decide ahora, y el trabajo queda anotado.
+ *
+ * Mira todas las marcas con la pausa o una persona, no las últimas: muchas marcas neutras detrás no
+ * tapan la del mensaje que se decide.
  */
-export async function pendingHold(db: RuntimeDb, conversationId: string, messageExternalIds: readonly string[]): Promise<Hold | null> {
-  const rows = await db.$queryRawUnsafe<Array<{ message: string | null; marker: unknown }>>(
-    `SELECT e."externalMessageId" AS message, e.payload -> '${AGENT_MARKER_KEY}' AS marker
-     FROM "Conversation" c JOIN "WebhookEvent" e ON ${MARKED_EVENTS(`c."externalConversationId"`)}
-     WHERE c.id = $1 ORDER BY e."receivedAt" DESC, e.id DESC LIMIT 20`, conversationId);
-  const newest = holdOf(rows[0]?.marker);
+export async function pendingHold(db: RuntimeDb, conversationId: string, messageExternalIds: readonly string[]): Promise<Hold | Behind | null> {
+  const rows = await db.$queryRawUnsafe<Array<{ newest: unknown; held: Array<{ message: string | null; marker: unknown }> | null; behind: boolean }>>(
+    `SELECT
+       (SELECT e.payload -> '${AGENT_MARKER_KEY}' FROM "WebhookEvent" e WHERE ${MARKED_EVENTS(`c."externalConversationId"`)} ORDER BY e."receivedAt" DESC, e.id DESC LIMIT 1) AS newest,
+       (SELECT jsonb_agg(jsonb_build_object('message', e."externalMessageId", 'marker', e.payload -> '${AGENT_MARKER_KEY}') ORDER BY e."receivedAt" DESC, e.id DESC)
+          FROM "WebhookEvent" e WHERE ${MARKED_EVENTS(`c."externalConversationId"`)} AND ${HELD_MARK}) AS held,
+       EXISTS (SELECT 1 FROM "WebhookEvent" e WHERE ${UNPROCESSED_EVENTS(`c."externalConversationId"`)}) AS behind
+     FROM "Conversation" c WHERE c.id = $1`, conversationId);
+  const row = rows[0];
+  if (row === undefined) return null;
+  const newest = holdOf(row.newest);
   if (newest !== null) return newest;
-  for (const row of rows) {
-    const hold = row.message !== null && messageExternalIds.includes(row.message) ? holdOf(row.marker) : null;
+  const held = row.held ?? [];
+  for (const mark of held) {
+    const hold = mark.message !== null && messageExternalIds.includes(mark.message) ? holdOf(mark.marker) : null;
     if (hold !== null) return hold;
   }
-  return null;
+  return held.length > 0 || row.behind === true ? "BEHIND" : null;
 }
 
 /**
  * Cuándo entró ese mensaje a la plataforma: la primera vez que se recibió su evento. La fila del
  * mensaje puede ser posterior (un evento que quedó pendiente y se guardó en un reintento): lo que
  * se compara con el momento desde el que vale la configuración es la recepción, no el guardado.
+ * Un evento que se ignoró (de otra cuenta, o fuera de lo que se procesa) no cuenta: no es ese mensaje.
  * `null`: el mensaje no está.
  */
 export async function enteredAt(db: RuntimeDb, messageId: string): Promise<Date | null> {
   const rows = await db.$queryRawUnsafe<Array<{ at: Date | null }>>(
     `SELECT LEAST(m."createdAt", (SELECT min(e."receivedAt") FROM "WebhookEvent" e
-       WHERE e."externalConversationId" = c."externalConversationId" AND e."externalMessageId" = m."externalMessageId" AND e."eventType" = 'message_created')) AS at
+       WHERE e."externalConversationId" = c."externalConversationId" AND e."externalMessageId" = m."externalMessageId" AND e."eventType" = 'message_created'
+         AND e.status <> 'IGNORED')) AS at
      FROM "ConversationMessage" m JOIN "Conversation" c ON c.id = m."conversationId" WHERE m.id = $1`, messageId);
   const at = rows[0]?.at;
   return at == null ? null : new Date(at);
@@ -301,6 +366,15 @@ export async function renew(db: RuntimeDb, conversationId: string, token: string
     conversationId, token, leaseMs,
   );
   return rows[0] ?? null;
+}
+
+/**
+ * La conversación queda para después (la base estaba atrasada): pasa al final de la cola, para que
+ * una que no se puede decidir todavía no le saque el lugar a las demás en cada pasada del barrido.
+ * El trabajo sigue anotado.
+ */
+export async function postpone(db: RuntimeDb, conversationId: string, token: string): Promise<void> {
+  await db.$executeRawUnsafe(`UPDATE "AgentConversationState" SET "updatedAt" = ${NOW} WHERE "conversationId" = $1 AND "leaseToken" = $2`, conversationId, token);
 }
 
 export async function release(db: RuntimeDb, conversationId: string, token: string): Promise<void> {

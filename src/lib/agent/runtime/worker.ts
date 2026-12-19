@@ -23,8 +23,8 @@ import { buildRuntimeSnapshot, type RuntimeMessage, type RuntimeSettings } from 
 import { storedNote } from "./stored-note";
 import { failureCode } from "./failure-code";
 import {
-  ConfigChanged, LeaseLost, MAX_FAILURES, beginAttempt, claim, decidedAsResolved, enteredAt, failTurn, finishTurn, loadConversation, noteUnrecordedCalls, pendingHold, release, renew,
-  type Hold, type RuntimeRoot, type TurnMode, type TurnRecord,
+  ConfigChanged, LeaseLost, MAX_FAILURES, beginAttempt, claim, decidedAsResolved, enteredAt, failTurn, finishTurn, loadConversation, noteUnrecordedCalls, pendingHold, postpone, release, renew, settled,
+  type Behind, type Hold, type RuntimeRoot, type TurnMode, type TurnRecord,
 } from "./store";
 import { readStoredState, runTurn, type StoredState, type TurnResult } from "./turn";
 
@@ -83,9 +83,11 @@ export type LeakState = "ok" | "LEAK_GATE" | "LEAK_GATE_ERROR" | "SWITCHED_OFF";
 /**
  * Por qué quedó frenada una salida en el medio de una decisión: lo de la prueba de fuga y el
  * apagado, o que la conversación dejó de ser del agente (`PAUSED`: el operador la pausó;
- * `HUMAN_ASSIGNED`: la tomó una persona; `GONE`: ya no se puede leer).
+ * `HUMAN_ASSIGNED`: la tomó una persona; `GONE`: ya no se puede leer). `BEHIND`: la base quedó
+ * atrasada respecto de lo que ya se recibió de esa conversación; no es un motivo para descartar el
+ * mensaje: no se guarda nada y el trabajo queda anotado para después.
  */
-export type Stop = Exclude<LeakState, "ok"> | "PAUSED" | "HUMAN_ASSIGNED" | "GONE";
+export type Stop = Exclude<LeakState, "ok"> | "PAUSED" | "HUMAN_ASSIGNED" | "GONE" | Behind;
 
 /** El agente está apagado: por la variable del servidor, por la configuración, o porque no hay una configuración válida. */
 export type Off = { off: true };
@@ -109,6 +111,12 @@ export interface WorkerDeps {
    * la base, y queda registrado el motivo. A un mensaje posterior, que entró sin eso, no se le aplica.
    */
   held?: { why: Hold; externalMessageId: string | null };
+  /**
+   * `false`: si la base está atrasada al empezar, no se espera a que se ponga al día; el trabajo
+   * queda para la pasada siguiente. Es lo que usa el barrido, que vuelve solo. Por defecto se
+   * espera un instante: después de un mensaje, lo normal es que la ingesta termine enseguida.
+   */
+  patient?: boolean;
   /** Solo para las pruebas: corre justo después de decidir y antes de guardar. */
   afterDecide?(): Promise<void>;
 }
@@ -118,7 +126,8 @@ export type WorkerOutcome =
   | { ran: false; reason: "idle_or_busy" }
   /** El agente está apagado: no se tocó nada y el trabajo sigue anotado. */
   | { ran: false; reason: "off" }
-  | { ran: true; turns: number; skipped: number; failed: boolean; lostLease: boolean };
+  /** `behind`: la base estaba atrasada respecto de lo ya recibido y el trabajo quedó para después, sin guardar nada. */
+  | { ran: true; turns: number; skipped: number; failed: boolean; lostLease: boolean; behind?: true };
 
 /** La configuración con que se decidió, sin el alcance ni los dominios: lo que cambia una decisión. */
 const configOf = (s: ConversationSnapshot, configVersion: number | null) => ({
@@ -134,6 +143,8 @@ export type Skip = "STALE" | "BUDGET" | "SWITCHED_OFF" | "LEAK_GATE" | "LEAK_GAT
 /** Después de estos no se sigue en la misma corrida: lo que quede pendiente lo toma la siguiente. */
 const STOPS: ReadonlySet<Skip> = new Set(["SWITCHED_OFF", "LEAK_GATE", "LEAK_GATE_ERROR"]);
 class Skipped extends Error { constructor(readonly why: Skip) { super(why); this.name = "Skipped"; } }
+/** La base está atrasada respecto de lo ya recibido: no se decide ni se guarda nada ahora. El trabajo sigue anotado. */
+class NotSettled extends Error { constructor() { super("BEHIND"); this.name = "NotSettled"; } }
 
 /** El momento del mensaje que dispara el trabajo, según Emozion. */
 const triggerAt = (s: ConversationSnapshot): Date | null => s.messages.find((m) => m.id === s.triggerMessageId)?.at ?? null;
@@ -181,19 +192,27 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
   const token = randomUUID();
   let claimed = await claim(w.db, conversationId, token, LEASE_MS);
   if (claimed === null) return { ran: false, reason: "idle_or_busy" };
-  let turns = 0, skipped = 0, failed = false, lostLease = false;
+  let turns = 0, skipped = 0, failed = false, lostLease = false, behind = false;
   let previous: string | null = null;
   const shotOf = (loaded: NonNullable<Awaited<ReturnType<typeof loadConversation>>>, settings: RuntimeSettings) => buildRuntimeSnapshot(loaded.conversation, loaded.messages, settings, w.now());
   /**
    * ¿Ese mensaje no se decide por lo que traía un evento y la base todavía no tiene? O el evento que
    * disparó esta corrida (si es el de ese mensaje, o el del último que entró aunque venga vacío), o
-   * el de un mensaje cuyo aviso todavía no quedó anotado.
+   * el de un mensaje cuyo aviso todavía no quedó anotado. Y si la base está atrasada respecto de lo
+   * ya recibido, tampoco se decide ahora. Se pregunta con CADA foto: antes de decidir, antes de
+   * decidir de nuevo y antes de guardar.
    */
-  const holdOn = async (rows: readonly RuntimeMessage[], triggerId: string): Promise<Hold | null> => {
+  const holdOn = async (rows: readonly RuntimeMessage[], triggerId: string, wait: boolean): Promise<Hold | Behind | null> => {
     const lastAny = [...rows].reverse().find((m) => m.author === "CUSTOMER" && !m.isPrivate);
     const ids = [rows.find((m) => m.id === triggerId)?.externalMessageId, lastAny?.externalMessageId].filter((id): id is string => typeof id === "string");
     if (w.held !== undefined && (w.held.externalMessageId === null || ids.includes(w.held.externalMessageId))) return w.held.why;
-    return pendingHold(w.db, conversationId, ids);
+    return wait ? settled(() => pendingHold(w.db, conversationId, ids)) : pendingHold(w.db, conversationId, ids);
+  };
+  /** Lo mismo, cortando: la pausa o la persona descartan ese mensaje y queda el motivo; la base atrasada lo deja para después. */
+  const guard = async (rows: readonly RuntimeMessage[], triggerId: string, wait = true): Promise<void> => {
+    const hold = await holdOn(rows, triggerId, wait);
+    if (hold === "BEHIND") throw new NotSettled();
+    if (hold !== null) throw new Skipped(hold);
   };
   /** Cuándo entró el mensaje que se decide, si el contexto lo necesita. */
   const enteredOf = (c: TurnContext, s: ConversationSnapshot) => (c.notBefore == null ? null : enteredAt(w.db, s.triggerMessageId));
@@ -207,14 +226,15 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
       // Los contextos con que se llamó al modelo en esta vuelta: de ellos sale cuántas llamadas no se pudieron anotar.
       const used: TurnContext[] = [];
       const unrecordedOf = () => used.reduce((sum, c) => sum + (c.unrecorded?.() ?? 0), 0);
-      // El permiso ya no es de esta corrida: no guarda nada. Pero una llamada suya que no se pudo anotar en el consumo queda contada igual.
-      const lost = async () => {
-        lostLease = true;
+      // Esta vuelta no guarda su turno. Pero una llamada suya que no se pudo anotar en el consumo queda contada igual.
+      const keepCount = async () => {
         const calls = unrecordedOf();
         if (calls === 0 || trigger === null) return;
         try { await noteUnrecordedCalls(w.db, { conversationId, triggerMessageId: trigger, segmentStartAt: segment, mode, agentVersion: w.agentVersion, calls }); }
         catch { console.error("[agent-runtime] no se pudo dejar contada una llamada sin anotar"); }
       };
+      // El permiso ya no es de esta corrida: no guarda nada.
+      const lost = async () => { lostLease = true; await keepCount(); };
       // Sin tiempo para una decisión más: queda pendiente para la corrida siguiente.
       if (w.deadline !== undefined && w.now().getTime() >= w.deadline.getTime()) break;
       try {
@@ -229,9 +249,10 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
         const snapshot = loaded === null ? null : shotOf(loaded, first.settings);
         // La pausa o la persona que traía el evento de ese mensaje pesan más que todo lo demás (que la conversación
         // figure resuelta, que ya se haya decidido, que la respuesta no necesite al modelo): no se decide, y queda el motivo.
+        // Y si la base está atrasada respecto de lo que ya se recibió, no se decide ahora: el trabajo queda anotado.
         if (snapshot !== null && loaded !== null) {
-          const hold = await holdOn(loaded.messages, snapshot.triggerMessageId);
-          if (hold !== null) { trigger = snapshot.triggerMessageId; attemptOn = trigger; segment = snapshot.segmentStartAt; throw new Skipped(hold); }
+          trigger = snapshot.triggerMessageId; attemptOn = trigger; segment = snapshot.segmentStartAt;
+          await guard(loaded.messages, snapshot.triggerMessageId, w.patient !== false);
         }
         // Ese mensaje ya se decidió (un evento repetido)... salvo que se haya decidido cuando la conversación todavía
         // figuraba resuelta y ahora esté abierta: el mensaje que reabre puede llegar antes que el cambio de estado.
@@ -286,6 +307,9 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
               // Si mientras tanto entró otro mensaje, la decisión nueva es sobre ese: el registro y el intento van contra él.
               const moved = fresh.triggerMessageId !== trigger;
               trigger = fresh.triggerMessageId; segment = fresh.segmentStartAt;
+              // La foto es otra: la pausa o la persona que traía el evento del mensaje nuevo frenan igual que al empezar,
+              // también a una respuesta que no necesita al modelo.
+              await guard(again.messages, fresh.triggerMessageId);
               // La configuración pudo cambiar entre la revalidación y esta vuelta: lo que entró antes de la nueva no se decide con ella.
               if (stale(next, fresh, await enteredOf(next, fresh), w.now())) throw new Skipped("STALE");
               if (moved) {
@@ -298,6 +322,7 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
             const result = await runTurn(shot, context.deps, prior);
             // Alguna salida quedó frenada en el medio: lo que el motor armó con esa falla no es una decisión.
             const stopped = context.stopped();
+            if (stopped === "BEHIND") throw new NotSettled();
             if (stopped !== null) throw new Skipped(stopped);
             last = { snapshot: shot, result };
             return { decision: result.decision, form: result.order.form, value: result };
@@ -313,8 +338,12 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
             const again = await loadConversation(w.db, conversationId);
             const now = again === null ? null : shotOf(again, fresh.settings);
             // La conversación ya no está, o quedó sin nada del cliente: no se ejecuta nada.
-            if (now === null) return { action: "discard", reason: "OTHER_CONVERSATION" };
-            return revalidate(decision, withOrderForm(now, form), { knowledge: fresh.deps.knowledge, branchNames: fresh.deps.branchNames }, form);
+            if (now === null || again === null) return { action: "discard", reason: "OTHER_CONVERSATION" };
+            const verdict = revalidate(decision, withOrderForm(now, form), { knowledge: fresh.deps.knowledge, branchNames: fresh.deps.branchNames }, form);
+            // Lo que se va a guardar tal cual: se mira una vez más lo que ya se recibió de esa conversación. Una decisión que no
+            // llamó al modelo (o cuya última salida fue antes) no pasó por el control de cada salida.
+            if (verdict.action === "keep" || verdict.action === "derive") await guard(again.messages, now.triggerMessageId);
+            return verdict;
           },
         });
         const done = last as { snapshot: ConversationSnapshot; result: TurnResult } | null;
@@ -342,6 +371,13 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
         claimed = await renew(w.db, conversationId, token, LEASE_MS);
       } catch (e) {
         if (e instanceof LeaseLost) { await lost(); break; }
+        // La base estaba atrasada: no se guarda nada y el trabajo sigue anotado, al final de la cola.
+        if (e instanceof NotSettled) {
+          behind = true;
+          await keepCount();
+          try { await postpone(w.db, conversationId, token); } catch { /* queda donde estaba */ }
+          break;
+        }
         const blank = { action: null, reason: null, gate: null, topic: null, template: null, needsHuman: false, priority: false, text: null, note: null, decision: null, redecided: null, knowledgeVersion: null, config: null };
         // No se decidió y no se llamó al modelo (vencido, sin la prueba de fuga, sin margen en el tope, o apagado en el medio): queda registrado y el mensaje se da por visto.
         if (e instanceof Skipped && trigger !== null) {
@@ -369,5 +405,5 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
     // Si el permiso ya es de otro, esto no toca nada.
     try { await release(w.db, conversationId, token); } catch { /* vence solo */ }
   }
-  return { ran: true, turns, skipped, failed, lostLease };
+  return { ran: true, turns, skipped, failed, lostLease, ...(behind ? { behind: true as const } : {}) };
 }

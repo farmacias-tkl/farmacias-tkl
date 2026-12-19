@@ -15,7 +15,7 @@ function test(name: string, fn: () => Promise<void>) {
 
 const SECRET = "s".repeat(40);
 const never = async (): Promise<never> => { throw new Error("no debería correr"); };
-const result = { mode: "sombra" as const, pending: 3, ran: 2, turns: 2, failed: 1, purged: 4, recovered: 1 };
+const result = { mode: "sombra" as const, pending: 3, ran: 2, turns: 2, failed: 1, purged: 4, recovered: 1, behind: 1 };
 
 test("sin el secreto cargado, corto o con espacios: 503 y no corre nada", async () => {
   for (const value of [undefined, "", "corto", `${"s".repeat(40)} con espacio`]) {
@@ -37,7 +37,7 @@ test("autorizado: corre con el límite fijo y contesta solo cantidades", async (
   let asked = 0;
   const r = await handleSweep({ authorization: `Bearer ${SECRET}` }, { env: { [SWEEP_SECRET_ENV]: SECRET }, sweep: async (limit) => { asked = limit; return result; } });
   assert.equal(asked, SWEEP_LIMIT);
-  assert.deepEqual(r, { status: 200, body: { status: "ok", pending: 3, ran: 2, turns: 2, failed: 1, purged: 4, recovered: 1 } });
+  assert.deepEqual(r, { status: 200, body: { status: "ok", pending: 3, ran: 2, turns: 2, failed: 1, purged: 4, recovered: 1, behind: 1 } });
 });
 
 test("con el agente apagado contesta off", async () => {

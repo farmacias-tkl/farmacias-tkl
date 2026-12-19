@@ -46,7 +46,7 @@ import { ENGINE_READS_GEO_SWITCHES } from "./engine-geo";
 import { guardModel } from "./guard";
 import { recoverLostNotes } from "./lost-notes";
 import type { RuntimeRoot } from "./store";
-import { hasPause, heldBack, isMissingAgentTables, pendingConversations, requeueUnnoted, type Hold } from "./store";
+import { hasPause, heldBack, isMissingAgentTables, pendingConversations, requeueUnnoted, settled, type Hold } from "./store";
 import { runtimeMode } from "./trigger";
 import { runConversation, type LeakState, type Off, type Stop, type TurnContext, type WorkerDeps, type WorkerOutcome } from "./worker";
 
@@ -131,7 +131,9 @@ export function workerFor(conversationId: string, p: ProductionDeps, seen?: Seen
       // Y que la conversación siga siendo del agente y de esta corrida: si el operador la pausó, la tomó una persona,
       // entró un mensaje con la pausa cuyo aviso todavía no quedó anotado, o el permiso ya no es de quien decide,
       // no sale nada más. Si no se puede leer, tampoco. Es lo último que se mira antes de salir.
-      if (state === "ok") { try { state = (await heldBack(p.db, conversationId, config.agentSenderId, lease?.token)) ?? "ok"; } catch { state = "GONE"; } }
+      // Si la base está atrasada respecto de lo ya recibido (un evento sin procesar, una marca pendiente con la pausa), espera
+      // un instante a que se ponga al día; si no, tampoco sale nada, y la decisión no se guarda.
+      if (state === "ok") { try { state = (await settled(() => heldBack(p.db, conversationId, config.agentSenderId, lease?.token))) ?? "ok"; } catch { state = "GONE"; } }
       if (state !== "ok") stopped = state;
       return state === "ok";
     };
@@ -203,10 +205,13 @@ export async function runAfterMessage(externalConversationId: string, p: Product
   return runConversation(rows[0].id, workerFor(rows[0].id, p, seen));
 }
 
-/** `recovered`: avisos de mensajes del cliente que se habían perdido y esta pasada anotó (lost-notes.ts). */
-export interface SweepResult { mode: ConfigMode; pending: number; ran: number; turns: number; failed: number; purged: number; recovered: number }
+/**
+ * `recovered`: avisos de mensajes del cliente que se habían perdido y esta pasada anotó (lost-notes.ts).
+ * `behind`: conversaciones que quedaron para después porque la base estaba atrasada respecto de lo ya recibido.
+ */
+export interface SweepResult { mode: ConfigMode; pending: number; ran: number; turns: number; failed: number; purged: number; recovered: number; behind: number }
 
-const NOTHING: SweepResult = { mode: "apagado", pending: 0, ran: 0, turns: 0, failed: 0, purged: 0, recovered: 0 };
+const NOTHING: SweepResult = { mode: "apagado", pending: 0, ran: 0, turns: 0, failed: 0, purged: 0, recovered: 0, behind: 0 };
 /** Cuántas marcas mira una pasada, como mucho. */
 const MARKERS_PER_SWEEP = 200;
 
@@ -257,12 +262,13 @@ export async function sweep(p: ProductionDeps, options: { limit: number }): Prom
   // Un mensaje del cliente cuyo aviso se perdió entre la ingesta y la cola: se encuentra acá.
   if (current?.config) await requeueUnnoted(p.db, current.config.maxAgeMinutes);
   const ids = await pendingConversations(p.db, options.limit);
-  let ran = 0, turns = 0, failed = 0;
+  let ran = 0, turns = 0, failed = 0, behind = 0;
   for (const id of ids) {
     if (p.now().getTime() >= deadline) break;
-    const outcome = await runConversation(id, workerFor(id, p));
+    // El barrido no espera a una base atrasada: vuelve solo en la pasada siguiente.
+    const outcome = await runConversation(id, { ...workerFor(id, p), patient: false });
     if (!outcome.ran) { if (outcome.reason === "off") break; continue; }
-    ran++; turns += outcome.turns; if (outcome.failed) failed++;
+    ran++; turns += outcome.turns; if (outcome.failed) failed++; if (outcome.behind === true) behind++;
   }
-  return { mode, pending: ids.length, ran, turns, failed, purged, recovered };
+  return { mode, pending: ids.length, ran, turns, failed, purged, recovered, behind };
 }
