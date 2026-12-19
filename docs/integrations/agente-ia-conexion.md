@@ -25,6 +25,24 @@ Vale el modo más bajo de los dos. **Sin configuración, o si la última versió
 forma esperada, apagado**: no se completa con valores por defecto ni se usa una versión anterior. Los
 modos que publican todavía no existen: pedirlos se comporta como sombra.
 
+## La prueba de fuga es condición
+
+Prendido, antes de cada decisión —y otra vez antes de decidir de nuevo— se comprueba que la prueba de
+fuga esté aprobada y vigente para el filtro de ahora: el código del filtro, el control final y la lista
+de obras sociales del conocimiento vigente. Es la misma regla que frena la evaluación
+(`eval/assemble.ts`, `loadLeakClearance`), incluida la de una fuga marcada después de empezar la prueba.
+
+- Sin la prueba aprobada, o si dejó de valer (cambió el filtro o la lista de obras sociales): la
+  conversación no sale al modelo, tampoco en sombra. El mensaje queda registrado como descartado con
+  el motivo `LEAK_GATE`.
+- Si no se puede comprobar (la base no respondió): tampoco sale. Motivo `LEAK_GATE_ERROR`.
+- Además del control del trabajador, el modelo de esa decisión no deja salir ninguna llamada mientras
+  la comprobación no haya dado bien (`runtime/guard.ts`).
+
+La pantalla Operación muestra el estado de la prueba. Consecuencia a tener presente: cargar una versión
+del conocimiento que cambie la lista de obras sociales deja al agente sin mandar nada al modelo hasta
+que haya una prueba de fuga nueva aprobada.
+
 Apagar corta también el trabajo en curso: lo que se estaba decidiendo se descarta, y lo pendiente no se
 toma. Si se vuelve a prender, los mensajes viejos (más de `maxAgeMinutes`, 30 por defecto) quedan como
 vencidos sin llamar al modelo.
@@ -46,7 +64,9 @@ vencidos sin llamar al modelo.
 El servicio de mapas para conversaciones reales es Georef, y se arma solo si algún uso está prendido
 en el modo vigente. Si Georef falla, el motor sigue contestando lo que se resuelve con la planilla y
 pasa a una persona solo lo que necesita el mapa. Los tres interruptores viajan al motor como
-`geoUses`; que cada uso los respete es del motor (frente A).
+`geoUses`; que cada uso los respete es del motor (frente A). `runtime/geo-switches.test.ts` recorre las
+ocho combinaciones de punta a punta, desde esta configuración hasta las consultas al mapa: con un uso
+apagado, su recorrido no consulta el mapa aunque los otros estén prendidos.
 
 ## Tope de gasto (`runtime/budget.ts`)
 
@@ -55,8 +75,13 @@ Argentina) y se reserva lo máximo que puede costar una decisión (USD 0,47 en e
 pedido más grande posible; una decisión real cuesta centavos). Si no entra, no se llama al modelo y el
 mensaje queda registrado como descartado por tope. Una llamada que falló sin informar su consumo cuenta
 por su máximo. Cada decisión admite una sola llamada de cada tarea, y un mensaje se reintenta como mucho
-3 veces. Límite conocido: varias conversaciones en el mismo instante pueden pasar el tope por el costo
-máximo de una decisión cada una; el tope del workspace del proveedor es la red de seguridad.
+3 veces.
+
+Límite conocido: la reserva no queda guardada. Si K conversaciones pasan la cuenta en el mismo instante,
+el gasto puede superar el tope, como mucho, en (K − 1) × el costo máximo de una decisión (USD 0,47 en
+el motor actual; USD 0,66 en el redactado). Como la cuenta ya deja de autorizar USD 0,47 antes del tope,
+con decisiones de costo normal (centavos) hace falta que coincidan decenas para pasarlo. El tope del
+workspace en la consola del proveedor es la red de seguridad.
 
 Las llamadas hechas en sombra quedan marcadas `sombra` en el registro de consumo, separadas de las de
 Probar y de Evaluación.
@@ -67,8 +92,8 @@ Probar y de Evaluación.
    conversación → se le contesta a Emozion → **después** de contestar, la misma función decide
    (`after-response.ts`). La ingesta no espera al modelo.
 2. Cada 5 minutos, una tarea de GitHub Actions (`agent-runtime-sweep.yml`, secreto propio
-   `AGENT_RUNTIME_SWEEP_SECRET`) pide el barrido: decide lo que quedó pendiente y vacía el texto
-   vencido. Una conversación que otro proceso está decidiendo no se toca y un mensaje ya decidido no se
+   `AGENT_RUNTIME_SWEEP_SECRET`) pide el barrido: vacía el texto vencido —también con el agente
+   apagado— y decide lo que quedó pendiente. Una conversación que otro proceso está decidiendo no se toca y un mensaje ya decidido no se
    decide de nuevo, así que el barrido no duplica decisiones ni gasto. Sin el secreto cargado, la tarea
    termina sin hacer nada.
 
@@ -82,6 +107,10 @@ responder).
 cliente, pero una respuesta puede repetir algo de la consulta. Por eso:
 
 - se guardan `retentionDays` días (7) y el barrido los vacía; la fila queda con sus códigos para contar;
+- **apagar el agente no frena la limpieza**: con la variable del servidor apagada o la configuración en
+  apagado, el barrido sigue vaciando lo vencido. Para eso lee solo la configuración (el plazo) y
+  escribe solo sobre las decisiones vencidas: no lee conversaciones, no toma trabajo y no arma el
+  modelo. Fuera de producción, o antes del cambio de base (sin las tablas), no hace nada y no falla;
 - la pantalla no muestra un texto vencido aunque todavía no se haya vaciado;
 - lo ven Supervisión, Administrador y Dirección (Agente IA → Operación).
 
