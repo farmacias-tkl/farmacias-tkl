@@ -635,6 +635,27 @@ function cityCovered(area: string, knowledge: KnowledgeSource): boolean {
   const zones = knowledge.deliveryZones?.() ?? [];
   return zones.length === 0 || zones.some((zone) => isCityZone(zone) && zone.localities.some((l) => areaKey(l) === "caba" || samePlaceName(l, area)));
 }
+/**
+ * Lo que el cliente dijo en este tramo que puede traer el destino del envío, del más viejo al más nuevo y hasta el último mensaje
+ * (también los de la tanda actual: en sombra los mensajes llegan seguidos, sin una respuesta en el medio).
+ * El barrio que dio para otra consulta no cuenta (revisión de Codex): el de la sucursal más cercana, en la pregunta o en lo que
+ * contestó cuando se le pidió, y el que vino con una consulta por una obra social. Si ese mismo mensaje habla del envío, sí.
+ */
+function destinationTexts(s: ConversationSnapshot, knowledge: KnowledgeSource): string[] {
+  const fold = (text: string): string => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const names = knowledge.insurers.flatMap((i) => i.names).map((name) => fold(name)).filter((name) => name.length >= 3);
+  const insurer = (text: string): boolean => { const said = fold(text); return /(?<![a-z])(?:obra social|obras sociales|prepaga|prepagas)(?![a-z])/.test(said) || names.some((name) => said.includes(name)); };
+  const out: string[] = [];
+  let asked = "";
+  for (const m of saidInSegment(s)) {
+    const text = m.text as string;
+    if (m.author !== "customer") { asked = text; continue; }
+    const other = asked.includes(NEAR_ASK_TEXT) || asked.includes(NEAR_ASK_AREA_TEXT) || asked.includes(NEAR_OFFER_TEXT) || asksNearness(text) || insurer(text);
+    if (other && !SAYS_DELIVERY.test(text) && !asked.includes(ASK_DELIVERY_ZONE_START)) continue;
+    out.push(text);
+  }
+  return out;
+}
 export const planFreeAreaText = (plan: string, area: string): string => `Con ${plan}, el envío a ${area} es sin cargo.`;
 /**
  * Lo último que escribió es el barrio o la localidad del envío, sin una calle ni otra pregunta ("estoy en Recoleta",
@@ -648,7 +669,8 @@ function areaTurn(s: ConversationSnapshot, knowledge: KnowledgeSource, form: Ord
   for (let i = tail.length - 1; i >= 0 && tail[i].author === "customer"; i--) if (tail[i].text === null || tail[i].attachment !== null) return null;
   if (turn.length === 0) return null;
   const text = turn.map((m) => m.text as string).join("\n");
-  if (/[?¿]/.test(text) || text.trim().split(/\s+/).length > 12 || matterInText(text) !== null || insistsInText(text)) return null;
+  // Cada mensaje, corto: si lo corrige en otro mensaje antes de que se le conteste, son dos mensajes cortos.
+  if (/[?¿]/.test(text) || turn.length > 3 || turn.some((m) => (m.text as string).trim().split(/\s+/).length > 12) || matterInText(text) !== null || insistsInText(text)) return null;
   // Si lo que se le había preguntado es otra cosa (la zona por la obra social, el lugar para la sucursal más cercana), la respuesta es de esa pregunta.
   const asked = previous !== null && previous.author === "agent" ? (previous.text as string) : "";
   if (asked.includes(ASK_DELIVERY_ZONE_START) || asked.includes(NEAR_ASK_TEXT) || asked.includes(NEAR_ASK_AREA_TEXT) || asked.includes(NEAR_OFFER_TEXT)) return null;
@@ -657,7 +679,7 @@ function areaTurn(s: ConversationSnapshot, knowledge: KnowledgeSource, form: Ord
     // Una calle: el barrio es el que trae al lado, o el que ya había dicho en este tramo.
     const place = shippingPlace(text, places);
     if (place === null || place.kind !== "address" || place.unsure === true) return null;
-    const area = place.locality !== undefined ? areaSaid(place.locality, places).area : destinationArea(saidInSegment(s).filter((m) => m.author === "customer" && !turn.includes(m)).map((m) => m.text as string), places);
+    const area = place.locality !== undefined ? areaSaid(place.locality, places).area : destinationArea(destinationTexts(s, knowledge), places);
     return area === null ? null : { area, elsewhere: false, waiting, address: true };
   }
   const said = areaSaid(text, places);
@@ -770,7 +792,7 @@ function turnsBack(s: ConversationSnapshot): Array<{ text: string; asked: string
   }
   return out;
 }
-export function fareTurn(s: ConversationSnapshot, knowledge: KnowledgeSource, form: OrderForm | null): { place: PlaceText | null; bare: PlaceText | null; alternatives: PlaceText[]; messageId: string; at: Date; askedLocality: boolean; askedCross: boolean; alsoAsks: boolean } | null {
+export function fareTurn(s: ConversationSnapshot, knowledge: KnowledgeSource, form: OrderForm | null): { place: PlaceText | null; alternatives: PlaceText[]; messageId: string; at: Date; askedLocality: boolean; askedCross: boolean; alsoAsks: boolean } | null {
   if ((form !== null && hasOrder(form)) || s.orderMode === "pickup") return null;
   if (asksForProduct(s.messages, s.segmentStartAt) || orderedInSegment(s.messages, s.segmentStartAt) || saysInProgress(shippingSaid(s))) return null;
   const { turn, previous, before } = lastTurn(s);
@@ -802,16 +824,15 @@ export function fareTurn(s: ConversationSnapshot, knowledge: KnowledgeSource, fo
   // "¿Entre qué calles queda?": la esquina de la calle que había dicho con cada una de las que nombra.
   const street = askedCross ? placeOf(1) : null;
   const corners = street !== null && street.kind === "address" ? crossPlaces(text, street) : [];
-  // El barrio o la localidad que ya había dicho en este tramo se suma a la calle: no se le pregunta de nuevo (19/12).
-  const earlier = saidInSegment(s).filter((m) => m.author === "customer" && !turn.includes(m)).map((m) => m.text as string);
+  // El barrio o la localidad que ya había dicho para el envío en este tramo se suma a la calle: no se le pregunta de nuevo (19/12).
+  // Vale lo último que dijo, también en esta misma tanda. Si ahí la calle no se ubica, no se la busca en otro lado: se le pregunta.
   const here = placeOf(0);
-  const place = askedCross ? corners[0] ?? null : here !== null && here.unsure !== true ? withArea(here, destinationArea(earlier, places)) : here;
+  const place = askedCross ? corners[0] ?? null : here !== null && here.unsure !== true ? withArea(here, destinationArea(destinationTexts(s, knowledge), places)) : here;
   // Sin que se le haya pedido la dirección, lo que parecía una dirección y no lo es ("envío para ibuprofeno 600") no es esta consulta.
   if (!waiting && place?.kind !== "address") return null;
   const last = turn[turn.length - 1];
   // Con otra pregunta al lado, lo otro no queda contestado: la conversación se marca para una persona.
-  // `bare`: la calle como la escribió, si se completó con el barrio de antes. Si con el barrio no se ubica, se prueba sin él.
-  return { place, bare: !askedCross && place !== here ? here : null, alternatives: corners.slice(1), messageId: last.id, at: new Date(last.at), askedLocality, askedCross, alsoAsks: (text.match(/\?+/g) ?? []).length > 1 };
+  return { place, alternatives: corners.slice(1), messageId: last.id, at: new Date(last.at), askedLocality, askedCross, alsoAsks: (text.match(/\?+/g) ?? []).length > 1 };
 }
 /**
  * En un pedido con envío (18/12): ¿lo último que escribió es la pregunta por el costo del envío, y nada más, con la dirección ya ubicada?
@@ -1015,10 +1036,9 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
       // Lo que ya se calculó para este mismo mensaje no se busca de nuevo (una vuelta por una nota interna, o una sugerencia sin mandar).
       const kept = form !== null && form.delivery !== undefined && form.delivery.messageId === fareAsked.messageId ? (({ messageId: _id, ...rest }) => rest)(form.delivery) : null;
       const lookup = (place: PlaceText) => deliveryFor(fareGeo, place, { zones, doubtKm: knowledge.deliveryDoubtKm?.(), branchPoint: (id) => knowledge.branchPoint?.(id) ?? null, known: knownPlaces(knowledge) });
+      // Si con el barrio o la localidad que dijo no se ubica, no se prueba con la calle sola: daría el costo de otra dirección (revisión de Codex).
       let info = kept ?? await lookup(fareAsked.place);
-      // Con el barrio que había dicho antes no se ubica: se prueba con la calle sola, como si no lo hubiera dicho.
-      let asked = fareAsked.place;
-      if (kept === null && fareAsked.bare !== null && (info === null || info.result === "no_ubicada")) { asked = fareAsked.bare; info = await lookup(asked); }
+      const asked = fareAsked.place;
       // Dijo dos calles ("entre X y Z"): si la esquina con la primera no se ubica, se prueba con la otra.
       // Y si las dos se ubican y no dan lo mismo (otra zona, otro importe), no se elige: lo confirma una persona.
       for (const other of kept === null ? fareAsked.alternatives : []) {

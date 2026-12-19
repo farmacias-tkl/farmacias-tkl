@@ -674,6 +674,7 @@ export const FARE_PLACES: GeoScript = {
     "calle inventada 1234": GEO.places!["Calle Inventada 1234"],
     "Los Inventados 742": GEO.places!["Calle Inventada 1234"],
     "Inventados y Supuestas": GEO.places!["Calle Inventada 1234"],
+    "Avenida Falsa 800, Villa Ficticia": GEO.places!["Avenida Falsa 800"],
     "Calle Lejana 9000": { ok: true, point: { lat: -34.65, lng: -58.47 }, precise: true, areas: CITY_AREAS },
     "Calle Gemela 300": { ok: false, reason: "ambiguous" },
     ...Object.fromEntries(["CABA", "caba", "Capital"].map((said) => [`Calle Gemela 300, ${said}`, { ok: true as const, point: { lat: -34.605, lng: -58.405 }, precise: true, areas: CITY_AREAS }])),
@@ -779,7 +780,17 @@ const FARE_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
     // Un barrio suelto o un lugar de referencia: se le pide la calle y la altura, una vez más.
     ...["Villa Ficticia", "en villa ficticia", "cerca del Hospital Inventado"].map((text, i): SimCase => ({ ...base, name: `costo-envio-contesta-un-barrio-pide-la-calle-${i + 1}-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, text)], expect: asks(FARE_ASK_AGAIN) })),
     { ...base, name: `costo-envio-otra-vez-un-barrio-pasa-a-una-persona-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Villa Ficticia"), agente(3, FARE_ASK_AGAIN), c(4, "por Villa Ficticia")], expect: person(FARE_PERSON) },
-    { ...base, name: `costo-envio-despues-del-barrio-pasa-la-calle-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Villa Ficticia"), agente(3, FARE_ASK_AGAIN), c(4, "Calle Inventada 1234")], expect: tells(FARE_NEAR) },
+    { ...base, name: `costo-envio-despues-del-barrio-pasa-la-calle-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Villa Ficticia"), agente(3, FARE_ASK_AGAIN), c(4, "Avenida Falsa 800")],
+      expect: person("En Villa Ficticia el costo te lo confirma un compañero.", { geoSent: ["Avenida Falsa 800, Villa Ficticia"] }) },
+    // La calle no se ubica en la localidad que dijo: no se la busca en otro lado (daría el costo de otra dirección). Se le pregunta, y si repite la localidad, una persona.
+    { ...base, name: `costo-envio-despues-del-barrio-la-calle-no-se-ubica-ahi-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Villa Ficticia"), agente(3, FARE_ASK_AGAIN), c(4, "Calle Inventada 1234")],
+      expect: { ...asks(FARE_ASK_LOCALITY), geoSent: ["Calle Inventada 1234, Villa Ficticia"] } },
+    { ...base, name: `costo-envio-despues-del-barrio-la-calle-no-se-ubica-ahi-y-lo-repite-${style}`,
+      messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Villa Ficticia"), agente(3, FARE_ASK_AGAIN), c(4, "Calle Inventada 1234"), agente(5, FARE_ASK_LOCALITY), c(6, "Villa Ficticia")],
+      expect: person(FARE_PERSON, { geoSent: ["Calle Inventada 1234, Villa Ficticia"] }) },
+    { ...base, name: `costo-envio-despues-del-barrio-la-calle-no-se-ubica-ahi-y-dice-otro-${style}`,
+      messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Villa Ficticia"), agente(3, FARE_ASK_AGAIN), c(4, "Calle Melliza 300"), agente(5, FARE_ASK_LOCALITY), c(6, "Recoleta")],
+      expect: tells(FARE_NEAR, { modelNeverSees: ["300", "Melliza"], geoSent: ["Calle Melliza 300, Recoleta"] }) },
     // El servicio de mapas no responde: no se le pregunta nada más.
     { ...base, name: `costo-envio-sin-servicio-de-mapas-pasa-a-una-persona-${style}`, messages: [c(0, "¿Cuánto sale el envío a Calle Caída 10?")], expect: person(FARE_PERSON) },
     // Con el plan anticonceptivos, dentro de CABA es sin cargo; afuera, como cualquier envío.

@@ -454,6 +454,108 @@ export const CONVERSATIONS: Conversation[] = [
     ],
   },
 
+  // Revisión de Codex (20/12) sobre la memoria del destino.
+  {
+    name: "barrio-dicho-y-la-calle-no-se-ubica-ahi", priority: "18/12-2", about: "La calle no se ubica en la localidad que dijo: no se busca en otro lado ni se cotiza otra dirección; se le pregunta",
+    ...fare,
+    steps: [
+      c("Estoy en Villa Ficticia, ¿hacen envíos?", { outcome: "aclaracion", says: ["hacemos envíos a Villa Ficticia", "calle"], human: false, geoSent: [] }),
+      c("Calle Inventada 1234", { outcome: "aclaracion", pending: ["costo del envío: la dirección no se ubica en esa localidad"], says: ["¿"], notSays: ["$", "sin cargo"], geoSent: ["Calle Inventada 1234, Villa Ficticia"] }),
+    ],
+  },
+  {
+    name: "barrio-y-calle-seguidos-sin-respuesta-en-el-medio", priority: "18/12-2", about: "Dos mensajes seguidos, sin que nadie conteste en el medio (así llega en sombra): el barrio del primero vale para la calle del segundo",
+    ...fare,
+    steps: [
+      c("Estoy en Villa Ficticia, ¿hacen envíos?"),
+      c("Calle Inventada 1234", { outcome: "aclaracion", says: ["¿"], notSays: ["$", "sin cargo"], geoSent: ["Calle Inventada 1234, Villa Ficticia"] }),
+    ],
+  },
+  {
+    name: "barrio-y-calle-seguidos-se-ubica", priority: "18/12-2", about: "Lo mismo con una calle que sí está en ese barrio: una sola búsqueda, con el barrio, y el importe",
+    ...fare,
+    steps: [
+      c("estoy en Belgrano, hacen envios?"),
+      c("Calle Melliza 300", tellsFare("Calle Melliza 300, Belgrano", { redundant: ["barrio o localidad"] })),
+    ],
+  },
+  {
+    name: "barrio-corregido-y-la-calle-enseguida", priority: "18/12-2", about: "Había dicho Belgrano; después manda «Recoleta» y la calle en dos mensajes seguidos: vale Recoleta, lo último que dijo",
+    ...fare,
+    steps: [
+      c("estoy en Belgrano, hacen envios?", { outcome: "aclaracion", says: ["hacemos envíos a Belgrano", "calle"], human: false, geoSent: [] }),
+      c("Recoleta"),
+      c("Calle Melliza 300", tellsFare("Calle Melliza 300, Recoleta", { geoNever: ["Belgrano"] })),
+    ],
+  },
+  {
+    name: "barrio-dicho-para-la-sucursal-no-es-el-destino", priority: "18/12-2", about: "El barrio que dio para saber qué sucursal le queda cerca no es a dónde va el envío: la calle sale sola y se le pregunta el barrio",
+    ...fare,
+    steps: [
+      c("que sucursal me queda cerca?"),
+      agente("¿En qué barrio o localidad estás? Así te digo qué sucursales tenés cerca."),
+      c("Belgrano"),
+      agente("Cerca de Belgrano tenés TKL Inventada A (Calle Inventada 100)."),
+      c("¿Hacen envíos?", asksAddress()),
+      c("Calle Melliza 300", { outcome: "aclaracion", pending: ["costo del envío: falta el barrio"], says: ["barrio o localidad"], notSays: ["$"], human: false, geoSent: ["Calle Melliza 300"], geoNever: ["Belgrano"] }),
+    ],
+  },
+  {
+    name: "barrio-dicho-con-la-obra-social-no-es-el-destino", priority: "18/12-2", about: "El barrio que vino con la consulta por una obra social tampoco es a dónde va el envío",
+    ...fare,
+    steps: [
+      c("soy de Belgrano, atienden Obra Social Alfa?"),
+      agente("Sí, trabajamos con Obra Social Alfa."),
+      c("¿Hacen envíos?", asksAddress()),
+      c("Calle Melliza 300", { outcome: "aclaracion", pending: ["costo del envío: falta el barrio"], says: ["barrio o localidad"], notSays: ["$"], human: false, geoSent: ["Calle Melliza 300"], geoNever: ["Belgrano"] }),
+    ],
+  },
+  {
+    name: "barrio-dicho-con-la-obra-social-y-el-envio-si-es-el-destino", priority: "18/12-2", about: "Si en ese mismo mensaje habla del envío, el barrio es el del envío",
+    ...fare,
+    steps: [
+      c("soy de Belgrano, con Obra Social Alfa hacen envíos?"),
+      agente("Sí, hacemos envíos a Belgrano. Pasame tu calle y altura, o una esquina, y te digo el costo."),
+      c("Calle Melliza 300", tellsFare("Calle Melliza 300, Belgrano", { redundant: ["barrio o localidad"] })),
+    ],
+  },
+  {
+    name: "quien-recibe-no-es-la-localidad", priority: "18/12-2", about: "«El envío es para Pilar, mi hermana»: es quien lo recibe, y no sale al servicio de mapas como localidad",
+    ...fare,
+    steps: [
+      c("hacen envios?", asksAddress()),
+      c("El envío es para Pilar, mi hermana", { outcome: "aclaracion", says: ["calle"], notSays: ["$", "Pilar"], geoSent: [] }),
+      c("Avenida Falsa 800", { outcome: "derivacion", notSays: ["$"], geoSent: ["Avenida Falsa 800"], geoNever: ["Pilar"] }),
+    ],
+  },
+  {
+    name: "plan-quien-recibe-no-es-el-barrio", priority: "18/12-2", about: "Con el plan, «es para Flores, mi hermana» no confirma envío sin cargo a Flores: se le pide la dirección",
+    ...fare, script: PLAN,
+    steps: [
+      c("Con Obra Social Alfa, las pastillas anticonceptivas tienen envío?", { outcome: "completa", says: ["sin cargo"], human: false }),
+      c("es para Flores, mi hermana", { outcome: "aclaracion", says: ["calle"], notSays: ["es sin cargo", "a Flores"], geoSent: [] }),
+    ],
+  },
+  {
+    name: "plan-corrige-el-destino-a-otra-localidad", priority: "18/12-2", about: "Con el plan y Recoleta ya reconocida, «Es para Villa Ficticia» reemplaza el destino: el beneficio de CABA ya no se confirma",
+    ...fare, script: PLAN,
+    steps: [
+      c("Con Obra Social Alfa, las pastillas anticonceptivas tienen envío?", { outcome: "completa", says: ["sin cargo"], human: false }),
+      c("estoy en Recoleta", freeInCity()),
+      c("Es para Villa Ficticia", { outcome: "aclaracion", says: ["calle"], notSays: ["es sin cargo", "a Recoleta"], geoSent: [] }),
+      c("Avenida Falsa 800", { outcome: "derivacion", notSays: ["sin cargo", "$"], geoSent: ["Avenida Falsa 800, Villa Ficticia"], geoNever: ["Recoleta"], human: true }),
+    ],
+  },
+  ...[["Estoy en Villa Ficticia pero es para Recoleta", "Perdón, mejor en Villa Ficticia"], ["pero es para Recoleta\nperdón, es en Villa Ficticia"]].map((said, i): Conversation => ({
+    name: `plan-corrige-el-destino-antes-de-la-respuesta-${i + 1}`, priority: "18/12-2", about: "Con el plan, dice un destino y lo corrige antes de que se le conteste (en otro mensaje o en otra línea): vale la última corrección",
+    ...fare, script: PLAN,
+    steps: [
+      c("Con Obra Social Alfa, las pastillas anticonceptivas tienen envío?", { outcome: "completa", says: ["sin cargo"], human: false }),
+      ...said.slice(0, -1).map((text) => c(text)),
+      c(said[said.length - 1], { outcome: "aclaracion", says: ["calle"], notSays: ["es sin cargo", "a Recoleta"], geoSent: [] }),
+    ],
+  })),
+
   // ── 18/12-3 · El barrio viene en la pregunta inicial, sin beneficio ────────────────────────────
   {
     name: "barrio-en-la-pregunta-y-despues-la-calle", priority: "18/12-3", about: "«estoy en Belgrano, hacen envios?»: sí a ese barrio y la oferta de calcular; con la calle, el barrio que ya dijo se usa sin volver a preguntarlo",
