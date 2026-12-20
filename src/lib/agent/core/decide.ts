@@ -61,7 +61,7 @@ import { deliveryFor, deliveryNow, geoFor, geoOn, knownPlaces, locateMessage, ne
 import { areaSaid, destinationArea, withArea } from "./shipping-destination";
 import { fareOutcome, fareText, isCityZone, shippingPlace, toPersonText, SHIPPING_ASK_CROSS, SHIPPING_ASK_LOCALITY, SHIPPING_ASK_STREET, SHIPPING_ASK_STREET_AGAIN, SHIPPING_FREE_TEXT, type PersonWhy } from "./shipping-fare";
 import { PLACE_ASKS, answeredPlace, asksPlace, crossPlaces, placeAt, namesRecipient, placeText, streetOf, type PlaceAsk, type PlaceText } from "./geo-place";
-import { ALSO_NEAR_KM, NEAR_ASK_AREA_TEXT, NEAR_ASK_TEXT, NEAR_OFFER_TEXT, affirmedPlaceIn, asksNearness, looksLikeStreet, nearPlaceText, nearestText, placePartOf } from "./nearness";
+import { ALSO_NEAR_KM, NEAR_ASK_AREA_TEXT, NEAR_ASK_TEXT, NEAR_OFFER_TEXT, affirmedPlaceIn, asksNearness, knownPlacesIn, looksLikeStreet, nearPlaceText, nearestText, placeDoubt, placePartOf } from "./nearness";
 import { ASK_DELIVERY_ZONE_START, SAYS_DELIVERY, zoneNamedIn } from "./delivery-zone";
 import { specialDaysAsked, specialShippingText } from "./special-shipping";
 import { priceToPersonText, productSaid, readPriceTurn } from "./price-inquiry";
@@ -1552,10 +1552,15 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   // Lo que contesta después de que se le pidió la calle, o el barrio de esa calle: es una respuesta si no trae una consulta propia.
   const nearWaiting = lastAgentText !== null && sinceLastReply.length > 0 && (lastAgentText.includes(NEAR_OFFER_TEXT) || lastAgentText.includes(NEAR_ASK_TEXT) || lastAgentText.includes(NEAR_ASK_AREA_TEXT) || (asksPlace(lastAgentText, "locality") && (agentSaid(NEAR_OFFER_TEXT) || agentSaid(NEAR_ASK_TEXT) || publicMessages.some((m) => m.author === "customer" && inThisSegment(m) && m.text !== null && asksNearness(m.text)))));
   const nearFollow = nearOnly && !nearTurn && nearWaiting && !/[?¿]/.test(turnQuery) && !STARTS_QUERY.test(turnQuery);
-  if (nearTurn || nearFollow) {
+  // Se le preguntó el barrio y contesta con otra pregunta por un lugar («¿me pasás la dirección?») sin decir dónde está ni de qué sucursal:
+  // la aclaración no resolvió la duda. Sin mapa (diciembre) no se abre otra aclaración: pasa a una persona.
+  const nearStill = nearOnly && !nearTurn && !nearFollow && nearWaiting && /[?¿]/.test(turnQuery) && /(?<![\p{L}])(?:direcci[oó]n|d[oó]nde|ubicaci[oó]n|c[oó]mo llego|queda|sucursal)(?![\p{L}])/iu.test(turnQuery)
+    && geoFor(s.config, deps.geo, "nearness") === null && knownPlacesIn(turnQuery, [...knownPlaces(knowledge), ...Object.values(branchNames).map(String)]).length === 0;
+  if (nearTurn || nearFollow || nearStill) {
     const about = { topic: "sucursales" as const, intent: "consulta" as const, topicEnabled: enabledTopics.includes("sucursales") };
     const allowed = effectiveAction(mode, "sucursales", enabledTopics);
     if (allowed === null) return derive("TOPIC_NOT_DRAFTED", about);
+    if (nearStill) return derive("BRANCH_NOT_IDENTIFIED", about);
     const geo = geoFor(s.config, deps.geo, "nearness");
     const places = knownPlaces(knowledge);
     const said = (ids: readonly string[], text: (items: Array<{ name: string; address: string }>) => string): Decision | null => {
@@ -1577,6 +1582,10 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     }
     // Lo que no parece una calle (habla de él, o de su salud) no sale al servicio de mapas.
     if (place !== null && place.kind === "address" && !looksLikeStreet(streetOf(place))) place = null;
+    // La regla conservadora de diciembre (decisión de Dirección, 20/12): sin mapa, la lista de sucursales sale solo de una localidad dicha
+    // sin dudas. Negada, corregida, dicha con dudas o junto a otra, no se asume ninguna ni se pregunta de nuevo: pasa a una persona. El
+    // nombre de la calle no cuenta: puede parecerse al de una localidad. La lectura completa de correcciones queda para enero, con el mapa.
+    if (geo === null && placeDoubt(place !== null && place.kind === "address" ? turnQuery.split(streetOf(place)).join(" ") : turnQuery, places)) return derive("BRANCH_NOT_IDENTIFIED", about);
     // Un barrio o una localidad de la planilla: las sucursales de ahí, todas. `offer`: se le ofrece medir desde una calle.
     // Con una dirección, la localidad es la que dijo con ella, o lo que escribió fuera de la calle: el nombre de la calle puede parecerse al de
     // otra localidad ("Calle Villa Ficticia 10, Loma Falsa") (revisión de Codex, 21/12).

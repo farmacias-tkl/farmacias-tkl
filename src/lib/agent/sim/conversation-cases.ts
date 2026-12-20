@@ -1078,46 +1078,51 @@ export const CONVERSATIONS: Conversation[] = [
     ];
   })(),
 
-  // ── Sucursales por localidad con el mapa apagado, tercera pasada (23/12) · La configuración de diciembre ──
-  // Lo que informó Codex. Sin mapa, la lista de sucursales sale de la localidad que el cliente AFIRMÓ para esa consulta: ni de una que negó,
-  // ni de otra que nombró al pasar (dónde trabaja), y una negación que habla de otra cosa no borra el lugar.
+  // ── Sucursales por localidad con el mapa apagado · La configuración de diciembre (decisión de Dirección, 20/12) ──
+  // La regla conservadora de diciembre: sin mapa, la lista de sucursales sale solo de UNA localidad dicha sin dudas. Si la localidad está
+  // negada, corregida, dicha como alternativa de otra o con dudas, no se asume ninguna y no se pregunta de nuevo: pasa a una persona.
+  // Si no dijo ninguna, se le pregunta el barrio, una vez; y si la respuesta no lo dice sin dudas, también pasa a una persona.
+  // La lectura completa de direcciones y correcciones queda para enero, con el mapa.
   ...((): Conversation[] => {
     const off = { knowledge: "envio_costo", base: DEFAULT_BASE, state: { branchId: null, geolocation: "georef" as const, geoUses: { nearness: false, zone: false, fare: false }, enabledTopics: ["horarios", "promociones", "obras_sociales", "retiro", "servicios", "tienda_online", "medios_de_pago", "atencion_por_chat", "sucursales"] }, script: SHIPPING };
     const asksWhere = (extra: Partial<TurnExpect> = {}): TurnExpect => ({ outcome: "aclaracion", says: ["¿En qué barrio o localidad"], notSays: ["Cerca de", "Laurel", "Rosal", "Ámbar"], human: false, geoSent: [], ...extra });
     const lists = (place: string, branch: string, not: string[], extra: Partial<TurnExpect> = {}): TurnExpect => ({ outcome: "completa", says: [`Cerca de ${place}`, branch], notSays: not, human: false, geoSent: [], ...extra });
+    const toPerson = (extra: Partial<TurnExpect> = {}): TurnExpect => ({ outcome: "derivacion", pending: ["sucursal más cercana: la indica una persona"], notSays: ["Cerca de", "Laurel", "Rosal", "Ámbar", "¿En qué barrio o localidad"], human: true, geoSent: [], ...extra });
     return [
-      ...["¿Qué sucursal me queda cerca? No estoy en Villa Ficticia", "que sucursal tengo cerca?  no vivo en Villa Ficticia", "No soy de Villa Ficticia. ¿Cuál es la sucursal más cercana?", "¿Qué sucursal me queda cerca? En Villa Ficticia no"].map((text, i): Conversation => ({
-        name: `sin-mapa-no-lista-la-localidad-que-nego-${i + 1}`, about: `Lo que informó Codex: «${text}». No lista las de Villa Ficticia: pregunta dónde está`, ...off,
-        steps: [c(text, asksWhere())] })),
-      { name: "sin-mapa-lista-la-localidad-que-afirma-despues-de-negar-otra", about: "El control: niega una y afirma otra. Lista las de la que afirmó", ...off,
-        steps: [c("¿Qué sucursal me queda cerca? No estoy en Villa Ficticia, estoy en Pueblo Inventado", lists("Pueblo Inventado", "Rosal", ["Laurel"]))] },
-      ...["¿Qué sucursal me queda cerca de Calle Melliza 300, Pueblo Inventado; yo trabajo en Villa Ficticia?", "Qué sucursal tengo cerca de Calle Melliza 300, Pueblo Inventado? Mi marido trabaja en Villa Ficticia", "¿Qué sucursal me queda cerca de Calle Melliza 300, Pueblo Inventado, aunque estudio en Villa Ficticia?"].map((text, i): Conversation => ({
-        name: `sin-mapa-la-localidad-de-la-direccion-se-conserva-${i + 1}`, about: `Lo que informó Codex: «${text}». La localidad de la dirección es Pueblo Inventado: otra que nombra al pasar no la cambia`, ...off,
-        steps: [c(text, lists("Pueblo Inventado", "Rosal", ["Laurel", "Cerca de Villa Ficticia"]))] })),
-      ...["¿Qué sucursal me queda cerca de Calle Melliza 300, Pueblo Inventado, perdón, en Villa Ficticia?", "¿Qué sucursal me queda cerca de Calle Melliza 300, Pueblo Inventado? Digo, Villa Ficticia"].map((text, i): Conversation => ({
-        name: `sin-mapa-la-localidad-de-la-direccion-corregida-${i + 1}`, about: "El control: una corrección con todas las letras sí cambia la localidad de la dirección", ...off,
-        steps: [c(text, lists("Villa Ficticia", "Laurel", ["Rosal"]))] })),
-      // El límite que queda (informado a Dirección): una localidad en la misma oración que una negación no se lee. «En Villa Ficticia no tengo
-      // auto» y «En Villa Ficticia no vivo» se escriben igual, y saber cuál niega el lugar es entender el verbo: no hay un criterio seguro.
-      // Ante la duda no se listan las sucursales de un lugar que quizá negó: se pregunta el barrio, una vez, y con la respuesta se contesta.
-      ...["¿Qué sucursal me queda cerca de Calle Caída 10? En Villa Ficticia no tengo auto", "Qué sucursal tengo cerca? Estoy en Villa Ficticia y no tengo cómo moverme"].map((text, i): Conversation => ({
-        name: `sin-mapa-una-localidad-junto-a-una-negacion-se-pregunta-una-vez-${i + 1}`, about: `Lo que informó Codex: «${text}». La negación no es del lugar, pero no se puede saber sin entender el verbo: pregunta el barrio una vez y contesta con la respuesta`, ...off,
-        steps: [c(text, asksWhere()), c("Villa Ficticia", lists("Villa Ficticia", "Laurel", ["Rosal", "¿En qué barrio"]))] })),
-      ...["En Villa Ficticia no vivo más. ¿Qué sucursal me queda cerca?", "¿Qué sucursal tengo cerca? A Villa Ficticia no voy", "Qué sucursal me queda cerca? Vivía en Villa Ficticia y ya no vivo ahí", "¿Cuál me queda más cerca? En Villa Ficticia no me queda cómodo"].map((text, i): Conversation => ({
-        name: `sin-mapa-una-localidad-junto-a-una-negacion-que-si-la-niega-${i + 1}`, about: `El contraste que explica el límite: «${text}» tiene la misma forma y sí niega el lugar. No se listan las de Villa Ficticia`, ...off,
-        steps: [c(text, asksWhere())] })),
+      // Una localidad, dicha sin dudas: se listan sus sucursales.
+      ...([["¿Qué sucursal me queda cerca de Villa Ficticia?", "Villa Ficticia", "Laurel", "Rosal"], ["Estoy en Pueblo Inventado. ¿Cuál me queda más cerca?", "Pueblo Inventado", "Rosal", "Laurel"], ["sucursales cerca de villa ficticia", "Villa Ficticia", "Laurel", "Rosal"]] as const).map(([text, place, branch, not], i): Conversation => ({
+        name: `sin-mapa-una-localidad-dicha-sin-dudas-se-lista-${i + 1}`, about: `El control: «${text}». Una sola localidad, afirmada: se listan sus sucursales`, ...off,
+        steps: [c(text, lists(place, branch, [not]))] })),
       ...["¿Cuál me queda más cerca? Vivo en Villa Ficticia, no manejo", "Estoy en Villa Ficticia. No tengo auto. ¿Qué sucursal me queda cerca?"].map((text, i): Conversation => ({
-        name: `sin-mapa-una-negacion-en-otra-oracion-no-borra-el-barrio-${i + 1}`, about: `«${text}»: la negación está en otra oración. Se listan las de Villa Ficticia`, ...off,
+        name: `sin-mapa-una-negacion-en-otra-oracion-no-borra-el-barrio-${i + 1}`, about: `«${text}»: la negación está en otra oración y no habla del lugar. Se listan las de Villa Ficticia`, ...off,
         steps: [c(text, lists("Villa Ficticia", "Laurel", ["Rosal"]))] })),
-      // Decisión de Dirección (20/12): se pregunta el barrio antes de asumir una ubicación, y si la aclaración no resuelve la duda, deriva a
-      // una persona. No pregunta por segunda vez ni lista las sucursales de un lugar que no quedó afirmado.
-      ...["En Villa Ficticia no vivo", "No sé bien, por ahí nomás", "Cerca de lo de mi hermana", "En Villa Ficticia tampoco tengo cómo ir", "Ya te dije"].map((answer, i): Conversation => ({
+      // Negada: no se sabe dónde está. No se listan las de ese lugar ni se pregunta: pasa a una persona.
+      ...["¿Qué sucursal me queda cerca? No estoy en Villa Ficticia", "que sucursal tengo cerca?  no vivo en Villa Ficticia", "No soy de Villa Ficticia. ¿Cuál es la sucursal más cercana?", "¿Qué sucursal me queda cerca? En Villa Ficticia no",
+        "En Villa Ficticia no vivo más. ¿Qué sucursal me queda cerca?", "¿Qué sucursal tengo cerca? A Villa Ficticia no voy", "Qué sucursal me queda cerca? Vivía en Villa Ficticia y ya no vivo ahí", "¿Cuál me queda más cerca? En Villa Ficticia no me queda cómodo",
+        "¿Qué sucursal me queda cerca de Calle Caída 10? En Villa Ficticia no tengo auto", "Qué sucursal tengo cerca? Estoy en Villa Ficticia y no tengo cómo moverme", "¿Qué sucursal me queda cerca de Calle Caída 10, Pueblo Inventado, no es en Pueblo Inventado?"].map((text, i): Conversation => ({
+        name: `sin-mapa-una-localidad-negada-o-junto-a-una-negacion-pasa-a-una-persona-${i + 1}`, about: `«${text}»: la localidad está en una oración con una negación. No se asume ninguna: pasa a una persona`, ...off,
+        steps: [c(text, toPerson())] })),
+      // Dos localidades: una negada y otra afirmada, la de la dirección y otra al pasar, una corregida por otra, una u otra.
+      ...["¿Qué sucursal me queda cerca? No estoy en Villa Ficticia, estoy en Pueblo Inventado", "¿Qué sucursal me queda cerca de Calle Melliza 300, Pueblo Inventado; yo trabajo en Villa Ficticia?",
+        "Qué sucursal tengo cerca de Calle Melliza 300, Pueblo Inventado? Mi marido trabaja en Villa Ficticia", "¿Qué sucursal me queda cerca de Calle Melliza 300, Pueblo Inventado, aunque estudio en Villa Ficticia?",
+        "¿Qué sucursal me queda cerca de Calle Melliza 300, Pueblo Inventado, perdón, en Villa Ficticia?", "¿Qué sucursal me queda cerca de Calle Melliza 300, Pueblo Inventado? Digo, Villa Ficticia",
+        "¿Qué sucursal tengo cerca? Ando entre Pueblo Inventado y Villa Ficticia", "Qué sucursal me queda cerca, estoy en Villa Ficticia o en Pueblo Inventado", "¿Cuál me queda cerca de Calle Melliza 300, Pueblo Inventado? La dirección es en Villa Ficticia"].map((text, i): Conversation => ({
+        name: `sin-mapa-dos-localidades-en-la-consulta-pasa-a-una-persona-${i + 1}`, about: `«${text}»: nombra dos localidades (una negada, corregida, al pasar o como alternativa). No se elige entre ellas: pasa a una persona`, ...off,
+        steps: [c(text, toPerson())] })),
+      // Una sola, pero dicha con dudas o como corrección.
+      ...["¿Cuál me queda cerca? Creo que estoy en Villa Ficticia", "¿Qué sucursal me queda cerca? Capaz que Pueblo Inventado", "Qué sucursal tengo cerca, me parece que es Villa Ficticia", "¿Qué sucursal me queda cerca? Villa Ficticia o por ahí",
+        "¿Qué sucursal me queda cerca? Perdón, mejor en Villa Ficticia"].map((text, i): Conversation => ({
+        name: `sin-mapa-una-localidad-dicha-con-dudas-pasa-a-una-persona-${i + 1}`, about: `«${text}»: la localidad no está afirmada sin dudas. Pasa a una persona`, ...off,
+        steps: [c(text, toPerson())] })),
+      // Sin localidad en la consulta: se pregunta el barrio, una vez. Con una respuesta sin dudas, se contesta.
+      ...([["Villa Ficticia", "Villa Ficticia", "Laurel", "Rosal"], ["En Pueblo Inventado", "Pueblo Inventado", "Rosal", "Laurel"]] as const).map(([answer, place, branch, not], i): Conversation => ({
+        name: `sin-mapa-preguntado-el-barrio-una-respuesta-sin-dudas-se-contesta-${i + 1}`, about: `El control: preguntado el barrio, contesta «${answer}». Se listan las sucursales de ahí`, ...off,
+        steps: [c("¿Qué sucursal me queda cerca?", asksWhere()), c(answer, lists(place, branch, [not, "¿En qué barrio"]))] })),
+      // Y si la aclaración no resuelve la duda, pasa a una persona: no pregunta por segunda vez ni lista las sucursales de un lugar que no quedó afirmado.
+      ...["En Villa Ficticia no vivo", "No sé bien, por ahí nomás", "Cerca de lo de mi hermana", "En Villa Ficticia tampoco tengo cómo ir", "Ya te dije", "No sé decirte", "Tal vez Villa Ficticia", "Villa Ficticia o Pueblo Inventado, no sé",
+        "Pueblo Inventado, digo, Villa Ficticia", "¿Y dónde queda la más cercana?", "¿Me decís la dirección de la que tengo cerca?", "¿Me pasás la dirección?", "¿Y dónde queda?"].map((answer, i): Conversation => ({
         name: `sin-mapa-si-la-aclaracion-del-barrio-no-resuelve-deriva-${i + 1}`, about: `Preguntado el barrio, contesta «${answer}»: la duda sigue. Deriva a una persona, sin preguntar de nuevo y sin listar sucursales`, ...off,
-        steps: [c("¿Qué sucursal me queda cerca de Calle Caída 10? En Villa Ficticia no tengo auto", asksWhere()),
-          c(answer, { outcome: "derivacion", pending: ["sucursal más cercana: la indica una persona"], notSays: ["Cerca de", "Laurel", "Rosal", "Ámbar", "¿En qué barrio o localidad"], human: true, geoSent: [] })] })),
-      { name: "sin-mapa-si-la-aclaracion-del-barrio-no-resuelve-deriva-tambien-sin-calle", about: "La misma duda sin una calle en la consulta: preguntado el barrio, la respuesta no lo dice. Deriva", ...off,
-        steps: [c("Qué sucursal tengo cerca? Estoy en Villa Ficticia y no tengo cómo moverme", asksWhere()),
-          c("No sé decirte", { outcome: "derivacion", pending: ["sucursal más cercana: la indica una persona"], notSays: ["Cerca de", "Laurel", "Rosal", "Ámbar", "¿En qué barrio o localidad"], human: true, geoSent: [] })] },
+        steps: [c("¿Qué sucursal me queda cerca?", asksWhere()), c(answer, toPerson())] })),
     ];
   })(),
 

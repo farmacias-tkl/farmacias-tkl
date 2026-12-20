@@ -83,10 +83,15 @@ Un tema fuera de `enabledTopics` no se contesta, y lo que depende de él no corr
   se pueda habilitar sin habilitar la toma de pedidos ni el pedido de comprobante.
 - **La evaluación** corre con todos los temas y con `pedidos_y_pagos` (`eval/cut.ts`): mide qué
   respondería el motor, también los pedidos.
-- **Una localidad en la misma oración que una negación** («En Villa Ficticia no tengo auto») no se
-  toma como ubicación: el agente pregunta el barrio antes de asumirla, una sola vez. Si la
-  respuesta no resuelve la duda, deriva a una persona. No lista sucursales de un lugar que no
-  quedó afirmado.
+- **La sucursal más cercana, sin mapa (regla conservadora de diciembre, decisión de Dirección del
+  20/12).** La lista de sucursales sale solo de **una** localidad dicha sin dudas. Si la localidad
+  está negada o en una oración con una negación («En Villa Ficticia no tengo auto»), corregida
+  («…, perdón, en…»), dicha con dudas («creo que», «capaz»), como alternativa («… o …») o junto a
+  otra localidad, no se asume ninguna y no se pregunta de nuevo: **pasa a una persona**. Si el
+  cliente no dijo ninguna, se le pregunta el barrio una sola vez; si la respuesta no lo dice sin
+  dudas, o es otra pregunta por un lugar, también pasa a una persona (`core/nearness.ts`,
+  `placeDoubt`). La lectura completa de direcciones, correcciones y geolocalización queda para
+  enero, junto con el mapa.
 - **El mapa** no se habilita, tampoco en sombra, hasta resolver el riesgo pendiente de su
   autorización (apagar un uso mientras hay una consulta en curso; lo lleva el frente B).
 

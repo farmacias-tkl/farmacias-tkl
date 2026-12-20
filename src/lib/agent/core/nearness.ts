@@ -78,6 +78,40 @@ export function affirmedPlaceIn(text: string, known: readonly string[]): string 
   return knownPlaceIn(text.split(/[?¿¡]+/).map(affirmed).join(" . "), known);
 }
 
+/** Cuántas veces nombra ese texto ese lugar de la planilla. */
+function timesNamed(text: string, place: string): number {
+  const said = fold(text).split(" ").filter(Boolean), words = fold(place).split(" ").filter(Boolean);
+  if (words.length === 0) return 0;
+  let times = 0;
+  for (let at = 0; at + words.length <= said.length; at++) if (words.every((w, k) => alike(said[at + k], w))) { times++; at += words.length - 1; }
+  return times;
+}
+
+/** Todos los barrios o localidades de la planilla que nombra ese texto, sin repetir. El que está adentro de otro más largo que también nombra, no. */
+export function knownPlacesIn(text: string, known: readonly string[]): string[] {
+  const found = [...new Map(known.filter((place) => timesNamed(text, place) > 0).map((place) => [fold(place), place])).values()];
+  return found.filter((place) => !found.some((other) => other !== place && ` ${fold(other)} `.includes(` ${fold(place)} `)));
+}
+
+/** Decir el lugar con dudas, o corrigiéndose: «creo que», «capaz», «tal vez», «perdón», «digo», «mejor». */
+const UNSURE = /(?<![a-z])(?:quizas?|tal vez|capaz|creo|me parece|puede ser|supongo|calculo|sera|seria|mas o menos|por ahi|ponele|perdon|digo|mejor|corrijo|me equivoque|en realidad|o sea)(?![a-z])/;
+
+/**
+ * ¿Ese texto nombra un lugar de la planilla sin que quede dicho, sin dudas, que es ahí? (Decisión de Dirección, 20/12: la regla
+ * conservadora de diciembre.) Hay duda si nombra dos lugares distintos (uno negado y otro afirmado, uno corregido por otro, uno u otro,
+ * el de la dirección y otro al pasar: no se elige entre ellos), si alguna vez lo nombra en una oración con una negación, si lo dice con
+ * dudas o corrigiéndose, o como alternativa de otra cosa («… o por ahí»). Si no nombra ninguno no hay duda: no dijo dónde.
+ */
+export function placeDoubt(text: string, known: readonly string[]): boolean {
+  const named = knownPlacesIn(text, known);
+  if (named.length === 0) return false;
+  if (named.length > 1) return true;
+  const kept = text.split(/[?¿¡]+/).map(affirmed).join(" . ");
+  if (timesNamed(kept, named[0]) < timesNamed(text, named[0])) return true;
+  const said = fold(text), place = fold(named[0]);
+  return UNSURE.test(said) || ` ${said} `.includes(` ${place} o `) || ` ${said} `.includes(` o ${place} `);
+}
+
 /** Lo que sigue a "cerca de", "estoy en", "por": donde puede estar una calle y altura. Sin signos de pregunta. */
 export function placePartOf(text: string): string {
   const plain = text.replace(/[¿?¡!]/g, " ").replace(/\s+/g, " ").trim();
