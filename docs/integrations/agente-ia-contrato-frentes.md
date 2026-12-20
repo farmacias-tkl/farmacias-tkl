@@ -66,6 +66,30 @@ Los tres interruptores de mapas (cercanía, zona de envío y costo) van a entrar
 `AgentConfig` como un campo opcional nuevo. Hasta que el frente A lo lea, el frente B traduce:
 con alguno prendido, `geolocation` lleva el proveedor; con todos apagados, no va.
 
+### 5. Los permisos por tema: qué cubre cada uno (decisiones de Dirección, 20/12)
+
+Un tema fuera de `enabledTopics` no se contesta, y lo que depende de él no corre.
+
+| Permiso | Qué cubre hoy |
+|---|---|
+| `medios_de_pago` | Informar los medios de pago aceptados. Es un tema seguro y es independiente de los cobros. |
+| `pedidos_y_pagos` | La toma del pedido (leer productos, la ficha, el resumen y la nota para el operador) y los asuntos que resuelve una persona: el pago informado (pedir el comprobante), la cancelación, el aviso de magistrales y el tope de la obra social. |
+| `envios` | El costo y la zona de un envío, la gratuidad de un plan para una dirección, y el mapa para un envío. |
+
+- **Diciembre:** `envios` y `pedidos_y_pagos` deshabilitados, y el mapa apagado (cercanía, zona y
+  tarifa). Con `pedidos_y_pagos` deshabilitado tampoco se sugiere el aviso de magistrales, porque
+  comparte permiso con el pedido de comprobante. Dirección lo aceptó para diciembre.
+- **Pendiente para enero:** separar esos permisos, para que el aviso de magistrales (informativo)
+  se pueda habilitar sin habilitar la toma de pedidos ni el pedido de comprobante.
+- **La evaluación** corre con todos los temas y con `pedidos_y_pagos` (`eval/cut.ts`): mide qué
+  respondería el motor, también los pedidos.
+- **Una localidad en la misma oración que una negación** («En Villa Ficticia no tengo auto») no se
+  toma como ubicación: el agente pregunta el barrio antes de asumirla, una sola vez. Si la
+  respuesta no resuelve la duda, deriva a una persona. No lista sucursales de un lugar que no
+  quedó afirmado.
+- **El mapa** no se habilita, tampoco en sombra, hasta resolver el riesgo pendiente de su
+  autorización (apagar un uso mientras hay una consulta en curso; lo lleva el frente B).
+
 ## Qué no hace cada uno
 
 - El frente A no importa nada de `runtime/` (salvo `turn.ts`), de `channel/` ni de la base.

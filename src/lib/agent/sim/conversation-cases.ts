@@ -1109,6 +1109,15 @@ export const CONVERSATIONS: Conversation[] = [
       ...["¿Cuál me queda más cerca? Vivo en Villa Ficticia, no manejo", "Estoy en Villa Ficticia. No tengo auto. ¿Qué sucursal me queda cerca?"].map((text, i): Conversation => ({
         name: `sin-mapa-una-negacion-en-otra-oracion-no-borra-el-barrio-${i + 1}`, about: `«${text}»: la negación está en otra oración. Se listan las de Villa Ficticia`, ...off,
         steps: [c(text, lists("Villa Ficticia", "Laurel", ["Rosal"]))] })),
+      // Decisión de Dirección (20/12): se pregunta el barrio antes de asumir una ubicación, y si la aclaración no resuelve la duda, deriva a
+      // una persona. No pregunta por segunda vez ni lista las sucursales de un lugar que no quedó afirmado.
+      ...["En Villa Ficticia no vivo", "No sé bien, por ahí nomás", "Cerca de lo de mi hermana", "En Villa Ficticia tampoco tengo cómo ir", "Ya te dije"].map((answer, i): Conversation => ({
+        name: `sin-mapa-si-la-aclaracion-del-barrio-no-resuelve-deriva-${i + 1}`, about: `Preguntado el barrio, contesta «${answer}»: la duda sigue. Deriva a una persona, sin preguntar de nuevo y sin listar sucursales`, ...off,
+        steps: [c("¿Qué sucursal me queda cerca de Calle Caída 10? En Villa Ficticia no tengo auto", asksWhere()),
+          c(answer, { outcome: "derivacion", pending: ["sucursal más cercana: la indica una persona"], notSays: ["Cerca de", "Laurel", "Rosal", "Ámbar", "¿En qué barrio o localidad"], human: true, geoSent: [] })] })),
+      { name: "sin-mapa-si-la-aclaracion-del-barrio-no-resuelve-deriva-tambien-sin-calle", about: "La misma duda sin una calle en la consulta: preguntado el barrio, la respuesta no lo dice. Deriva", ...off,
+        steps: [c("Qué sucursal tengo cerca? Estoy en Villa Ficticia y no tengo cómo moverme", asksWhere()),
+          c("No sé decirte", { outcome: "derivacion", pending: ["sucursal más cercana: la indica una persona"], notSays: ["Cerca de", "Laurel", "Rosal", "Ámbar", "¿En qué barrio o localidad"], human: true, geoSent: [] })] },
     ];
   })(),
 
