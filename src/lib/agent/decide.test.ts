@@ -1629,6 +1629,30 @@ test("compuerta clínica, tercera pasada (23/12): cuánto, cada cuánto o cómo 
   assert.notEqual(discount.decision.reason, "CLINICAL_QUESTION");
 });
 
+test("compuerta clínica, cuarta pasada (20/12, confirmación conjunta): cómo o cuándo se da, se aplica o se usa un producto nombrado por su marca es clínica, y «le dé» separado es el verbo dar", async () => {
+  // Un nombre de marca no está en ninguna lista. Se reconoce por cómo está dicho: va sin artículo, o con mayúscula en el medio de la
+  // oración, o dice a quién se le da («le», «se», «me pongo»). Ante la duda es clínica.
+  for (const text of ["¿Cómo se usa Inventol?", "como uso inventol", "¿cómo me pongo Inventina?", "¿Cuándo le doy Inventol al nene?", "¿Cómo le doy el Inventol?", "¿cuándo se coloca la Inventina?",
+    "¿Cómo uso el Inventol?", "¿De qué manera aplico la Inventina Forte?", "¿En qué momento le pongo Inventol?", "¿cómo se da el inventol a un bebé?", "¿Cómo me aplico la inventina?", "¿Cómo les doy Inventol a los chicos?",
+    // «Dé» y «den» separados de su pronombre.
+    "¿A qué hora conviene que le dé las gotas?", "¿Cuándo conviene que se lo dé?", "¿En qué momento conviene que le dé Inventol?", "¿Cómo conviene que se la den?", "¿Cuándo hay que hacer que le den el antibiótico?",
+    // Con otra pregunta al lado, la clínica sigue siendo clínica.
+    "¿Cómo se usa Inventol? ¿Aceptan Obra Social Alfa?", "¿Hasta qué hora abren? ¿Y cómo le doy Inventol?", "¿Hasta cuándo puedo usar Inventol?"]) assert.equal(asksClinical(text), true, text);
+  // Lo que se usa, se da o se pone en una farmacia y no es un medicamento: lo dice la palabra, o lo que la sigue («de la obra social»).
+  // Y lo que hace la farmacia («usan», «das», «le dan») no es darle un medicamento a alguien.
+  for (const text of ["¿Hasta cuándo puedo usar mi credencial de Obra Social Alfa?", "¿Hasta cuándo puedo usar la credencial?", "¿Cómo uso la app?", "¿Cómo se usa la credencial digital?", "¿Cómo les doy el número de afiliado?",
+    "¿Cómo le doy el número de la receta?", "¿Cuánto sale la de 500?", "No sé de qué obra social es, ¿cómo averiguo?", "¿Cuándo le dan el alta?", "¿Cómo uso los puntos de la tarjeta?", "¿Cómo pongo el carnet de la prepaga?",
+    "¿Cómo usan Mercado Pago?", "¿Cuándo das turnos?", "¿Cómo te doy el carnet?", "¿Cómo se pone la dirección?", "¿Cuándo me das el ticket?", "¿Cómo uso mi cuenta?", "COMO PONGO MI DIRECCION", "¿Cuándo le dan el resultado a mi mamá?"]) assert.equal(asksClinical(text), false, text);
+  // En la conversación: la pregunta clínica pasa a una persona aunque al lado haya una consulta de un tema seguro, y no sale ningún texto.
+  for (const text of ["¿Cómo se usa Inventol? ¿Trabajan con Obra Social Alfa?", "¿A qué hora cierran hoy? ¿Y cómo le doy Inventol al nene?", "¿Aceptan Obra Social Alfa? ¿A qué hora conviene que le dé las gotas?"]) {
+    const d = (await run([c(0, text)], HAPPY)).decision;
+    assert.deepEqual([d.action, d.reason, d.text], ["derive", "CLINICAL_QUESTION", null], text);
+  }
+  // Y la que no es clínica se sigue contestando.
+  const card = (await run([c(0, "¿Hasta cuándo puedo usar mi credencial de Obra Social Alfa? ¿A qué hora cierran hoy?")], HAPPY)).decision;
+  assert.notEqual(card.reason, "CLINICAL_QUESTION");
+});
+
 test("clase 1 (Dirección, 21/12): «cada cuánto se toma» es una consulta clínica, con o sin las horas; cada cuánto pasa otra cosa, no", async () => {
   for (const text of ["cada cuánto se toma", "¿Cada cuanto lo tomo?", "cada cuánto tiempo se toma?", "y cada cuánto se lo doy al nene", "cada cuanto hay que aplicarla", "cada cuántas horas", "cada cuantos dias se aplica", "cada cuánto me lo pongo"]) assert.equal(asksClinical(text), true, text);
   for (const text of ["cada cuánto reponen stock", "cada cuánto pasa el cadete", "¿cada cuánto hacen envíos?", "cada cuánto cambian las promos"]) assert.equal(asksClinical(text), false, text);

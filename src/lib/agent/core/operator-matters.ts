@@ -107,6 +107,10 @@ const CLINICAL = word(
  *     suministrar e ingerir son de un medicamento salvo que el complemento diga otra cosa (un pedido, un turno, la presión). Dar, aplicar,
  *     poner, usar y colocar son de cualquier cosa («¿cómo aplico el descuento?», «¿cómo te doy la receta?»): cuentan con un medicamento
  *     nombrado o, sin complemento, con el pronombre de lo que se da («¿cuánto le doy?», «¿cómo se lo pongo?»).
+ *  4. Un producto dicho por su MARCA no está en ninguna lista. Con esos verbos se lo reconoce por cómo está dicho: va sin artículo
+ *     («¿cómo se aplica Fulanol?»), o con mayúscula en el medio de la oración («¿cómo uso el Fulanol?»), o la oración dice a quién se le da
+ *     («¿cuándo le doy el fulanol?», «¿cómo me pongo la fulanina?», «¿cómo se usa el fulanol?»). Lo que no es un medicamento lo dice la
+ *     palabra o lo que la sigue («mi credencial de la obra social»). Ante la duda es clínica.
  *
  * Con una pregunta fuerte, cualquier verbo de esos cuenta salvo que el complemento sea claramente otra cosa: ante la duda es clínica y pasa
  * a una persona. «Toman», «aplican», «dan» sin «se» son de la farmacia («¿toman tarjeta?», «¿cuándo dan turnos?»).
@@ -130,7 +134,12 @@ const NOT_AN_OBJECT = new Set(["a", "al", "de", "del", "en", "con", "por", "para
 /** Un medicamento, dicho por su forma. Un nombre comercial no se puede reconocer: por eso, ante la duda, decide el verbo. */
 const MEDICINE = /^(?:jarabes?|gotas?|gotitas?|pastillas?|comprimidos?|capsulas?|cremas?|pomadas?|unguentos?|gel|geles|locion(?:es)?|spray|aerosol(?:es)?|inhalador(?:es)?|puff|parches?|ovulos?|supositorios?|ampollas?|inyeccion(?:es)?|inyectables?|antibioticos?|remedios?|medicamentos?|medicacion|medicinas?|analgesicos?|suspension|tabletas?|grageas?|colirios?|insulinas?|anticonceptiv[oa]s?|antiinflamatorios?|antialergicos?|antifebril(?:es)?|antitermicos?|dosis)$/;
 /** Lo que se toma, se da o se aplica y no es un medicamento. */
-const NOT_A_MEDICINE = /^(?:pedidos?|encargos?|turnos?|tarjetas?|presion|colectivo|taxi|subte|tren|datos|orden|ordenes|recetas?|muestras?|efectivo|transferencias?|debito|credito|obras?|prepagas?|vacunas?|descuentos?|cupon(?:es)?|promocion(?:es)?|promos?|beneficios?|reintegros?|codigos?)$/;
+const NOT_A_MEDICINE = /^(?:pedidos?|encargos?|turnos?|tarjetas?|presion|colectivo|taxi|subte|tren|datos|orden|ordenes|recetas?|muestras?|efectivo|transferencias?|debito|credito|obras?|prepagas?|vacunas?|descuentos?|cupon(?:es)?|promocion(?:es)?|promos?|beneficios?|reintegros?|codigos?|credencial(?:es)?|carnets?|app|aplicacion(?:es)?|cuentas?|direccion(?:es)?|numeros?|puntos|billeteras?|qr|tickets?|facturas?|comprobantes?)$/;
+/** «Dé», «den», «demos» sueltos son el verbo dar si van detrás de su pronombre: «le dé», «se lo den». («La de 500», «no sé de qué» no.) */
+const BARE_GIVE = /^(?:de|den|demos)$/;
+const DATIVE = new Set(["le", "les"]);
+const ACCUSATIVE = new Set(["lo", "la", "los", "las"]);
+const BEFORE_ACCUSATIVE = new Set(["se", "me", "te", "nos"]);
 const FREQUENCY = /(?<![a-z])(?:cada cuant[oa]s?|cuantas veces|con que frecuencia)(?![a-z])/;
 const DOSE_OR_FREQUENCY = /(?<![a-z])(?:cada cuant[oa]s?|cuantas veces|con que frecuencia|cuant[oa]s? (?:gotas|gotitas|comprimidos|pastillas|capsulas|cucharadas|cucharaditas|ml|mg|miligramos|mililitros|dias|horas|semanas|meses|tiempo)|por cuant[oa]s?|durante cuant[oa]s?|que (?:cantidad|dosis)|cuanta cantidad|hasta cuando|en ayunas|antes o despues de comer|con (?:la |las )?comidas?)(?![a-z])/;
 const HOW_OR_WHEN = /(?<![a-z])(?:como|cuando|cuant[oa]s?|a que hora|en que momento|de que (?:forma|manera)|debo|debe|deberia|deberiamos|tengo que|tiene que|tendria que|hay que|habria que|conviene|convendria|es seguro|sigo|seguir|dejo de|dejar de)(?![a-z])/g;
@@ -142,7 +151,8 @@ const UNIT = /^(?:ml|mg|cc|miligramos|mililitros|unidades)$/;
 /** Hasta cuántas palabras puede haber entre «cómo» o «cuándo» y el verbo: «¿a qué hora conviene que se lo dé?». Sin una coma en el medio. */
 const MAX_BETWEEN = 5;
 
-function clinicalClause(clause: string): boolean {
+/** `cased`: la misma cláusula, letra por letra, con las mayúsculas como las escribió el cliente. */
+function clinicalClause(clause: string, cased: string = clause): boolean {
   if (ONLY_A_DOSE.test(clause)) return true;
   const amount = AMOUNT_TO_SOMEONE.exec(clause);
   if (amount && (MEDICINE.test(amount[1]) || UNIT.test(amount[1]))) return true;
@@ -156,7 +166,9 @@ function clinicalClause(clause: string): boolean {
     // La palabra entera, o sin los pronombres pegados: «darselo» es «dar» con «se» y «lo».
     // Primero sin los pronombres: «darselas» entera también parece una forma de «dar», y se perdería a quién.
     const forms: Array<{ base: string; pronouns: string[] }> = [...(split ? [{ base: split[1], pronouns: [split[2], ...(split[3] ? [split[3]] : [])] }, ...(split[3] ? [{ base: split[1] + split[2], pronouns: [split[3]] }] : [])] : []), { base: word, pronouns: [] }];
-    const found = forms.map((f) => ({ ...f, specific: SPECIFIC_VERB.test(f.base), generic: GENERIC_VERB.test(f.base) || (f.pronouns.length > 0 && ONLY_WITH_PRONOUN.test(f.base)) })).find((f) => f.specific || f.generic);
+    // «Le dé», «se lo den»: el verbo suelto, con su pronombre adelante.
+    const afterPronoun = BARE_GIVE.test(word) && i > 0 && (DATIVE.has(words[i - 1].text) || (ACCUSATIVE.has(words[i - 1].text) && i > 1 && BEFORE_ACCUSATIVE.has(words[i - 2].text)));
+    const found = forms.map((f) => ({ ...f, specific: SPECIFIC_VERB.test(f.base), generic: GENERIC_VERB.test(f.base) || (f.pronouns.length > 0 && ONLY_WITH_PRONOUN.test(f.base)) || (f.pronouns.length === 0 && afterPronoun) })).find((f) => f.specific || f.generic);
     if (!found) continue;
     // Los pronombres que lo acompañan: pegados, o antes del verbo y de lo que lo auxilia («se lo debo dar»).
     const pronouns = [...found.pronouns];
@@ -167,7 +179,15 @@ function clinicalClause(clause: string): boolean {
     let k = i + 1, object: string | null = null;
     if (k < words.length && !NOT_AN_OBJECT.has(words[k].text) && !/^\d/.test(words[k].text)) { while (k < words.length && ARTICLE.has(words[k].text)) k++; object = k < words.length && !NOT_AN_OBJECT.has(words[k].text) ? words[k].text : null; }
     if (object !== null && MEDICINE.test(object)) return true;
-    const other = object !== null && NOT_A_MEDICINE.test(object);
+    // Sin artículo entre el verbo y lo que se da: así se dice una marca («¿cómo uso Fulanol?»).
+    const bare = object !== null && k === i + 1;
+    // Con mayúscula en el medio de la oración (y no toda en mayúsculas): un nombre.
+    const named = object !== null && /^[A-Z][a-z]/.test(cased.slice(words[k].at, words[k].at + 2));
+    // Lo que sigue a lo que se da dice de qué es: «mi credencial de la obra social», «los puntos de la tarjeta». Un nombre no se mira así.
+    let of = k + 1;
+    const about = object !== null && !named && !found.specific && of < words.length && (words[of].text === "de" || words[of].text === "del")
+      && (() => { for (of++; of < words.length && ARTICLE.has(words[of].text); of++); return of < words.length && NOT_A_MEDICINE.test(words[of].text); })();
+    const other = object !== null && (NOT_A_MEDICINE.test(object) || about);
     // «Toman», «aplican», «dan», «me lo dan»: la farmacia. Cuentan con «se» («¿cómo se toman?») o si dice a quién o qué («¿cuánto le dieron?»).
     if (found.pronouns.length === 0 && /(?:an|en|ron)$/.test(found.base) && !pronouns.includes("se") && (pronouns.length === 0 || pronouns.includes("me") || pronouns.includes("nos"))) continue;
     // Con una pregunta de dosis o de frecuencia en la cláusula, cualquier forma del verbo cuenta. Ante la duda, es clínica.
@@ -176,13 +196,28 @@ function clinicalClause(clause: string): boolean {
     if (!asked.some((end) => end <= words[i].at && !clause.slice(end, words[i].at).includes(",") && (clause.slice(end, words[i].at).match(/[a-z0-9]+/g) ?? []).length <= MAX_BETWEEN)) continue;
     if (found.specific) { if (!other) return true; continue; }
     if (object === null && (medicineSaid || pronouns.some((p) => OF_THE_MEDICINE.has(p)))) return true;
+    // Algo que no se sabe qué es, con un verbo de cualquier cosa. «Te doy» es a la farmacia.
+    if (object === null || other || pronouns.includes("te")) continue;
+    // Lo que hace la farmacia: «usan», «le dan», «das», «me das», «me da».
+    const they = found.pronouns.length === 0 && /(?:an|en|ron)$/.test(found.base);
+    const you = found.pronouns.length === 0 && /^(?:das|pones|usas|aplicas|colocas)$/.test(found.base);
+    const mine = /(?:o|oy|r|ndo)$/.test(found.base);
+    // A quién se le da: «se usa», «le doy», «me pongo».
+    const receiver = pronouns.includes("se") || (!they && !you && (pronouns.includes("le") || (pronouns.includes("me") && mine)));
+    if (receiver || (!they && !you && (bare || named))) return true;
   }
   // «¿Cada cuánto va el jarabe?»: la frecuencia de un medicamento, con cualquier verbo.
   return FREQUENCY.test(clause) && medicineSaid;
 }
 const plainClause = (text: string): string => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/\s+/g, " ").trim();
 /** ¿Ese texto hace una consulta clínica, por palabras? Los espacios de más y los saltos de línea no cambian nada. */
-export const asksClinical = (text: string): boolean => CLINICAL.test(text.replace(/\s+/g, " ")) || plainClause(text).split(/[.?!;:]+/).some(clinicalClause);
+export const asksClinical = (text: string): boolean => {
+  if (CLINICAL.test(text.replace(/\s+/g, " "))) return true;
+  const plain = plainClause(text).split(/[.?!;:]+/);
+  // La misma cláusula con sus mayúsculas, letra por letra. Si pasar a minúsculas cambió el largo, no se miran las mayúsculas.
+  const cased = text.normalize("NFD").replace(/\p{M}/gu, "").replace(/\s+/g, " ").trim().split(/[.?!;:]+/);
+  return plain.some((clause, i) => clinicalClause(clause, cased[i]?.length === clause.length ? cased[i] : clause));
+};
 /** ¿Ese texto pide cancelar, por palabras? Aunque nombre además otro asunto. */
 export const saysCancellation = (text: string): boolean => MATTER_WORDS.some(([matter, rx]) => matter === "cancelacion" && rx.test(text));
 
