@@ -94,6 +94,32 @@ test("con una persona asignada el agente calla: la compuerta lo ve en la foto", 
   assert.equal(runGates(s).action, "silent");
 });
 
+test("un mensaje saliente sin remitente identificable no es de una persona: queda como de autor desconocido, y el agente calla y lo deja para una persona", () => {
+  const clinical = message("CUSTOMER", 1, "¿Cada cuánto le doy el jarabe?");
+  const later = message("CUSTOMER", 9, "¿a qué hora abren?");
+  // Guardado como de un operador, sin el remitente de Emozion y sin un usuario de la plataforma: no se sabe quién lo mandó.
+  const orphan = buildRuntimeSnapshot(conversation(), [clinical, message("OPERATOR", 5, "Mensaje automático"), later], settings(), at(10));
+  assert.ok(orphan);
+  assert.deepEqual(orphan.messages.map((m) => m.author), ["customer", "unknown", "customer"]);
+  // No cuenta como que una persona contestó (no es HUMAN_WROTE), y no sale nada: pasa a una persona.
+  const gate = runGates(orphan);
+  assert.deepEqual([gate.action, "reason" in gate ? gate.reason : null], ["silent", "UNKNOWN_PARTY"]);
+  // También si es una nota privada, o si quedó en la conversación de antes.
+  const note = buildRuntimeSnapshot(conversation(), [clinical, message("OPERATOR", 5, "nota", { isPrivate: true }), later], settings(), at(10));
+  assert.equal(note?.messages[1].author, "unknown");
+  // El control: con el remitente de Emozion, o enviado por un usuario desde la plataforma, es de una persona.
+  for (const over of [{ externalSenderId: "165" }, { senderUserId: "user-1" }]) {
+    const human = buildRuntimeSnapshot(conversation(), [clinical, message("OPERATOR", 5, "Ya te contesto", over), later], settings(), at(10));
+    assert.ok(human);
+    assert.deepEqual(human.messages.map((m) => m.author), ["customer", "operator", "customer"]);
+    const said = runGates(human);
+    assert.equal("reason" in said ? said.reason : null, "HUMAN_WROTE");
+  }
+  // El menú y el agente, que llegan como BOT, no cambian.
+  const bots = buildRuntimeSnapshot(conversation(), [clinical, message("BOT", 5, "menú", { externalSenderId: "1" }), message("BOT", 6, "agente", { externalSenderId: "133" }), later], settings(), at(10));
+  assert.deepEqual(bots?.messages.map((m) => m.author), ["customer", "bot", "agent", "customer"]);
+});
+
 test("el tramo empieza en la última reapertura; sin reapertura, en el primer mensaje", () => {
   const rows = [message("CUSTOMER", 1, "hola"), message("CUSTOMER", 50, "otra consulta")];
   assert.equal(buildRuntimeSnapshot(conversation(), rows, settings(), at(51))?.segmentStartAt?.getTime(), at(1).getTime());
@@ -101,7 +127,7 @@ test("el tramo empieza en la última reapertura; sin reapertura, en el primer me
 });
 
 test("el mensaje que reabre la conversación llega antes que el cambio de estado: es del tramo nuevo", () => {
-  const rows = [message("CUSTOMER", 1, "hola"), message("OPERATOR", 5, "listo"), message("CUSTOMER", 39, "otra consulta")];
+  const rows = [message("CUSTOMER", 1, "hola"), message("OPERATOR", 5, "listo", { externalSenderId: "165" }), message("CUSTOMER", 39, "otra consulta")];
   const s = buildRuntimeSnapshot(conversation({ reopenedAt: at(40), closedBeforeReopenAt: at(10) }), rows, settings(), at(41));
   assert.equal(s?.segmentStartAt?.getTime(), at(39).getTime());
   // Sin nada del cliente entre el cierre y la reapertura, vale la reapertura.

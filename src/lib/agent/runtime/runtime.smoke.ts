@@ -1699,6 +1699,23 @@ async function main() {
       const t = await turns("dc6e");
       assert.equal(t.length, 1); assert.equal(t[0].triggerMessageId, m); assert.equal(t[0].status, "DECIDIDO"); assert.ok(t[0].text);
     });
+    await check("un mensaje saliente sin remitente identificable no cuenta como que contestó una persona: el agente calla por autor desconocido; con el remitente de un operador, calla porque escribió una persona", async () => {
+      await settle();
+      await open("dc6u"); await say("dc6u", "CUSTOMER", 56, "¿Cada cuánto le doy el jarabe?", false);
+      const orphan = await say("dc6u", "OPERATOR", 57, "Mensaje automático");
+      await say("dc6u", "CUSTOMER", 58, PROMO);
+      await runConversation("dc6u", workerFor("dc6u", production()));
+      const t = await turns("dc6u");
+      assert.equal(t.length, 1); assert.equal(t[0].reason, "UNKNOWN_PARTY"); assert.equal(t[0].text, null);
+      // El mismo mensaje con el remitente de Emozion de un operador: es de una persona.
+      await open("dc6v"); await say("dc6v", "CUSTOMER", 56, "¿Cada cuánto le doy el jarabe?", false);
+      const human = await say("dc6v", "OPERATOR", 57, "Ya te contesto");
+      await x(`UPDATE "ConversationMessage" SET "externalSenderId" = '165' WHERE id = $1`, human);
+      await say("dc6v", "CUSTOMER", 58, PROMO);
+      await runConversation("dc6v", workerFor("dc6v", production()));
+      assert.equal((await turns("dc6v"))[0].reason, "HUMAN_WROTE");
+      assert.ok(orphan !== human);
+    });
     await check("se perdió el aviso de un mensaje con texto y pausa, y detrás entra uno vacío sin ella: el aviso del segundo no borra la pausa del primero", async () => {
       await settle();
       await open("dc7"); const a = await say("dc7", "CUSTOMER", 57, PROMO, false); const b = await say("dc7", "CUSTOMER", 58, "", false);

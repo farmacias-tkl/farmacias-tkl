@@ -444,7 +444,7 @@ export async function loadConversation(db: RuntimeDb, conversationId: string): P
   const row = found[0];
   if (row === undefined || row.total > MAX_CONVERSATION_MESSAGES) return null;
   const messages = await db.$queryRawUnsafe<RuntimeMessage[]>(
-    `SELECT m.id, m.author::text AS author, m."isPrivate", m.body, m."sentAt", m."createdAt", m."externalSenderId", m."externalMessageId",
+    `SELECT m.id, m.author::text AS author, m."isPrivate", m.body, m."sentAt", m."createdAt", m."externalSenderId", m."senderUserId", m."externalMessageId",
        COALESCE(m."mediaType", (SELECT f."mediaType" FROM "ConversationAttachment" f WHERE f."messageId" = m.id ORDER BY f.id LIMIT 1),
          CASE WHEN m."mediaUrl" IS NOT NULL OR EXISTS (SELECT 1 FROM "ConversationAttachment" f WHERE f."messageId" = m.id) THEN '' END) AS "attachmentType"
      FROM "ConversationMessage" m WHERE m."conversationId" = $1 ORDER BY m."sentAt", m."createdAt", m.id LIMIT ${MAX_CONVERSATION_MESSAGES + 1}`,

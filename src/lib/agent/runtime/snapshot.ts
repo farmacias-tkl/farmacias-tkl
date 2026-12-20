@@ -22,6 +22,8 @@ export const UNKNOWN_SCOPE = "desconocido";
 export interface RuntimeMessage extends StoredMessage {
   /** Quién lo mandó en Emozion (el id crudo). Distingue al agente del menú: los dos llegan como BOT. */
   externalSenderId: string | null;
+  /** El usuario de la plataforma que lo envió desde la bandeja (ConversationMessage.senderUserId). `null`: no salió de la plataforma. */
+  senderUserId?: string | null;
   /** Tipo del archivo, si el mensaje trae uno. `null`: sin adjunto. */
   attachmentType: string | null;
   /** El id del mensaje en Emozion: para saber si la pausa que traía un evento es la de este mensaje. No entra a la foto. */
@@ -96,7 +98,12 @@ export function buildRuntimeSnapshot(c: RuntimeConversation, rows: readonly Runt
   const messages: SnapshotMessage[] = toSnapshotMessages(rows).map((m) => {
     const row = byId.get(m.id) as RuntimeMessage;
     const own = m.author === "bot" && settings.agentSenderId !== null && row.externalSenderId === settings.agentSenderId;
-    return { ...m, author: own ? "agent" : m.author, attachment: attachmentKind(row.attachmentType) };
+    // Un saliente sin remitente identificable: la ingesta lo guarda como de un operador porque no sabe de quién es (emozion-mappers.ts,
+    // mapAuthor). No hay evidencia de que lo haya escrito una persona: para el motor es de autor desconocido. Así no cuenta como una
+    // respuesta humana (no da por contestada una consulta clínica) y el agente calla y lo deja para una persona (compuerta 5).
+    // Un operador de verdad llega con su remitente de Emozion, o con el usuario de la plataforma que lo envió desde la bandeja.
+    const orphan = m.author === "operator" && row.externalSenderId === null && (row.senderUserId ?? null) === null;
+    return { ...m, author: own ? "agent" : orphan ? "unknown" : m.author, attachment: attachmentKind(row.attachmentType) };
   });
   const trigger = [...messages].reverse().find((m) => m.author === "customer" && !m.isInternalNote && ((m.text ?? "").trim() !== "" || m.attachment !== null));
   if (trigger === undefined) return null;
