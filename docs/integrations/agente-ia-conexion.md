@@ -127,6 +127,13 @@ momento de preguntar). Es la misma regla que frena la evaluación (`eval/assembl
      que vuelve a leer todo antes de enviar (B3); en sombra no se publica nada.
 - **Un asignado del que no se sabe el tipo frena igual que una persona**, también si aparece en la
   base en el medio de una decisión: no se supone que es un bot.
+- **Un mensaje saliente sin remitente identificable no es de una persona.** La ingesta lo guarda
+  como de un operador porque no sabe de quién es. Al armar la foto, un mensaje así (sin el
+  remitente de Emozion y sin el usuario de la plataforma que lo envió desde la bandeja) queda
+  como de autor desconocido: no cuenta como una respuesta humana (no da por contestada una
+  consulta clínica) y el agente calla y lo deja para una persona (`snapshot.ts`; compuerta 5 del
+  motor). Límite: si el remitente trae un id pero un tipo que no se reconoce, sigue contando como
+  de un operador; distinguirlo necesita guardar el tipo.
 - **Una persona en el evento se entiende igual que en la ingesta** (`hasPersonAssignee`): un asignado
   que no es un bot, aunque el evento no diga de qué tipo es. No se supone que no hay nadie.
 - **El mapa:** antes de cada consulta se mira primero que los usos del mapa sigan como cuando empezó
