@@ -108,9 +108,23 @@ momento de preguntar). Es la misma regla que frena la evaluación (`eval/assembl
      que la ingesta termine, que es lo normal; el barrido no espera, vuelve en la pasada siguiente.
      Un aviso de entrega (`message_updated`) no cuenta: no trae nada que cambie una decisión. El
      barrido informa cuántas conversaciones dejó para después por esto (`behind`).
+     **Lo que se leyó antes de una espera no vale después de ella.** Si hubo que esperar y la base
+     se puso al día, la conversación se lee de nuevo (la ingesta pudo aplicar una pausa, una
+     persona u otro mensaje), y la autorización de cada salida al modelo (el agente prendido y la
+     prueba de fuga aprobada) se comprueba de nuevo antes de cada lectura del estado: entre la
+     comprobación y la salida no queda ninguna espera (`store.ts`, `settledAfter`; `worker.ts`,
+     `upToDate`).
   6. **Se pregunta con cada foto, no solo al empezar:** antes de decidir, antes de decidir de nuevo
      (si entró otro mensaje en el medio, lo que traía su evento vale para él) y antes de guardar una
      decisión tal cual. Una respuesta que no necesita al modelo pasa por los mismos tres controles.
+     Antes de guardar, además, la conversación tiene que seguir como en la lectura con que se
+     revalidó (estado, asignado, etiquetas y cantidad de mensajes; `store.ts`, `sameAsLoaded`): un
+     cambio que la ingesta recibió y procesó entero mientras se armaba la respuesta no deja ningún
+     evento pendiente, pero la foto ya no vale, y se revalida con una nueva. Después de tres
+     relecturas que quedaron viejas, la decisión queda para la corrida siguiente.
+     Límite conocido: entre esa última comprobación y el guardado no hay un candado sobre la
+     conversación. Un cambio que entre en ese instante queda para el control de la publicación,
+     que vuelve a leer todo antes de enviar (B3); en sombra no se publica nada.
 - **Un asignado del que no se sabe el tipo frena igual que una persona**, también si aparece en la
   base en el medio de una decisión: no se supone que es un bot.
 - **Una persona en el evento se entiende igual que en la ingesta** (`hasPersonAssignee`): un asignado
@@ -172,6 +186,13 @@ Un mensaje se intenta como mucho 3 veces, y el intento se cuenta **antes** de la
 modelo: si el proceso se cae después de una llamada paga, la cuenta ya está hecha. Un reenvío del mismo
 evento no reinicia la cuenta; un mensaje nuevo del cliente tiene la suya. Agotados los intentos, el
 mensaje queda registrado y no se vuelve a tomar.
+
+Una decisión que se posterga porque la base estaba atrasada **no gasta un intento**: se devuelve el
+que se había contado. Postergar no es fallar, y un mensaje postergado varias veces no termina
+descartado sin haberse decidido. Una postergación no se repite sola: mientras la base siga atrasada,
+la corrida siguiente frena antes de llamar al modelo; para postergarse otra vez después de llamarlo
+tiene que entrar otro evento en el medio de esa decisión. Lo que se gastó queda anotado y cuenta
+contra el tope del día.
 
 Límite conocido: la reserva no queda guardada. Si K conversaciones pasan la cuenta en el mismo instante,
 el gasto puede superar el tope, como mucho, en (K − 1) × el costo máximo de una decisión (USD 0,47 en
