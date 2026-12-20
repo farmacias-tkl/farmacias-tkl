@@ -373,6 +373,16 @@ export async function beginAttempt(db: RuntimeDb, conversationId: string, token:
   return Number(rows[0].failures);
 }
 
+/**
+ * Devuelve el intento que se había contado sobre ese mensaje: la decisión se postergó porque la base
+ * estaba atrasada. Postergar no es fallar: no acerca al mensaje a quedar descartado por intentos.
+ */
+export async function undoAttempt(db: RuntimeDb, conversationId: string, token: string, messageId: string | null): Promise<void> {
+  await db.$executeRawUnsafe(
+    `UPDATE "AgentConversationState" SET "failures" = GREATEST("failures" - 1, 0) WHERE "conversationId" = $1 AND "leaseToken" = $2 AND "attemptMessageId" IS NOT DISTINCT FROM $3`,
+    conversationId, token, messageId);
+}
+
 /** Extiende el permiso y vuelve a leer la cola y lo guardado. `null`: el permiso ya no es de quien llama. */
 export async function renew(db: RuntimeDb, conversationId: string, token: string, leaseMs: number): Promise<Claimed | null> {
   const rows = await db.$queryRawUnsafe<Claimed[]>(
@@ -395,6 +405,25 @@ export async function postpone(db: RuntimeDb, conversationId: string, token: str
 
 export async function release(db: RuntimeDb, conversationId: string, token: string): Promise<void> {
   await db.$executeRawUnsafe(`UPDATE "AgentConversationState" SET "leaseToken" = NULL, "leaseUntil" = NULL WHERE "conversationId" = $1 AND "leaseToken" = $2`, conversationId, token);
+}
+
+/**
+ * ¿La conversación sigue como en esa lectura? Mira lo que cambia la ingesta y pesa en una decisión:
+ * el estado, el asignado, las etiquetas (la pausa del operador) y cuántos mensajes tiene. Sirve para
+ * no guardar una decisión tomada con una foto que quedó vieja sin que quedara ningún evento pendiente
+ * (la ingesta recibió y procesó entero un cambio mientras se armaba la respuesta).
+ */
+export async function sameAsLoaded(db: RuntimeDb, conversationId: string, loaded: { conversation: RuntimeConversation; messages: readonly RuntimeMessage[] }): Promise<boolean> {
+  const rows = await db.$queryRawUnsafe<Array<Pick<RuntimeConversation, "status" | "externalAssigneeId" | "externalAssigneeType" | "assignedToUserId" | "externalLabels"> & { total: number }>>(
+    `SELECT c.status::text AS status, c."externalAssigneeId", c."externalAssigneeType", c."assignedToUserId", c."externalLabels",
+       (SELECT count(*)::int FROM "ConversationMessage" m WHERE m."conversationId" = c.id) AS total
+     FROM "Conversation" c WHERE c.id = $1`, conversationId);
+  const row = rows[0];
+  if (row === undefined) return false;
+  const was = loaded.conversation;
+  const labels = (l: readonly string[] | null | undefined) => JSON.stringify([...(l ?? [])]);
+  return row.status === was.status && row.externalAssigneeId === was.externalAssigneeId && row.externalAssigneeType === was.externalAssigneeType
+    && (row.assignedToUserId ?? null) === (was.assignedToUserId ?? null) && labels(row.externalLabels) === labels(was.externalLabels) && Number(row.total) === loaded.messages.length;
 }
 
 /** La conversación como está ahora en la base. Solo lee. `null`: no existe, o tiene demasiados mensajes. */

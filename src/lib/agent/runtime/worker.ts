@@ -23,7 +23,7 @@ import { buildRuntimeSnapshot, type RuntimeMessage, type RuntimeSettings } from 
 import { storedNote } from "./stored-note";
 import { failureCode } from "./failure-code";
 import {
-  ConfigChanged, LeaseLost, MAX_FAILURES, beginAttempt, claim, decidedAsResolved, enteredAt, failTurn, finishTurn, loadConversation, noteUnrecordedCalls, pendingHold, postpone, release, renew, settled,
+  ConfigChanged, LeaseLost, MAX_FAILURES, beginAttempt, claim, decidedAsResolved, enteredAt, failTurn, finishTurn, loadConversation, noteUnrecordedCalls, pendingHold, postpone, release, renew, sameAsLoaded, settled, undoAttempt,
   type Behind, type Hold, type RuntimeRoot, type TurnMode, type TurnRecord,
 } from "./store";
 import { readStoredState, runTurn, type StoredState, type TurnResult } from "./turn";
@@ -208,11 +208,36 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
     if (w.held !== undefined && (w.held.externalMessageId === null || ids.includes(w.held.externalMessageId))) return w.held.why;
     return wait ? settled(() => pendingHold(w.db, conversationId, ids)) : pendingHold(w.db, conversationId, ids);
   };
-  /** Lo mismo, cortando: la pausa o la persona descartan ese mensaje y queda el motivo; la base atrasada lo deja para después. */
-  const guard = async (rows: readonly RuntimeMessage[], triggerId: string, wait = true): Promise<void> => {
-    const hold = await holdOn(rows, triggerId, wait);
+  /**
+   * Lo mismo, cortando: la pausa o la persona descartan ese mensaje y queda el motivo; la base atrasada lo deja para después.
+   * Devuelve si hubo que ESPERAR a que la base se pusiera al día: en ese caso lo que se leyó antes de la espera quedó viejo.
+   */
+  const guard = async (rows: readonly RuntimeMessage[], triggerId: string, wait = true): Promise<boolean> => {
+    let hold = await holdOn(rows, triggerId, false);
+    const waited = hold === "BEHIND" && wait;
+    if (waited) hold = await holdOn(rows, triggerId, true);
     if (hold === "BEHIND") throw new NotSettled();
     if (hold !== null) throw new Skipped(hold);
+    return waited;
+  };
+  /** Cuántas veces se lee la conversación de nuevo si cada lectura quedó vieja. Después, queda para la corrida siguiente. */
+  const REREADS = 3;
+  /**
+   * Lee la conversación (`read`) y comprueba que lo ya recibido no la frena. Si para eso hubo que esperar a que la base se
+   * pusiera al día, lo leído antes de la espera quedó viejo (la ingesta pudo aplicar una pausa, una persona, otro mensaje):
+   * se lee de nuevo, así entre la foto que se usa y esa comprobación no queda ninguna espera. Con `loaded`, además, la
+   * conversación tiene que seguir como en esa lectura: un cambio que la ingesta recibió y procesó entero mientras tanto no
+   * deja ningún evento pendiente, pero la foto ya no vale.
+   */
+  type Read<T> = { value: T; rows: null } | { value: T; rows: readonly RuntimeMessage[]; trigger: string; loaded?: NonNullable<Awaited<ReturnType<typeof loadConversation>>> };
+  const upToDate = async <T>(read: () => Promise<Read<T>>, wait = true): Promise<T> => {
+    for (let reads = 1; ; reads++) {
+      const got = await read();
+      if (got.rows === null) return got.value;
+      const waited = await guard(got.rows, got.trigger, wait);
+      if (!waited && (got.loaded === undefined || await sameAsLoaded(w.db, conversationId, got.loaded))) return got.value;
+      if (reads >= REREADS) throw new NotSettled();
+    }
   };
   /** Cuándo entró el mensaje que se decide, si el contexto lo necesita. */
   const enteredOf = (c: TurnContext, s: ConversationSnapshot) => (c.notBefore == null ? null : enteredAt(w.db, s.triggerMessageId));
@@ -246,14 +271,19 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
         // Se apagó: no se decide nada más. Lo pendiente queda anotado.
         if (isOff(first)) break;
         mode = first.mode;
-        const snapshot = loaded === null ? null : shotOf(loaded, first.settings);
         // La pausa o la persona que traía el evento de ese mensaje pesan más que todo lo demás (que la conversación
         // figure resuelta, que ya se haya decidido, que la respuesta no necesite al modelo): no se decide, y queda el motivo.
-        // Y si la base está atrasada respecto de lo que ya se recibió, no se decide ahora: el trabajo queda anotado.
-        if (snapshot !== null && loaded !== null) {
-          trigger = snapshot.triggerMessageId; attemptOn = trigger; segment = snapshot.segmentStartAt;
-          await guard(loaded.messages, snapshot.triggerMessageId, w.patient !== false);
-        }
+        // Y si la base está atrasada respecto de lo que ya se recibió, no se decide ahora: el trabajo queda anotado. Si
+        // se puso al día mientras se esperaba, la conversación se lee de nuevo: la foto de antes quedó vieja.
+        let firstRead = true;
+        const snapshot = await upToDate<ConversationSnapshot | null>(async () => {
+          const now = firstRead ? loaded : await loadConversation(w.db, conversationId);
+          firstRead = false;
+          const shot = now === null ? null : shotOf(now, first.settings);
+          if (shot === null || now === null) return { value: null, rows: null };
+          trigger = shot.triggerMessageId; attemptOn = trigger; segment = shot.segmentStartAt;
+          return { value: shot, rows: now.messages, trigger: shot.triggerMessageId };
+        }, w.patient !== false);
         // Ese mensaje ya se decidió (un evento repetido)... salvo que se haya decidido cuando la conversación todavía
         // figuraba resuelta y ahora esté abierta: el mensaje que reabre puede llegar antes que el cambio de estado.
         const repeated = snapshot !== null && snapshot.triggerMessageId === claimed.lastTriggerMessageId
@@ -300,16 +330,19 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
               if (!(await next.canSpend())) throw new Skipped("BUDGET");
               context = next;
               used.push(next);
-              const again = await loadConversation(w.db, conversationId);
-              const fresh = again === null ? null : shotOf(again, context.settings);
-              // La conversación ya no se puede leer (no está, o pasó el máximo de mensajes): no se decide con la foto vieja.
-              if (fresh === null || again === null) throw new Skipped("GONE");
-              // Si mientras tanto entró otro mensaje, la decisión nueva es sobre ese: el registro y el intento van contra él.
-              const moved = fresh.triggerMessageId !== trigger;
-              trigger = fresh.triggerMessageId; segment = fresh.segmentStartAt;
+              const before = trigger;
               // La foto es otra: la pausa o la persona que traía el evento del mensaje nuevo frenan igual que al empezar,
-              // también a una respuesta que no necesita al modelo.
-              await guard(again.messages, fresh.triggerMessageId);
+              // también a una respuesta que no necesita al modelo. Si hubo que esperar a la base, se lee de nuevo.
+              const fresh = await upToDate<ConversationSnapshot>(async () => {
+                const again = await loadConversation(w.db, conversationId);
+                const shotNow = again === null ? null : shotOf(again, next.settings);
+                // La conversación ya no se puede leer (no está, o pasó el máximo de mensajes): no se decide con la foto vieja.
+                if (shotNow === null || again === null) throw new Skipped("GONE");
+                trigger = shotNow.triggerMessageId; segment = shotNow.segmentStartAt;
+                return { value: shotNow, rows: again.messages, trigger: shotNow.triggerMessageId };
+              });
+              // Si mientras tanto entró otro mensaje, la decisión nueva es sobre ese: el registro y el intento van contra él.
+              const moved = fresh.triggerMessageId !== before;
               // La configuración pudo cambiar entre la revalidación y esta vuelta: lo que entró antes de la nueva no se decide con ella.
               if (stale(next, fresh, await enteredOf(next, fresh), w.now())) throw new Skipped("STALE");
               if (moved) {
@@ -335,15 +368,18 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
             // Dirección guardó otra configuración mientras se decidía: lo decidido con la anterior no vale, y el
             // mensaje entró antes de la nueva. No se guarda el texto ni se decide de nuevo.
             if (fresh.configVersion !== context.configVersion) throw new Skipped("STALE");
-            const again = await loadConversation(w.db, conversationId);
-            const now = again === null ? null : shotOf(again, fresh.settings);
-            // La conversación ya no está, o quedó sin nada del cliente: no se ejecuta nada.
-            if (now === null || again === null) return { action: "discard", reason: "OTHER_CONVERSATION" };
-            const verdict = revalidate(decision, withOrderForm(now, form), { knowledge: fresh.deps.knowledge, branchNames: fresh.deps.branchNames }, form);
-            // Lo que se va a guardar tal cual: se mira una vez más lo que ya se recibió de esa conversación. Una decisión que no
-            // llamó al modelo (o cuya última salida fue antes) no pasó por el control de cada salida.
-            if (verdict.action === "keep" || verdict.action === "derive") await guard(again.messages, now.triggerMessageId);
-            return verdict;
+            return upToDate<Revalidation>(async () => {
+              const again = await loadConversation(w.db, conversationId);
+              const now = again === null ? null : shotOf(again, fresh.settings);
+              // La conversación ya no está, o quedó sin nada del cliente: no se ejecuta nada.
+              if (now === null || again === null) return { value: { action: "discard", reason: "OTHER_CONVERSATION" }, rows: null };
+              const verdict = revalidate(decision, withOrderForm(now, form), { knowledge: fresh.deps.knowledge, branchNames: fresh.deps.branchNames }, form);
+              // Lo que se va a guardar tal cual: se mira una vez más lo que ya se recibió de esa conversación. Una decisión que no
+              // llamó al modelo (o cuya última salida fue antes) no pasó por el control de cada salida. Y la revalidación vale
+              // solo si la foto con que se hizo sigue siendo la conversación: si la base se puso al día mientras se esperaba, o
+              // la ingesta aplicó un cambio entero mientras tanto (la pausa del operador, una persona), se revalida de nuevo.
+              return verdict.action === "keep" || verdict.action === "derive" ? { value: verdict, rows: again.messages, trigger: now.triggerMessageId, loaded: again } : { value: verdict, rows: null };
+            });
           },
         });
         const done = last as { snapshot: ConversationSnapshot; result: TurnResult } | null;
@@ -375,6 +411,12 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
         if (e instanceof NotSettled) {
           behind = true;
           await keepCount();
+          // Postergar no es fallar: el intento que se había contado se devuelve. Así un mensaje que se posterga varias veces
+          // no termina descartado por intentos sin haberse decidido. La cuenta de intentos corta a un mensaje que hace caer
+          // al proceso una y otra vez; una postergación no se repite sola: mientras la base siga atrasada la corrida siguiente
+          // frena antes de llamar al modelo, y para postergarse otra vez después de llamarlo tiene que entrar otro evento en
+          // el medio de esa decisión. Lo que se gastó queda anotado y cuenta contra el tope del día.
+          if (counted) { try { await undoAttempt(w.db, conversationId, token, attemptOn); } catch { /* queda contado */ } }
           try { await postpone(w.db, conversationId, token); } catch { /* queda donde estaba */ }
           break;
         }

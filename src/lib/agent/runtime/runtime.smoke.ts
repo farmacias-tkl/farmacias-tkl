@@ -1643,6 +1643,62 @@ async function main() {
       const t = await turns("dc6b");
       assert.equal(t.length, 1); assert.equal(t[0].status, "DECIDIDO"); assert.ok(t[0].text, "el saludo tiene texto");
     });
+    await check("mientras se espera a que la base se ponga al día, la ingesta aplica la pausa del operador: la foto de antes ya no vale, y esa respuesta no se guarda", async () => {
+      await settle();
+      await open("dc6p"); await say("dc6p", "CUSTOMER", 58, "Hola");
+      let landed = false;
+      const w: WorkerDeps = { ...workerFor("dc6p", production()), afterDecide: async () => {
+        if (landed) return; landed = true;
+        // Llega el cambio de la conversación (todavía sin procesar). Un instante después la ingesta lo procesa: aplica la pausa.
+        await eventOf("ev-dc6p", "dc6p", "conversation_updated");
+        setTimeout(() => {
+          x(`UPDATE "Conversation" SET "externalLabels" = ARRAY['ia_pausa'] WHERE id = 'dc6p'`)
+            .then(() => x(`UPDATE "WebhookEvent" SET status = 'PROCESSED', payload = 'null'::jsonb WHERE id = 'ev-dc6p'`)).then(() => {}, () => {});
+        }, 350);
+      } };
+      await runConversation("dc6p", w);
+      assert.ok(landed);
+      const t = await turns("dc6p");
+      // El saludo decidido con la conversación sin pausa no quedó como decisión: quedó descartado, con el motivo.
+      assert.equal(t.length, 1); assert.equal(t[0].status, "DESCARTADO"); assert.equal(t[0].checkAction, "discard"); assert.equal(t[0].checkReason, "PAUSED");
+    });
+    await check("mientras se arma la respuesta, la ingesta recibe y procesa entera la pausa del operador (la base nunca figura atrasada): tampoco se guarda", async () => {
+      await settle();
+      await open("dc6d"); await say("dc6d", "CUSTOMER", 58, "Hola");
+      // La pausa queda aplicada justo antes del último control de lo ya recibido: ese control no ve ningún evento pendiente.
+      let armed = false, landed = false;
+      const paused = {
+        $queryRawUnsafe: async (sql: string, ...p: unknown[]) => {
+          if (armed && !landed && /jsonb_agg\(jsonb_build_object\('message'/.test(sql)) { landed = true; await x(`UPDATE "Conversation" SET "externalLabels" = ARRAY['ia_pausa'] WHERE id = 'dc6d'`); }
+          return root.$queryRawUnsafe(sql, ...p);
+        },
+        $executeRawUnsafe: (sql: string, ...p: unknown[]) => root.$executeRawUnsafe(sql, ...p),
+        $transaction: (fn: Parameters<RuntimeRoot["$transaction"]>[0]) => root.$transaction(fn),
+      };
+      await runConversation("dc6d", { ...workerFor("dc6d", production({ db: paused })), afterDecide: async () => { armed = true; } });
+      assert.ok(landed, "la pausa entró antes del último control");
+      const t = await turns("dc6d");
+      assert.equal(t.length, 1); assert.equal(t[0].status, "DESCARTADO"); assert.equal(t[0].checkAction, "discard"); assert.equal(t[0].checkReason, "PAUSED");
+    });
+    await check("una decisión que se posterga porque la base estaba atrasada no gasta un intento: después de tres postergaciones, el mensaje se decide igual", async () => {
+      await settle();
+      await open("dc6e"); const m = await say("dc6e", "CUSTOMER", 58, "Hola");
+      for (let i = 1; i <= 3; i++) {
+        let landed = false;
+        const w: WorkerDeps = { ...workerFor("dc6e", production()), afterDecide: async () => { if (!landed) { landed = true; await eventOf(`ev-dc6e-${i}`, "dc6e", "conversation_updated"); } } };
+        const r = await runConversation("dc6e", w);
+        assert.ok(landed); assert.equal(r.ran && r.behind, true, `postergación ${i}`);
+        assert.deepEqual(await turns("dc6e"), []);
+        // La ingesta lo procesa (no cambió nada de la conversación): la próxima corrida arranca con la base al día.
+        await x(`UPDATE "WebhookEvent" SET status = 'PROCESSED', payload = 'null'::jsonb WHERE id = $1`, `ev-dc6e-${i}`);
+      }
+      // En cada una salió una llamada al modelo: quedó anotada en el consumo, y no como intento fallido.
+      assert.equal((await q<{ n: number }>(`SELECT count(*)::int AS n FROM "AgentModelCall" WHERE "conversationId" = 'dc6e'`))[0].n, 3);
+      assert.equal((await state("dc6e")).failures, 0);
+      await runConversation("dc6e", workerFor("dc6e", production()));
+      const t = await turns("dc6e");
+      assert.equal(t.length, 1); assert.equal(t[0].triggerMessageId, m); assert.equal(t[0].status, "DECIDIDO"); assert.ok(t[0].text);
+    });
     await check("se perdió el aviso de un mensaje con texto y pausa, y detrás entra uno vacío sin ella: el aviso del segundo no borra la pausa del primero", async () => {
       await settle();
       await open("dc7"); const a = await say("dc7", "CUSTOMER", 57, PROMO, false); const b = await say("dc7", "CUSTOMER", 58, "", false);
