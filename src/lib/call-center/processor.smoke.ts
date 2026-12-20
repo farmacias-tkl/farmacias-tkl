@@ -1177,6 +1177,61 @@ async function main() {
       }
       assert.deepEqual(await counts(), before);
     });
+    // ── Por HTTP, el receptor real, con el agente apagado (las variables del agente ausentes, como en el despliegue apagado) ──
+    await check("receptor por HTTP con las variables del agente ausentes: la ingesta de siempre funciona entera, el evento no lleva la marca del agente y las tablas del agente quedan sin filas", async () => {
+      const saved = { ...process.env };
+      process.env.VERCEL_ENV = "production";
+      process.env.EMOZION_WEBHOOK_SECRET = "secreto-de-prueba-inventado";
+      delete process.env.AGENT_RUNTIME_MODE; delete process.env.AGENT_RUNTIME_SWEEP_SECRET; delete process.env.EMOZION_DEBUG_CAPTURE;
+      try {
+        const { POST } = await import("../../app/api/call-center/emozion/webhook/[secret]/route");
+        const { NextRequest } = await import("next/server");
+        const post = (secret: string, body: unknown) => POST(new NextRequest(`https://plataforma.invalid/api/call-center/emozion/webhook/${secret}`, { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" } }), { params: { secret } });
+        const agentTables = (await prisma.$queryRawUnsafe<Array<{ tablename: string }>>(`SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename LIKE 'Agent%' ORDER BY tablename`)).map((t) => t.tablename);
+        assert.ok(agentTables.includes("AgentConversationState") && agentTables.includes("AgentTurn"), "las tablas del agente están");
+        const rowsOf = async () => Object.fromEntries(await Promise.all(agentTables.map(async (t) => [t, Number((await prisma.$queryRawUnsafe<Array<{ n: number }>>(`SELECT count(*)::int AS n FROM "${t}"`))[0].n)] as const)));
+        const before = await rowsOf();
+        const eventsBefore = await prisma.webhookEvent.count();
+        // Con otro secreto no entra nada.
+        assert.equal((await post("otro-secreto", rawMsg({ convId: 39301, msgId: 930000, sourceId: "wamid-http-no", mt: "incoming", content: "no entra", senderId: 555, senderType: null }))).status, 404);
+        assert.equal(await prisma.webhookEvent.count(), eventsBefore);
+        // Un mensaje público del cliente en una conversación nueva, un cambio de estado y una respuesta del operador.
+        const secret = "secreto-de-prueba-inventado";
+        const incoming = await post(secret, rawMsg({ convId: 39301, msgId: 930001, sourceId: "wamid-http-1", mt: "incoming", content: "¿a qué hora abren? (http)", senderId: 555, senderType: null, phone: "+5491100009301" }));
+        assert.equal(incoming.status, 200);
+        const reply = await post(secret, rawMsg({ convId: 39301, msgId: 930002, sourceId: "wamid-http-2", mt: "outgoing", content: "Abrimos a las 8 (http)", senderId: 165, senderType: "user", phone: "+5491100009301" }));
+        assert.equal(reply.status, 200);
+        const events = await prisma.webhookEvent.findMany({ where: { externalConversationId: "39301" }, select: { status: true, payload: true, eventType: true, error: true } });
+        assert.equal(events.length, 2);
+        assert.deepEqual(events.map((e) => e.status), ["PROCESSED", "PROCESSED"]);
+        // Procesado, el evento no guarda nada: ni el contenido ni una marca del agente.
+        for (const e of events) assert.ok(e.payload === null || JSON.stringify(e.payload) === "null", "el evento procesado no guarda contenido ni marca");
+        const conv = await prisma.conversation.findFirst({ where: { externalConversationId: "39301" }, select: { id: true, status: true } });
+        assert.ok(conv, "la conversación quedó creada");
+        const stored = await prisma.conversationMessage.findMany({ where: { conversationId: conv.id }, orderBy: { externalMessageId: "asc" }, select: { author: true, body: true, externalSenderId: true } });
+        assert.deepEqual(stored.map((m) => [m.author, m.body]), [["CUSTOMER", "¿a qué hora abren? (http)"], ["OPERATOR", "Abrimos a las 8 (http)"]]);
+        assert.equal(stored[1].externalSenderId, "165");
+        // El agente no hizo nada: ninguna fila nueva en ninguna de sus tablas (las que hay son de las comprobaciones de más arriba),
+        // y nada anotado para esa conversación.
+        assert.deepEqual(await rowsOf(), before);
+        assert.equal(Number((await prisma.$queryRawUnsafe<Array<{ n: number }>>(`SELECT count(*)::int AS n FROM "AgentConversationState" WHERE "conversationId" = $1`, conv.id))[0].n), 0);
+        assert.equal(Number((await prisma.$queryRawUnsafe<Array<{ n: number }>>(`SELECT count(*)::int AS n FROM "AgentTurn" WHERE "conversationId" = $1`, conv.id))[0].n), 0);
+      } finally {
+        for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+        Object.assign(process.env, saved);
+      }
+    });
+    await check("barrido por HTTP sin su secreto: contesta «no disponible» sin llegar a la base (la base a la que apunta ni siquiera existe)", async () => {
+      // En otro proceso, apuntando a un puerto cerrado: si el barrido tocara la base, fallaría con otro estado.
+      const script = `import("./src/app/api/sync/agent-runtime-sweep/route").then(async (m) => { const ns = await import("next/server"); const NextRequest = ns.NextRequest ?? ns.default.NextRequest; const POST = m.POST ?? m.default.POST; const r = await POST(new NextRequest("https://plataforma.invalid/api/sync/agent-runtime-sweep", { method: "POST", headers: { authorization: "Bearer cualquiera" } })); console.log("ESTADO=" + r.status + " " + JSON.stringify(await r.json().catch(() => null))); });`;
+      const childEnv: Record<string, string | undefined> = { ...process.env, VERCEL_ENV: "production", DATABASE_URL: "postgresql://nadie@127.0.0.1:9/no_existe?connect_timeout=2" };
+      delete childEnv.AGENT_RUNTIME_MODE; delete childEnv.AGENT_RUNTIME_SWEEP_SECRET;
+      const out = execSync(`npx tsx -e ${JSON.stringify(script)}`, { env: childEnv as NodeJS.ProcessEnv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+      assert.match(out, /ESTADO=503 \{"status":"unavailable"\}/);
+      // El control: con el secreto cargado y el pedido bien firmado, el barrido sí va a la base (y ahí falla, porque no existe).
+      const withSecret = execSync(`npx tsx -e ${JSON.stringify(script.replace("Bearer cualquiera", "Bearer secreto-inventado-de-barrido-0123456789"))}`, { env: { ...childEnv, AGENT_RUNTIME_SWEEP_SECRET: "secreto-inventado-de-barrido-0123456789" } as unknown as NodeJS.ProcessEnv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+      assert.match(withSecret, /ESTADO=500/);
+    });
     await check("message_updated con el gate sin aplicar (sin las tablas del agente): procesado, sin error y sin tocar nada", async () => {
       await prisma.$executeRawUnsafe(`DROP TABLE "AgentAction", "AgentTurn", "AgentConversationState"`);
       const before = await counts();
