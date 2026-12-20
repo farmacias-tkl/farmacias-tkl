@@ -18,6 +18,7 @@
  */
 import { DEFAULT_PRESCRIPTION_DOMAINS, HOME_DELIVERY_OPTION, MENU_CLOSING_PREFIX, PICKUP_OPTION } from "../core/gate-patterns";
 import type { AttachmentKind, ConversationSnapshot, OrderMode, SnapshotMessage } from "../core/types";
+import { ORDERS_AND_PAYMENTS_TOPIC } from "../core/operator-matters";
 import { contactNamesOf, toSnapshotMessages, type StoredMessage } from "../leak-test/photo";
 import { EVAL_TOPICS } from "./marks";
 
@@ -34,6 +35,12 @@ export interface EvalStoredMessage extends StoredMessage {
 
 /** Los temas con los que corre la evaluación: todos, para ver qué respondería. */
 export { EVAL_TOPICS };
+/**
+ * Lo que la foto de la evaluación habilita: los temas que se miden y, además, el permiso de pedidos y pagos. Ese no es un
+ * tema que se marque al leer un caso (por eso no está en EVAL_TOPICS), pero el motor lo consulta antes de tomar un pedido:
+ * sin él no arma la ficha ni el resumen, y la evaluación no tendría qué medir.
+ */
+const EVAL_ENABLED: readonly string[] = [...EVAL_TOPICS, ORDERS_AND_PAYMENTS_TOPIC];
 const SCOPE = { provider: "evaluacion", accountId: "cuenta-evaluacion", inboxId: "inbox-evaluacion", channel: "whatsapp" };
 
 export function attachmentKind(type: string | null): AttachmentKind | null {
@@ -140,7 +147,7 @@ export function evalSnapshot(input: { conversationId: string; cut: Cut; frame: E
     segmentStartAt: cut.before[0].at,
     pending: { unconfirmedAgentSend: false, errorFlagged: false },
     masterSwitch: true,
-    config: { mode: "reply", enabledTopics: [...EVAL_TOPICS], scopes: [{ ...SCOPE }], prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS, ...(input.replyStyle === undefined ? {} : { replyStyle: input.replyStyle }) },
+    config: { mode: "reply", enabledTopics: [...EVAL_ENABLED], scopes: [{ ...SCOPE }], prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS, ...(input.replyStyle === undefined ? {} : { replyStyle: input.replyStyle }) },
     branchId: frame.branchId,
     orderMode: frame.orderMode,
     contactNames: contactNamesOf(input.displayName),
