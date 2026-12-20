@@ -123,6 +123,22 @@ export async function settled<T>(read: () => Promise<T | Behind>, wait: (ms: num
   return state;
 }
 
+/**
+ * Como `settled`, para un estado que vale solo junto con OTRA comprobación hecha antes (una
+ * autorización, por ejemplo). Si la base estaba atrasada y hubo que esperar, esa comprobación quedó
+ * vieja: `before` se hace de nuevo antes de CADA lectura del estado, así entre las dos no queda
+ * ninguna espera. Si `before` frena (devuelve algo que no es `null`), devuelve eso.
+ */
+export async function settledAfter<S, T>(before: () => Promise<S | null>, read: () => Promise<T | Behind>, wait: (ms: number) => Promise<void> = (ms) => new Promise((done) => setTimeout(done, ms))): Promise<S | T | Behind> {
+  for (let i = 0; ; i++) {
+    const stop = await before();
+    if (stop !== null) return stop;
+    const state = await read();
+    if (state !== "BEHIND" || i >= BEHIND_TRIES) return state;
+    await wait(BEHIND_WAIT_MS);
+  }
+}
+
 /** Un mensaje con algo adentro (texto o adjunto): lo que la foto toma como disparador (snapshot.ts). */
 const HAS_CONTENT = `(m.body ~ '\\S' OR m."mediaType" IS NOT NULL OR m."mediaUrl" IS NOT NULL OR EXISTS (SELECT 1 FROM "ConversationAttachment" f WHERE f."messageId" = m.id))`;
 const LAST_CUSTOMER = `m.author = 'CUSTOMER' AND NOT m."isPrivate" ORDER BY m."sentAt" DESC, m."createdAt" DESC, m.id DESC LIMIT 1`;

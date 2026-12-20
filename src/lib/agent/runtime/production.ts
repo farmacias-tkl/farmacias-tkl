@@ -46,7 +46,7 @@ import { ENGINE_READS_GEO_SWITCHES } from "./engine-geo";
 import { guardModel } from "./guard";
 import { recoverLostNotes } from "./lost-notes";
 import type { RuntimeRoot } from "./store";
-import { hasPause, heldBack, isMissingAgentTables, pendingConversations, requeueUnnoted, settled, type Hold } from "./store";
+import { hasPause, heldBack, isMissingAgentTables, pendingConversations, requeueUnnoted, settledAfter, type Hold } from "./store";
 import { runtimeMode } from "./trigger";
 import { runConversation, type LeakState, type Off, type Stop, type TurnContext, type WorkerDeps, type WorkerOutcome } from "./worker";
 
@@ -127,13 +127,20 @@ export function workerFor(conversationId: string, p: ProductionDeps, seen?: Seen
     let stopped: Stop | null = null;
     const allowed = async (): Promise<boolean> => {
       if (stopped !== null) return false;
-      let state: Stop | "ok" = await leakGate();
-      // Y que la conversación siga siendo del agente y de esta corrida: si el operador la pausó, la tomó una persona,
-      // entró un mensaje con la pausa cuyo aviso todavía no quedó anotado, o el permiso ya no es de quien decide,
-      // no sale nada más. Si no se puede leer, tampoco. Es lo último que se mira antes de salir.
+      // La autorización (el agente prendido y la prueba de fuga aprobada) y, enseguida, que la conversación siga siendo
+      // del agente y de esta corrida: si el operador la pausó, la tomó una persona, entró un mensaje con la pausa cuyo
+      // aviso todavía no quedó anotado, o el permiso ya no es de quien decide, no sale nada más. Si no se puede leer,
+      // tampoco. Es lo último que se mira antes de salir.
       // Si la base está atrasada respecto de lo ya recibido (un evento sin procesar, una marca pendiente con la pausa), espera
-      // un instante a que se ponga al día; si no, tampoco sale nada, y la decisión no se guarda.
-      if (state === "ok") { try { state = (await settled(() => heldBack(p.db, conversationId, config.agentSenderId, lease?.token))) ?? "ok"; } catch { state = "GONE"; } }
+      // un instante a que se ponga al día y comprueba TODO de nuevo: la autorización pudo retirarse mientras esperaba.
+      // Si no se pone al día, tampoco sale nada, y la decisión no se guarda.
+      let state: Stop | "ok";
+      try {
+        state = (await settledAfter<Stop, Hold | "GONE" | null>(
+          async () => { const leak = await leakGate(); return leak === "ok" ? null : leak; },
+          () => heldBack(p.db, conversationId, config.agentSenderId, lease?.token),
+        )) ?? "ok";
+      } catch { state = "GONE"; }
       if (state !== "ok") stopped = state;
       return state === "ok";
     };
