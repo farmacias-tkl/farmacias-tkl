@@ -32,6 +32,32 @@ export function internalCallbackUrl(value: string | null | undefined): string | 
   return path;
 }
 
+/**
+ * La ruta a la que se vuelve después de entrar, a partir de la que se pidió. Un enlace viejo de la
+ * bandeja traía lo buscado a la vista (`q`: el nombre o el teléfono de un cliente): no se copia a otra
+ * dirección. Se vuelve a la bandeja con los demás filtros.
+ */
+export function pathToReturn(pathname: string, search: string): string {
+  if (pathname !== "/call-center") return pathname + search;
+  const params = new URLSearchParams(search);
+  if (!params.has("q")) return pathname + search;
+  params.delete("q");
+  const rest = params.toString();
+  return rest ? `${pathname}?${rest}` : pathname;
+}
+
+/** El buscador de la bandeja: recibe un POST con lo buscado en el cuerpo. */
+const SEARCH_PATH = "/api/call-center/search";
+/**
+ * Sin sesión, qué se le contesta al buscador. No el redirect de siempre: conserva el método, y el
+ * navegador volvería a mandar lo buscado, ahora al login. Al buscador, 401; al formulario sin
+ * JavaScript, al login con vuelta a la bandeja (`"login"`). `null`: no es el buscador.
+ */
+export function searchWithoutSession(pathname: string, contentType: string | null): 401 | "login" | null {
+  if (pathname !== SEARCH_PATH) return null;
+  return (contentType ?? "").startsWith("application/x-www-form-urlencoded") ? "login" : 401;
+}
+
 /** Enlace al login que vuelve a `path` después de entrar. */
 export function loginHref(path: string): string {
   return `/login?${new URLSearchParams({ callbackUrl: path }).toString()}`;

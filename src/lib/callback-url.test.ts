@@ -4,7 +4,7 @@
  *   npx tsx src/lib/callback-url.test.ts
  */
 import assert from "node:assert/strict";
-import { afterLoginTarget, internalCallbackUrl, loginHref, loginRedirectFor } from "./callback-url";
+import { afterLoginTarget, internalCallbackUrl, loginHref, loginRedirectFor, pathToReturn, searchWithoutSession } from "./callback-url";
 
 let passed = 0;
 const failures: string[] = [];
@@ -63,6 +63,23 @@ test("enlace al login: la ruta viaja codificada y vuelve igual", () => {
   assert.ok(href.startsWith("/login?callbackUrl="));
   const back = new URL(href, "http://x").searchParams.get("callbackUrl");
   assert.equal(internalCallbackUrl(back), "/call-center?status=PENDIENTE&q=ana%20maria");
+});
+
+test("lo buscado en un enlace viejo de la bandeja no se copia a la dirección del login", () => {
+  assert.equal(pathToReturn("/call-center", "?status=PENDIENTE&q=ana+mar%C3%ADa&page=2"), "/call-center?status=PENDIENTE&page=2");
+  assert.equal(pathToReturn("/call-center", "?q=1100000000"), "/call-center");
+  assert.equal(pathToReturn("/call-center", "?q=a&q=b"), "/call-center");
+  // Lo demás vuelve igual, también la búsqueda cerrada.
+  assert.equal(pathToReturn("/call-center", "?b=CERRADO&page=2"), "/call-center?b=CERRADO&page=2");
+  assert.equal(pathToReturn("/empleados", "?q=algo"), "/empleados?q=algo");
+  assert.equal(pathToReturn("/call-center", ""), "/call-center");
+});
+
+test("el buscador sin sesión: nunca se reenvía el pedido al login", () => {
+  assert.equal(searchWithoutSession("/api/call-center/search", "application/json"), 401);
+  assert.equal(searchWithoutSession("/api/call-center/search", null), 401);
+  assert.equal(searchWithoutSession("/api/call-center/search", "application/x-www-form-urlencoded"), "login");
+  assert.equal(searchWithoutSession("/call-center", "application/json"), null);
 });
 
 test("401 de una página: con sesión abierta no se pide la vuelta", () => {

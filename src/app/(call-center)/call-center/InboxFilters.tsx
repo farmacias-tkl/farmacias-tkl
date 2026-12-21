@@ -19,6 +19,10 @@ interface Props {
   operators: Array<{ value: string; label: string }>;
 }
 
+/** Una bandeja: lo buscado, los filtros y el orden. La página no: cualquier cambio vuelve a la primera. */
+interface View { status: string | null; operator: string | null; q: string | null; sort: InboxSort; stuck: boolean }
+const viewKey = (v: View) => JSON.stringify([v.status, v.operator, v.q, v.sort, v.stuck]);
+
 /** Pausa al escribir antes de buscar sola. Con Enter busca en el momento. */
 const SEARCH_DELAY_MS = 500;
 
@@ -37,24 +41,56 @@ export default function InboxFilters({ status, operator, q, sealed, sort, stuck,
   const [failed, setFailed] = useState(false);
   const turns = useRef(latestOnly()).current;
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Lo que este cuadro mandó a buscar: lo último, y lo anterior que todavía puede estar cargando.
-  const latest = useRef<string | null>(q);
-  const sent = useRef(new Set<string | null>());
+  // La bandeja que se está mostrando, la última que se pidió desde acá (texto, filtros y orden juntos) y las
+  // anteriores que todavía pueden estar cargando.
+  const shown = useRef<View>({ status, operator, q, sort, stuck });
+  shown.current = { status, operator, q, sort, stuck };
+  const latest = useRef<View>(shown.current);
+  const sent = useRef(new Set<string>());
+  const here = viewKey(shown.current);
 
   // El cuadro tiene un borrador (lo que se escribe) y la URL tiene lo buscado. Cuando llega
   // una búsqueda que mandó este mismo cuadro, el borrador NO se toca: si era una anterior y
   // la persona siguió escribiendo, pisarlo le borraría letras. Solo cuando la URL cambia por
-  // otro lado (atrás, adelante, un enlace) el cuadro pasa a mostrar lo que se está buscando.
+  // otro lado (atrás, adelante, un enlace) el cuadro pasa a mostrar lo que se está buscando, y
+  // una búsqueda que todavía se estaba preparando ya no vale. Se compara la bandeja entera: volver
+  // atrás puede cambiar un filtro y dejar el mismo texto.
   useEffect(() => {
-    if (q === latest.current) { sent.current.clear(); return; }
-    if (sent.current.delete(q)) return;
+    if (here === viewKey(latest.current)) { sent.current.clear(); return; }
+    if (sent.current.delete(here)) return;
     sent.current.clear();
-    latest.current = q;
+    latest.current = shown.current;
     if (timer.current) clearTimeout(timer.current);
     turns.cancel();
     setSealing(false);
-    setText(q ?? "");
-  }, [q, turns]);
+    setText(shown.current.q ?? "");
+  }, [here, turns]);
+  // Atrás o adelante: lo que se estaba preparando ya no vale, aunque solo cambie la página.
+  useEffect(() => {
+    const onHistory = () => {
+      if (timer.current) clearTimeout(timer.current);
+      turns.cancel();
+      setSealing(false);
+      sent.current.clear();
+      latest.current = shown.current;
+    };
+    window.addEventListener("popstate", onHistory);
+    return () => window.removeEventListener("popstate", onHistory);
+  }, [turns]);
+  // Elegir un enlace a otra pantalla (abrir una conversación) ya es salir, aunque tarde en cargar: la búsqueda
+  // que se estaba preparando no puede salir después y traer de vuelta la bandeja. Abrirlo en otra pestaña no es salir.
+  useEffect(() => {
+    const onLeave = (e: MouseEvent) => {
+      if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+      const link = e.target instanceof Element ? e.target.closest("a") : null;
+      if (link === null || !link.href || (link.target !== "" && link.target !== "_self") || link.pathname === window.location.pathname) return;
+      if (timer.current) clearTimeout(timer.current);
+      turns.cancel();
+      setSealing(false);
+    };
+    document.addEventListener("click", onLeave, true);
+    return () => document.removeEventListener("click", onLeave, true);
+  }, [turns]);
   // Al salir de la bandeja no queda ninguna búsqueda que después la traiga de vuelta.
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current); turns.cancel(); }, [turns]);
 
@@ -64,11 +100,11 @@ export default function InboxFilters({ status, operator, q, sealed, sort, stuck,
   const draft = parseQuery(text);
   type Next = { status?: string | null; operator?: string | null; sort?: InboxSort; stuck?: boolean };
   // Los enlaces a la vista llevan la última búsqueda hecha. Lo que se está escribiendo se suma al elegirlos (go).
-  const href = (next: Next, search: string | null = sealed) =>
+  const href = (next: Next) =>
     inboxHref(
       next.status !== undefined ? next.status : status, 1,
       next.operator !== undefined ? next.operator : operator,
-      { sealed: search, sort: next.sort ?? sort, stuck: next.stuck ?? stuck },
+      { sealed, sort: next.sort ?? sort, stuck: next.stuck ?? stuck },
     );
   /**
    * Navega llevando `nextQ` como búsqueda y cancela la automática pendiente: hay una sola navegación. Si
@@ -76,11 +112,13 @@ export default function InboxFilters({ status, operator, q, sealed, sort, stuck,
    */
   const go = async (next: Next, nextQ: string | null, replace = false) => {
     if (timer.current) clearTimeout(timer.current);
-    sent.current.add(latest.current);
-    latest.current = nextQ;
+    sent.current.add(viewKey(latest.current));
+    // Parte de lo último que se pidió, no de lo que se ve: un filtro recién elegido puede no haber llegado todavía.
+    const target: View = { ...latest.current, ...next, q: nextQ };
+    latest.current = target;
     setFailed(false);
     const open = (search: string | null) => {
-      const url = href(next, search);
+      const url = inboxHref(target.status, 1, target.operator, { sealed: search, sort: target.sort, stuck: target.stuck });
       startTransition(() => (replace ? router.replace(url) : router.push(url)));
     };
     if (nextQ === null || nextQ === q) { turns.cancel(); setSealing(false); open(nextQ === null ? null : sealed); return; }
@@ -92,7 +130,7 @@ export default function InboxFilters({ status, operator, q, sealed, sort, stuck,
       open(done.value);
     } catch {
       // Queda como estaba, con lo escrito en el cuadro: se puede volver a buscar.
-      latest.current = q;
+      latest.current = shown.current;
       setSealing(false);
       setFailed(true);
     }
@@ -101,7 +139,7 @@ export default function InboxFilters({ status, operator, q, sealed, sort, stuck,
   const search = (value: string, replace: boolean) => {
     if (timer.current) clearTimeout(timer.current);
     const next = parseQuery(value);
-    if (next !== latest.current) void go({}, next, replace);
+    if (next !== latest.current.q) void go({}, next, replace);
   };
   const onType = (value: string) => {
     setText(value);
@@ -215,7 +253,7 @@ export default function InboxFilters({ status, operator, q, sealed, sort, stuck,
         </select>
       </label>
 
-      {failed && <p role="alert" className="w-full text-[13px] text-red-700">No se pudo buscar. Probá de nuevo.</p>}
+      {failed && <p role="alert" className="w-full text-[13px] text-red-700">No se pudo buscar. Probá de nuevo; si venció tu sesión, volvé a entrar.</p>}
 
       <noscript>
         <button type="submit" className="h-9 rounded-lg border border-gray-900 bg-gray-900 px-3.5 text-[13px] font-medium text-white">Aplicar</button>

@@ -1,10 +1,22 @@
 import { auth } from "@/lib/auth";
 import { canViewExecutive, canViewCallCenter, routeDecision } from "@/lib/permissions";
-import { afterLoginTarget } from "@/lib/callback-url";
+import { afterLoginTarget, pathToReturn, searchWithoutSession } from "@/lib/callback-url";
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 
 const NON_OWNER_MAX_AGE_SEC = 8 * 60 * 60; // 8h
+
+/** Al login, con vuelta a lo que se pidió. El buscador de la bandeja se contesta aparte (callback-url.ts). */
+function toLogin(req: NextRequest, expired: boolean): NextResponse {
+  const { pathname, search } = req.nextUrl;
+  const asSearch = searchWithoutSession(pathname, req.headers.get("content-type"));
+  if (asSearch === 401) return NextResponse.json({ error: "No autenticado" }, { status: 401 });
+  const url = new URL("/login", req.url);
+  url.searchParams.set("callbackUrl", asSearch === "login" ? "/call-center" : pathToReturn(pathname, search));
+  if (expired) url.searchParams.set("expired", "1");
+  // 303: el navegador pide el login con GET, sin volver a mandar el cuerpo.
+  return NextResponse.redirect(url, asSearch === "login" ? 303 : undefined);
+}
 
 export default auth((req: NextRequest & { auth: any }) => {
   const { pathname } = req.nextUrl;
@@ -40,11 +52,7 @@ export default auth((req: NextRequest & { auth: any }) => {
     return NextResponse.next();
   }
 
-  if (!session?.user) {
-    const url = new URL("/login", req.url);
-    url.searchParams.set("callbackUrl", pathname + req.nextUrl.search);
-    return NextResponse.redirect(url);
-  }
+  if (!session?.user) return toLogin(req, false);
 
   const { role } = session.user;
 
@@ -52,12 +60,7 @@ export default auth((req: NextRequest & { auth: any }) => {
   const iat = (session as any).iat as number | undefined;
   if (role !== "OWNER" && typeof iat === "number") {
     const ageSec = Math.floor(Date.now() / 1000) - iat;
-    if (ageSec > NON_OWNER_MAX_AGE_SEC) {
-      const url = new URL("/login", req.url);
-      url.searchParams.set("callbackUrl", pathname + req.nextUrl.search);
-      url.searchParams.set("expired", "1");
-      return NextResponse.redirect(url);
-    }
+    if (ageSec > NON_OWNER_MAX_AGE_SEC) return toLogin(req, true);
   }
 
   // Host routing ejecutivo — solo en producción (dashboard.*), localhost queda operativo
