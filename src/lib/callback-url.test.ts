@@ -4,7 +4,7 @@
  *   npx tsx src/lib/callback-url.test.ts
  */
 import assert from "node:assert/strict";
-import { afterLoginTarget, internalCallbackUrl, loginHref, loginRedirectFor, pathToReturn, searchWithoutSession } from "./callback-url";
+import { afterLoginTarget, cleanLoginSearch, internalCallbackUrl, loginHref, loginRedirectFor, pathToReturn, searchWithoutSession } from "./callback-url";
 
 let passed = 0;
 const failures: string[] = [];
@@ -79,6 +79,20 @@ test("un enlace al login guardado antes, con lo buscado en la vuelta: después d
   assert.equal(afterLoginTarget("/call-center?status=PENDIENTE&q=ana&page=2", false), "/call-center?status=PENDIENTE&page=2");
   assert.equal(afterLoginTarget("/call-center?q=1100000000", true), "/call-center");
   assert.equal(afterLoginTarget("/call-center/agente/probar?q=algo", false), "/call-center/agente/probar?q=algo");
+});
+
+test("la bandeja con barra final también se limpia", () => {
+  assert.equal(pathToReturn("/call-center/", "?q=ana&status=PENDIENTE"), "/call-center/?status=PENDIENTE");
+  assert.equal(afterLoginTarget("/call-center/?q=ana", false), "/call-center/");
+});
+
+test("la pantalla del login con una vuelta que trae lo buscado: se pide de nuevo sin eso, antes de mostrarla", () => {
+  assert.equal(cleanLoginSearch("?callbackUrl=%2Fcall-center%3Fq%3Dana%26status%3DPENDIENTE"), "?callbackUrl=%2Fcall-center%3Fstatus%3DPENDIENTE");
+  assert.equal(cleanLoginSearch("?callbackUrl=%2Fcall-center%3Fq%3Dana&expired=1"), "?callbackUrl=%2Fcall-center&expired=1");
+  // Lo que ya está limpio, o no es una vuelta válida, no cambia: null.
+  assert.equal(cleanLoginSearch("?callbackUrl=%2Fcall-center%3Fstatus%3DPENDIENTE"), null);
+  assert.equal(cleanLoginSearch(""), null);
+  assert.equal(cleanLoginSearch("?callbackUrl=https%3A%2F%2Fotro.sitio%2F%3Fq%3Da"), null);
 });
 
 test("el buscador sin sesión: nunca se reenvía el pedido al login", () => {

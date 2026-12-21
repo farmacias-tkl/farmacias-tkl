@@ -76,6 +76,8 @@ export default function InboxFilters({ status, operator, q, sealed, sort, stuck,
       setSealing(false);
       sent.current.clear();
       latest.current = shown.current;
+      // Dos entradas pueden mostrar la misma bandeja: lo escrito y cancelado vuelve a ser lo que se ve.
+      setText(shown.current.q ?? "");
     };
     window.addEventListener("popstate", onHistory);
     return () => window.removeEventListener("popstate", onHistory);

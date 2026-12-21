@@ -38,12 +38,28 @@ export function internalCallbackUrl(value: string | null | undefined): string | 
  * dirección. Se vuelve a la bandeja con los demás filtros.
  */
 export function pathToReturn(pathname: string, search: string): string {
-  if (pathname !== "/call-center") return pathname + search;
+  if (pathname.replace(/\/+$/, "") !== "/call-center") return pathname + search;
   const params = new URLSearchParams(search);
   if (!params.has("q")) return pathname + search;
   params.delete("q");
   const rest = params.toString();
   return rest ? `${pathname}?${rest}` : pathname;
+}
+
+/**
+ * La consulta de la pantalla del login, sin lo buscado en la vuelta. `null`: no hace falta cambiarla.
+ * Se aplica antes de mostrarla: si no, la dirección del login, y lo que el inicio de sesión manda con
+ * ella, llevan el nombre o el teléfono.
+ */
+export function cleanLoginSearch(search: string): string | null {
+  const params = new URLSearchParams(search);
+  const path = internalCallbackUrl(params.get("callbackUrl"));
+  if (path === null) return null;
+  const url = new URL(path, "http://interno.invalid");
+  const clean = pathToReturn(url.pathname, url.search);
+  if (clean === path) return null;
+  params.set("callbackUrl", clean);
+  return `?${params.toString()}`;
 }
 
 /** El buscador de la bandeja: recibe un POST con lo buscado en el cuerpo. */

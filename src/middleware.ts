@@ -1,6 +1,6 @@
 import { auth } from "@/lib/auth";
 import { canViewExecutive, canViewCallCenter, routeDecision } from "@/lib/permissions";
-import { afterLoginTarget, pathToReturn, searchWithoutSession } from "@/lib/callback-url";
+import { afterLoginTarget, cleanLoginSearch, pathToReturn, searchWithoutSession } from "@/lib/callback-url";
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 
@@ -48,6 +48,10 @@ export default auth((req: NextRequest & { auth: any }) => {
         isDashboardHost ? "/executive" : afterLoginTarget(req.nextUrl.searchParams.get("callbackUrl"), isOwner),
         req.url,
       ));
+    }
+    if (pathname === "/login") {
+      const clean = cleanLoginSearch(req.nextUrl.search);
+      if (clean !== null) return NextResponse.redirect(new URL(`/login${clean}`, req.url));
     }
     return NextResponse.next();
   }

@@ -33,7 +33,8 @@ function LoginForm() {
     // Guardar email para el re-login automático después del cambio de contraseña
     sessionStorage.setItem("tkl_last_email", data.email);
 
-    const result = await signIn("credentials", { ...data, redirect: false });
+    // Sin `redirectTo`, el inicio de sesión manda la dirección de esta pantalla entera, con su vuelta.
+    const result = await signIn("credentials", { ...data, redirect: false, redirectTo: "/login" });
     if (result?.error) {
       setServerErr("Email o contraseña incorrectos");
       return;
