@@ -1,0 +1,63 @@
+# Rotación del secreto del webhook de Emozion
+
+El webhook de Emozion se autoriza con un secreto que viaja en la dirección. Todo lo que registra la
+dirección (los registros de Vercel, entre otros) lo contiene. Este procedimiento lo cambia **sin perder
+eventos**: durante la rotación valen el viejo y el nuevo.
+
+**Lo que la rotación no resuelve:** mientras el secreto viaje en la dirección, el nuevo también queda en
+los registros de Vercel. Rotar anula el que ya se vio. La solución de fondo es una firma o un encabezado,
+si Emozion los admite; en ese caso conviene hacerla en lugar de repetir rotaciones.
+
+## Por qué no se puede cambiar de golpe
+
+Emozion se basa en Chatwoot, que no reintenta un aviso rechazado: cada evento que llegue con una dirección
+que no vale se pierde. Por eso primero se acepta el nuevo y recién después se cambia la dirección.
+
+## Reglas
+
+- El secreto no se escribe en un chat, un documento, un registro ni una captura. Tampoco la dirección entera.
+- Se **edita** el webhook que ya existe en Emozion. No se crea otro: dos a la vez duplicarían los eventos.
+- Cada paso marcado con **(A)** necesita la autorización de Dirección en el momento.
+- Conviene hacerlo en horario hábil, con tráfico, para comprobar cada paso en minutos.
+
+## Pasos
+
+| # | Quién | Qué | Cómo se comprueba | Vuelta atrás |
+|---|---|---|---|---|
+| 1 **(A)** | Quien asiste | Desplegar el receptor que acepta dos secretos, sin cargar todavía el nuevo | Los eventos siguen entrando y procesándose; en los registros, `"key":"vigente"` | Volver al despliegue anterior |
+| 2 | Dirección | Generar el nuevo en su computadora (abajo). Queda solo en el portapapeles | — | — |
+| 3 **(A)** | Dirección | Cargar en Vercel, producción, `EMOZION_WEBHOOK_SECRET_NEXT`, marcada como sensible, y volver a desplegar el mismo commit | La variable figura; los eventos siguen entrando con `"key":"vigente"` | Borrar la variable y volver al despliegue del paso 1 |
+| 4 | Dirección | Probar la dirección nueva sin mandar ningún evento (abajo) | Contesta **405**. Si contesta 404, el nuevo no quedó bien cargado: no seguir | — |
+| 5 **(A)** | Dirección, o Emozion a su pedido | Editar la dirección del webhook en Emozion: cambia solo el tramo final | En uno o dos minutos los eventos llegan con `"key":"nuevo"`, al ritmo de antes, sin 404 y sin pendientes | **Volver a poner la dirección vieja en Emozion.** Sigue valiendo: no se pierde nada |
+| 6 | Quien asiste | Esperar dos horas de horario hábil sin ningún evento con `"key":"vigente"` | Conteo en los registros, y mensajes guardados contra eventos recibidos en la base | La del paso 5 |
+| 7 **(A)** | Dirección | Retirar el viejo: en Vercel, poner el valor nuevo en `EMOZION_WEBHOOK_SECRET`, borrar `EMOZION_WEBHOOK_SECRET_NEXT` y volver a desplegar | Los eventos llegan con `"key":"vigente"`; la dirección vieja contesta **404** y la nueva **405** | Volver al despliegue del paso 3, que acepta los dos |
+
+**Cuidado con volver a un despliegue anterior.** Cada despliegue guarda las variables con las que se hizo.
+Después del paso 5, volver a uno anterior al paso 3 deja afuera la dirección nueva y **se pierden eventos**.
+Desde ese momento, el despliegue más viejo al que se puede volver es el del paso 3.
+
+## Generar el secreto (PowerShell, no lo muestra)
+
+```powershell
+$b = New-Object byte[] 32
+[Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
+Set-Clipboard (($b | ForEach-Object { $_.ToString('x2') }) -join '')
+Remove-Variable b
+```
+
+## Probar una dirección sin mandar eventos
+
+Pide la dirección sin mostrarla y escribe solo el número de la respuesta. 405: el secreto vale. 404: no vale.
+
+```powershell
+$s = Read-Host 'Direccion completa del webhook' -AsSecureString
+$u = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($s))
+try { (Invoke-WebRequest -Uri $u -Method Get -UseBasicParsing).StatusCode } catch { [int]$_.Exception.Response.StatusCode }
+Remove-Variable u, s
+```
+
+## Cuándo detenerse
+
+Volver la dirección vieja en Emozion y avisar si, después del paso 5, pasa cualquiera de estas cosas: un
+404 en el webhook, cinco minutos en horario hábil sin eventos, eventos sin procesar, o mensajes que están en
+Emozion y no en la plataforma.

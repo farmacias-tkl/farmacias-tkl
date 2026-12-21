@@ -17,10 +17,10 @@ function test(name: string, fn: () => void) {
 
 const TYPES = ["message_created", "conversation_updated"];
 const PHONE = "5490000000000";
-const base = { eventId: "ev-1", eventType: "message_created", externalMessageId: `wamid.${PHONE}`, status: "ERROR" as const };
+const base = { eventId: "ev-1", eventType: "message_created", externalMessageId: `wamid.${PHONE}`, status: "ERROR" as const, key: "nuevo" as const };
 
 test("el identificador del mensaje no sale, solo si hay uno", () => {
-  assert.deepEqual(JSON.parse(receivedLogLine(base, TYPES)), { eventId: "ev-1", eventType: "message_created", hasMessageId: true, status: "ERROR" });
+  assert.deepEqual(JSON.parse(receivedLogLine(base, TYPES)), { eventId: "ev-1", eventType: "message_created", hasMessageId: true, status: "ERROR", key: "nuevo" });
   assert.equal(JSON.parse(receivedLogLine({ ...base, externalMessageId: null }, TYPES)).hasMessageId, false);
 });
 

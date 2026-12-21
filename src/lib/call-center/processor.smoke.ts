@@ -1269,6 +1269,47 @@ async function main() {
         Object.assign(process.env, saved);
       }
     });
+    await check("receptor por HTTP durante una rotación: entran los eventos con cualquiera de los dos secretos, sin perder ni repetir ninguno; retirado el viejo, no entra más; ningún registro escribe un secreto", async () => {
+      const saved = { ...process.env };
+      const OLD = "secreto-viejo-inventado", NEW = "secreto-nuevo-inventado-0123456789-abcdef";
+      const logged: string[] = [];
+      const original = { log: console.log, error: console.error };
+      const quiet = (...args: unknown[]) => { logged.push(args.map(String).join(" ")); };
+      delete process.env.AGENT_RUNTIME_MODE; delete process.env.EMOZION_DEBUG_CAPTURE;
+      try {
+        const { POST, GET } = await import("../../app/api/call-center/emozion/webhook/[secret]/route");
+        const { NextRequest } = await import("next/server");
+        const at = (secret: string, method: string, body?: string) => [new NextRequest(`https://plataforma.invalid/api/call-center/emozion/webhook/${secret}`, { method, ...(body === undefined ? {} : { body, headers: { "content-type": "application/json" } }) }), { params: { secret } }] as const;
+        const send = async (secret: string, n: number) => (await POST(...at(secret, "POST", JSON.stringify(rawMsg({ convId: 39650, msgId: 965000 + n, sourceId: `wamid-rot-${n}`, mt: "incoming", content: "hola (rotación)", senderId: 555, senderType: null, phone: "+5491100009650" }))))).status;
+        const probe = async (secret: string) => (await GET(...at(secret, "GET"))).status;
+        const saw = () => prisma.webhookEvent.count({ where: { externalConversationId: "39650", status: "PROCESSED" } });
+        console.log = quiet; console.error = quiet;
+        // Antes: solo el viejo.
+        process.env.EMOZION_WEBHOOK_SECRET = OLD; delete process.env.EMOZION_WEBHOOK_SECRET_NEXT;
+        assert.deepEqual([await send(OLD, 1), await send(NEW, 90), await probe(OLD), await probe(NEW)], [200, 404, 405, 404]);
+        // Durante: los dos, mezclados, como cuando Emozion ya cambió la dirección pero quedaban avisos en camino.
+        process.env.EMOZION_WEBHOOK_SECRET_NEXT = NEW;
+        assert.deepEqual([await send(OLD, 2), await send(NEW, 3), await send(OLD, 4), await send(NEW, 5), await send("otro", 91)], [200, 200, 200, 200, 404]);
+        assert.deepEqual([await probe(OLD), await probe(NEW)], [405, 405]);
+        // El mismo aviso por las dos direcciones no duplica el mensaje.
+        assert.equal(await send(NEW, 2), 200);
+        // Después: el nuevo queda como el único.
+        process.env.EMOZION_WEBHOOK_SECRET = NEW; delete process.env.EMOZION_WEBHOOK_SECRET_NEXT;
+        assert.deepEqual([await send(NEW, 6), await send(OLD, 92), await probe(NEW), await probe(OLD)], [200, 404, 405, 404]);
+        console.log = original.log; console.error = original.error;
+        assert.equal(await saw(), 7);
+        const conv = await prisma.conversation.findFirstOrThrow({ where: { externalConversationId: "39650" }, select: { id: true } });
+        assert.equal(await prisma.conversationMessage.count({ where: { conversationId: conv.id } }), 6);
+        // Mirar una dirección no guardó nada, y los registros dicen cuál se usó sin el valor.
+        const all = logged.join("\n");
+        assert.equal(all.includes(OLD) || all.includes(NEW), false);
+        assert.equal((all.match(/"key":"nuevo"/g) ?? []).length, 3); assert.equal((all.match(/"key":"vigente"/g) ?? []).length, 4);
+      } finally {
+        console.log = original.log; console.error = original.error;
+        for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+        Object.assign(process.env, saved);
+      }
+    });
     await check("receptor por HTTP con el agente prendido: contesta sin esperar el barrido, el barrido corre después, uno solo para varios eventos, y si falla la ingesta no se entera", async () => {
       const saved = { ...process.env };
       const CONTEXT = Symbol.for("@vercel/request-context");

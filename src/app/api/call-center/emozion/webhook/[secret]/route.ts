@@ -39,6 +39,7 @@ import {
 import { getR2Config } from "@/lib/integrations/r2-config";
 import { safeErrorCode } from "@/lib/call-center/safe-error";
 import { receivedLogLine } from "@/lib/call-center/webhook-log";
+import { webhookKeyOf } from "@/lib/call-center/webhook-secret";
 import { EMOZION_ACCOUNT_ID, agentWorkOf, runtimeMode } from "@/lib/agent/runtime/trigger";
 import { seenInEventOf } from "@/lib/call-center/agent-seen";
 import { agentMarkerOf, noteEventWork, withAgentMarker } from "@/lib/agent/runtime/lost-notes";
@@ -172,10 +173,10 @@ function buildDebugCapture(raw: any, env: ReturnType<typeof readEnvelope>): unkn
 export async function POST(req: NextRequest, { params }: { params: { secret: string } }) {
   // Cuándo entró este pedido: el tiempo que le queda al agente para decidir se cuenta desde acá, no desde que terminó la ingesta.
   const enteredAt = new Date();
-  const expected = process.env.EMOZION_WEBHOOK_SECRET;
-  if (!expected) return NextResponse.json({ error: "Server misconfigured" }, { status: 500 });
+  const key = webhookKeyOf(params.secret, process.env);
+  if (key === "sin-configurar") return NextResponse.json({ error: "Server misconfigured" }, { status: 500 });
   // 404 genérico: la única defensa es que el secret sea secreto; no revelar la ruta.
-  if (params.secret !== expected) return new NextResponse("Not Found", { status: 404 });
+  if (key === null) return new NextResponse("Not Found", { status: 404 });
 
   // Secret válido → a partir de acá SIEMPRE persistimos y respondemos 200 (salvo fallo de persistencia).
   const raw = await req.json().catch(() => null);
@@ -303,7 +304,7 @@ export async function POST(req: NextRequest, { params }: { params: { secret: str
     });
     eventId = ev.id;
     // Solo códigos y números internos (webhook-log.ts): ni el motivo, ni el identificador del mensaje, ni lo recibido.
-    console.log("[emozion-webhook]", receivedLogLine({ eventId: ev.id, eventType, externalMessageId, status }, SUPPORTED_EVENTS));
+    console.log("[emozion-webhook]", receivedLogLine({ eventId: ev.id, eventType, externalMessageId, status, key }, SUPPORTED_EVENTS));
   } catch (e) {
     // No se pudo ni persistir → 5xx para que Emozion reintente (única red de seguridad).
     // B6.3-C2b: código seguro, NUNCA e.message (Prisma incluye los args: payload con PII y
@@ -378,6 +379,12 @@ export async function POST(req: NextRequest, { params }: { params: { secret: str
   return NextResponse.json({ ok: true, status }, { status: 200 });
 }
 
-export async function GET() {
+/**
+ * No recibe nada. Contesta 405 si el secreto de la dirección vale y 404 si no, igual que distingue el
+ * POST: sirve para comprobar una dirección, durante una rotación, sin guardar ningún evento.
+ */
+export async function GET(_req: NextRequest, { params }: { params: { secret: string } }) {
+  const key = webhookKeyOf(params.secret, process.env);
+  if (key === null || key === "sin-configurar") return new NextResponse("Not Found", { status: 404 });
   return NextResponse.json({ error: "Method not allowed" }, { status: 405 });
 }
