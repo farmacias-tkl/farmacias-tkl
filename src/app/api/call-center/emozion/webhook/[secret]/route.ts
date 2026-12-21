@@ -301,8 +301,9 @@ export async function POST(req: NextRequest, { params }: { params: { secret: str
       select: { id: true },
     });
     eventId = ev.id;
-    // Log sin payload/body/secret (ni transientSourceUrls).
-    console.log("[emozion-webhook]", JSON.stringify({ eventId: ev.id, eventType, accountId, externalConversationId, externalMessageId, status, error }));
+    // Log sin payload/body/secret (ni transientSourceUrls), y sin el identificador del mensaje: el de WhatsApp trae
+    // adentro el teléfono del cliente. Con el eventId se llega a todo lo demás en la base.
+    console.log("[emozion-webhook]", JSON.stringify({ eventId: ev.id, eventType, accountId, externalConversationId, hasMessageId: externalMessageId !== null, status, error }));
   } catch (e) {
     // No se pudo ni persistir → 5xx para que Emozion reintente (única red de seguridad).
     // B6.3-C2b: código seguro, NUNCA e.message (Prisma incluye los args: payload con PII y

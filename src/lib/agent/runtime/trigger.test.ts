@@ -120,6 +120,13 @@ test("si falla la anotación del trabajo, el webhook imprime un código de la li
   assert.equal(/safeErrorCode/.test(block), false);
 });
 
+test("el webhook no escribe en los registros el identificador del mensaje: el de WhatsApp trae adentro el teléfono del cliente", () => {
+  const code = fs.readFileSync(path.join(DIR, "..", "..", "..", "app", "api", "call-center", "emozion", "webhook", "[secret]", "route.ts"), "utf8").replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
+  const logs = code.split("\n").filter((l) => /console\.(log|warn|error|info)\(/.test(l));
+  assert.ok(logs.length > 3);
+  for (const l of logs) assert.equal(/externalMessageId(?!\s*!==\s*null)|source_id|phone|payload(?:Json)?\b|\braw\b/.test(l.replace(/"[^"]*"/g, "")), false, l.trim());
+});
+
 test("lo que arma al agente con las piezas del servidor tampoco conoce el canal ni a Emozion", () => {
   const code = fs.readFileSync(path.join(DIR, "..", "..", "call-center", "agent-runtime.ts"), "utf8").replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
   const imports = code.split("\n").filter((l) => /^\s*import\b|\brequire\(|\bimport\(/.test(l));
