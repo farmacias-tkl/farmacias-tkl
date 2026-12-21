@@ -1138,7 +1138,7 @@ async function main() {
       await settle();
       await open("h7"); await say("h7", "CUSTOMER", 58, PROMO);
       assert.ok(await claim(db, "h7", "tok-h7", 60_000));
-      const ask = heldBack as unknown as (d: typeof db, id: string, agent: string | null, token?: string) => Promise<string | null>;
+      const ask = async (d: typeof db, id: string, agent: string | null, token?: string) => (await heldBack(d as never, id, agent, token, 0)).held;
       assert.equal(await ask(db, "h7", null, "tok-h7"), null);
       assert.equal(await ask(db, "h7", null, "otro"), "GONE");
       assert.equal(await ask(db, "h7", null), null);
