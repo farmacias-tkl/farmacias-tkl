@@ -101,6 +101,15 @@ test("las ocho combinaciones de los tres interruptores llegan al motor tal cual,
   }
 });
 
+test("el motor conectado recibe la marca de que un tema que no está habilitado no se redacta: en los tres modos (20/12)", () => {
+  const c = parseRuntimeConfig(valid({ mode: "respuestas", topics: ["horarios"], scopes: [{ accountId: "22", inboxId: "53", channel: "whatsapp" }] }));
+  assert.ok(c !== null);
+  for (const mode of ["sombra", "sugerencias", "respuestas"] as const) {
+    const e = engineConfig(c, mode) as unknown as { draftOnlyEnabledTopics?: boolean; enabledTopics: string[] };
+    assert.deepEqual([e.draftOnlyEnabledTopics, e.enabledTopics], [true, ["horarios"]], mode);
+  }
+});
+
 test("lo que recibe el motor: los temas habilitados, el alcance con el proveedor, y el servicio de mapas solo si algún uso está prendido", () => {
   const off = parseRuntimeConfig(valid({ mode: "sombra", topics: ["horarios", "sucursales"], scopes: [{ accountId: "22", inboxId: "53", channel: "whatsapp" }] }))!;
   const e = engineConfig(off, "sombra");

@@ -134,8 +134,11 @@ export function geoUsesOf(config: RuntimeConfig, mode: ConfigMode, perUse = true
   return uses.nearness || uses.zone || uses.fare ? { ...uses } : null;
 }
 
-/** La configuración del motor con los tres interruptores del mapa (los lee core; sin el campo, no hay mapas). */
-export type EngineConfig = AgentConfig & { geoUses?: GeoUses };
+/**
+ * La configuración del motor con los tres interruptores del mapa (los lee core; sin el campo, no hay mapas) y la
+ * marca de que un tema que no está habilitado no se redacta (la lee core: `effectiveAction`).
+ */
+export type EngineConfig = AgentConfig & { geoUses?: GeoUses; draftOnlyEnabledTopics?: boolean };
 
 /**
  * Lo que recibe el motor en ese modo. Decide como si fuera a contestar en los temas habilitados:
@@ -147,6 +150,8 @@ export function engineConfig(config: RuntimeConfig, mode: ActiveMode, perUse = t
   return {
     mode: "reply",
     enabledTopics: [...config.topics],
+    // Con conversaciones reales, un tema que no está habilitado pasa a una persona: no se redacta ni queda como sugerencia.
+    draftOnlyEnabledTopics: true,
     scopes: config.scopes.map((s) => ({ provider: "emozion", ...s })),
     prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS,
     ...(geoUses ? { geolocation: "georef" as const, geoUses } : {}),
