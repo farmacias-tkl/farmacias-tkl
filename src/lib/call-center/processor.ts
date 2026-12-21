@@ -174,12 +174,18 @@ export async function retryPendingEvents(externalConversationId: string, exclude
   return { retried: pending.length, processed };
 }
 
+const ALREADY_PROCESSED = (): ProcessResult => ({ status: "PROCESSED", outcome: "processed", warnings: [], error: null });
+
 export async function processWebhookEvent(webhookEventId: string): Promise<ProcessResult> {
   const ev = await prisma.webhookEvent.findUnique({
     where: { id: webhookEventId },
-    select: { id: true, eventType: true, payload: true, transientSourceUrls: true, receivedAt: true },
+    select: { id: true, eventType: true, status: true, payload: true, transientSourceUrls: true, receivedAt: true },
   });
   if (!ev) return { status: "ERROR", outcome: "error", warnings: [], error: "WebhookEvent no encontrado" };
+  // Ya está procesado: su efecto quedó aplicado y su contenido ya se borró. Otra ejecución (un reintento que lo tenía
+  // en su lista, dos eventos de la conversación que reintentan a la vez) no tiene nada que hacer, y sobre todo no lo
+  // vuelve a ERROR por no encontrarle contenido.
+  if (ev.status === "PROCESSED") return ALREADY_PROCESSED();
 
   const warnings: string[] = [];
   // Etiquetas de cierre y cuentas de sistema de la configuración vigente: solo hacen falta
@@ -297,9 +303,12 @@ export async function processWebhookEvent(webhookEventId: string): Promise<Proce
   }
 
   // ── (2) FUERA de la transacción de dominio: marca (+ SyncLog solo en fallo) ──
+  // Las dos marcas se escriben solo si el evento todavía no está procesado: una ejecución simultánea pudo terminar
+  // mientras esta trabajaba. La que llega segunda no pisa nada: ni lo degrada, ni le repone la marca del agente que
+  // la otra ya pudo haber sacado.
   if (domainOk) {
-    await prisma.webhookEvent.update({
-      where: { id: ev.id },
+    await prisma.webhookEvent.updateMany({
+      where: { id: ev.id, status: { not: "PROCESSED" } },
       data: {
         status: "PROCESSED",
         processedAt: new Date(),
@@ -311,17 +320,18 @@ export async function processWebhookEvent(webhookEventId: string): Promise<Proce
         transientSourceUrls: Prisma.DbNull,
         error: warnings.length ? warnings.join("; ").slice(0, 500) : null,
       },
-      select: { id: true },
     });
     return { status: "PROCESSED", outcome, warnings, error: null };
   }
 
   // dominio falló / needsRetry / insufficientData → ERROR; payload SE CONSERVA para reproceso.
   // transientSourceUrls también se conserva (lo limpia el barrido TTL de 72h, C3).
-  await prisma.webhookEvent.update({
-    where: { id: ev.id },
+  const failed = await prisma.webhookEvent.updateMany({
+    where: { id: ev.id, status: { not: "PROCESSED" } },
     data: { status: "ERROR", attempts: { increment: 1 }, error: (errorMsg ?? "error").slice(0, 500) },
   });
+  // Otra ejecución lo procesó mientras esta fallaba: vale lo que quedó aplicado. No es un error, y no se registra como tal.
+  if (failed.count === 0) return ALREADY_PROCESSED();
   await prisma.syncLog.create({
     data: {
       source: "EMOZION",

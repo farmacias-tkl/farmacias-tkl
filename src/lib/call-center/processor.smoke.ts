@@ -805,6 +805,54 @@ async function main() {
       // Nada más pendiente: un segundo barrido no hace nada.
       assert.deepEqual(await retryPendingEvents(String(B)), { retried: 0, processed: 0 });
     });
+    await check("5z3b. un evento ya procesado no vuelve a ERROR: ni por una ejecución posterior ni por dos reintentos a la vez (lo que pasaba en producción con PAYLOAD_MISSING)", async () => {
+      // El recorrido de producción: un cambio llega antes que el alta y queda pendiente; después dos eventos de esa conversación
+      // se procesan casi juntos y los dos reintentan el pendiente. El primero lo aplica y le vacía el contenido; el segundo ya
+      // tenía su id, lo lee vacío y lo marcaba como ERROR.
+      for (const [G, how] of [[39876, "posterior"], [39877, "simultaneo"], [39878, "reintentos"]] as const) {
+        const rawG = (event: string, assignee: { id: number; type?: string } | null, extra: Record<string, unknown> = {}) => {
+          const base = rawConvCreated(G, `+54911000000${String(G).slice(-2)}`, "Cliente Ficticio Carrera", "open", [], null, event);
+          return { ...base, meta: { ...base.meta, assignee: assignee ? { id: assignee.id } : null, ...(assignee?.type ? { assignee_type: assignee.type } : {}) }, ...extra };
+        };
+        const upd = await fromRaw(rawG("conversation_updated", { id: 80, type: "User" }, { ...U(5), labels: ["sucursal_ficticia_c"] }));
+        assert.equal((await processWebhookEvent(upd.id)).status, "ERROR");
+        const alta = await fromRaw(rawG("conversation_created", { id: 37, type: "AgentBot" }, U(0)));
+        assert.equal((await processWebhookEvent(alta.id)).status, "PROCESSED");
+        const errorsBefore = await prisma.syncLog.count();
+        if (how === "posterior") {
+          // Uno después del otro: el segundo ya había leído la lista de pendientes.
+          assert.equal((await processWebhookEvent(upd.id)).status, "PROCESSED");
+          assert.equal((await processWebhookEvent(upd.id)).status, "PROCESSED", "la segunda ejecución no lo degrada");
+        } else if (how === "simultaneo") {
+          const both = await Promise.all([processWebhookEvent(upd.id), processWebhookEvent(upd.id), processWebhookEvent(upd.id)]);
+          assert.deepEqual(both.map((r) => r.status), ["PROCESSED", "PROCESSED", "PROCESSED"]);
+        } else {
+          const both = await Promise.all([retryPendingEvents(String(G), alta.id), retryPendingEvents(String(G), alta.id)]);
+          assert.ok(both.every((r) => r.processed === r.retried), JSON.stringify(both));
+          await processWebhookEvent(upd.id);
+        }
+        const after = await prisma.webhookEvent.findUnique({ where: { id: upd.id }, select: { status: true, attempts: true, error: true, processedAt: true, payload: true } });
+        assert.deepEqual([after!.status, after!.attempts, after!.error, after!.processedAt !== null, after!.payload], ["PROCESSED", 1, null, true, null], how);
+        // Y no deja un registro de error de sincronización por algo que no falló.
+        assert.equal(await prisma.syncLog.count(), errorsBefore, how);
+        const c = await prisma.conversation.findUnique({ where: { externalConversationId: String(G) } });
+        assert.deepEqual([c!.externalAssigneeId, c!.externalLabels], ["80", ["sucursal_ficticia_c"]], how);
+      }
+    });
+    await check("5z3c. lo que sigue siendo un error de verdad: un evento sin contenido que nunca se procesó queda en ERROR, y un reintento legítimo sigue contando sus intentos", async () => {
+      const lost = await prisma.webhookEvent.create({ data: { source: "EMOZION", eventType: "conversation_updated", accountId: 22, externalConversationId: "39879", status: "RECEIVED", attempts: 0 }, select: { id: true } });
+      assert.equal((await processWebhookEvent(lost.id)).status, "ERROR");
+      const row = await prisma.webhookEvent.findUnique({ where: { id: lost.id }, select: { status: true, attempts: true, error: true, processedAt: true } });
+      assert.deepEqual([row!.status, row!.attempts, row!.processedAt, row!.error?.includes("PAYLOAD_MISSING")], ["ERROR", 1, null, true]);
+      // Un cambio que sigue llegando antes que su alta: cada intento cuenta, y conserva el contenido para el siguiente.
+      const base = rawConvCreated(39880, "+5491100000080", "Cliente Ficticio Pendiente", "open", [], null, "conversation_updated");
+      const early = await fromRaw({ ...base, ...U(5) });
+      for (const attempt of [1, 2]) {
+        assert.equal((await processWebhookEvent(early.id)).status, "ERROR");
+        const e = await prisma.webhookEvent.findUnique({ where: { id: early.id }, select: { attempts: true, payload: true, error: true } });
+        assert.deepEqual([e!.attempts, e!.payload !== null, e!.error?.includes("UPDATE_OUT_OF_ORDER")], [attempt, true, true]);
+      }
+    });
     await check("5z4. cierre ATRASADO después de una reapertura: no vuelve a cerrar la conversación; el cierre queda en el historial con su hora", async () => {
       const D = 39873;
       const rawD = (event: string, status: string, labels: string[], extra: Record<string, unknown> = {}) =>
