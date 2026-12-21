@@ -30,7 +30,7 @@ que no vale se pierde. Por eso primero se acepta el nuevo y recién después se 
 | 4 | Dirección | Probar tres direcciones sin mandar ningún evento (abajo): una inventada, la vieja y la nueva | La inventada contesta **404**; la vieja y la nueva, **405**. Si la inventada contesta 405, está atendiendo el receptor anterior, que no distingue: la prueba no vale y no hay que seguir. Si la nueva contesta 404, no quedó bien cargada | — |
 | 5 **(A)** | Dirección, o Emozion a su pedido | Editar la dirección del webhook en Emozion: cambia solo el tramo final | En uno o dos minutos los eventos llegan con `"key":"nuevo"`, al ritmo de antes, sin 404 y sin pendientes | **Volver a poner la dirección vieja en Emozion.** Sigue valiendo: no se pierde nada |
 | 6 | Quien asiste | Esperar dos horas de horario hábil sin ningún evento con `"key":"vigente"` | Conteo en los registros, y mensajes guardados contra eventos recibidos en la base | La del paso 5 |
-| 7 **(A)** | Dirección | Antes de empezar, copiar el valor viejo a su gestor de contraseñas: hace falta solo si hay que volver atrás. Se borra siete días después de este paso; desde entonces no se vuelve al viejo (abajo). Retirar el viejo: en Vercel, poner el valor nuevo en `EMOZION_WEBHOOK_SECRET`, borrar `EMOZION_WEBHOOK_SECRET_NEXT` y volver a desplegar | Los eventos llegan con `"key":"vigente"`; la dirección vieja y una inventada contestan **404**, y la nueva **405** | Volver al despliegue del paso 3, que acepta los dos. **No** poner la dirección vieja en Emozion antes de eso: ya no vale |
+| 7 **(A)** | Dirección | Antes de empezar, copiar el valor viejo a su gestor de contraseñas: hace falta solo si hay que volver atrás. Se borra siete días después de este paso, si en ese tiempo no hubo vuelta atrás; desde entonces no se vuelve al viejo (abajo). Retirar el viejo: en Vercel, poner el valor nuevo en `EMOZION_WEBHOOK_SECRET`, borrar `EMOZION_WEBHOOK_SECRET_NEXT` y volver a desplegar | Los eventos llegan con `"key":"vigente"`; la dirección vieja y una inventada contestan **404**, y la nueva **405** | Volver al despliegue del paso 3, que acepta los dos. **No** poner la dirección vieja en Emozion antes de eso: ya no vale |
 
 **Cuidado con volver a un despliegue anterior.** Cada despliegue guarda las variables con las que se hizo.
 Después del paso 5, volver a uno anterior al paso 3 deja afuera la dirección nueva y **se pierden eventos**.
@@ -70,5 +70,8 @@ plataforma. Qué hacer depende de hasta dónde se llegó:
   `EMOZION_WEBHOOK_SECRET` con el valor viejo (del gestor de contraseñas) y `EMOZION_WEBHOOK_SECRET_NEXT`
   con el nuevo. Si no, el despliegue siguiente acepta solo el nuevo y, con la dirección vieja en Emozion,
   se pierden eventos. Comprobarlo con el control de tres direcciones del paso 4 sobre ese despliegue.
-- **Más de siete días después del paso 7:** ya no se vuelve al viejo. Emozion sigue con la dirección
+  Esa vuelta atrás deja todo como en el paso 5 con la dirección vieja: el plazo de siete días se cancela y
+  el valor viejo se conserva. Para retirarlo se repite desde el paso 5 (dirección nueva en Emozion, dos horas
+  de verificación) y el plazo empieza de nuevo con el paso 7 siguiente.
+- **Más de siete días después del último paso 7, sin vuelta atrás:** ya no se vuelve al viejo. Emozion sigue con la dirección
   nueva, que es la vigente; si algo falla, se corrige sobre ella o se hace una rotación nueva desde el paso 1.
