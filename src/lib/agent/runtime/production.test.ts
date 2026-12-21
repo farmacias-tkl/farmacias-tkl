@@ -24,19 +24,26 @@ interface World {
   states: Array<Record<string, unknown>>;
   /** Algo que pasa justo después de la lectura número `n` del estado: mientras se espera a que la base se ponga al día. */
   after?(n: number, w: World): void;
+  /** Algo que pasa justo ANTES de la lectura número `n` del estado: después de todo lo demás que se comprobó. */
+  before?(n: number, w: World): void;
+  /** Versiones de la configuración guardadas después de la que usa la decisión, de la más vieja a la más nueva. */
+  newer: unknown[]; mapCalls: number;
   leakOk: boolean; document: unknown; stateReads: number; leakReads: number; modelCalls: number;
 }
 function world(over: Partial<World>): { w: World; deps: ProductionDeps } {
-  const w: World = { states: [{ ...FREE, behind: false }], leakOk: true, document: DOCUMENT, stateReads: 0, leakReads: 0, modelCalls: 0, ...over };
+  const w: World = { states: [{ ...FREE, behind: false }], leakOk: true, document: DOCUMENT, newer: [], mapCalls: 0, stateReads: 0, leakReads: 0, modelCalls: 0, ...over };
   const db = {
     async $queryRawUnsafe(sql: string) {
-      if (/FROM "AgentRuntimeConfig"/.test(sql)) return [{ number: 7, createdAt: NOW, createdById: "u-1", document: w.document }];
       if (/FROM "Conversation" c LEFT JOIN "AgentConversationState"/.test(sql)) {
         const n = ++w.stateReads;
-        const row = w.states[Math.min(n, w.states.length) - 1];
+        w.before?.(n, w);
+        // Las versiones de la configuración posteriores a la 7, solo si esa misma lectura las pide.
+        const newer = /FROM "AgentRuntimeConfig" g WHERE g\."number" > \$2/.test(sql) ? (w.newer.length === 0 ? null : [...w.newer]) : undefined;
+        const row = { ...w.states[Math.min(n, w.states.length) - 1], ...(newer === undefined ? {} : { newer }) };
         w.after?.(n, w);
         return [row];
       }
+      if (/FROM "AgentRuntimeConfig"/.test(sql)) return [{ number: 7 + w.newer.length, createdAt: NOW, createdById: "u-1", document: w.newer.at(-1) ?? w.document }];
       return [];
     },
     async $executeRawUnsafe() { return 0; },
@@ -48,7 +55,10 @@ function world(over: Partial<World>): { w: World; deps: ProductionDeps } {
     model: () => ({ classify: call, draft: call, verify: call, extract: call }) as never,
     recorder: () => async () => undefined,
     knowledge: async () => ({ source: null, branchNames: {} }),
-    geo: () => null,
+    geo: () => ({
+      locate: async () => { w.mapCalls++; return { ok: false, reason: "not_found" } as const; },
+      drivingKm: async () => { w.mapCalls++; return 1; },
+    }),
     leakGate: async () => { w.leakReads++; return { ok: w.leakOk }; },
   };
   return { w, deps };
@@ -95,6 +105,62 @@ test("la pausa que aparece mientras se espera frena, y si la base no se pone al 
   const never = world({ states: [{ ...FREE, behind: true }] });
   assert.equal(await oneCall(never.deps), "BEHIND");
   assert.equal(never.w.modelCalls, 0); assert.equal(never.w.stateReads, BEHIND_TRIES + 1);
+});
+
+// ── Un permiso que se retira en el último instante ─────────────────────────────────────────────
+const ALL_USES = { nearness: true, zone: true, fare: true };
+const MAPS = { ...DOCUMENT, geo: { ...DEFAULT_RUNTIME_CONFIG.geo, sombra: ALL_USES } };
+const PLACE = { kind: "area", text: "Villa Ficticia" } as never;
+async function mapOf(deps: ProductionDeps) {
+  const context = await workerFor("c1", deps).context({ token: "permiso" });
+  assert.ok(!("off" in context) && context.deps.geo, "el mapa tendría que estar prendido");
+  return { geo: context.deps.geo, stopped: context.stopped };
+}
+
+for (const use of ["nearness", "zone", "fare"] as const) {
+  test(`si Dirección apaga ${use} después de todas las demás comprobaciones, justo antes de la última lectura, el mapa no recibe nada`, async () => {
+    const off = { ...MAPS, geo: { ...MAPS.geo, sombra: { ...ALL_USES, [use]: false } } };
+    const { w, deps } = world({ document: MAPS, before: (n, x) => { if (n === 1) x.newer.push(off); } });
+    const { geo, stopped } = await mapOf(deps);
+    assert.deepEqual(await geo.locate(PLACE), { ok: false, reason: "error" });
+    assert.equal(await geo.drivingKm({ lat: 0, lng: 0 }, { lat: 0, lng: 0 }), null);
+    assert.equal(w.mapCalls, 0);
+    // Para el motor es un mapa que no contestó: no descarta la decisión.
+    assert.equal(stopped(), null);
+  });
+}
+
+test("si entre dos consultas un uso se apagó y se volvió a prender, esa decisión no consulta más el mapa", async () => {
+  const { w, deps } = world({ document: MAPS });
+  const { geo } = await mapOf(deps);
+  await geo.locate(PLACE);
+  assert.equal(w.mapCalls, 1);
+  w.newer.push({ ...MAPS, geo: { ...MAPS.geo, sombra: { ...ALL_USES, fare: false } } }, MAPS);
+  assert.deepEqual(await geo.locate(PLACE), { ok: false, reason: "error" });
+  assert.equal(w.mapCalls, 1);
+});
+
+test("una versión nueva que no toca los usos del mapa no lo frena; una que no tiene la forma esperada, sí", async () => {
+  const same = world({ document: MAPS });
+  const a = await mapOf(same.deps);
+  same.w.newer.push({ ...MAPS, dailyCapMicroUsd: 3_000_000 });
+  await a.geo.locate(PLACE);
+  assert.equal(same.w.mapCalls, 1);
+  const broken = world({ document: MAPS, before: (_n, x) => { if (x.newer.length === 0) x.newer.push({ cualquiera: 1 }); } });
+  const b = await mapOf(broken.deps);
+  assert.deepEqual(await b.geo.locate(PLACE), { ok: false, reason: "error" });
+  assert.equal(broken.w.mapCalls, 0);
+});
+
+test("si Dirección apaga el agente justo antes de la última lectura, no sale nada: ni al modelo ni al mapa", async () => {
+  const turnOff = (n: number, x: World) => { if (n === 1) x.newer.push({ ...MAPS, mode: "apagado" }); };
+  const model = world({ document: MAPS, before: turnOff });
+  assert.equal(await oneCall(model.deps), "SWITCHED_OFF");
+  assert.equal(model.w.modelCalls, 0);
+  const map = world({ document: MAPS, before: turnOff });
+  const { geo, stopped } = await mapOf(map.deps);
+  assert.deepEqual(await geo.locate(PLACE), { ok: false, reason: "error" });
+  assert.equal(map.w.mapCalls, 0); assert.equal(stopped(), "SWITCHED_OFF");
 });
 
 void Promise.all(pending).then(() => {

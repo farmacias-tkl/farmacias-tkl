@@ -20,6 +20,7 @@
  * comprobar, tampoco. El mensaje queda registrado con el motivo. Es la misma regla que frena la
  * evaluación. Antes de cada consulta al mapa se mira además que los usos del mapa sigan como cuando
  * empezó la decisión: si Dirección apagó alguno en el medio, esa decisión no consulta más el mapa.
+ * Eso, el modo y la pausa salen juntos de la última lectura antes de la salida (heldBack).
  *
  * La pausa del operador (la etiqueta `ia_pausa`) y una persona asignada frenan igual: se leen de la
  * base antes de CADA salida al modelo o al mapa, no solo al empezar. Con una persona asignada no
@@ -40,13 +41,13 @@ import { insurersFingerprint } from "../leak-test/identity";
 import type { ModelCallRecorder, ModelCallSource } from "../usage/record";
 import type { SimKnowledge } from "../sim/runner";
 import { loadRuntimeSpend, runtimeBudget } from "./budget";
-import { EMOZION_ACCOUNT_ID, effectiveMode, engineConfig, geoUsesOf, retentionDaysOf, type ConfigMode } from "./config";
+import { EMOZION_ACCOUNT_ID, effectiveMode, engineConfig, geoUsesOf, parseRuntimeConfig, retentionDaysOf, type ConfigMode } from "./config";
 import { loadCurrentConfig, purgeTurnText } from "./config-store";
 import { ENGINE_READS_GEO_SWITCHES } from "./engine-geo";
 import { guardModel } from "./guard";
 import { recoverLostNotes } from "./lost-notes";
 import type { RuntimeRoot } from "./store";
-import { hasPause, heldBack, isMissingAgentTables, pendingConversations, requeueUnnoted, settledAfter, type Hold } from "./store";
+import { heldBack, hasPause, isMissingAgentTables, pendingConversations, requeueUnnoted, settledAfter, type Hold } from "./store";
 import { runtimeMode } from "./trigger";
 import { runConversation, type LeakState, type Off, type Stop, type TurnContext, type WorkerDeps, type WorkerOutcome } from "./worker";
 
@@ -125,48 +126,50 @@ export function workerFor(conversationId: string, p: ProductionDeps, seen?: Seen
     };
     // Se pregunta antes de cada salida, al modelo o al mapa. La primera vez que dice que no, no sale nada más en este contexto.
     let stopped: Stop | null = null;
+    const uses = geoUsesOf(config, mode, ENGINE_READS_GEO_SWITCHES);
+    // Una configuración guardada después de la de esta decisión, ¿deja los usos del mapa como estaban?
+    const keepsGeoUses = (document: unknown): boolean => {
+      const later = parseRuntimeConfig(document);
+      if (later === null || uses === null) return false;
+      const now = geoUsesOf(later, effectiveMode(runtimeMode(p.env), later), ENGINE_READS_GEO_SWITCHES);
+      return now !== null && now.nearness === uses.nearness && now.zone === uses.zone && now.fare === uses.fare;
+    };
+    // Si algún uso del mapa cambió desde que empezó esta decisión, aunque después haya vuelto a como estaba: no lo consulta más.
+    let geoChanged = false;
     const allowed = async (): Promise<boolean> => {
       if (stopped !== null) return false;
       // La autorización (el agente prendido y la prueba de fuga aprobada) y, enseguida, que la conversación siga siendo
       // del agente y de esta corrida: si el operador la pausó, la tomó una persona, entró un mensaje con la pausa cuyo
       // aviso todavía no quedó anotado, o el permiso ya no es de quien decide, no sale nada más. Si no se puede leer,
-      // tampoco. Es lo último que se mira antes de salir.
+      // tampoco. Es lo último que se mira antes de salir, y trae en la misma lectura la configuración que se haya
+      // guardado desde que empezó la decisión: apagar el agente, o un uso del mapa, mientras se hacían las demás
+      // comprobaciones también frena.
       // Si la base está atrasada respecto de lo ya recibido (un evento sin procesar, una marca pendiente con la pausa), espera
       // un instante a que se ponga al día y comprueba TODO de nuevo: la autorización pudo retirarse mientras esperaba.
       // Si no se pone al día, tampoco sale nada, y la decisión no se guarda.
       let state: Stop | "ok";
       try {
-        state = (await settledAfter<Stop, Hold | "GONE" | null>(
+        state = (await settledAfter<Stop, Hold | "GONE" | "SWITCHED_OFF" | null>(
           async () => { const leak = await leakGate(); return leak === "ok" ? null : leak; },
-          () => heldBack(p.db, conversationId, config.agentSenderId, lease?.token),
+          async () => {
+            const last = await heldBack(p.db, conversationId, config.agentSenderId, lease?.token, current.number);
+            if (last.newerConfigs.some((d) => !keepsGeoUses(d))) geoChanged = true;
+            if (last.held !== null) return last.held;
+            const newest = last.newerConfigs.at(-1);
+            return newest !== undefined && effectiveMode(runtimeMode(p.env), parseRuntimeConfig(newest)) === "apagado" ? "SWITCHED_OFF" : null;
+          },
         )) ?? "ok";
       } catch { state = "GONE"; }
       if (state !== "ok") stopped = state;
       return state === "ok";
     };
     const model = guardModel(inner, { now: p.now, deadline, callMaxMs: CALL_MAX_MS, recordFailed: () => recordFailed, allowed });
-    const uses = geoUsesOf(config, mode, ENGINE_READS_GEO_SWITCHES);
     const maps = uses !== null ? p.geo() : null;
-    // Los usos del mapa, como están ahora en la configuración vigente: si Dirección apagó alguno mientras esta
-    // decisión corría, ya no son los de este contexto. Si no se puede leer, se toma como que cambiaron.
-    const sameGeoUses = async (): Promise<boolean> => {
-      try {
-        const now = await currentMode(p);
-        if (now.mode === "apagado" || now.current?.config == null) return false;
-        const current = geoUsesOf(now.current.config, now.mode, ENGINE_READS_GEO_SWITCHES);
-        return current !== null && uses !== null && current.nearness === uses.nearness && current.zone === uses.zone && current.fare === uses.fare;
-      } catch { return false; }
-    };
-    // Antes de cada consulta al mapa: que los usos del mapa sigan como cuando empezó la decisión y, después, lo mismo
-    // que antes de cada llamada al modelo (la pausa y el permiso son lo último que se mira: nada se lee entre eso y
-    // la salida). El contexto no sabe para qué uso es cada consulta: si alguno cambió, no sale ninguna, y ya no sale
-    // ninguna más en esta decisión aunque Dirección lo vuelva a prender.
-    let geoChanged = false;
-    const mapAllowed = async (): Promise<boolean> => {
-      if (geoChanged) return false;
-      if (!(await sameGeoUses())) { geoChanged = true; return false; }
-      return allowed();
-    };
+    // Antes de cada consulta al mapa, lo mismo que antes de cada llamada al modelo y que los usos del mapa sigan como
+    // cuando empezó la decisión. Los usos, el agente prendido, la pausa y el permiso salen de una sola lectura, la
+    // última: nada se lee entre eso y la salida. El contexto no sabe para qué uso es cada consulta: si alguno cambió, no
+    // sale ninguna, y ya no sale ninguna más en esta decisión aunque Dirección lo vuelva a prender.
+    const mapAllowed = async (): Promise<boolean> => !geoChanged && (await allowed()) && !geoChanged;
     // Lo que no puede salir vuelve como una falla del servicio: el motor sigue sin el mapa.
     const geo: GeoClient | null = maps === null ? null : {
       locate: async (place, around) => ((await mapAllowed()) ? maps.locate(place, around) : { ok: false, reason: "error" }),

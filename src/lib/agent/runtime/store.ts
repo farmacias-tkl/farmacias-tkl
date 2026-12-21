@@ -244,7 +244,7 @@ export async function requeueUnnoted(db: RuntimeDb, maxAgeMinutes: number): Prom
  * ¿Algo frena ahora las salidas de esa conversación? `PAUSED`: tiene la etiqueta de pausa.
  * `HUMAN_ASSIGNED`: la tiene una persona. `GONE`: ya no está, o (si se pasa el permiso de quien
  * pregunta) el permiso ya no es suyo: otro tomó la conversación, o un mensaje que llegó con la
- * pausa se lo sacó. Lee una sola fila, por su clave: se pregunta antes de cada salida al modelo o
+ * pausa se lo sacó. Una sola consulta, por clave: se hace antes de cada salida al modelo o
  * al mapa.
  *
  * Un asignado del que no se sabe el tipo frena igual que una persona: no se supone que es un bot
@@ -255,21 +255,32 @@ export async function requeueUnnoted(db: RuntimeDb, maxAgeMinutes: number): Prom
  *    la pausa o una persona, frena igual;
  *  - cualquier otra marca pendiente con la pausa o una persona, o cualquier evento recibido y sin
  *    procesar: la base está atrasada (`BEHIND`) y no sale nada hasta que se ponga al día.
+ *
+ * EN LA MISMA LECTURA vienen las versiones de la configuración guardadas después de `sinceConfig` (la
+ * que usa esta decisión), de la más vieja a la más nueva, tal como están en la base. Leerlas aparte
+ * dejaba un instante entre las dos en el que Dirección podía apagar un permiso y la salida pasaba
+ * igual. Vienen todas y no solo la última: un permiso que se apagó y se volvió a prender en el medio
+ * también se ve.
  */
-export async function heldBack(db: RuntimeDb, conversationId: string, agentSenderId: string | null, token?: string | null): Promise<Hold | "GONE" | Behind | null> {
-  const rows = await db.$queryRawUnsafe<Array<Pick<RuntimeConversation, "status" | "externalAssigneeId" | "externalAssigneeType" | "assignedToUserId" | "externalLabels"> & { leaseToken: string | null; marker: unknown; held: boolean; behind: boolean }>>(
+export async function heldBack(db: RuntimeDb, conversationId: string, agentSenderId: string | null, token: string | null | undefined, sinceConfig: number): Promise<{ held: Hold | "GONE" | Behind | null; newerConfigs: unknown[] }> {
+  const rows = await db.$queryRawUnsafe<Array<Pick<RuntimeConversation, "status" | "externalAssigneeId" | "externalAssigneeType" | "assignedToUserId" | "externalLabels"> & { leaseToken: string | null; marker: unknown; held: boolean; behind: boolean; newer?: unknown }>>(
     `SELECT c.status::text AS status, c."externalAssigneeId", c."externalAssigneeType", c."assignedToUserId", c."externalLabels", st."leaseToken",
        (SELECT e.payload -> '${AGENT_MARKER_KEY}' FROM "WebhookEvent" e WHERE ${MARKED_EVENTS(`c."externalConversationId"`)} ORDER BY e."receivedAt" DESC, e.id DESC LIMIT 1) AS marker,
        EXISTS (SELECT 1 FROM "WebhookEvent" e WHERE ${MARKED_EVENTS(`c."externalConversationId"`)} AND ${HELD_MARK}) AS held,
-       EXISTS (SELECT 1 FROM "WebhookEvent" e WHERE ${UNPROCESSED_EVENTS(`c."externalConversationId"`)}) AS behind
-     FROM "Conversation" c LEFT JOIN "AgentConversationState" st ON st."conversationId" = c.id WHERE c.id = $1`, conversationId);
+       EXISTS (SELECT 1 FROM "WebhookEvent" e WHERE ${UNPROCESSED_EVENTS(`c."externalConversationId"`)}) AS behind,
+       (SELECT jsonb_agg(g."document" ORDER BY g."number") FROM "AgentRuntimeConfig" g WHERE g."number" > $2::int) AS newer
+     FROM "Conversation" c LEFT JOIN "AgentConversationState" st ON st."conversationId" = c.id WHERE c.id = $1`, conversationId, sinceConfig);
   const row = rows[0];
-  if (row === undefined) return "GONE";
-  if (token != null && row.leaseToken !== token) return "GONE";
-  if (hasPause(row.externalLabels)) return "PAUSED";
-  const assignee = assigneeOf(row, agentSenderId).kind;
-  if (assignee === "human" || assignee === "unknown") return "HUMAN_ASSIGNED";
-  return holdOf(row.marker) ?? (row.held === true || row.behind === true ? "BEHIND" : null);
+  if (row === undefined) return { held: "GONE", newerConfigs: [] };
+  const newerConfigs = Array.isArray(row.newer) ? row.newer : [];
+  const held = ((): Hold | "GONE" | Behind | null => {
+    if (token != null && row.leaseToken !== token) return "GONE";
+    if (hasPause(row.externalLabels)) return "PAUSED";
+    const assignee = assigneeOf(row, agentSenderId).kind;
+    if (assignee === "human" || assignee === "unknown") return "HUMAN_ASSIGNED";
+    return holdOf(row.marker) ?? (row.held === true || row.behind === true ? "BEHIND" : null);
+  })();
+  return { held, newerConfigs };
 }
 
 /**

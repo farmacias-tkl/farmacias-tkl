@@ -140,10 +140,11 @@ momento de preguntar). Es la misma regla que frena la evaluación (`eval/assembl
   de un operador; distinguirlo necesita guardar el tipo.
 - **Una persona en el evento se entiende igual que en la ingesta** (`hasPersonAssignee`): un asignado
   que no es un bot, aunque el evento no diga de qué tipo es. No se supone que no hay nadie.
-- **El mapa:** antes de cada consulta se mira primero que los usos del mapa sigan como cuando empezó
-  la decisión, y después lo mismo que antes de una llamada al modelo; la pausa y el permiso son lo
-  último que se lee antes de salir. Si Dirección apaga un uso durante una decisión, esa decisión no
-  consulta más el mapa aunque lo vuelva a prender.
+- **El mapa:** antes de cada consulta se mira lo mismo que antes de una llamada al modelo, y que los
+  usos del mapa sigan como cuando empezó la decisión. Los usos, el agente prendido, la pausa y el
+  permiso salen de **una sola lectura**, la última antes de salir (`heldBack`), que trae todas las
+  versiones de la configuración guardadas desde que empezó la decisión. Si Dirección apaga un uso
+  durante una decisión, esa decisión no consulta más el mapa aunque lo vuelva a prender.
 - Lo que no se ve desde acá: una pausa que todavía no llegó a la plataforma por ningún evento, una
   salida que ya partió, y la que entra entre la última lectura y la salida (un instante: no hay otra
   lectura en el medio). Para publicar, la consulta en vivo a Emozion es condición.
@@ -329,9 +330,6 @@ cliente lleva una **marca** hasta que su aviso quedó anotado:
   no se sabe qué traía. El agente no decide esa conversación y la atiende una persona, como hoy. Si
   esto pasara seguido, se ve en el `behind` de cada barrido.
 - **Sin corregir todavía (segunda comprobación de Codex, 19/12):**
-  - *El mapa* (solo importa con el mapa prendido): los usos del mapa y la pausa se autorizan en
-    lecturas distintas; si Dirección apaga un uso entre una y otra, esa consulta puede salir. Hay
-    que corregirlo antes de prender el mapa, también en sombra.
   - *El gasto de una llamada que no se pudo anotar*, cuando además se perdió el permiso y el mensaje
     tenía una decisión de un día anterior: se suma a esa fila y el tope de hoy no la cuenta. Lo
     resuelve la reserva guardada del gasto (B3), que es requisito para publicar.
