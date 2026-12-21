@@ -20,7 +20,7 @@ import { revalidate, type Revalidation } from "../core/revalidate";
 import { runTurn as turnWithCheck } from "../core/turn";
 import type { ConversationSnapshot } from "../core/types";
 import { buildRuntimeSnapshot, type RuntimeMessage, type RuntimeSettings } from "./snapshot";
-import { storedNote } from "./stored-note";
+import { noteAfterCheck, storedNote } from "./stored-note";
 import { failureCode } from "./failure-code";
 import {
   ConfigChanged, LeaseLost, MAX_FAILURES, beginAttempt, claim, decidedAsResolved, enteredAt, failTurn, finishTurn, loadConversation, noteUnrecordedCalls, pendingHold, postpone, release, renew, sameAsLoaded, settled, undoAttempt,
@@ -313,6 +313,8 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
         if (attempts > MAX_FAILURES) throw new Skipped("ATTEMPTS");
         let context: TurnContext = first;
         used.push(first);
+        // La conversación tal como estaba en la última revalidación.
+        let checked: ConversationSnapshot | null = null;
         let last: { snapshot: ConversationSnapshot; result: TurnResult } | null = null;
         // Decidir, revalidar contra una foto nueva y, si algo cambió, decidir una vez más: igual que el canal.
         const made = await turnWithCheck<TurnResult>({
@@ -373,6 +375,7 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
               const now = again === null ? null : shotOf(again, fresh.settings);
               // La conversación ya no está, o quedó sin nada del cliente: no se ejecuta nada.
               if (now === null || again === null) return { value: { action: "discard", reason: "OTHER_CONVERSATION" }, rows: null };
+              checked = now;
               const verdict = revalidate(decision, withOrderForm(now, form), { knowledge: fresh.deps.knowledge, branchNames: fresh.deps.branchNames }, form);
               // Lo que se va a guardar tal cual: se mira una vez más lo que ya se recibió de esa conversación. Una decisión que no
               // llamó al modelo (o cuya última salida fue antes) no pasó por el control de cada salida. Y la revalidación vale
@@ -385,7 +388,7 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
         const done = last as { snapshot: ConversationSnapshot; result: TurnResult } | null;
         if (done === null) throw new Error("sin decisión");
         const turn = record({
-          unrecordedCalls: unrecordedOf(), mode, snapshot: done.snapshot, decision: made.decision, note: made.check.action === "keep" ? done.result.order.note : null, check: made.check, redecided: made.redecided,
+          unrecordedCalls: unrecordedOf(), mode, snapshot: done.snapshot, decision: made.decision, note: noteAfterCheck(done.result.order.note, made.check.action, checked), check: made.check, redecided: made.redecided,
           agentVersion: w.agentVersion, knowledgeVersion: context.knowledgeVersion, configVersion: context.configVersion, ms: Date.now() - started,
         });
         let closed: { behind: boolean; turnId: string | null };

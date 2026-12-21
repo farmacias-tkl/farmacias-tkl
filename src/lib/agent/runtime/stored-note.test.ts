@@ -4,8 +4,10 @@
  *   npx tsx src/lib/agent/runtime/stored-note.test.ts
  */
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { mapLink } from "../core/geo";
-import { storedNote } from "./stored-note";
+import { noteAfterCheck, storedNote } from "./stored-note";
 
 let passed = 0;
 const failures: string[] = [];
@@ -35,6 +37,23 @@ test("un enlace en cualquier otra línea tampoco se guarda", () => {
 test("sin nota no hay nada que guardar, y una nota sin enlaces queda igual", () => {
   assert.equal(storedNote(null), null);
   assert.equal(storedNote("Consulta de costo de envío.\nDirección: recibida, en la conversación"), "Consulta de costo de envío.\nDirección: recibida, en la conversación");
+});
+
+test("la nota vale solo si la decisión se mantuvo y la conversación, tal como quedó al revalidar, no está en manos de una persona (20/12)", () => {
+  const free = { assignee: { kind: "none" as const }, labels: ["sucursal-inventada"] };
+  assert.equal(noteAfterCheck("Ficha inventada", "keep", free), "Ficha inventada");
+  for (const action of ["discard", "derive", "recalculate"] as const) assert.equal(noteAfterCheck("Ficha inventada", action, free), null, action);
+  // La nota se armó con la conversación libre, y la tomaron o la pausaron antes de guardarla.
+  for (const held of [{ ...free, assignee: { kind: "human" as const, id: "80" } }, { ...free, assignee: { kind: "unknown" as const } }, { ...free, labels: ["sucursal-inventada", "ia_pausa"] }, { ...free, labels: ["IA_Pausa"] }])
+    assert.equal(noteAfterCheck("Ficha inventada", "keep", held), null, JSON.stringify(held));
+  assert.equal(noteAfterCheck("Ficha inventada", "keep", null), null);
+  assert.equal(noteAfterCheck(null, "keep", free), null);
+});
+
+test("el trabajador guarda la nota con ese control, y con la foto que se revalidó", () => {
+  const worker = fs.readFileSync(path.join(__dirname, "worker.ts"), "utf8");
+  assert.match(worker, /note: noteAfterCheck\(done\.result\.order\.note, made\.check\.action, checked\)/);
+  assert.match(worker, /checked = now;/);
 });
 
 console.log(`\n${passed} ok, ${failures.length} con error`);
