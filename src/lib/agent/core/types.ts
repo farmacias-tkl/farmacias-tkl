@@ -41,6 +41,12 @@ export interface AgentConfig {
   prescriptionDomains: readonly string[];
   /** Con qué servicio se ubica lo que escribe el cliente (15/12 y 17/12). Sin el campo, apagada: no sale nada. */
   geolocation?: GeoProvider;
+  /**
+   * Los tres usos del servicio de mapas, cada uno con su interruptor (19/12): la sucursal más cercana, la zona de un pedido con envío y el
+   * cálculo del costo. Sin el campo, `geolocation` vale para los tres. Con el campo, cada uso sale solo con el suyo en `true`; con el suyo
+   * apagado, ese uso se comporta como con la geolocalización apagada. Sin `geolocation` no sale nada, digan lo que digan.
+   */
+  geoUses?: { nearness: boolean; zone: boolean; fare: boolean };
   /** Cómo contesta las consultas informativas. Sin el campo, como siempre; "redactado" (17/12): el modelo redacta con los datos que le pasa el código (redacted.ts). */
   replyStyle?: "redactado";
 }

@@ -68,6 +68,28 @@ test("el estado guardado sale de un JSON: lo que no tiene la forma no vale", () 
   assert.deepEqual(readStoredState({ v: STORED_STATE_VERSION, form: null, context: null }), { v: STORED_STATE_VERSION, form: null, context: null });
 });
 
+test("revisión de Codex: una ficha guardada que está dañada no se usa, y una sana vuelve igual", async () => {
+  const first = await runTurn(buildSnapshot(ORDER, {}, base), deps(), null);
+  const saved = () => JSON.parse(JSON.stringify(first.stored)) as { v: number; form: Record<string, unknown>; context: unknown };
+  assert.deepEqual(readStoredState(saved()), saved());
+  const damages: Array<(form: Record<string, unknown>) => void> = [
+    (form) => { delete form.items; },
+    (form) => { form.items = "un jarabe"; },
+    (form) => { form.status = "otro"; },
+    (form) => { form.mode = "delivery"; },
+    (form) => { form.version = 99; },
+    (form) => { form.billing = { dni: "sí" }; },
+    (form) => { form.delivery = { result: "ok", zone: "Capital", originBranchId: "suc-a", km: 3.2, fare: "6000", messageId: null }; },
+    (form) => { form.algoMas = true; },
+  ];
+  for (const [i, damage] of damages.entries()) {
+    const state = saved();
+    damage(state.form);
+    assert.equal(readStoredState(state), null, `daño ${i + 1}`);
+  }
+  assert.equal(readStoredState({ v: STORED_STATE_VERSION, form: {}, context: null }), null);
+});
+
 test("un estado de otra versión no se usa: la conversación se lee entera", async () => {
   assert.equal(readStoredState({ v: STORED_STATE_VERSION + 1, form: null, context: null }), null);
 });

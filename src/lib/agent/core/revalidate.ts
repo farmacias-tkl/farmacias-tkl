@@ -14,17 +14,22 @@
  * PURO.
  */
 import { fareText } from "./shipping-fare";
-import { ANSWERS, attachmentWithQuestion, conversationKey, fareTurn, faresByCode, orderFareTurn, insurerShippingTurn, redactedShipping, effectiveAction, effectiveBranchId, hoursNoticeFor, identityAction, shippingInfoFor, lastCustomerMessageId, lastPublicMessage, looseOrderSummaryAllowed, segmentMs, type Decision } from "./decide";
+import { ANSWERS, attachmentWithQuestion, conversationKey, fareTurn, faresByCode, orderFareTurn, insurerShippingTurn, redactedShipping, effectiveAction, effectiveBranchId, hoursNoticeFor, outOfHoursFor, identityAction, shippingInfoFor, lastCustomerMessageId, lastPublicMessage, looseOrderSummaryAllowed, segmentMs, type Decision } from "./decide";
 import { runGates, windowClosed, type SilentReason } from "./gates";
 import type { KnowledgeSource } from "./model";
-import { CHAT_WEEK_PREFIX, OUT_OF_HOURS_PREFIX, isOpenAt } from "./call-center-hours";
+import { CHAT_WEEK_PREFIX, OUT_OF_HOURS_PREFIX, closedWaitText, isOpenAt, saysResumes, saysWhenResumes } from "./call-center-hours";
+import { INSURER_UNDER_REVIEW_ORDER_TEXT, INSURER_UNDER_REVIEW_TEXT } from "./insurer-reply";
+import { SERVICE_PRODUCT_TEXT } from "./service-flow";
+import { costOfWhatTurn } from "./shipping";
 import { isWaiting, ORDER_TEXT_REASONS, waitNoticeText } from "./order-flow";
 import { hasOrder, type OrderForm } from "./order-form";
 import { withoutHandoff } from "./handoff";
 import { NONE_OPEN_TODAY_TEXT, OPEN_TODAY_START } from "./order-texts";
 import { farewellText } from "./closing";
 import { answerWhen, closingText } from "./redacted-closing";
-import { NEAR_ASK_TEXT, NEAR_OFFER_TEXT } from "./nearness";
+import { deliveryNow, geoOn } from "./geo-locate";
+import { NEAREST_START, NEAR_ASK_TEXT, NEAR_OFFER_TEXT } from "./nearness";
+import { PLACE_ASKS } from "./geo-place";
 import { matterAction, MATTER_TEXT_REASONS } from "./operator-matters";
 import type { ConversationSnapshot } from "./types";
 
@@ -69,6 +74,21 @@ export function revalidate(decision: Decision, whole: ConversationSnapshot, deps
     if (identityAction(s.config.mode, s.config.enabledTopics) !== "reply") return { action: "recalculate", reason: "MODE_NO_LONGER_ALLOWS" };
     const still = hoursNoticeFor({ ...decision, text: null, template: null }, whole, deps);
     if (still === null || still.text !== decision.text) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
+  }
+  // Los avisos fijos de una derivación que dicen cuándo le responden (precisión de Dirección): «en breve» o «a la brevedad» no salen con el
+  // chat cerrado, ni «apenas retomemos, mañana a las 9» con el chat atendiendo o al otro día. Tiene que ser el texto del horario de ahora.
+  if (decision.action === "derive" && decision.text !== null && (decision.template === "SERVICE_PRODUCT" || decision.template === "INSURER_UNDER_REVIEW" || decision.template === "INSURER_UNDER_REVIEW_ORDER")) {
+    const callCenter = deps.knowledge?.callCenter?.(new Date(s.now)) ?? null;
+    const text = decision.text;
+    if (![SERVICE_PRODUCT_TEXT, INSURER_UNDER_REVIEW_TEXT, INSURER_UNDER_REVIEW_ORDER_TEXT].some((fixed) => text.endsWith(closedWaitText(fixed, callCenter)))) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
+  }
+  // La regla general de fuera de horario (Dirección, 21/12), para cualquier texto y cualquier recorrido. Lo que dice de cuándo se
+  // retoma la atención tiene que ser lo que corresponde al instante en que se manda: «mañana a las 9» decidido a las 23:52 ya no
+  // vale a las 00:02, ni con el chat atendiendo. Y si deja algo para una persona y le falta el aviso (se decidió en horario), se decide de nuevo.
+  if (decision.text !== null && deps.knowledge !== null && deps.knowledge !== undefined) {
+    const when = answerWhen(deps.knowledge, new Date(s.now));
+    if (saysWhenResumes(decision.text) && !(when.kind === "closed" && saysResumes(decision.text, when.resumes))) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
+    if (outOfHoursFor(decision, whole, deps) !== null) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
   }
   // El horario del chat dicho por un día ("hoy", "mañana", "el lunes") es de la fecha en que se decidió: si cambió el día, se arma de nuevo.
   if (decision.template === "CHAT_HOURS" && decision.text !== null && arDay(decision.decidedAt) !== arDay(s.now) && !decision.text.includes(CHAT_WEEK_PREFIX)) {
@@ -133,6 +153,8 @@ export function revalidate(decision: Decision, whole: ConversationSnapshot, deps
       || (gate.reason === "ATTACHMENT" && decision.action === "reply" && ANSWERS.includes(decision.reason) && attachmentWithQuestion(s) && (form == null || !hasOrder(form)))
       // Y la respuesta a una consulta general de envío (17/12): sale con la 14 por detrás.
       || (gate.gate === 14 && decision.reason === "SHIPPING_INFO")
+      // Y la consulta de precio que sale de la pregunta «¿el precio de un producto o el costo del envío?» (precisión de Dirección).
+      || (gate.gate === 14 && (decision.template === "PRICE_ASK" || decision.template === "PRICE_TO_PERSON") && costOfWhatTurn(s)?.kind === "product")
       // Y el costo del envío calculado por el código (18/12): el importe, la pregunta por el lugar o el texto de que lo confirma una persona.
       || (gate.gate === 14 && byFare))
       // En el modo redactado la consulta de envío sigue, y lo que se decida sale con la 14 por detrás (o la 15, si frenó la obra social).
@@ -178,7 +200,9 @@ export function revalidate(decision: Decision, whole: ConversationSnapshot, deps
     if ((when === "open") !== saysOpen || (when === "closed") !== saysClosed) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
   }
   // Pedirle la calle y la altura sirve solo con el servicio de mapas: si se apagó, se decide de nuevo (revisión de Codex).
-  if ((decision.template === "ASK_NEAR_PLACE" || decision.template === "BRANCHES_NEAR") && decision.text !== null && s.config.geolocation === undefined && (decision.text.includes(NEAR_ASK_TEXT) || decision.text.includes(NEAR_OFFER_TEXT))) {
+  // Lo mismo la sucursal que eligió el mapa midiendo desde una dirección, y la pregunta por el barrio de una calle que el mapa no ubicó.
+  if ((decision.template === "ASK_NEAR_PLACE" || decision.template === "BRANCHES_NEAR") && decision.text !== null && !geoOn(s.config, "nearness")
+    && (decision.text.includes(NEAR_ASK_TEXT) || decision.text.includes(NEAR_OFFER_TEXT) || decision.text.includes(NEAREST_START) || (decision.template === "ASK_NEAR_PLACE" && decision.text.includes(PLACE_ASKS.locality)))) {
     return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
   }
   // Hoy es un día especial de envíos y la respuesta es de otro día: se arma de nuevo, con el aviso de hoy si corresponde.
@@ -209,6 +233,14 @@ export function revalidate(decision: Decision, whole: ConversationSnapshot, deps
       // La fila de la zona tiene que ser la misma con que se calculó: el límite y los dos importes.
       const table = decision.shippingFare?.table;
       if (fare === null || decision.shippingFare === undefined || table === undefined || fare.limitKm !== table.limitKm || fare.upTo !== table.upTo || fare.beyond !== table.beyond || decision.text !== fareText(decision.shippingFare.fare)) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
+      // El importe tiene que ser uno de los dos de esa fila, y el del cálculo que quedó en la ficha con la planilla de ahora (revisión de Codex):
+      // un importe guardado con otra fila, o con la zona saliendo de otra sucursal, no pasa.
+      if (decision.shippingFare.fare !== fare.upTo && decision.shippingFare.fare !== fare.beyond) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
+      const stored = form?.delivery;
+      if (stored !== undefined && stored.zone !== null) {
+        const now = deliveryNow(stored, { zones: knowledge.deliveryZones?.() ?? [], doubtKm: knowledge.deliveryDoubtKm?.() });
+        if (now === null || now.zone !== decision.shippingFare.zone || now.fare !== decision.shippingFare.fare) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
+      }
     }
     if (decision.template === "SHIPPING_TO_PERSON" && decision.text !== null) {
       // Si el chat cerró o abrió, el texto es otro.
@@ -233,7 +265,12 @@ export function revalidate(decision: Decision, whole: ConversationSnapshot, deps
   if (decision.redacted !== undefined) {
     const open = (at: Date) => JSON.stringify(deps.knowledge?.openBranchesNow?.(new Date(at)) ?? []);
     if (deps.knowledge === null || arDay(decision.decidedAt) !== arDay(s.now) || (decision.redacted.topics.includes("horarios") && open(decision.decidedAt) !== open(s.now))
-      || closingText(decision.redacted.pending, answerWhen(deps.knowledge, new Date(s.now)), decision.redacted.plan ?? null) !== decision.redacted.closing) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
+      // El cierre es el que corresponde a como se armó (revisión de Codex): si pedía la calle para calcular el costo, o si se lo dejaba a una persona.
+      // Y el cálculo del costo tiene que seguir como estaba: si se habilitó o se apagó después de decidir, el cierre sería otro.
+      // Una decisión de antes, sin ese dato: el de siempre, o el que pide la calle si el costo lo calcula el código.
+      || (decision.redacted.fare !== undefined && decision.redacted.fare.on !== faresByCode(s, deps.knowledge))
+      || !(decision.redacted.fare !== undefined ? [decision.redacted.fare.byCode] : [false, ...(faresByCode(s, deps.knowledge) ? [true] : [])])
+        .some((byCode) => closingText(decision.redacted?.pending ?? [], answerWhen(deps.knowledge as KnowledgeSource, new Date(s.now)), decision.redacted?.plan ?? null, byCode) === decision.redacted?.closing)) return { action: "recalculate", reason: "CITED_DATA_EXPIRED" };
   }
 
   // 5. Una respuesta lista: lo que cita tiene que seguir valiendo, y el modo la tiene que permitir.

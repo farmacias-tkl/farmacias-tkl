@@ -34,7 +34,7 @@ import {
 } from "./order-form";
 import { checkItems, MAX_MESSAGES, SAYS_PRESCRIPTION, SAYS_RECEIPT, summarizeOrder, wellFormed, type OrderSummaryResult } from "./order-summary";
 import type { GeoClient } from "./geo";
-import { deliveryFor, geoFor, knownPlaces, nearestToMessage } from "./geo-locate";
+import { deliveryFor, geoFor, knownPlaces, nearestToMessage, shippingGeoFor, shippingGeoOn } from "./geo-locate";
 import { asksPlace, placeAt, placeText, type PlaceAsk, type PlaceText } from "./geo-place";
 import { NONE_OPEN_TODAY_TEXT, OPEN_TODAY_START, ORDER_TAKEN_TEXT, SUGGEST_PICKUP_ONE_END, SUGGEST_PICKUP_TWO_END, TOKEN_REMINDER_TEXT, askedIn, isWaitNotice, optionPromotionText } from "./order-texts";
 import { DEFAULT_PII_FILTER_CONFIG, PLACEHOLDER_LABELS, filterConversation, readSafeText, type FilteredMessage, type PiiCounts, type PiiFilterConfig } from "./pii-filter";
@@ -104,6 +104,11 @@ const SENSITIVE_ANSWER = /(?<![\p{L}])(?:token|clave|c[oó]digo|contrase[nñ]a|p
 export const READ_CONVERSATION = "leer la conversación";
 const NOT_YET = word("todav[ií]a no|no (?:la |lo )?s[eé]|no (?:la |lo )?tengo|despu[eé]s te (?:la |lo )?(?:paso|digo|mando)|ahora te (?:la |lo )?(?:paso|digo|mando)");
 const ADDS = word("agreg[a-záéíóú]*|sum[aá](?:me|le|les)|tambi[eé]n (?:quiero|necesito|llevo)|adem[aá]s");
+/**
+ * "Mejor uno y lo retiro", "que sean tres", "perdón, dos": cambia la cantidad sin volver a nombrar el producto. La cantidad tiene que
+ * quedar sola (al final, antes de una coma o de "y"): "mejor uno de estos días", "perdón, una consulta" no son esto.
+ */
+const CHANGES_QUANTITY = /(?<!\p{L})(?:mejor|que sean?|perd[oó]n|al final|en realidad)(?!\p{L})[,:]?\s+(?:que sean?\s+)?(un[oa]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|\d{1,2})(?=\s*(?:$|[,.;!\n]|y\s|nom[aá]s(?!\p{L})))/iu;
 const WHOLE_ORDER = word("pedido|compra|todo");
 /** "Sacame la crema", "sin el jarabe": una baja de un producto, dicha sin la palabra cancelar. */
 const REMOVES = word("sac[aá](?:me|lo|la|los|las|le)?|quit[aá](?:me|lo|la|los|las|le)?|sin (?:el|la|los|las)");
@@ -130,6 +135,24 @@ function readMode(text: string, answering: boolean): OrderMode | null {
 }
 
 const clone = (form: OrderForm): OrderForm => JSON.parse(JSON.stringify(form)) as OrderForm;
+
+/**
+ * Sin la toma del pedido (el tema "pedidos y pagos" fuera del alcance): no se lee nada, no sale nada al modelo ni al servicio de
+ * mapas, y lo que quedó guardado de antes no se reanuda. La ficha que se devuelve está vacía.
+ */
+export function idleIntake(s: ConversationSnapshot): IntakeResult {
+  return { form: emptyForm(conversationKey(s), segmentMs(s) ?? 0), events: [], notice: null, consumed: false, seededSummary: null, suggested: [], askPlace: null, modelUsage: [], leakCodes: [], replaced: null };
+}
+
+/**
+ * La ficha como estaba, sin leer lo nuevo (un turno con una consulta clínica): no se anota nada, no sale nada al modelo ni al servicio
+ * de mapas, y el cursor no avanza. Lo que el cliente escribió se lee cuando el turno deje de ser de una persona.
+ */
+export function heldIntake(prior: OrderForm | null, s: ConversationSnapshot): IntakeResult {
+  const key = conversationKey(s), start = segmentMs(s);
+  const form = prior !== null && prior.conversationKey === key && (start === null || prior.segmentStartAt === start) ? clone(prior) : emptyForm(key, start ?? 0);
+  return { form, events: [], notice: null, consumed: form.turnConsumed, seededSummary: null, suggested: [], askPlace: null, modelUsage: [], leakCodes: [], replaced: null };
+}
 
 export async function advanceOrderForm(prior: OrderForm | null, s: ConversationSnapshot, deps: IntakeDeps): Promise<IntakeResult> {
   const key = conversationKey(s);
@@ -163,8 +186,10 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
   const known = new Set(form.events);
   const result: IntakeResult = { form, events: [], notice: null, consumed: false, seededSummary: null, suggested: [], askPlace: null, modelUsage: [], leakCodes: [], replaced: null };
   // Por reloj no hay ningún mensaje nuevo que ubicar: no sale nada al servicio de mapas.
-  const geo = s.clock === true ? null : geoFor(s.config, deps.geo);
-  const places = geo === null ? [] : knownPlaces(knowledge);
+  // Cada uso con su interruptor (19/12): la sucursal más cercana para retirar, y la zona del envío.
+  const geo = s.clock === true ? null : geoFor(s.config, deps.geo, "nearness");
+  const zoneGeo = s.clock === true ? null : shippingGeoFor(s.config, deps.geo, "zone");
+  const places = geo === null && zoneGeo === null ? [] : knownPlaces(knowledge);
   const finish = (): IntakeResult => {
     result.events = form.events.filter((e) => !known.has(e));
     result.notice = eventsNotice(result.events);
@@ -309,6 +334,11 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
     }
     if (!isActive(form)) return;
 
+    // "Mejor uno y lo retiro" (revisión de Codex): cambia la cantidad sin nombrar el producto, y puede venir en la respuesta a otra
+    // pregunta, que el modelo no llega a leer. Con un solo producto en el pedido, es de ese. Con más de uno, lo lee el operador.
+    const fewer = hasOrder(form) && !asks ? CHANGES_QUANTITY.exec(raw) : null;
+    if (fewer !== null) { if (active().length === 1) took(setItemField(form, active()[0].id, "quantity", fewer[1].toLowerCase(), meta)); else if (active().length > 1) form.itemsUnread = true; }
+
     // Modalidad. Sin que se le pregunte, solo si no es una consulta ("¿hacen envíos?").
     const answersLogistics = q !== null && (q.kind === "mode" || q.kind === "address" || q.kind === "pickup_branch");
     const mode = raw === "" || (asks && !answersLogistics) ? null : readMode(raw, q?.kind === "mode" || (q !== null && prefersDelivery(raw, previous)));
@@ -374,8 +404,9 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
       // La zona, la distancia y la tarifa del envío, para la nota del operador. Solo con un pedido de envío
       // armado o una consulta por el costo del envío, y solo en la tanda que disparó esta vuelta: una vuelta, una búsqueda.
       // La consulta por el costo sin un pedido la ubica la decisión (18/12, decide.ts), que además le contesta: acá no, para no buscar dos veces.
-      if (geo !== null && knowledge !== null && readingLatest && form.mode.value === "delivery" && hasOrder(form) && (first || another || givesLocality)) {
-        const info = await deliveryFor(geo, place(), { zones: knowledge.deliveryZones?.() ?? [], doubtKm: knowledge.deliveryDoubtKm?.(), branchPoint: (id) => knowledge.branchPoint?.(id) ?? null, known: places });
+      if (zoneGeo !== null && knowledge !== null && readingLatest && form.mode.value === "delivery" && hasOrder(form) && (first || another || givesLocality)) {
+        // Con el cálculo del costo apagado se identifica solo la zona: ni la distancia ni la tarifa (revisión de Codex).
+        const info = await deliveryFor(zoneGeo, place(), { zones: knowledge.deliveryZones?.() ?? [], doubtKm: knowledge.deliveryDoubtKm?.(), branchPoint: (id) => knowledge.branchPoint?.(id) ?? null, known: places, quote: shippingGeoOn(s.config, "fare") });
         if (info !== null) form.delivery = { ...info, messageId: meta.messageId };
         if (info?.result === "ambigua" && !alreadyAsked("locality")) result.askPlace = "locality";
       }
@@ -443,16 +474,34 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
     if (requests) { form.started = true; resolved = true; }
     const itemsBefore = form.items.length;
     const plain = run.some((m) => m.text !== null && !isClosingOnly(m.text) && !isGreetingOnly(m.text));
-    const wanted = q?.kind === "items" || requests || (hasOrder(form) && !resolved && !asks && plain);
+    // Que el código haya leído una cosa del mensaje (la modalidad, la sucursal, la dirección) no deja sin leer lo demás (Dirección, 21/12):
+    // si el mensaje nombra un producto del pedido, lo lee el modelo también. "Mejor tres del jarabe y lo retiro" cambia las dos cosas.
+    // Ante la duda (el modelo no pudo, o lo que leyó no se comprueba en el mensaje) lo anotado queda como estaba y el operador queda avisado.
+    const stem = (w: string) => w.replace(/(?:es|s)$/, "");
+    const said = wordsOf(raw).map(stem);
+    const touches = hasOrder(form) && !asks && active().some((i) => wordsOf(i.product).some((w) => w.length >= 4 && said.includes(stem(w))));
+    const wanted = q?.kind === "items" || requests || (hasOrder(form) && !asks && plain && (!resolved || touches));
+    // Lo que el modelo no llega a ver (segunda pasada, 22/12): la respuesta a «¿a qué dirección?» va tapada entera. Si el código leyó ahí la
+    // modalidad y el mensaje dice algo más (nombra un producto del pedido, o le queda una parte que el código no leyó y no es un lugar), no hay
+    // cómo comprobarlo: lo anotado queda como estaba y la ficha avisa que hay algo sin leer.
+    const unseen = /\p{L}{3}/u.test(raw) && !/\p{L}{3}/u.test(safe.replace(/\[[^\]]*\]/g, ""));
+    const rest = () => raw.split(/[,.;\n]+|\s+(?:y|e|pero)\s+/i).map((clause) => clause.trim()).filter((clause) => /\p{L}{4}/u.test(clause) && readMode(clause, true) === null
+      && !isClosingOnly(clause) && !isGreetingOnly(clause) && placeText(clause) === null && matchBranch(clause, branches, false).kind === "none");
+    if (unseen && plain && hasOrder(form) && !asks && mode !== null && (touches || rest().length > 0)) form.itemsUnread = true;
     if (wanted && plain) {
       const checked = await extract(run);
-      if (checked === null) { if (requests || q?.kind === "items") { form.itemsUnread = true; if (namesContraceptive(raw)) form.contraceptive = true; } }
+      if (checked === null) { if (requests || q?.kind === "items" || touches) { form.itemsUnread = true; if (namesContraceptive(raw)) form.contraceptive = true; } }
       else {
-        if (checked.some((x) => x === null) && (requests || q?.kind === "items")) form.itemsUnread = true;
+        if (checked.some((x) => x === null) && (requests || q?.kind === "items" || touches)) form.itemsUnread = true;
         for (const x of checked) {
           if (x === null) continue;
           const at: Meta = { ...meta, messageId: x.messageId };
           const { product, presentation, concentration, quantity } = x.fields;
+          // Un producto que ya está en el pedido, en un mensaje que no pide nada (se lo leyó porque lo nombra al decir otra cosa): para anotarlo de
+          // nuevo tiene que haber evidencia de que quiere otro (segunda pasada, 22/12). Nombrado y nada más, no cambia nada; con otra cantidad u
+          // otra presentación no se sabe si es otro o una corrección: no se toca, y la ficha avisa.
+          const already = x.kind === "item" && !requests && q?.kind !== "items" ? itemFor(product) : null;
+          if (already) { if (quantity !== null || presentation !== null || concentration !== null) form.itemsUnread = true; continue; }
           if (x.kind === "item" && product !== null) {
             addItem(form, { product, presentation, concentration, quantity, contraceptive: x.contraceptive }, knowledge?.productClarification?.(product) ?? null, at);
             form.started = true;
@@ -462,7 +511,8 @@ export async function advanceOrderForm(prior: OrderForm | null, s: ConversationS
             const target = x.rejected ? null : itemFor(product);
             if (target) took(removeItem(form, target.id, at)); else form.itemsUnread = true;
           } else if (x.kind === "correction") {
-            const target = x.rejected ? null : itemFor(product);
+            // Sin nombrar el producto y con un solo producto en el pedido, la cantidad nueva es de ese: no hay otro del que pueda ser.
+            const target = x.rejected ? null : itemFor(product) ?? (product === null && quantity !== null && presentation === null && concentration === null && active().length === 1 ? active()[0] : null);
             if (target) {
               if (quantity !== null) took(setItemField(form, target.id, "quantity", quantity, at));
               if (concentration !== null) took(setItemField(form, target.id, "concentration", concentration, at));

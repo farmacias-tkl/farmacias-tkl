@@ -32,6 +32,7 @@ import {
 import { filterKnowledgeText, type PiiFilterConfig, type SafeText } from "./pii-filter";
 import { INSURER_DENIAL, MAX_DRAFT_CHARS, MAX_REPLY_CHARS } from "./post-rules";
 import { relevantPromotions } from "./promo-relevance";
+import { PRICE_ASK_TEXT } from "./price-inquiry";
 import { answerWhen, closingText } from "./redacted-closing";
 import { serviceAnswer, serviceKindOf, servicesOf } from "./service-flow";
 import { DEFAULT_SHIPPING_ZONES } from "./shipping";
@@ -45,7 +46,7 @@ const MAX_PROMOS = 3;
 /** Cuántas promociones se le pasan al modelo, si el cliente no nombró un producto. */
 const MAX_PROMOS_SENT = 40;
 
-export const PRICE_ASK_TEXT = "¿De qué producto querés saber el precio?";
+export { PRICE_ASK_TEXT };
 /** Habla de un precio: "quiero saber un precio" no es un pedido. */
 const SAYS_PRICE = /(?<!\p{L})(?:precios?|cu[aá]nto\s+(?:me\s+)?(?:sale|salen|cuesta|cuestan|est[aá]|vale|valen)|presupuesto|cotizaci[oó]n)(?!\p{L})/iu;
 export const asksPrice = (text: string): boolean => SAYS_PRICE.test(text);
@@ -104,6 +105,10 @@ export interface RedactedContext {
   insurerAt(id: string, places: readonly string[]): InsurerOutcome;
   /** El plan anticonceptivos con que consulta, si es ese: su envío dentro de CABA es sin cargo. */
   plan: string | null;
+  /** El costo del envío lo calcula el código: el cierre pide la calle y la altura. */
+  fareByCode?: boolean;
+  /** El cálculo del costo está habilitado (la configuración y las zonas), haya o no servicio de mapas en este turno. */
+  faresOn?: boolean;
   /** Ya se le preguntó de qué producto quiere el precio. */
   priceAsked: boolean;
   compose(input: Omit<ComposeInput, "messages">): Promise<{ ok: true; value: ComposeOutput } | { ok: false; failure: ModelFailure }>;
@@ -124,7 +129,16 @@ export interface RedactedContext {
 }
 
 /** Lo que hace falta recordar de una respuesta redactada para revalidarla antes de mandarla. */
-export interface RedactedInfo { queries: QueryKind[]; topics: Topic[]; pending: QueryKind[]; closing: string; /** El plan anticonceptivos, si el cierre lo nombra. */ plan?: string }
+export interface RedactedInfo {
+  queries: QueryKind[]; topics: Topic[]; pending: QueryKind[]; closing: string;
+  /** El plan anticonceptivos, si el cierre lo nombra. */
+  plan?: string;
+  /**
+   * Con el costo del envío pendiente, cómo se armó el cierre: `on`, si el cálculo del costo estaba habilitado (la configuración y las zonas);
+   * `byCode`, si el cierre pide la calle para calcularlo. Antes de enviar tiene que seguir igual (revisión de Codex).
+   */
+  fare?: { on: boolean; byCode: boolean };
+}
 
 const isTopic = (kind: QueryKind): kind is Topic => (TOPICS as readonly string[]).includes(kind);
 /** De qué tema es lo que no es un tema: hace falta para el permiso. */
@@ -165,7 +179,8 @@ async function reply(c: RedactedContext): Promise<Decision> {
   // Un servicio, solo si pregunta por un día: lo dijo el modelo, o está escrito y no hay otra consulta de la que pueda ser.
   const serviceDay = (q: Query) => q.kind === "servicios" && (q.days.length > 0 || (literal.length > 0 && !ownDays));
   const topics = [...new Set(asked.flatMap((q) => [topicOf(q.kind) ?? [], serviceDay(q) ? ["horarios" as const] : []].flat()))];
-  const info = (pending: QueryKind[] = [], closing = ""): { redacted: RedactedInfo } => ({ redacted: { queries: kinds, topics, pending, closing, ...(c.plan !== null && pending.includes("costo_envio") ? { plan: c.plan } : {}) } });
+  const info = (pending: QueryKind[] = [], closing = ""): { redacted: RedactedInfo } => ({ redacted: { queries: kinds, topics, pending, closing, ...(c.plan !== null && pending.includes("costo_envio") ? { plan: c.plan } : {}),
+    ...(pending.includes("costo_envio") ? { fare: { on: c.faresOn === true, byCode: c.fareByCode === true } } : {}) } });
   const known: Partial<Decision> = { ...c.known, ...info() };
   const derive = (reason: DecisionReason, extra: Partial<Decision> = {}) => c.derive(reason, { ...known, ...extra });
   /** Los textos del modelo que no pasaron una regla. Con el primero se le pide que redacte de nuevo, una vez (17/12, caso 5). */
@@ -523,7 +538,7 @@ async function reply(c: RedactedContext): Promise<Decision> {
   const pending = [...new Set([...composed.pending.filter((n) => n <= ownQueries && !(askPrice && kinds[n - 1] === "precio")).map((n) => kinds[n - 1]), ...extra])];
   // Nada para decir: pasa a una persona, con el aviso de siempre.
   if (composed.text === "" && !askPrice && !pending.includes("costo_envio")) return derive(price !== undefined ? "PRICE_TO_PERSON" : "NO_ENTRY");
-  const closing = closingText(pending, answerWhen(knowledge, now), c.plan);
+  const closing = closingText(pending, answerWhen(knowledge, now), c.plan, c.fareByCode === true);
   const text = [composed.text, closing, ...(askPrice ? [PRICE_ASK_TEXT] : [])].filter((t) => t !== "").join(" ");
   if (text.length > MAX_REPLY_CHARS) return rejected("TOO_LONG", secondReading);
   if (c.mentionsContact(text)) return rejected("PERSONAL_DATA_SHAPE", secondReading);

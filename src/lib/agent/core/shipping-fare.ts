@@ -16,7 +16,7 @@
  */
 import { answersLaterText, outOfHoursText } from "./call-center-hours";
 import { areaKey, isCityLocality, isPublicPlace, searchArea } from "./geo-areas";
-import { PLACE_ASKS, placeText, type PlaceAsk, type PlaceText } from "./geo-place";
+import { PLACE_ASKS, namesRecipient, placeText, streetOf, type PlaceAsk, type PlaceText } from "./geo-place";
 import type { DeliveryZone } from "./geo";
 import type { DeliveryInfo } from "./geo-locate";
 import type { AnswerWhen } from "./redacted-closing";
@@ -32,7 +32,10 @@ export const SHIPPING_ASK_LOCALITY = `${PLACE_ASKS.locality} Así te digo el cos
 /** Con el barrio o la localidad sigue habiendo más de una: una pregunta más concreta, una vez. Nombra "calle y altura": lo que conteste se reemplaza entero antes de llegar al modelo (pii-filter.ts). */
 export const SHIPPING_ASK_CROSS = "Hay más de un lugar con esa calle y altura. ¿Entre qué calles queda?";
 export const SHIPPING_FREE_TEXT = "El envío a esa dirección es sin cargo.";
-export const fareText = (fare: number): string => `El envío a esa dirección sale $${fare.toLocaleString("es-AR")}.`;
+const FARE_START = "El envío a esa dirección sale $";
+export const fareText = (fare: number): string => `${FARE_START}${fare.toLocaleString("es-AR")}.`;
+/** ¿Ese texto del agente le dice cuánto sale el envío a su dirección (un importe, o que es sin cargo)? */
+export const saysFare = (text: string | null): boolean => text !== null && (text.includes(FARE_START) || text.includes(SHIPPING_FREE_TEXT));
 /** Con estos empieza lo que el código le dice cuando el costo lo confirma una persona. */
 const TO_PERSON = "El costo del envío a esa dirección te lo confirma un compañero.";
 const OUTSIDE_TO_PERSON = "A esa dirección el envío te lo confirma un compañero.";
@@ -93,8 +96,8 @@ export function fareOutcome(info: DeliveryInfo | null, ctx: { plan: boolean; cit
 
 /** El punto de una abreviatura ("V. Urquiza", "Cap. Fed.") no termina la oración. */
 const SENTENCES = /[?¿!¡\n]+|(?<!(?<![\p{L}\d])(?:v|va|pque|pq|pto|gral|grl|cap|fed|av|avda|sta|sto|dr))\.(?=\s|$)/iu;
-/** Lo que sigue a "envío a", "llegan hasta", "es para": ahí está el lugar. */
-const TO = /(?<!\p{L})(?:env[ií]os?|delivery|domicilio|llegan|llegar|env[ií]an|enviar|mandan|mandar|llevan|llevar|entregan|entregar|reparten|estoy|estamos|vivo|vivimos)\s+(?:a|al|hasta|en)\s+(.+)$/iu;
+/** Lo que sigue a "envío a", "llegan hasta", "vivo en", "vive en" (quien lo recibe): ahí está el lugar. */
+const TO = /(?<!\p{L})(?:env[ií]os?|delivery|domicilio|llegan|llegar|env[ií]an|enviar|mandan|mandar|llevan|llevar|entregan|entregar|reparten|estoy|estamos|vivo|vivimos|vive|viven)\s+(?:a|al|hasta|en)\s+(.+)$/iu;
 /** "Es para…", "envío para…": puede seguir un producto ("para ibuprofeno 600"). Vale solo si lo que sigue empieza como una calle. */
 const FOR = /(?<!\p{L})(?:para|por)\s+((?:la\s+)?(?:calle|avenida|avda?\.?|av\.?|pasaje|pje\.?|boulevard|bulevar|bv\.?|diagonal|diag\.?)\s+.+)$/iu;
 /** Una oración que habla de un envío "para" o "de" algo, o que nombra una presentación: lo que trae es un producto, no una dirección. */
@@ -105,14 +108,23 @@ const OF_PRODUCT = /(?<!\p{L})(?:(?:env[ií]os?|delivery)\s+(?:para|de|del|por)|
  */
 export function shippingPlace(text: string, known: readonly string[] = []): PlaceText | null {
   let area: PlaceText | null = null;
+  // Se lee oración por oración, y quien lo recibe puede estar en otra («Es para mi hermana. Calle…, Pilar»): cada lectura lo sabe.
+  const recipient = namesRecipient(text);
   // De lo último a lo primero: si corrige la dirección ("perdón, es…"), vale la última.
-  for (const line of text.split(/\n+/).map((part) => part.trim()).filter((part) => part !== "").reverse()) {
-    const whole = OF_PRODUCT.test(line) ? null : placeText(line, known);
-    if (whole?.kind === "address") return whole;
+  const lines = text.split(/\n+/).map((part) => part.trim()).filter((part) => part !== "");
+  for (let at = lines.length - 1; at >= 0; at--) {
+    const line = lines[at];
+    const whole = OF_PRODUCT.test(line) ? null : placeText(line, known, recipient);
+    if (whole?.kind === "address") {
+      // La localidad puede venir en el mensaje siguiente («Calle…» y, aparte, «Municipio Desconocido»): se lee con lo que escribió después,
+      // para que una localidad que no se reconoce no quede como si no la hubiera dicho.
+      const later = at < lines.length - 1 && whole.locality === undefined && whole.unsure !== true ? placeText(lines.slice(at).join("\n"), known, recipient) : null;
+      return later !== null && later.kind === "address" && streetOf(later) === whole.text ? later : whole;
+    }
     if (whole !== null && area === null) area = whole;
     for (const sentence of line.split(SENTENCES).map((part) => part.trim()).filter((part) => part !== "").reverse()) {
       for (const candidate of [TO.exec(sentence)?.[1] ?? null, FOR.exec(sentence)?.[1] ?? null, OF_PRODUCT.test(sentence) ? null : sentence]) {
-        const place = candidate === null ? null : placeText(candidate, known);
+        const place = candidate === null ? null : placeText(candidate, known, recipient);
         if (place?.kind === "address") return place;
         if (place !== null && area === null) area = place;
       }

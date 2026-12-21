@@ -17,8 +17,10 @@ import { withoutDates, withoutDays } from "./asked-day";
 import { isClosingOnly } from "./closing";
 import { placeText } from "./geo-place";
 import { isGreetingOnly } from "./greeting";
+import { asksNearness } from "./nearness";
 import { planShippingText } from "./plans";
-import { asksFarePlace, SHIPPING_ASK_STREET } from "./shipping-fare";
+import { PRICE_ASK_TEXT, readPriceTurn } from "./price-inquiry";
+import { asksFarePlace, saysFare, SHIPPING_ASK_STREET } from "./shipping-fare";
 import { asksClinical, insistsInText, matterInText } from "./operator-matters";
 import { asksForProduct, compiled } from "./text-rules";
 import type { ConversationSnapshot, SnapshotMessage } from "./types";
@@ -30,12 +32,19 @@ export const NO_SHIPPING_DAYS_TEXT = "Domingos y feriados no hay envíos.";
 /** Las zonas mientras la hoja "Zonas de envío" no esté cargada. */
 export const DEFAULT_SHIPPING_ZONES: readonly string[] = ["CABA", "Munro", "San Miguel"];
 /** `plan`: con qué plan de envío sin cargo consulta, si es uno. */
-export const shippingInfoText = (zones: readonly string[], plan: string | null = null, byCode = false): string => byCode
+/** Con esto empieza la respuesta que dice el alcance: sirve para saber que ya se le dijo. */
+export const SHIPPING_COVERAGE_START = "hacemos envíos a";
+/** `to`: el barrio o la localidad que nombró, si ahí hay envíos con seguridad (19/12): se le contesta por ese lugar, sin la lista entera. */
+const coverageText = (zones: readonly string[], to: string | null): string => (to !== null ? `Sí, ${SHIPPING_COVERAGE_START} ${to}.`
+  : `Sí, ${SHIPPING_COVERAGE_START} domicilio en ${zones.length === 1 ? zones[0] : `${zones.slice(0, -1).join(", ")} y ${zones[zones.length - 1]}`}.`);
+export const shippingInfoText = (zones: readonly string[], plan: string | null = null, byCode = false, to: string | null = null): string => byCode
   // Con el costo calculado por el código (18/12): se le pide la calle y la altura, y el costo se lo dice el agente.
-  ? `${plan === null ? `Sí, hacemos envíos a domicilio en ${zones.length === 1 ? zones[0] : `${zones.slice(0, -1).join(", ")} y ${zones[zones.length - 1]}`}. ${SHIPPING_ASK_STREET}` : `${planShippingText(plan)} Si es fuera de CABA, ${SHIPPING_ASK_STREET.charAt(0).toLowerCase()}${SHIPPING_ASK_STREET.slice(1)}`}`
+  ? `${plan === null ? `${coverageText(zones, to)} ${SHIPPING_ASK_STREET}` : planStreetText(plan)}`
   :
-  `Sí, hacemos envíos a domicilio en ${zones.length === 1 ? zones[0] : `${zones.slice(0, -1).join(", ")} y ${zones[zones.length - 1]}`}. ${plan === null ? SHIPPING_ASK_ADDRESS : `${planAddressText(plan)}${SHIPPING_ASK_ADDRESS.slice(SHIPPING_ASK_ADDRESS_START.length)}`}`;
+  `${coverageText(zones, plan === null ? to : null)} ${plan === null ? SHIPPING_ASK_ADDRESS : `${planAddressText(plan)}${SHIPPING_ASK_ADDRESS.slice(SHIPPING_ASK_ADDRESS_START.length)}`}`;
 
+/** Con el plan y el costo calculado por el código: el beneficio en CABA y, para afuera, la calle y la altura. Sin prometer a nadie por el costo. */
+export function planStreetText(plan: string): string { return `${planShippingText(plan)} Si es fuera de CABA, ${SHIPPING_ASK_STREET.charAt(0).toLowerCase()}${SHIPPING_ASK_STREET.slice(1)}`; }
 /** Con el plan anticonceptivos (17/12): dentro de CABA no hay costo que confirmar; afuera, como cualquier envío. */
 export const planAddressText = (plan: string): string => `${planShippingText(plan)} Si es fuera de CABA, ${SHIPPING_ASK_ADDRESS_START.charAt(0).toLowerCase()}${SHIPPING_ASK_ADDRESS_START.slice(1)}`;
 /** En un pedido: la dirección se le pide aparte. */
@@ -60,7 +69,7 @@ export const asksShippingCost = (text: string): boolean => SHIPPING_COST.test(te
 export const asksOnlyShippingCost = (text: string): boolean => SHIPPING_COST.test(text)
   && text.replace(SHIPPING_COST, " ").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().split(/[^a-z0-9]+/).every((w) => w === "" || FILLER.has(w));
 /** "¿Y cuánto sale?", sin decir qué: es el del envío solo si se venía hablando del envío. */
-const ONLY_PRICE = new RegExp(`^\\s*(?:y\\s+)?(?:a\\s+)?cu[aá]nto\\s+(?:me\\s+|nos\\s+)?${PRICE_VERB}\\s*$`, "iu");
+const ONLY_PRICE = new RegExp(`^\\s*(?:y\\s+)?(?:(?:a\\s+)?cu[aá]n?to\\s+(?:me\\s+|nos\\s+)?${PRICE_VERB}|(?:q|qu[eé])\\s+(?:sale|salen|valen?|cuestan?|cobran|(?:costo|precio|valor)\\s+tienen?))\\s*$`, "iu");
 /** Si hacen envíos y a dónde. */
 const SHIPPING_REACH = word(
   `(?:hacen|tienen|hay|realizan|hac[eé]s|ten[eé]s) (?:el |un )?(?:${SHIPPING}|repartos?|entregas)(?: a domicilio)?`
@@ -91,6 +100,8 @@ const isFiller = (text: string): boolean => {
   return only(t) || isGreetingOnly(t) || isClosingOnly(t) || (lives !== null && only(t.slice(0, lives.index)) && !BEYOND.test(t));
 };
 
+/** Dónde está y a dónde va el envío, dicho junto con la consulta. */
+const ELSEWHERE = /(?<!\p{L})(?:estoy|estamos|vivo|soy|somos)\s+(?:en|de)\s+(?:[\p{L}.]+\s+){1,4}?(?:pero|aunque)\s+(?:(?:el|lo\s+del)\s+(?:env[ií]o|pedido)\s+)?(?:es|ser[ií]a|va|ir[ií]a)\s+(?:para|a)\s+[\p{L}.]+(?:\s+[\p{L}.]+){0,3}?\s*(?=,|$)/iu;
 const SENTENCES = /[.;?!¿¡\n]+/;
 const patterns = { cost: SHIPPING_QUERY_PATTERNS.COSTO.map(compiled), reach: SHIPPING_QUERY_PATTERNS.ALCANCE.map(compiled), when: SHIPPING_QUERY_PATTERNS.PLAZO.map(compiled) };
 const some = (rx: readonly RegExp[], text: string) => rx.some((r) => r.test(text));
@@ -104,7 +115,9 @@ const isPlaceOrFiller = (text: string): boolean => text.split(/,|\s+[yo]\s+/u).e
 /** Una consulta general, entera: lo que la rodea no agrega nada que haya que contestar. */
 function isGeneralSentence(written: string, talkingOfShipping: boolean, daysAnswered?: (sentence: string) => boolean): boolean {
   // El día por el que pregunta, si es uno de los que el código sabe contestar, no saca la consulta de acá. "¿Hasta qué hora…?" de ese día, tampoco.
-  const sentence = daysAnswered?.(written) === true ? withoutDays(written).replace(/(?<!\p{L})(?:hasta|a|en)\s+qu[eé]\s+hora(?:rio)?s?(?!\p{L})/giu, " ").replace(/\s+/g, " ") : written;
+  const whole = daysAnswered?.(written) === true ? withoutDays(written).replace(/(?<!\p{L})(?:hasta|a|en)\s+qu[eé]\s+hora(?:rio)?s?(?!\p{L})/giu, " ").replace(/\s+/g, " ") : written;
+  // "Estoy en Belgrano pero el envío es para Villa Ficticia": dice a dónde va, no pregunta otra cosa (19/12).
+  const sentence = whole.replace(ELSEWHERE, " ");
   if (BEYOND.test(sentence) || OF_SOMETHING.test(sentence) || some(patterns.when, sentence)) return false;
   if (ONLY_PRICE.test(sentence)) return talkingOfShipping;
   const found = [SHIPPING_REACH.exec(sentence), SHIPPING_COST.exec(sentence)].filter((m) => m !== null).sort((a, b) => a.index - b.index);
@@ -174,6 +187,8 @@ export function answersShippingAddress(s: ConversationSnapshot): boolean {
   const next = s.messages.findIndex((m, i) => i > asked && m.author !== "customer" && !m.isInternalNote);
   return run.some(({ index, text }) => {
     if (asksForProduct([s.messages[index]], null) || matterInText(text) !== null || insistsInText(text)) return false;
+    // Una pregunta nueva por la sucursal más cercana no contesta la dirección del envío, aunque traiga una calle (segunda pasada, 22/12).
+    if (asksNearness(text) && !asksShipping(text)) return false;
     if (bringsAddress(text)) return true;
     return (next === -1 || index < next) && text.trim() !== "" && !ASKS.test(text) && !NOT_YET.test(text) && !isGreetingOnly(text) && !isClosingOnly(text);
   });
@@ -202,3 +217,193 @@ export function isGeneralShippingTurn(s: ConversationSnapshot, daysAnswered?: (s
   }
   return general && !turn.some((m) => bringsAddress(m.text as string));
 }
+
+/** Lo último que escribió el cliente sin que nadie le conteste, y lo público de antes: todo de este tramo. Lo de un tramo que cerró no cuenta. */
+function lastRun(s: ConversationSnapshot): { turn: SnapshotMessage[]; before: SnapshotMessage[] } {
+  const visible = s.messages.filter((m) => !m.isInternalNote && (s.segmentStartAt === null || m.at >= s.segmentStartAt));
+  let from = visible.length;
+  while (from > 0 && visible[from - 1].author === "customer") from--;
+  return { turn: visible.slice(from), before: visible.slice(0, from) };
+}
+
+/**
+ * Ya se le dijo a dónde hay envíos, y ahora pregunta el costo y nada más ("¿y cuánto sale?", "Costo
+ * del envío", "q valen?") (19/12): es la misma consulta que sigue, no una nueva. Con el costo
+ * calculado por el código se le pide la dirección, sin repetir el alcance.
+ */
+export function isShippingCostFollowUp(s: ConversationSnapshot): boolean {
+  const { turn, before } = lastRun(s);
+  if (turn.length === 0 || turn.some((m) => m.text === null || m.attachment !== null || bringsAddress(m.text))) return false;
+  // Tiene que ser lo último que se le contestó: si después se habló de otra cosa (un precio, el importe ya dicho), «¿y cuánto sale?» ya no es esto.
+  const previous = before[before.length - 1];
+  if (previous === undefined || previous.author !== "agent" || previous.text === null || !previous.text.includes(SHIPPING_COVERAGE_START)) return false;
+  let cost = false;
+  for (const sentence of turn.flatMap((m) => (m.text as string).split(SENTENCES))) {
+    if (!SHIPPING_REACH.test(sentence) && isGeneralSentence(sentence, true)) cost = true;
+    else if (!isFiller(sentence)) return false;
+  }
+  return cost;
+}
+
+/**
+ * «hacen envíos? cuando cobran?» (Dirección, 20/12): «cuando cobran» puede ser cuánto o cuándo. Se le
+ * pregunta qué quiso decir, una vez, con el texto aprobado; y lo que contesta después, aunque sea
+ * corto («el costo», «lo segundo»), se lee con esa pregunta. Todo sale de la conversación: el mensaje
+ * del agente con la pregunta y lo que el cliente escribió después. «cuánto cobran», «cuánto sale» o
+ * «qué costo tiene» son la pregunta por el costo y no pasan por acá.
+ */
+export const SHIPPING_WHEN_OR_COST_ASK = "¿Querés saber cuánto cuesta el envío o en qué momento se paga?";
+export const SHIPPING_WHEN_OR_COST_TEXT = `Sí, hacemos envíos a domicilio. ${SHIPPING_WHEN_OR_COST_ASK}`;
+export const SHIPPING_WHEN_OR_COST_GREETING = "¡Hola!";
+const AMBIGUOUS_WHEN = new RegExp(`^\\s*(?:y\\s+)?cu[aá]ndo\\s+(?:me\\s+|nos\\s+|lo\\s+|se\\s+)?cobr(?:an|a|[aá]s)(?:\\s+(?:el|los|por\\s+el|por\\s+los)\\s+${SHIPPING})?\\s*$`, "iu");
+/** Lo que puede rodear a la respuesta sin cambiarla: "quería saber", "por favor", "gracias". */
+const ANSWER_FILLER = new Set("hola buenas si eso ok dale bueno gracias muchas por favor porfa queria quiero quisiera saber necesito consultar preguntar es era seria perdon disculpa ah".split(" "));
+const SHIPPING_WORD = "(?:envio|envios|delivery)";
+/** La respuesta entera, ya sin relleno, sin tildes ni signos: "el costo", "cuanto sale el envio", "lo primero". Con algo más ("el costo de la crema") no es esto. */
+const COST_ANSWER = new RegExp(`^(?:(?:(?:el|del|lo del|lo de) )?(?:costos?|precio|valor|importe|tarifa)(?: (?:del?|de los|por el) ${SHIPPING_WORD})?`
+  + `|cuanto (?:me |nos )?(?:sale|salen|saldria|cuesta|cuestan|costaria|vale|valen|cobran|es|seria|esta)(?: (?:el|los|un) ${SHIPPING_WORD})?`
+  + `|que (?:costo|precio|valor) tienen?(?: (?:el|los) ${SHIPPING_WORD})?|(?:lo |el |la )?primer[oa](?: opcion)?|(?:la )?opcion (?:1|uno))$`);
+const PAYMENT_ANSWER = new RegExp("^(?:(?:(?:el|del|lo del|lo de) )?(?:momento (?:del|de) )?pagos?|(?:el )?momento(?: en que se paga)?"
+  + "|(?:en que momento|cuando) (?:se |lo |la |hay que |tengo que |debo )?(?:paga|pago|pagar|pagan|abona|abonar|abono)|(?:lo |el |la )?segund[oa](?: opcion)?|(?:la )?opcion (?:2|dos))$");
+const GREETS = /^[\s¡!]*(?:hola+|holis|buenas|buen(?:os)?\s+d[ií]as?)(?!\p{L})/iu;
+/** Una respuesta a esa pregunta es corta: con más que esto es otra consulta. */
+const WHEN_OR_COST_ANSWER_MAX_WORDS = 14;
+/** Esa parte del mensaje, sin tildes, signos ni relleno en las puntas. */
+function answerCore(part: string): string {
+  const words = fold(part).split(/[^a-z0-9]+/).filter((w) => w !== "");
+  while (words.length > 0 && ANSWER_FILLER.has(words[0])) words.shift();
+  while (words.length > 0 && ANSWER_FILLER.has(words[words.length - 1])) words.pop();
+  return words.join(" ");
+}
+
+/**
+ * Lo que contestó a la pregunta, parte por parte: la opción, la dirección (lo que queda de esa oración sin la opción) o relleno.
+ * `null`: trae otra cosa, y no se adivina.
+ */
+function readAnswer(text: string): { cost: boolean; payment: boolean; address: string | null } | null {
+  let cost = false, payment = false;
+  const address: string[] = [];
+  const option = (part: string): boolean => {
+    const core = answerCore(part);
+    if (COST_ANSWER.test(core)) cost = true;
+    else if (PAYMENT_ANSWER.test(core)) payment = true;
+    else return core === "";
+    return true;
+  };
+  for (const sentence of text.split(SENTENCES)) {
+    if (bringsAddress(sentence)) {
+      // "El costo, es Calle Inventada 1234": la opción puede venir adelante de la dirección, separada por una coma. Al mapa va solo la dirección.
+      const comma = sentence.indexOf(",");
+      const head = comma === -1 ? "" : sentence.slice(0, comma);
+      const own = head !== "" && !bringsAddress(head) && answerCore(head) !== "" && option(head);
+      address.push((own ? sentence.slice(comma + 1) : sentence).trim().replace(/^(?:es|ser[ií]a|queda)\s+(?:en\s+)?/iu, ""));
+      continue;
+    }
+    for (const part of sentence.split(",")) if (!option(part)) return null;
+  }
+  return { cost, payment, address: address.length > 0 ? address.join("\n") : null };
+}
+/** La dirección que pasó junto con «el costo», como la escribió y sin la opción: es lo único de ese mensaje que puede salir al servicio de mapas. */
+export const costAnswerAddress = (s: ConversationSnapshot): string | null => (whenOrCostTurn(s)?.kind === "cost" ? readAnswer(lastRun(s).turn.map((m) => m.text as string).join("\n"))?.address ?? null : null);
+
+/**
+ * Ya se le dijo cuánto sale el envío a su dirección y pregunta otra vez cuánto sale, sin decir de qué
+ * (precisión de Dirección): puede ser el envío o un producto. Se le pregunta, una vez por tramo, antes de
+ * pasar a una persona. Lo que contesta enseguida se lee con esa pregunta: si era un producto, sigue como
+ * una consulta de precio. Si era el envío, si repite la pregunta o si contesta otra cosa, no se adivina:
+ * lo ve una persona. Todo sale de la conversación: lo que dijo el agente y lo que el cliente escribió después.
+ */
+export const COST_OF_WHAT_ASK = "¿Querés saber el precio de un producto o el costo del envío?";
+const BARE_COST_NOUN = /^\s*(?:y\s+)?(?:(?:el|su)\s+)?(?:precio|costo|valor|importe)\s*$/iu;
+/** «¿Cuánto sale?», «y cuánto es», «el precio»: pregunta un importe y no dice de qué. Lo que lo rodea es relleno. */
+function isBareCost(text: string): boolean {
+  const parts = text.split(SENTENCES).flatMap((sentence) => sentence.split(",")).filter((part) => !isFiller(part));
+  return parts.length > 0 && parts.every((part) => ONLY_PRICE.test(part) || BARE_COST_NOUN.test(part));
+}
+/** La respuesta a esa pregunta es corta: con más que esto es otra consulta. */
+const COST_OF_WHAT_ANSWER_MAX_WORDS = 12;
+/** «el producto», «de un producto», «lo primero»: era un producto, y no dice cuál. */
+const PRODUCT_ANSWER = /^(?:(?:el|del|de|un|de un|lo del|lo de|por el|por un|el de un|el del) )?(?:precio (?:del?|de un|de los) )?(?:productos?|remedios?|medicamentos?|articulos?)$|^(?:lo |el |la )?primer[oa](?: opcion)?$|^(?:la )?opcion (?:1|uno)$/;
+const SECOND_ANSWER = /^(?:lo |el |la )?segund[oa](?: opcion)?$|^(?:la )?opcion (?:2|dos)$/;
+/** «no», «nada», «ninguno», «gracias»: no eligió ninguna de las dos. */
+const NO_ANSWER = /^(?:no|nada|ningun[oa]?|tampoco|ya esta|listo|ok|dale|gracias)(?: |$)/;
+
+export type CostOfWhat =
+  /** Hay que preguntarle de qué quiere saber el importe. */
+  | { kind: "ask" }
+  /** Era un producto. `generic`: no dijo cuál. */
+  | { kind: "product"; generic: boolean }
+  /** Era el envío: el importe ya se le dijo. */
+  | { kind: "shipping" };
+
+export function costOfWhatTurn(s: ConversationSnapshot): CostOfWhat | null {
+  const { turn, before } = lastRun(s);
+  if (turn.length === 0 || turn.some((m) => m.text === null || m.attachment !== null)) return null;
+  const text = turn.map((m) => m.text as string).join("\n");
+  // Una dirección nueva, una consulta clínica, un reclamo o un asunto para una persona no son esto.
+  if (bringsAddress(text) || asksClinical(text) || matterInText(text) !== null || insistsInText(text)) return null;
+  const previous = before[before.length - 1];
+  if (previous === undefined || previous.author !== "agent" || previous.text === null) return null;
+  const bare = isBareCost(text);
+  const asked = before.some((m) => m.author === "agent" && m.text !== null && m.text.includes(COST_OF_WHAT_ASK));
+  // El importe es lo último que se le dijo, y en este tramo todavía no se le preguntó.
+  if (!asked) return bare && saysFare(previous.text) ? { kind: "ask" } : null;
+  if (text.trim().split(/\s+/).length > COST_OF_WHAT_ANSWER_MAX_WORDS) return null;
+  const named = (): boolean => {
+    const read = readPriceTurn(text, text, true);
+    return read !== null && !read.bare && !NO_ANSWER.test(answerCore(text)) && !isClosingOnly(text) && !isGreetingOnly(text);
+  };
+  // Dijo que era un producto, se le preguntó cuál, y lo nombra.
+  if (previous.text.includes(PRICE_ASK_TEXT)) {
+    const said = before.filter((m) => m.author !== "customer");
+    const earlier = said[said.length - 2];
+    return earlier !== undefined && earlier.author === "agent" && earlier.text !== null && earlier.text.includes(COST_OF_WHAT_ASK) && !bare && named() ? { kind: "product", generic: false } : null;
+  }
+  // Vale para lo que contesta enseguida: con otra cosa en el medio ya no es la respuesta a esa pregunta. Y si repite la pregunta, sigue sin saberse.
+  if (!previous.text.includes(COST_OF_WHAT_ASK) || bare) return null;
+  const core = answerCore(text);
+  if (SAYS_SHIPPING.test(text) || SECOND_ANSWER.test(core)) return { kind: "shipping" };
+  if (PRODUCT_ANSWER.test(core)) return { kind: "product", generic: true };
+  return named() ? { kind: "product", generic: false } : null;
+}
+
+export type WhenOrCost =
+  /** Hay que preguntarle qué quiso decir. `told`: ya se le dijo que hay envíos, va la pregunta sola. `greets`: saludó, y es lo primero que se le contesta. */
+  | { kind: "ask"; told: boolean; greets: boolean }
+  /** Contestó a la pregunta: era el costo, o el momento del pago. */
+  | { kind: "cost" } | { kind: "payment" };
+
+export function whenOrCostTurn(s: ConversationSnapshot): WhenOrCost | null {
+  const { turn, before } = lastRun(s);
+  if (turn.length === 0 || turn.some((m) => m.text === null || m.attachment !== null)) return null;
+  const text = turn.map((m) => m.text as string).join("\n");
+  // Una consulta clínica, un reclamo o un asunto para una persona van antes: no se toman como la respuesta ni como esta consulta.
+  if (asksClinical(text) || matterInText(text) !== null || insistsInText(text)) return null;
+  const asked = before.some((m) => m.author === "agent" && m.text !== null && m.text.includes(SHIPPING_WHEN_OR_COST_ASK));
+  if (asked) {
+    // Vale para lo que contesta enseguida: con otra cosa en el medio ya no es la respuesta a esa pregunta.
+    const previous = before[before.length - 1];
+    if (previous.author !== "agent" || previous.text === null || !previous.text.includes(SHIPPING_WHEN_OR_COST_ASK)) return null;
+    if (text.trim().split(/\s+/).length > WHEN_OR_COST_ANSWER_MAX_WORDS) return null;
+    // La respuesta tiene que explicar el mensaje entero: cada parte es la opción, la dirección (si era el costo) o relleno. Con cualquier otra cosa, no se adivina.
+    const read = readAnswer(text);
+    return read === null || read.cost === read.payment || (read.payment && read.address !== null) ? null : read.cost ? { kind: "cost" } : { kind: "payment" };
+  }
+  if (turn.some((m) => bringsAddress(m.text as string))) return null;
+  let ambiguous = false, reach = false;
+  // "hacen envíos y cuando cobran?": las dos preguntas en una oración.
+  for (const sentence of text.split(SENTENCES).flatMap((part) => part.split(/,|\s+y\s+(?=cu[aá]ndo\s)/iu))) {
+    if (AMBIGUOUS_WHEN.test(sentence)) ambiguous = true;
+    else if (SHIPPING_REACH.test(sentence) && isGeneralSentence(sentence, false)) reach = true;
+    else if (!isFiller(sentence)) return null;
+  }
+  const told = before.some((m) => m.author === "agent" && m.text !== null && m.text.includes(SHIPPING_COVERAGE_START));
+  if (!ambiguous || (!reach && !told)) return null;
+  // El «¡Hola!» va una sola vez, al inicio de la conversación (precisión de Dirección), y eso sale de la foto, no de una ficha guardada:
+  // si el agente o una persona del equipo ya le dijo algo, en este tramo o en uno anterior, o si la conversación viene de un tramo
+  // anterior, no es el inicio. Una nota interna y el menú automático no son una respuesta del equipo; ante un mensaje que no se sabe de quién es, no se saluda.
+  const started = s.messages.some((m) => !m.isInternalNote && ((m.author !== "customer" && m.author !== "bot") || (s.segmentStartAt !== null && m.at < s.segmentStartAt)));
+  return { kind: "ask", told: told && !reach, greets: GREETS.test(text) && !started };
+}
+/** El texto de esa pregunta: el aprobado; con el saludo si saludó y es lo primero que se le contesta; y sin repetir que hay envíos si ya se le dijo. */
+export const whenOrCostText = (ask: { told: boolean; greets: boolean }): string => (ask.told ? SHIPPING_WHEN_OR_COST_ASK : `${ask.greets ? `${SHIPPING_WHEN_OR_COST_GREETING} ` : ""}${SHIPPING_WHEN_OR_COST_TEXT}`);

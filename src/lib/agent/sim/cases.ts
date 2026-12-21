@@ -54,6 +54,8 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
     content.atencionCallCenter = [...[1, 2, 3, 4, 5].map((dia) => ({ dia, franjas: [{ from: "09:00", to: "19:00" }] })), { dia: 6, franjas: [{ from: "08:00", to: "13:00" }] }, { dia: 7, franjas: [] }, { dia: 8, franjas: [] }];
     content.horarioPedidos = [{ branchId: BRANCH_B, franjas: [{ from: "09:30", to: "18:00" }] }];
   }),
+  /** La hoja del Call Center con el martes cargado y nada más: de noche se sabe que está cerrado, y no cuándo se retoma. */
+  call_center_solo_el_martes: () => variant((content) => { content.atencionCallCenter = [{ dia: 2, franjas: [{ from: "09:00", to: "19:00" }] }]; }),
   /** Con la hoja "Envíos en días especiales": el 24 y el 31 se entrega hasta las 14, y el sábado 26 no hay envíos. */
   envios_especiales: () => variant((content) => {
     content.atencionCallCenter = [...[1, 2, 3, 4, 5].map((dia) => ({ dia, franjas: [{ from: "09:00", to: "19:00" }] })), { dia: 6, franjas: [{ from: "08:00", to: "13:00" }] }, { dia: 7, franjas: [] }, { dia: 8, franjas: [] }];
@@ -68,6 +70,12 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
     content.obrasSociales.push({ id: "prog-gamma", nombre: "Programa Gamma", estado: "se_trabaja", nota: "Descuento del 40%" });
     content.obrasSocialesAlias.push({ obraSocialId: "prog-gamma", alias: "Bono Gamma" });
     for (const branchId of [BRANCH_A, BRANCH_B]) content.obrasSocialesManual.push({ branchId, obraSocialId: "prog-gamma", seTrabaja: true });
+  }),
+  /** El programa, con la hoja "Atención del Call Center" (lunes a viernes 9 a 19). */
+  programa_con_call_center: () => variant((content) => {
+    content.obrasSociales.push({ id: "prog-gamma", nombre: "Programa Gamma", estado: "se_trabaja", nota: "Descuento del 40%" });
+    for (const branchId of [BRANCH_A, BRANCH_B]) content.obrasSocialesManual.push({ branchId, obraSocialId: "prog-gamma", seTrabaja: true });
+    content.atencionCallCenter = [1, 2, 3, 4, 5].map((dia) => ({ dia, franjas: [{ from: "09:00", to: "19:00" }] }));
   }),
   /** El mismo programa, marcado en la columna "tipo" y solo en la sucursal B. */
   programa_solo_en_b: () => variant((content) => {
@@ -108,14 +116,12 @@ export const KNOWLEDGE: Readonly<Record<string, () => SimKnowledge>> = {
     content.sucursales = content.sucursales.map((s) => (s.branchId === BRANCH_A ? { ...s, barriosCercanos: ["Loma Falsa", "Barrio Imaginario"] } : s.branchId === BRANCH_B ? { ...s, barriosCercanos: ["Barrio Imaginario"] } : s));
   }),
   /** Para la geolocalización (15/12): coordenadas de las dos sucursales, los tres servicios y dos zonas de envío, una con tarifas (sale de la A) y otra sin (sale de la B). */
-  geo: () => variant((content) => {
-    withServices(content);
-    content.sucursales = content.sucursales.map((s) => (s.branchId === BRANCH_A ? { ...s, latitud: -34.6, longitud: -58.4 } : s.branchId === BRANCH_B ? { ...s, latitud: -34.55, longitud: -58.5 } : s));
-    content.zonasEnvio = [
-      { zona: "Capital", branchId: BRANCH_A, localidades: ["CABA"], limiteKm: "5", importeHasta: "6000", importeMas: "8000" },
-      { zona: "Villa Ficticia", branchId: BRANCH_B, localidades: ["Villa Ficticia"], limiteKm: null, importeHasta: null, importeMas: null },
-    ];
-  }),
+  geo: () => geoSheet(),
+  /** La misma, con la planilla cambiada después: otros importes, otro límite, o la zona saliendo de la otra sucursal. Para lo que quedó calculado con la anterior. */
+  geo_otra_tarifa: () => geoSheet({ importeHasta: "9999", importeMas: "12000" }),
+  geo_otro_limite: () => geoSheet({ limiteKm: "1" }),
+  geo_otra_sucursal: () => geoSheet({ branchId: BRANCH_B }),
+  geo_sin_la_zona: () => geoSheet({ zona: "Centro" }),
   /** Lo mismo, con una alternativa que no tiene el servicio (la importación lo frena; si llegara igual, no se recomienda). */
   servicios_alternativa_invalida: () => variant((content) => {
     withServices(content);
@@ -231,6 +237,16 @@ const ZONED: ReadonlyArray<[string, string, string | null, string, string[], str
  * Alfa se trabaja en todas menos Laurel. Vacunas en todas menos Laurel (recomienda Ámbar);
  * inyecciones en las dos de CABA y en Rosal; presión en todas. Rosal abre de 9 a 21.
  */
+function geoSheet(capital: Partial<{ zona: string; branchId: string; limiteKm: string; importeHasta: string; importeMas: string }> = {}): SimKnowledge {
+  return variant((content) => {
+    withServices(content);
+    content.sucursales = content.sucursales.map((s) => (s.branchId === BRANCH_A ? { ...s, latitud: -34.6, longitud: -58.4 } : s.branchId === BRANCH_B ? { ...s, latitud: -34.55, longitud: -58.5 } : s));
+    content.zonasEnvio = [
+      { zona: "Capital", branchId: BRANCH_A, localidades: ["CABA"], limiteKm: "5", importeHasta: "6000", importeMas: "8000", ...capital },
+      { zona: "Villa Ficticia", branchId: BRANCH_B, localidades: ["Villa Ficticia"], limiteKm: null, importeHasta: null, importeMas: null },
+    ];
+  });
+}
 function zoned(change: (content: KnowledgeContent) => void = () => undefined): SimKnowledge {
   const content = sampleContent();
   const ids = ZONED.map(([id]) => id);
@@ -377,7 +393,12 @@ const GEO: GeoScript = {
 const ASKED_PICKUP = [c(0, "Quiero un jarabe inventado"), agente(1, ASK_MODE_TEXT), c(2, "lo retiro"), agente(3, ASK_PICKUP_AB)];
 const askedAddress = (answer: string): SimMessage[] => [c(0, "Quiero un jarabe inventado"), agente(1, ASK_MODE_TEXT), c(2, "envío a domicilio"), agente(3, ASK_ADDRESS_TEXT), c(4, answer)];
 const SHIPPING_TEXT = "Sí, hacemos envíos a domicilio en CABA, Munro y San Miguel. Pasame tu dirección y un compañero te confirma el costo en breve.";
+/** El mismo, con el chat cerrado: sin «en breve». */
+const SHIPPING_TEXT_CLOSED = SHIPPING_TEXT.replace(" en breve.", ".");
 const GREETING = "¡Hola! ¿En qué te puedo ayudar?";
+/** Un martes a las 20:30 de Argentina: el chat cerró a las 19 y retoma el miércoles a las 9. */
+const NIGHT = "2026-12-15T23:30:00.000Z";
+const NIGHT_FULL_NOTICE = "En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9. Dejanos tu consulta o tu pedido y te respondemos apenas volvamos.";
 /** La prueba del 17/12: el 25 está a más de una semana. */
 const FERIADOS_BASE = "2026-12-17T15:00:00.000Z";
 const OPEN_25 = "El viernes 25 de diciembre, feriado, abren estas sucursales. En CABA: Ámbar y Jazmín, de 9 a 21. En Provincia: Rosal (Pueblo Inventado), de 9 a 13. Las demás están cerradas. Ese día no hay envíos.";
@@ -598,7 +619,7 @@ const BENEFIT_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
  * persona con un texto que lo dice. Escrita de varias formas, en horario y fuera de horario, da lo mismo en los dos modos.
  */
 const PRICE_ASK = "¿De qué producto querés saber el precio?";
-const NIGHT_BASE = "2026-12-15T23:30:00.000Z";
+export const NIGHT_BASE = "2026-12-15T23:30:00.000Z";
 const NIGHT_NOTICE = " En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9. Dejanos tu consulta o tu pedido y te respondemos apenas volvamos.";
 const PRICE_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
   const base = { group: "consulta de precio", knowledge: "con_call_center", state: { ...A, ...mode }, script: takePlan };
@@ -666,12 +687,13 @@ const NEAR_TWO = "Cerca de Barrio Imaginario tenés TKL Ámbar (Calle Inventada 
  */
 /** Cómo puede decir el barrio: sin tilde, abreviado, con el nombre de todos los días. */
 const FARE_BARRIOS = ["Palermo", "palermo", "Recoleta", "nunez", "Nuñez", "V. Urquiza", "Pque Chacabuco", "Once", "Barrio Norte", "Retiro", "Capital", "cap fed"];
-const FARE_PLACES: GeoScript = {
+export const FARE_PLACES: GeoScript = {
   places: {
     ...GEO.places,
     "calle inventada 1234": GEO.places!["Calle Inventada 1234"],
     "Los Inventados 742": GEO.places!["Calle Inventada 1234"],
     "Inventados y Supuestas": GEO.places!["Calle Inventada 1234"],
+    "Avenida Falsa 800, Villa Ficticia": GEO.places!["Avenida Falsa 800"],
     "Calle Lejana 9000": { ok: true, point: { lat: -34.65, lng: -58.47 }, precise: true, areas: CITY_AREAS },
     "Calle Gemela 300": { ok: false, reason: "ambiguous" },
     ...Object.fromEntries(["CABA", "caba", "Capital"].map((said) => [`Calle Gemela 300, ${said}`, { ok: true as const, point: { lat: -34.605, lng: -58.405 }, precise: true, areas: CITY_AREAS }])),
@@ -700,12 +722,20 @@ const FARE_ASK_LOCALITY = "¿En qué barrio o localidad queda? Así te digo el c
 const FARE_ASK_CROSS = "Hay más de un lugar con esa calle y altura. ¿Entre qué calles queda?";
 const FARE_ASK_AGAIN = "Para decirte el costo necesito la calle y la altura, o una esquina.";
 const FARE_LATER = " Te respondemos mañana desde las 9.";
+/** La consulta del costo, la dirección y el importe ya dicho. */
+const FARE_TOLD: SimMessage[] = [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Calle Inventada 1234"), agente(3, FARE_NEAR)];
+const COST_OF_WHAT = "¿Querés saber el precio de un producto o el costo del envío?";
+/** La pregunta aprobada para «hacen envíos? cuando cobran?», sin el saludo. */
+const WHEN_OR_COST_ASK = "Sí, hacemos envíos a domicilio. ¿Querés saber cuánto cuesta el envío o en qué momento se paga?";
+const HANDOFF_SAID = "Un compañero del equipo te responde en breve.";
 const FARE_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
   const base = { group: "costo de envío", knowledge: "envio_costo", state: { ...NO_BRANCH, ...mode, ...GEOREF_ON }, geo: FARE_PLACES, script: planReads(false) };
   const night = { ...base, base: NIGHT_BASE };
   const tells = (exactText: string, extra: Partial<SimCase["expect"]> = {}) => ({ action: "reply" as const, reason: "SHIPPING_FARE" as const, topic: "envios", gate: 14, exactText, needsHuman: false, modelCalls: 0, modelNeverSees: ["1234", "742", "9000"], ...extra });
   const person = (exactText: string, extra: Partial<SimCase["expect"]> = {}) => ({ action: "reply" as const, reason: "SHIPPING_COST" as const, topic: "envios", gate: 14, exactText, needsHuman: true, modelCalls: 0, ...extra });
   const asks = (exactText: string) => ({ action: "reply" as const, reason: "SHIPPING_INFO" as const, topic: "envios", exactText, needsHuman: false, modelCalls: 0 });
+  /** Una consulta clínica en el turno: pasa a una persona. Ni importe, ni gratuidad, ni otra pregunta, ni el mapa. */
+  const clinical = { action: "derive" as const, reason: "CLINICAL_QUESTION" as const, needsHuman: true, textExcludes: ["$", "sin cargo", "calle", "barrio", "?", "hacemos envíos"], geoSent: [] as string[] };
   const general = ["¿Hacen envíos?", "hacen envios?", "Hola, ¿cuánto sale el envío?", "cuanto sale el envio", "Buenas, queria saber cuanto cobran el envio a domicilio", "¿Hacen envíos? ¿Cuánto valen?"];
   const withAddress = ["¿Cuánto sale el envío a Calle Inventada 1234?", "cuanto sale el envio a Calle Inventada 1234", "Hola, cuánto me sale el envío? Estoy en Calle Inventada 1234", "hacen envios hasta Calle Inventada 1234??",
     "Quería saber el costo del envío. Es para Calle Inventada 1234, 3 B", "cuanto cobran el envio? vivo en Calle Inventada 1234", "cuanto sale el envio a calle inventada 1234", "¿Cuánto sale el envío a Los Inventados 742?"];
@@ -713,14 +743,129 @@ const FARE_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
   return [
     // Sin dirección: las zonas, y que pase la calle y la altura.
     ...general.map((text, i): SimCase => ({ ...base, name: `costo-envio-sin-direccion-pide-la-calle-${i + 1}-${style}`, messages: [c(0, text)], expect: { ...asks(FARE_INFO), geoSent: [] } })),
-    { ...night, name: `costo-envio-sin-direccion-fuera-de-horario-${style}`, messages: [c(0, "¿Cuánto sale el envío?")], expect: asks(`${FARE_INFO} En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9.`) },
-    { ...base, name: `costo-envio-a-un-barrio-pide-la-calle-${style}`, messages: [c(0, "¿Cuánto sale el envío a Villa Ficticia?")], expect: asks(FARE_INFO) },
+    // Fuera de horario, con el costo calculado por el código, falta solo un dato: se pide sin el aviso de que el chat está cerrado (19/12).
+    { ...night, name: `costo-envio-sin-direccion-fuera-de-horario-${style}`, messages: [c(0, "¿Cuánto sale el envío?")], expect: asks(FARE_INFO) },
+    { ...base, name: `costo-envio-a-un-barrio-pide-la-calle-${style}`, messages: [c(0, "¿Cuánto sale el envío a Villa Ficticia?")], expect: asks(FARE_INFO.replace("a domicilio en CABA y Villa Ficticia", "a Villa Ficticia")) },
     // Con la dirección en el mismo mensaje, escrita de distintas formas: el mismo importe.
     ...withAddress.map((text, i): SimCase => ({ ...base, name: `costo-envio-con-la-direccion-en-la-consulta-${i + 1}-${style}`, messages: [c(0, text)], expect: tells(FARE_NEAR, { geoRoutes: 1 }) })),
     // Con la dirección en el mensaje siguiente.
     ...answers.map((text, i): SimCase => ({ ...base, name: `costo-envio-pasa-la-direccion-${i + 1}-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, text)], expect: tells(FARE_NEAR, { modelNeverSees: ["1234", "742", "1155550000", "Persona Inventada"] }) })),
     { ...base, name: `costo-envio-solo-sale-el-lugar-al-servicio-de-mapas-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Calle Inventada 1234, piso 3 B\nSoy Persona Inventada, tel 1155550000, DNI 30111222")],
       expect: tells(FARE_NEAR, { geoSent: ["Calle Inventada 1234"] }) },
+    // Clase 1 (Dirección, 21/12): el control clínico va sobre el turno completo, antes de cualquier recorrido que pueda cotizar, pedir una
+    // dirección o contestar una consulta comercial. Una consulta clínica combinada pasa a una persona: no se cotiza, no se pide otro dato y
+    // no se consulta el mapa. Acá se decide un solo turno, sin nada guardado: lo anterior sale de los mensajes de la foto.
+    // Los dos casos que informó Codex: después de «¿cuánto cuesta el envío o en qué momento se paga?» y después de «¿un producto o el envío?».
+    { ...base, name: `clinica-con-el-costo-despues-de-cuando-cobran-${style}`, messages: [c(0, "hola, hacen envios? cuando cobran?"), agente(1, `¡Hola! ${WHEN_OR_COST_ASK}`), c(2, "El costo del envío a Calle Inventada 1234. ¿Qué dosis tomo?")], expect: clinical },
+    { ...base, name: `clinica-con-el-costo-despues-de-producto-o-envio-${style}`, messages: [...FARE_TOLD, c(4, "¿Cuánto sale?"), agente(5, COST_OF_WHAT), c(6, "El costo del envío a Calle Inventada 1234. ¿Qué dosis tomo?")], expect: clinical },
+    // La misma clase por los otros recorridos de entrada. En el primer mensaje, con la dirección y la consulta clínica en cualquier orden y con cualquier puntuación.
+    ...["¿Cuánto sale el envío a Calle Inventada 1234? ¿Se puede tomar con alcohol?", "Qué dosis tomo? Y cuánto sale el envío a Calle Inventada 1234", "cuanto sale el envio a Calle Inventada 1234 y cada cuantas horas se toma",
+      "Hola, ¿hacen envíos? Estoy en Calle Inventada 1234. Además quería saber si tiene contraindicaciones", "¿Hacen envíos? ¿Qué me recomendás para la tos?", "hola, hacen envios? cuando cobran? que dosis tomo?"]
+      .map((text, i): SimCase => ({ ...base, name: `clinica-con-la-consulta-de-envio-en-un-mensaje-${i + 1}-${style}`, messages: [c(0, text)], expect: clinical })),
+    // Cuando contesta al pedido de la dirección.
+    ...["Calle Inventada 1234. Qué dosis tomo", "qué dosis tomo? Calle Inventada 1234", "Calle Inventada 1234, se puede tomar con alcohol", "Inventados y Supuestas\n¿tiene efectos secundarios?", "es Calle Inventada 1234 (cada cuánto se toma?)"]
+      .map((text, i): SimCase => ({ ...base, name: `clinica-al-pasar-la-direccion-${i + 1}-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, text)], expect: clinical })),
+    // En mensajes seguidos, sin respuesta en el medio, en los dos órdenes; y con el aviso de que le contesta una persona en el medio, que no contesta nada.
+    { ...base, name: `clinica-y-la-direccion-en-mensajes-seguidos-1-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "¿Cada cuántas horas se toma?"), c(3, "Calle Inventada 1234")], expect: clinical },
+    { ...base, name: `clinica-y-la-direccion-en-mensajes-seguidos-2-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Calle Inventada 1234"), c(3, "¿Cada cuántas horas se toma?")], expect: clinical },
+    { ...base, name: `clinica-y-la-direccion-con-el-aviso-en-el-medio-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "¿Cada cuántas horas se toma?"), agente(3, HANDOFF_SAID), c(4, "Calle Inventada 1234")], expect: clinical },
+    // Después de las dos preguntas de aclaración, con la respuesta y la consulta clínica juntas.
+    ...[["el costo. Y la dosis?"], ["el costo", "que dosis tomo"], ["lo primero, y cada cuánto se toma?"]].map((said, i): SimCase => ({ ...base, name: `clinica-al-contestar-cuando-cobran-${i + 1}-${style}`,
+      messages: [c(0, "hacen envios? cuando cobran?"), agente(1, WHEN_OR_COST_ASK), ...said.map((text, n) => c(2 + n, text))], expect: clinical })),
+    ...[["el envío, y qué dosis tomo?"], ["el del envío", "tiene contraindicaciones?"], ["el jarabe inventado, sirve para la tos?"], ["¿Cuánto sale? ¿Y cada cuánto se toma?"]].map((said, i): SimCase => ({ ...base, name: `clinica-al-contestar-producto-o-envio-${i + 1}-${style}`,
+      messages: [...FARE_TOLD, c(4, "¿Cuánto sale?"), agente(5, COST_OF_WHAT), ...said.map((text, n) => c(6 + n, text))], expect: clinical })),
+    // Fuera de horario es lo mismo: pasa a una persona, con el aviso de cuándo se retoma y sin el importe.
+    { ...night, name: `clinica-con-el-costo-fuera-de-horario-${style}`, messages: [c(0, "¿Cuánto sale el envío a Calle Inventada 1234? ¿Qué dosis tomo?")], expect: { ...clinical, textIncludes: ["Retomamos"] } },
+    // Lo que ya quedó atrás no frena: a la consulta clínica le contestó una persona del equipo, y la consulta de envío que sigue es otra.
+    { ...base, name: `clinica-ya-contestada-por-una-persona-el-envio-sigue-${style}`, messages: [c(0, "¿Qué dosis tomo?"), operador(1, "Eso lo indica tu médico."), agente(2, "¿Te ayudo con algo más?"), c(3, "¿Cuánto sale el envío a Calle Inventada 1234?")], expect: tells(FARE_NEAR, { geoRoutes: 1 }) },
+    // Y una consulta de envío con otra pregunta que no es clínica sigue como siempre: el importe, y la otra pregunta queda para una persona.
+    { ...base, name: `clinica-no-es-preguntar-con-que-se-paga-${style}`, messages: [c(0, "¿Cuánto sale el envío a Calle Inventada 1234? ¿Puedo pagar con tarjeta?")], expect: tells(FARE_NEAR, { geoRoutes: 1, needsHuman: true }) },
+    // Clase 2 (Dirección, 21/12): quien lo recibe no es el lugar. El caso de la revisión («El envío es para Pilar. Es mi hermana.») y la misma
+    // clase dicha en otro mensaje, antes, después o todo junto, con y sin una respuesta en el medio: al servicio de mapas sale la calle sola.
+    ...[
+      [c(0, "hacen envios?"), agente(1, FARE_INFO), c(2, "El envío es para Pilar. Es mi hermana."), agente(3, FARE_ASK_AGAIN), c(4, "Avenida Falsa 800")],
+      [c(0, "hacen envios?"), agente(1, FARE_INFO), c(2, "El envío es para Pilar"), c(3, "Es mi hermana"), agente(4, FARE_ASK_AGAIN), c(5, "Avenida Falsa 800")],
+      [c(0, "hacen envios?"), agente(1, FARE_INFO), c(2, "El envío es para Pilar"), agente(3, FARE_ASK_AGAIN), c(4, "Es mi hermana. Avenida Falsa 800")],
+      [c(0, "hacen envios? es para mi hermana"), agente(1, FARE_INFO), c(2, "El envío es para Pilar"), agente(3, FARE_ASK_AGAIN), c(4, "Avenida Falsa 800")],
+      [c(0, "hacen envios?"), agente(1, FARE_INFO), c(2, "El envío es para Pilar"), c(3, "Es mi hermana"), c(4, "Avenida Falsa 800")],
+      [c(0, "hacen envios?"), agente(1, FARE_INFO), c(2, "Es para Pilar\nella lo recibe"), agente(3, FARE_ASK_AGAIN), c(4, "Avenida Falsa 800")],
+      [c(0, "Cuanto sale el envio? Es para Pilar. Es mi hermana. Avenida Falsa 800")],
+    ].map((messages, i): SimCase => ({ ...base, name: `destinatario-no-es-la-localidad-${i + 1}-${style}`, messages, expect: person("En Villa Ficticia el costo te lo confirma un compañero.", { geoSent: ["Avenida Falsa 800"] }) })),
+    // Quien lo recibe, escrito delante de la calle: sale la calle desde donde empieza.
+    ...["Recibe Persona Inventada en Calle Inventada 1234", "Lo recibe mi hermana en Calle Inventada 1234", "Es para mi hermana Pilar que vive en Calle Inventada 1234", "Es mi hermana. Calle Inventada 1234", "Persona Inventada Calle Inventada 1234"]
+      .map((text, i): SimCase => ({ ...base, name: `destinatario-delante-de-la-calle-${i + 1}-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, text)], expect: tells(FARE_NEAR, { geoSent: ["Calle Inventada 1234"], modelNeverSees: ["1234"] }) })),
+    // Dónde está esa persona, dicho como un lugar, sí es el destino.
+    { ...base, name: `destinatario-que-vive-en-la-localidad-${style}`, messages: [c(0, "hacen envios?"), agente(1, FARE_INFO), c(2, "Es para mi hermana que vive en Villa Ficticia"), agente(3, FARE_ASK_AGAIN), c(4, "Avenida Falsa 800")],
+      expect: person("En Villa Ficticia el costo te lo confirma un compañero.", { geoSent: ["Avenida Falsa 800, Villa Ficticia"] }) },
+    // Clase 3 (Dirección, 21/12): lo que devuelve el mapa tiene que estar donde el cliente dijo. El caso de la revisión (dijo Villa Ficticia y el mapa
+    // devuelve un punto de la ciudad) y la misma clase al revés, en un solo mensaje y con más de un lugar: no se cotiza otra dirección, se le pregunta.
+    ...((): SimCase[] => {
+      const inCity = { ok: true as const, point: { lat: -34.605, lng: -58.405 }, precise: true, areas: CITY_AREAS };
+      const inTown = { ok: true as const, point: { lat: -34.56, lng: -58.51 }, precise: true, areas: ["Villa Ficticia", "Partido Inventado", "Buenos Aires"] };
+      const geo = { ...FARE_PLACES, places: { ...FARE_PLACES.places, "Calle Inventada 1234, Villa Ficticia": inCity, "Calle Inventada 1234, Recoleta": inTown, "Calle Inventada 1234, Palermo": inCity,
+        "Calle Compartida 500, Villa Ficticia": { ok: false as const, reason: "ambiguous" as const, options: [{ point: { lat: -34.7, lng: -58.3 }, areas: ["Otra Localidad", "Otro Partido", "Buenos Aires"] }, { point: inCity.point, areas: CITY_AREAS }] } } };
+      const elsewhere = (name: string, messages: SimMessage[], sent: string): SimCase => ({ ...base, geo, name: `mapa-en-otro-lado-${name}-${style}`, messages, expect: { ...asks(FARE_ASK_LOCALITY), geoSent: [sent], geoRoutes: 0 } });
+      return [
+        elsewhere("barrio-antes", [c(0, "Estoy en Villa Ficticia, ¿hacen envíos?"), agente(1, "Sí, hacemos envíos a Villa Ficticia. Pasame tu calle y altura, o una esquina, y te digo el costo."), c(2, "Calle Inventada 1234")], "Calle Inventada 1234, Villa Ficticia"),
+        elsewhere("seguidos", [c(0, "Estoy en Villa Ficticia, ¿hacen envíos?"), c(1, "Calle Inventada 1234")], "Calle Inventada 1234, Villa Ficticia"),
+        elsewhere("en-la-consulta", [c(0, "¿Cuánto sale el envío a Calle Inventada 1234, Villa Ficticia?")], "Calle Inventada 1234, Villa Ficticia"),
+        elsewhere("al-pasar-la-direccion", [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Calle Inventada 1234, Villa Ficticia")], "Calle Inventada 1234, Villa Ficticia"),
+        elsewhere("dijo-la-ciudad", [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Calle Inventada 1234, Recoleta")], "Calle Inventada 1234, Recoleta"),
+        elsewhere("mas-de-un-lugar", [c(0, "Estoy en Villa Ficticia, ¿hacen envíos?"), c(1, "Calle Compartida 500")], "Calle Compartida 500, Villa Ficticia"),
+        // Ya se le había preguntado el barrio, y lo que dice sigue sin coincidir con el mapa: una persona, sin importe.
+        { ...base, geo, name: `mapa-en-otro-lado-despues-de-preguntar-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Calle Inventada 1234"), agente(3, FARE_ASK_LOCALITY), c(4, "Villa Ficticia")],
+          expect: person("El costo del envío a esa dirección te lo confirma un compañero.", { geoSent: ["Calle Inventada 1234, Villa Ficticia"], geoRoutes: 0 }) },
+        // Dentro de la ciudad, la altura puede ser de otro barrio que el que dijo: alcanza con que esté en la ciudad.
+        { ...base, geo, name: `mapa-en-otro-barrio-de-la-ciudad-vale-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Calle Inventada 1234, Palermo")], expect: tells(FARE_NEAR, { geoSent: ["Calle Inventada 1234, Palermo"] }) },
+      ];
+    })(),
+    // Precisión de Dirección: el «¡Hola!» de la pregunta de aclaración va solo si el cliente saludó, una sola vez, al inicio de la conversación.
+    // Acá se decide un solo turno, sin nada guardado de turnos anteriores: lo que ya se le dijo sale de los mensajes de la foto.
+    ...["hola, hacen envios? cuando cobran?", "Buenas! hacen envíos? cuando cobran?", "Buen día, ¿hacen envíos? ¿Cuándo cobran?"].map((text, i): SimCase => ({ ...base, name: `cuando-cobran-saluda-al-inicio-lleva-el-hola-${i + 1}-${style}`,
+      messages: [c(0, text)], expect: { ...asks(`¡Hola! ${WHEN_OR_COST_ASK}`), geoSent: [] } })),
+    { ...base, name: `cuando-cobran-saluda-en-un-mensaje-aparte-lleva-el-hola-${style}`, messages: [c(0, "Hola"), c(1, "hacen envios? cuando cobran?")], expect: { ...asks(`¡Hola! ${WHEN_OR_COST_ASK}`), geoSent: [] } },
+    ...["hacen envios? cuando cobran?", "¿Hacen envíos? ¿Cuándo cobran?"].map((text, i): SimCase => ({ ...base, name: `cuando-cobran-sin-saludar-no-lleva-el-hola-${i + 1}-${style}`,
+      messages: [c(0, text)], expect: { ...asks(WHEN_OR_COST_ASK), textExcludes: ["Hola"], geoSent: [] } })),
+    // Ya se le contestó algo, el agente o una persona del equipo: no es el inicio, aunque vuelva a saludar.
+    { ...base, name: `cuando-cobran-saluda-despues-del-saludo-del-agente-no-lleva-el-hola-${style}`, messages: [c(0, "Hola"), agente(1, GREETING), c(2, "hola, hacen envios? cuando cobran?")],
+      expect: { ...asks(WHEN_OR_COST_ASK), textExcludes: ["Hola"], geoSent: [] } },
+    { ...base, state: { ...base.state, segmentMinute: 100, nowMinute: 160 }, name: `cuando-cobran-saluda-despues-de-una-persona-no-lleva-el-hola-${style}`, messages: [c(0, "necesito ayuda"), operador(1, "Ya lo vemos."), c(101, "hola, hacen envios? cuando cobran?")],
+      expect: { ...asks(WHEN_OR_COST_ASK), textExcludes: ["Hola"], geoSent: [] } },
+    // Un tramo nuevo de la misma conversación tampoco es el inicio: haya quedado o no una respuesta en el tramo anterior.
+    { ...base, state: { ...base.state, segmentMinute: 100, nowMinute: 160 }, name: `cuando-cobran-saluda-en-otro-tramo-no-lleva-el-hola-1-${style}`,
+      messages: [c(0, "¿Me recomendás algo para la tos?"), agente(1, HANDOFF_SAID), c(101, "hola, hacen envios? cuando cobran?")], expect: { ...asks(WHEN_OR_COST_ASK), textExcludes: ["Hola"], geoSent: [] } },
+    { ...base, state: { ...base.state, segmentMinute: 100, nowMinute: 160 }, name: `cuando-cobran-saluda-en-otro-tramo-no-lleva-el-hola-2-${style}`,
+      messages: [c(0, "¿Me recomendás algo para la tos?"), c(101, "hola, hacen envios? cuando cobran?")], expect: { ...asks(WHEN_OR_COST_ASK), textExcludes: ["Hola"], geoSent: [] } },
+    // Una nota interna no es algo que se le haya dicho al cliente: sigue siendo el inicio.
+    { ...base, name: `cuando-cobran-saluda-con-una-nota-interna-antes-lleva-el-hola-${style}`, messages: [c(0, "Hola"), { from: "agente", minute: 1, text: "Sugerencia para el operador.", note: true }, c(2, "hola, hacen envios? cuando cobran?")],
+      expect: { ...asks(`¡Hola! ${WHEN_OR_COST_ASK}`), geoSent: [] } },
+    // Precisión de Dirección: ya se le dijo el importe y pregunta otra vez cuánto sale, sin decir de qué. Puede ser el envío o un producto:
+    // se le pregunta, una sola vez, antes de pasar a una persona.
+    ...["¿Cuánto sale?", "y cuanto sale?", "cuanto es?", "Hola, ¿cuánto cuesta?", "¿Y el precio?", "q sale?"].map((text, i): SimCase => ({ ...base, name: `costo-envio-cuanto-sale-despues-del-importe-pregunta-de-que-${i + 1}-${style}`,
+      messages: [...FARE_TOLD, c(4, text)], expect: { ...asks(COST_OF_WHAT), gate: 14, geoSent: [] } })),
+    { ...night, name: `costo-envio-cuanto-sale-despues-del-importe-fuera-de-horario-pregunta-igual-${style}`, messages: [...FARE_TOLD, c(4, "¿Cuánto sale?")], expect: asks(COST_OF_WHAT) },
+    // La segunda vez sigue sin saberse: ahí sí pasa a una persona, sin preguntar de nuevo.
+    ...["¿cuánto sale?", "el precio", "eso, cuánto sale"].map((text, i): SimCase => ({ ...base, name: `costo-envio-cuanto-sale-sigue-sin-saberse-pasa-a-una-persona-${i + 1}-${style}`,
+      messages: [...FARE_TOLD, c(4, "¿Cuánto sale?"), agente(5, COST_OF_WHAT), c(6, text)], expect: { action: "derive", reason: "SHIPPING_COST", gate: 14, needsHuman: true, exactText: HANDOFF_SAID, modelCalls: 0 } })),
+    // Era el envío: el importe ya se le dijo y vuelve a preguntarlo, lo ve una persona (como cuando lo pregunta con todas las letras).
+    ...["el envío", "el del envio", "lo segundo", "el costo del envío", "cuánto sale el envío"].map((text, i): SimCase => ({ ...base, name: `costo-envio-cuanto-sale-era-el-envio-pasa-a-una-persona-${i + 1}-${style}`,
+      messages: [...FARE_TOLD, c(4, "¿Cuánto sale?"), agente(5, COST_OF_WHAT), c(6, text)], expect: { action: "derive", reason: "SHIPPING_COST", gate: 14, needsHuman: true, exactText: HANDOFF_SAID, modelCalls: 0 } })),
+    // Era un producto y no dice cuál: sigue como una consulta de precio, se le pregunta cuál.
+    ...["el producto", "de un producto", "lo primero", "el precio del producto"].map((text, i): SimCase => ({ ...base, name: `costo-envio-cuanto-sale-era-un-producto-pregunta-cual-${i + 1}-${style}`,
+      messages: [...FARE_TOLD, c(4, "¿Cuánto sale?"), agente(5, COST_OF_WHAT), c(6, text)], expect: { action: "reply", reason: "PRICE_ASKED", exactText: PRICE_ASK, needsHuman: false, modelCalls: 0 } })),
+    // Nombra el producto: el precio lo confirma una persona, con su texto. El nombre no se repite: esa lectura no pasó por el filtro.
+    ...["el jarabe inventado", "cuánto sale el jarabe inventado?", "el precio de la crema ficticia"].map((text, i): SimCase => ({ ...base, name: `costo-envio-cuanto-sale-era-un-producto-con-nombre-${i + 1}-${style}`,
+      messages: [...FARE_TOLD, c(4, "¿Cuánto sale?"), agente(5, COST_OF_WHAT), c(6, text)], expect: { action: "reply", reason: "PRICE_TO_PERSON", exactText: "Un compañero te confirma el precio en breve.", needsHuman: true, modelCalls: 0 } })),
+    { ...night, name: `costo-envio-cuanto-sale-era-un-producto-con-nombre-fuera-de-horario-${style}`, messages: [...FARE_TOLD, c(4, "¿Cuánto sale?"), agente(5, COST_OF_WHAT), c(6, "el jarabe inventado")],
+      expect: { action: "reply", reason: "PRICE_TO_PERSON", exactText: `Un compañero te confirma el precio.${NIGHT_NOTICE}`, needsHuman: true } },
+    { ...base, name: `costo-envio-cuanto-sale-contesta-de-que-producto-${style}`, messages: [...FARE_TOLD, c(4, "¿Cuánto sale?"), agente(5, COST_OF_WHAT), c(6, "el producto"), agente(7, PRICE_ASK), c(8, "el jarabe inventado")],
+      expect: { action: "reply", reason: "PRICE_TO_PERSON", exactText: "Un compañero te confirma el precio en breve.", needsHuman: true, modelCalls: 0 } },
+    // Lo que contesta no es ninguna de las dos cosas: no se adivina, pasa a una persona como siempre.
+    ...["gracias", "no, nada", "ninguno", "¿aceptan tarjeta?"].map((text, i): SimCase => ({ ...base, name: `costo-envio-cuanto-sale-contesta-otra-cosa-no-se-adivina-${i + 1}-${style}`,
+      messages: [...FARE_TOLD, c(4, "¿Cuánto sale?"), agente(5, COST_OF_WHAT), c(6, text)], expect: { action: "derive", reason: "SHIPPING_COST", gate: 14, needsHuman: true, textExcludes: ["precio", COST_OF_WHAT] } })),
+    // La pregunta se hace una vez por tramo, y solo si el importe es lo último que se le dijo.
+    { ...base, name: `costo-envio-cuanto-sale-no-pregunta-dos-veces-${style}`, messages: [...FARE_TOLD, c(4, "¿Cuánto sale?"), agente(5, COST_OF_WHAT), c(6, "el producto"), agente(7, PRICE_ASK), c(8, "el jarabe inventado"), agente(9, "Un compañero te confirma el precio en breve."), c(10, "¿cuánto sale?")],
+      expect: { action: "derive", reason: "SHIPPING_COST", gate: 14, needsHuman: true, textExcludes: [COST_OF_WHAT] } },
     // Fuera de horario se contesta lo mismo: el importe no necesita a nadie.
     { ...night, name: `costo-envio-fuera-de-horario-dice-el-importe-${style}`, messages: [c(0, "¿Cuánto sale el envío a Calle Inventada 1234?")], expect: tells(FARE_NEAR) },
     { ...night, name: `costo-envio-pasa-la-direccion-fuera-de-horario-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, `${FARE_INFO} En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9.`), c(2, "Calle Inventada 1234")], expect: tells(FARE_NEAR) },
@@ -745,14 +890,19 @@ const FARE_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
     { ...base, name: `costo-envio-direccion-que-no-se-ubica-pregunta-la-localidad-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Calle Desconocida 999")], expect: asks(FARE_ASK_LOCALITY) },
     { ...base, name: `costo-envio-sigue-sin-ubicarse-pasa-a-una-persona-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Calle Desconocida 999"), agente(3, FARE_ASK_LOCALITY), c(4, "CABA")],
       expect: person(FARE_PERSON, { order: { noteIncludes: ["Consulta de costo de envío.", "no se pudo ubicar"] } }) },
-    // 18/12, lo que pasó en Probar: una avenida de la ciudad se ubica sin preguntar, y si se le preguntó el barrio vale el que diga.
-    ...[["Av Santa Inventada 2960", "Palermo"], ["av las inventadas 2890", "Recoleta"]].flatMap(([street, barrio], i): SimCase[] => [
+    // 18/12, lo que pasó en Probar: una avenida de la ciudad se ubica sin preguntar. Si se le preguntó el barrio, vale el que diga cuando el mapa
+    // la ubica en ese barrio; si el mapa dice otro barrio de la ciudad, ya se le preguntó una vez: pasa a una persona (clase 3, segunda pasada, 22/12).
+    ...[["Av Santa Inventada 2960", "Recoleta"], ["av las inventadas 2890", "Palermo"]].flatMap(([street, barrio], i): SimCase[] => [
       { ...night, name: `costo-envio-avenida-de-la-ciudad-fuera-de-horario-${i + 1}-${style}`, messages: [c(0, "Hola, hacen envios? qué valen?"), agente(1, `${FARE_INFO} En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9.`), c(2, street)],
         expect: tells(FARE_NEAR, { modelNeverSees: ["2960", "2890"], geoSent: [street] }) },
       { ...night, name: `costo-envio-avenida-de-la-ciudad-con-el-barrio-ya-preguntado-${i + 1}-${style}`, geo: { ...FARE_PLACES, places: { ...FARE_PLACES.places, [`${street}, ${barrio}`]: FARE_PLACES.places![street] } },
         messages: [c(0, "Hola, hacen envios? qué valen?"), agente(1, `${FARE_INFO} En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9.`), c(2, street), agente(3, FARE_ASK_LOCALITY), c(4, barrio)],
         expect: tells(FARE_NEAR, { modelNeverSees: ["2960", "2890"], geoSent: [`${street}, ${barrio}`] }) },
     ]),
+    ...[["Av Santa Inventada 2960", "Palermo"], ["av las inventadas 2890", "Recoleta"]].map(([street, barrio], i): SimCase => (
+      { ...base, name: `costo-envio-avenida-de-la-ciudad-en-otro-barrio-que-el-que-dijo-${i + 1}-${style}`, geo: { ...FARE_PLACES, places: { ...FARE_PLACES.places, [`${street}, ${barrio}`]: FARE_PLACES.places![street] } },
+        messages: [c(0, "Hola, hacen envios? qué valen?"), agente(1, FARE_INFO), c(2, street), agente(3, FARE_ASK_LOCALITY), c(4, barrio)],
+        expect: person(FARE_PERSON, { geoSent: [`${street}, ${barrio}`] }) })),
     // Más de un lugar con esa dirección y uno solo dentro de las zonas de envío: es ese, sin preguntar.
     ...["¿Cuánto sale el envío a Calle Compartida 500?", "cuanto sale el envio a Calle Compartida 500"].map((text, i): SimCase => ({ ...base, name: `costo-envio-un-solo-lugar-dentro-de-las-zonas-no-pregunta-${i + 1}-${style}`, messages: [c(0, text)], expect: tells(FARE_NEAR, { modelNeverSees: ["500", "Compartida"] }) })),
     { ...base, name: `costo-envio-un-solo-lugar-dentro-de-las-zonas-en-la-respuesta-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Calle Compartida 500")], expect: tells(FARE_NEAR) },
@@ -770,13 +920,30 @@ const FARE_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
     // Revisión de Codex. Las dos esquinas dan importes distintos: no se elige una. "Yo retiro" no es el barrio. Una localidad que no se reconoce no se arregla con las calles.
     { ...base, name: `costo-envio-las-dos-esquinas-no-coinciden-pasa-a-una-persona-${style}`, geo: { ...FARE_PLACES, places: { ...FARE_PLACES.places, "Calle Trilliza y Lejanas, Palermo": { ok: true, point: { lat: -34.65, lng: -58.47 }, precise: true, areas: CITY_AREAS } } },
       messages: [c(0, "¿Cuánto sale el envío a Calle Trilliza 700, Palermo?"), agente(1, FARE_ASK_CROSS), c(2, "entre Supuestas y Lejanas")], expect: person(FARE_PERSON) },
-    { ...base, name: `costo-envio-yo-retiro-no-es-el-barrio-${style}`, messages: [c(0, "¿Cuánto sale el envío a Calle Melliza 300?"), agente(1, FARE_ASK_LOCALITY), c(2, "yo retiro")], expect: person(FARE_PERSON, { geoSent: ["Calle Melliza 300"] }) },
+    { ...base, name: `costo-envio-yo-retiro-no-es-el-barrio-${style}`, messages: [c(0, "¿Cuánto sale el envío a Calle Melliza 300?"), agente(1, FARE_ASK_LOCALITY), c(2, "yo retiro")], expect: person(FARE_PERSON, { geoSent: [] }) },
     { ...base, name: `costo-envio-localidad-que-no-se-reconoce-pasa-a-una-persona-${style}`, messages: [c(0, "¿Cuánto sale el envío a Calle Trilliza 700?"), agente(1, FARE_ASK_LOCALITY), c(2, "Localidad Rara")], expect: person(FARE_PERSON) },
     { ...night, name: `costo-envio-entre-que-calles-fuera-de-horario-${style}`, messages: [c(0, "¿Cuánto sale el envío a Calle Trilliza 700, Palermo?")], expect: asks(FARE_ASK_CROSS) },
     // Un barrio suelto o un lugar de referencia: se le pide la calle y la altura, una vez más.
     ...["Villa Ficticia", "en villa ficticia", "cerca del Hospital Inventado"].map((text, i): SimCase => ({ ...base, name: `costo-envio-contesta-un-barrio-pide-la-calle-${i + 1}-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, text)], expect: asks(FARE_ASK_AGAIN) })),
     { ...base, name: `costo-envio-otra-vez-un-barrio-pasa-a-una-persona-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Villa Ficticia"), agente(3, FARE_ASK_AGAIN), c(4, "por Villa Ficticia")], expect: person(FARE_PERSON) },
-    { ...base, name: `costo-envio-despues-del-barrio-pasa-la-calle-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Villa Ficticia"), agente(3, FARE_ASK_AGAIN), c(4, "Calle Inventada 1234")], expect: tells(FARE_NEAR) },
+    { ...base, name: `costo-envio-despues-del-barrio-pasa-la-calle-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Villa Ficticia"), agente(3, FARE_ASK_AGAIN), c(4, "Avenida Falsa 800")],
+      expect: person("En Villa Ficticia el costo te lo confirma un compañero.", { geoSent: ["Avenida Falsa 800, Villa Ficticia"] }) },
+    // Dos mensajes seguidos, sin respuesta en el medio y sin nada guardado (así llegan en sombra): el barrio del primero vale para la calle del segundo.
+    { ...base, name: `costo-envio-barrio-y-calle-seguidos-sin-respuesta-${style}`, messages: [c(0, "Estoy en Villa Ficticia, ¿hacen envíos?"), c(1, "Avenida Falsa 800")],
+      expect: person("En Villa Ficticia el costo te lo confirma un compañero.", { geoSent: ["Avenida Falsa 800, Villa Ficticia"] }) },
+    { ...base, name: `costo-envio-barrio-y-calle-seguidos-sin-respuesta-no-se-ubica-ahi-${style}`, messages: [c(0, "Estoy en Villa Ficticia, ¿hacen envíos?"), c(1, "Calle Inventada 1234")],
+      expect: { ...asks(FARE_ASK_LOCALITY), geoSent: ["Calle Inventada 1234, Villa Ficticia"] } },
+    { ...base, name: `costo-envio-barrio-corregido-y-calle-seguidos-${style}`, messages: [c(0, "estoy en Belgrano, hacen envios?"), agente(1, "Sí, hacemos envíos a Belgrano. Pasame tu calle y altura, o una esquina, y te digo el costo."), c(2, "Recoleta"), c(3, "Calle Melliza 300")],
+      expect: tells(FARE_NEAR, { modelNeverSees: ["300", "Melliza"], geoSent: ["Calle Melliza 300, Recoleta"] }) },
+    // La calle no se ubica en la localidad que dijo: no se la busca en otro lado (daría el costo de otra dirección). Se le pregunta, y si repite la localidad, una persona.
+    { ...base, name: `costo-envio-despues-del-barrio-la-calle-no-se-ubica-ahi-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Villa Ficticia"), agente(3, FARE_ASK_AGAIN), c(4, "Calle Inventada 1234")],
+      expect: { ...asks(FARE_ASK_LOCALITY), geoSent: ["Calle Inventada 1234, Villa Ficticia"] } },
+    { ...base, name: `costo-envio-despues-del-barrio-la-calle-no-se-ubica-ahi-y-lo-repite-${style}`,
+      messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Villa Ficticia"), agente(3, FARE_ASK_AGAIN), c(4, "Calle Inventada 1234"), agente(5, FARE_ASK_LOCALITY), c(6, "Villa Ficticia")],
+      expect: person(FARE_PERSON, { geoSent: ["Calle Inventada 1234, Villa Ficticia"] }) },
+    { ...base, name: `costo-envio-despues-del-barrio-la-calle-no-se-ubica-ahi-y-dice-otro-${style}`,
+      messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Villa Ficticia"), agente(3, FARE_ASK_AGAIN), c(4, "Calle Melliza 300"), agente(5, FARE_ASK_LOCALITY), c(6, "Recoleta")],
+      expect: tells(FARE_NEAR, { modelNeverSees: ["300", "Melliza"], geoSent: ["Calle Melliza 300, Recoleta"] }) },
     // El servicio de mapas no responde: no se le pregunta nada más.
     { ...base, name: `costo-envio-sin-servicio-de-mapas-pasa-a-una-persona-${style}`, messages: [c(0, "¿Cuánto sale el envío a Calle Caída 10?")], expect: person(FARE_PERSON) },
     // Con el plan anticonceptivos, dentro de CABA es sin cargo; afuera, como cualquier envío.
@@ -787,9 +954,12 @@ const FARE_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
     // Cambia de tema: lo del envío no se arrastra.
     { ...base, name: `costo-envio-cambia-de-tema-no-calcula-${style}`, messages: [c(0, "¿Cuánto sale el envío?"), agente(1, FARE_INFO), c(2, "Dejá, ¿a qué hora cierran hoy?")], expect: { action: "derive", reason: style === "actual" ? "TOPIC_NOT_DRAFTED" : "NO_ENTRY", geoSent: [] } },
     { ...base, name: `costo-envio-ya-dicho-y-agradece-no-vuelve-a-calcular-${style}`, messages: [c(0, "¿Cuánto sale el envío a Calle Inventada 1234?"), agente(1, FARE_NEAR), c(2, "gracias!")], expect: { action: "derive", reason: "SHIPPING_COST", geoSent: [] } },
-    // Con el tema apagado no se le dice el importe: pasa a una persona, y lo calculado queda en la nota.
+    // Con el tema apagado no se calcula nada (segunda pasada, 22/12): pasa a una persona, sin ir al servicio de mapas y sin un importe en la nota.
     { ...base, name: `costo-envio-con-el-tema-apagado-pasa-a-una-persona-${style}`, state: { ...base.state, enabledTopics: ["horarios"] }, messages: [c(0, "¿Cuánto sale el envío a Calle Inventada 1234?")],
-      expect: { action: "derive", reason: "SHIPPING_COST", needsHuman: true, exactText: "Un compañero del equipo te responde en breve.", order: { noteIncludes: ["Consulta de costo de envío.", "zona CABA", "Distancia en línea recta: 1,4 km.", "Tarifa de la planilla: $6.000"] } } },
+      expect: { action: "derive", reason: "SHIPPING_COST", needsHuman: true, exactText: "Un compañero del equipo te responde en breve.", geoSent: [], order: "none" } },
+    // Con los envíos apagados y los pedidos prendidos, tampoco: la consulta deja su nota, sin zona ni importe.
+    { ...base, name: `costo-envio-con-solo-los-envios-apagados-no-calcula-${style}`, state: { ...base.state, enabledTopics: ["horarios", "pedidos_y_pagos"] }, messages: [c(0, "¿Cuánto sale el envío a Calle Inventada 1234?")],
+      expect: { action: "derive", reason: "SHIPPING_COST", needsHuman: true, exactText: "Un compañero del equipo te responde en breve.", geoSent: [], order: { noteIncludes: ["Consulta de costo de envío."], noteExcludes: ["$", "zona", "km"] } } },
     // Revisión de Codex. Un producto no es una calle: no sale al servicio de mapas, y la consulta pasa a una persona como siempre.
     ...["¿Cuánto sale el envío para ibuprofeno 600?", "cuanto sale el envio de actron 600", "hacen envios? es para ibuprofeno 600"].map((text, i): SimCase => ({ ...base, name: `costo-envio-un-producto-no-sale-al-mapa-${i + 1}-${style}`, messages: [c(0, text)],
       expect: { action: "derive", reason: "SHIPPING_COST", needsHuman: true, exactText: "Un compañero del equipo te responde en breve.", geoSent: [] } })),
@@ -826,6 +996,10 @@ const NEAR_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
   const says = (exactText: string, extra: Partial<SimCase["expect"]> = {}) => ({ action: "reply" as const, reason: "ANSWERED_BY_CODE" as const, topic: "sucursales", exactText, needsHuman: false, modelCalls: 0, ...extra });
   const asks = { action: "reply" as const, reason: "BRANCH_ASKED" as const, topic: "sucursales", exactText: NEAR_ASK, needsHuman: false, modelCalls: 0 };
   const nearest = "La sucursal más cercana a esa dirección es TKL Ámbar (Calle Inventada 100). También tenés cerca TKL Jazmín (Avenida Ficticia 200).";
+  /** Lo que no puede decir una lista armada sin medir: cuál es la más cercana, ni ofrecer medirlo. */
+  const NOT_NEAREST = ["más cercana", "mas cercana", "más cerca", "queda", "También tenés cerca", NEAR_OFFER];
+  /** El servicio de mapas no contesta por esas direcciones. */
+  const DOWN = { ...GEO, places: { ...GEO.places, "Calle Caída 10, Villa Ficticia": { ok: false as const, reason: "error" as const }, "Calle Caída 10, Loma Falsa": { ok: false as const, reason: "error" as const } } };
   const written = ["Que sucursal tengo cerca de barrio imaginario?", "¿Qué sucursal me queda cerca de Barrio Imaginario?", "que sucursal tengo cerca de barrio imaginario", "Hola, tienen alguna sucursal por Barrio Imaginario?",
     "hay una farmacia de ustedes cerca de barrio imaginario?", "cual es la sucursal mas cercana a Barrio Imaginario", "Hola! estoy en barrio imaginario, que sucursal me queda cerca?", "sucursales cerca de Barrio Imaginario", "qe sucursal tengo serca de barrio imaginario?"];
   return [
@@ -841,6 +1015,31 @@ const NEAR_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
     { ...base, name: `cerca-contesta-la-calle-despues-de-la-lista-${style}`, messages: [c(0, written[0]), agente(1, `${NEAR_TWO} ${NEAR_OFFER}`), c(2, "Calle Inventada 1234, piso 2")], expect: says(nearest, { geoSent: ["Calle Inventada 1234"] }) },
     { ...base, name: `cerca-contesta-un-barrio-${style}`, messages: [c(0, "¿Qué sucursal me queda más cerca?"), agente(1, NEAR_ASK), c(2, "estoy en Loma Falsa")], expect: says("Cerca de Loma Falsa tenés TKL Ámbar (Calle Inventada 100).") },
     { ...base, name: `cerca-una-direccion-que-no-se-ubica-pregunta-el-barrio-${style}`, messages: [c(0, "¿Qué sucursal me queda más cerca?"), agente(1, NEAR_ASK), c(2, "Calle Desconocida 999")],
+      expect: { action: "reply", reason: "BRANCH_ASKED", topic: "sucursales", exactText: "¿En qué barrio o localidad queda?", modelCalls: 0 } },
+    // Revisión de Codex: el servicio de mapas falla o no ubica la calle, y la localidad que dijo con la dirección ya alcanza para contestar con la planilla. No se le vuelve a preguntar.
+    ...[["Calle Caída 10, Villa Ficticia", "falla"], ["Calle Desconocida 999, Villa Ficticia", "no-la-ubica"]].map(([place, why]): SimCase => ({ ...base, name: `cerca-de-una-direccion-con-localidad-el-mapa-${why}-${style}`, geo: { ...GEO, places: { ...GEO.places, "Calle Caída 10, Villa Ficticia": { ok: false, reason: "error" } } },
+      messages: [c(0, `¿Qué sucursal tengo cerca de ${place}?`)], expect: says("Cerca de Villa Ficticia tenés TKL Laurel (Calle Supuesta 900) y TKL Villa Ficticia (Calle Supuesta 400).", { geoSent: [place], textExcludes: NOT_NEAREST }) })),
+    // Precisión de Dirección: con el mapa caído se listan las sucursales de la localidad que dijo, sin afirmar ni sugerir cuál es la más cercana.
+    // Aunque pregunte por «la más cercana», aunque en la localidad haya una sola, y aunque la dirección la pase después.
+    ...["¿Cuál es la sucursal más cercana a Calle Caída 10, Villa Ficticia?", "cual me queda mas cerca de Calle Caída 10, Villa Ficticia?"].map((text, i): SimCase => ({ ...base, name: `cerca-el-mapa-falla-lista-las-de-la-localidad-sin-decir-cual-es-la-mas-cercana-${i + 1}-${style}`, geo: DOWN,
+      messages: [c(0, text)], expect: says("Cerca de Villa Ficticia tenés TKL Laurel (Calle Supuesta 900) y TKL Villa Ficticia (Calle Supuesta 400).", { geoSent: ["Calle Caída 10, Villa Ficticia"], textExcludes: NOT_NEAREST, needsHuman: false }) })),
+    { ...base, name: `cerca-el-mapa-falla-con-una-sola-en-la-localidad-${style}`, geo: DOWN, messages: [c(0, "¿Cuál es la sucursal más cercana a Calle Caída 10, Loma Falsa?")],
+      expect: says("Cerca de Loma Falsa tenés TKL Ámbar (Calle Inventada 100).", { geoSent: ["Calle Caída 10, Loma Falsa"], textExcludes: NOT_NEAREST }) },
+    // Revisión de Codex (21/12): la localidad que dijo con la dirección es la que vale, aunque el nombre de la calle se parezca al de otra localidad.
+    ...[{ ok: false as const, reason: "error" as const }, { ok: false as const, reason: "not_found" as const }].flatMap((result, i): SimCase[] => {
+      const geo = { ...GEO, places: { ...GEO.places, "Calle Villa Ficticia 10, Loma Falsa": result, "Calle Villa Ficticia 10": result } };
+      const there = says("Cerca de Loma Falsa tenés TKL Ámbar (Calle Inventada 100).", { geoSent: ["Calle Villa Ficticia 10, Loma Falsa"], textExcludes: [...NOT_NEAREST, "Laurel", "Cerca de Villa Ficticia"] });
+      return [
+        { ...base, name: `cerca-el-mapa-no-ubica-vale-la-localidad-dicha-no-el-nombre-de-la-calle-${i + 1}-${style}`, geo, messages: [c(0, "¿Cuál es la sucursal más cercana a Calle Villa Ficticia 10, Loma Falsa?")], expect: there },
+        { ...base, name: `cerca-el-mapa-no-ubica-vale-la-localidad-dicha-pasada-despues-${i + 1}-${style}`, geo, messages: [c(0, "¿Qué sucursal me queda más cerca?"), agente(1, NEAR_ASK), c(2, "Calle Villa Ficticia 10, Loma Falsa")], expect: there },
+        // Sin localidad dicha, el nombre de la calle no es una: se le pregunta el barrio.
+        { ...base, name: `cerca-el-mapa-no-ubica-el-nombre-de-la-calle-no-es-la-localidad-${i + 1}-${style}`, geo, messages: [c(0, "¿Qué sucursal tengo cerca de Calle Villa Ficticia 10?")],
+          expect: { action: "reply", reason: "BRANCH_ASKED", exactText: "¿En qué barrio o localidad queda?", needsHuman: false, geoSent: ["Calle Villa Ficticia 10"] } },
+      ];
+    }),
+    { ...base, name: `cerca-el-mapa-falla-con-la-direccion-pasada-despues-${style}`, geo: DOWN, messages: [c(0, "¿Qué sucursal me queda más cerca?"), agente(1, NEAR_ASK), c(2, "Calle Caída 10, Villa Ficticia")],
+      expect: says("Cerca de Villa Ficticia tenés TKL Laurel (Calle Supuesta 900) y TKL Villa Ficticia (Calle Supuesta 400).", { geoSent: ["Calle Caída 10, Villa Ficticia"], textExcludes: NOT_NEAREST }) },
+    { ...base, name: `cerca-de-una-direccion-sin-localidad-el-mapa-falla-pregunta-el-barrio-${style}`, geo: { ...GEO, places: { ...GEO.places, "Calle Caída 10": { ok: false, reason: "error" } } }, messages: [c(0, "¿Qué sucursal tengo cerca de Calle Caída 10?")],
       expect: { action: "reply", reason: "BRANCH_ASKED", topic: "sucursales", exactText: "¿En qué barrio o localidad queda?", modelCalls: 0 } },
     { ...base, name: `cerca-tampoco-con-el-barrio-pasa-a-una-persona-${style}`, messages: [c(0, "¿Qué sucursal me queda más cerca?"), agente(1, NEAR_ASK), c(2, "Calle Desconocida 999"), agente(3, "¿En qué barrio o localidad queda?"), c(4, "Villa Desconocida")],
       expect: { action: "derive", reason: "BRANCH_NOT_IDENTIFIED", topic: "sucursales", needsHuman: true, exactText: "Un compañero del equipo te responde en breve." } },
@@ -883,6 +1082,78 @@ const RETRY_CASES: SimCase[] = (() => {
     { ...base, name: "reintento-el-segundo-tampoco-pasa-fuera-de-horario", base: NIGHT_BASE, script: twice([zones, { text: "¿A qué zona sería?", facts: ["z1"] }]), messages: [c(0, written[0])], expect: { action: "derive", reason: "DRAFT_REJECTED", needsHuman: true, textIncludes: ["mañana"], modelCalls: 3 } },
   ];
 })();
+/**
+ * La regla general de fuera de horario (Dirección, 21/12): todo lo que se le contesta al cliente y deja algo
+ * para una persona (la cobertura de una receta, un preparado magistral, un comprobante, un adjunto, un cambio en
+ * un pedido ya pasado) dice cuándo se retoma la atención, con el calendario de ese momento. El aviso va una vez
+ * por cierre; después, una afirmación dice cuándo se le responde y una pregunta al cliente queda como está.
+ */
+const OUT_OF_HOURS_RULE_CASES: SimCase[] = BOTH.flatMap(([style, mode]): SimCase[] => {
+  const LEAD = "En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9.";
+  const LATER = "Te respondemos mañana desde las 9.";
+  const base = { group: "fuera de horario: regla general", knowledge: "con_call_center", base: NIGHT, state: { ...A, ...mode } };
+  const says = (reason: NonNullable<SimCase["expect"]["reason"]>, exactText: string) => ({ action: "reply" as const, reason, exactText, needsHuman: true });
+  const covered = style === "actual" ? "INSURER_ACCEPTED" : "REDACTED";
+  // El aviso ya dicho, por un mensaje que no deja nada pendiente: una consulta clínica sin contestar por una persona sigue pendiente (segunda pasada, 22/12).
+  const told = [c(0, "hola"), agente(1, NIGHT_FULL_NOTICE)];
+  /** Lo que entiende el modelo, en los dos modos: un asunto, una consulta por la obra social o una por el horario. */
+  const about = (name: string) => ({ classify: matter(name), understand: { value: { intent: "otro", matter: name, more: false, queries: [] } } });
+  const magistral = { script: about("magistral"), messages: [c(0, "¿Hacen preparados magistrales?")] }, paid = { script: about("pago_realizado") }, insurer = { script: planReads(false) };
+  const COVERAGE = "Sí, trabajamos con Obra Social Alfa. Un operador te confirma la cobertura de tu receta.";
+  return [
+    // El caso de la revisión de Codex: un martes a las 20:30.
+    { ...base, name: `fuera-de-horario-general-magistral-${style}`, ...magistral, expect: says("COMPOUNDED", `${COMPOUNDED} ${LEAD}`) },
+    { ...base, name: `fuera-de-horario-general-magistral-en-horario-queda-igual-${style}`, base: undefined, ...magistral, expect: says("COMPOUNDED", COMPOUNDED) },
+    { ...base, name: `fuera-de-horario-general-magistral-sin-la-hoja-queda-igual-${style}`, knowledge: "muestra", ...magistral, expect: says("COMPOUNDED", COMPOUNDED) },
+    { ...base, name: `fuera-de-horario-general-magistral-sin-saber-cuando-retoma-queda-igual-${style}`, knowledge: "call_center_solo_el_martes", ...magistral, expect: says("COMPOUNDED", COMPOUNDED) },
+    // El aviso ya dicho en este cierre: no se repite, y no queda sin saber cuándo.
+    { ...base, name: `fuera-de-horario-general-magistral-con-el-aviso-ya-dicho-${style}`, script: about("magistral"), messages: [...told, c(2, "¿Hacen preparados magistrales?")], expect: says("COMPOUNDED", `${COMPOUNDED} ${LATER}`) },
+    // El calendario de ese momento: la víspera de un feriado, un sábado a la tarde, y pasada la medianoche.
+    { ...base, name: `fuera-de-horario-general-magistral-la-vispera-de-un-feriado-${style}`, base: "2026-12-24T23:30:00.000Z", ...magistral,
+      expect: says("COMPOUNDED", `${COMPOUNDED} En este momento no estamos atendiendo por este chat. Retomamos el sábado a las 8.`) },
+    { ...base, name: `fuera-de-horario-general-magistral-un-feriado-${style}`, base: "2026-12-25T15:00:00.000Z", ...magistral,
+      expect: says("COMPOUNDED", `${COMPOUNDED} En este momento no estamos atendiendo por este chat. Retomamos mañana a las 8.`) },
+    { ...base, name: `fuera-de-horario-general-magistral-un-sabado-a-la-tarde-${style}`, base: "2026-12-19T18:00:00.000Z", ...magistral,
+      expect: says("COMPOUNDED", `${COMPOUNDED} En este momento no estamos atendiendo por este chat. Retomamos el lunes a las 9.`) },
+    { ...base, name: `fuera-de-horario-general-magistral-pasada-la-medianoche-${style}`, base: "2026-12-16T03:30:00.000Z", ...magistral,
+      expect: says("COMPOUNDED", `${COMPOUNDED} En este momento no estamos atendiendo por este chat. Retomamos hoy a las 9.`) },
+    // La cobertura de una receta, para enviar y para retirar.
+    { ...base, name: `fuera-de-horario-general-cobertura-con-envio-${style}`, ...insurer, state: { ...A, ...mode, orderMode: "delivery" }, messages: [c(0, "¿Trabajan con Obra Social Alfa?")], expect: says(covered, `${COVERAGE} ${LEAD}`) },
+    { ...base, name: `fuera-de-horario-general-cobertura-con-envio-en-horario-queda-igual-${style}`, base: undefined, ...insurer, state: { ...A, ...mode, orderMode: "delivery" }, messages: [c(0, "¿Trabajan con Obra Social Alfa?")], expect: says(covered, COVERAGE) },
+    { ...base, name: `fuera-de-horario-general-cobertura-con-el-aviso-ya-dicho-${style}`, ...insurer, state: { ...A, ...mode, orderMode: "delivery" }, messages: [...told, c(2, "¿Trabajan con Obra Social Alfa?")], expect: says(covered, `${COVERAGE} ${LATER}`) },
+    { ...base, name: `fuera-de-horario-general-cobertura-para-retirar-${style}`, ...insurer, state: { ...mode, branchId: null, orderMode: "pickup" },
+      messages: [c(0, "¿Trabajan con Obra Social Alfa?"), agente(1, ASK_AB), c(2, "en Inventada B")],
+      expect: says(covered, `Sí, en TKL Inventada B trabajamos con Obra Social Alfa. Un operador te confirma la cobertura de tu receta. ${LEAD}`) },
+    // La frase que anuncia a una persona, sin que la conversación quede marcada (una consulta por el plan, un descuento de un programa):
+    // lleva el aviso una vez; con el aviso ya dicho no promete una respuesta que nadie tiene pendiente.
+    { ...base, name: `fuera-de-horario-general-cobertura-del-plan-${style}`, knowledge: "envio_costo", state: { ...NO_BRANCH, ...mode }, script: planReads(true), messages: [c(0, "Con Obra Social Alfa, las pastillas anticonceptivas tienen envío?")],
+      expect: { action: "reply", reason: covered, needsHuman: false, textIncludes: ["Un operador te confirma la cobertura de tu receta.", ` ${LEAD}`], textExcludes: ["Dejanos tu consulta"] } },
+    { ...base, name: `fuera-de-horario-general-cobertura-del-plan-en-horario-queda-igual-${style}`, base: undefined, knowledge: "envio_costo", state: { ...NO_BRANCH, ...mode }, script: planReads(true), messages: [c(0, "Con Obra Social Alfa, las pastillas anticonceptivas tienen envío?")],
+      expect: { action: "reply", reason: covered, needsHuman: false, textIncludes: ["Un operador te confirma la cobertura de tu receta."], textExcludes: ["no estamos atendiendo", "Retomamos", "Te respondemos"] } },
+    { ...base, name: `fuera-de-horario-general-descuento-de-un-programa-${style}`, knowledge: "programa_con_call_center", script: planReads(false), messages: [c(0, "¿Qué descuento tengo con Programa Gamma?")],
+      expect: { action: "reply", reason: style === "actual" ? "PROGRAM_ACCEPTED" : "REDACTED", needsHuman: false, exactText: `Sí, trabajamos con Programa Gamma. Al armar tu pedido validamos el descuento y te lo confirmamos. ${LEAD}` } },
+    { ...base, name: `fuera-de-horario-general-descuento-de-un-programa-en-horario-queda-igual-${style}`, base: undefined, knowledge: "programa_con_call_center", script: planReads(false), messages: [c(0, "¿Qué descuento tengo con Programa Gamma?")],
+      expect: { action: "reply", reason: style === "actual" ? "PROGRAM_ACCEPTED" : "REDACTED", needsHuman: false, exactText: "Sí, trabajamos con Programa Gamma. Al armar tu pedido validamos el descuento y te lo confirmamos." } },
+    { ...base, name: `fuera-de-horario-general-descuento-de-un-programa-con-el-aviso-ya-dicho-${style}`, knowledge: "programa_con_call_center", script: planReads(false), messages: [...told, c(2, "¿Qué descuento tengo con Programa Gamma?")],
+      expect: { action: "reply", reason: style === "actual" ? "PROGRAM_ACCEPTED" : "REDACTED", needsHuman: false, exactText: "Sí, trabajamos con Programa Gamma. Al armar tu pedido validamos el descuento y te lo confirmamos." } },
+    // El comprobante: es una pregunta al cliente. El aviso va adelante y la pregunta queda al final; ya dicho, la pregunta sola.
+    { ...base, name: `fuera-de-horario-general-comprobante-${style}`, ...paid, messages: [c(0, "Listo, ya pagué")], expect: says("PAYMENT_REPORTED", `${LEAD} ${ASK_RECEIPT}`) },
+    { ...base, name: `fuera-de-horario-general-comprobante-otra-forma-${style}`, ...paid, state: { ...NO_BRANCH, ...mode }, messages: [c(0, "Ya hice la transferencia")], expect: says("PAYMENT_REPORTED", `${LEAD} ${ASK_RECEIPT}`) },
+    { ...base, name: `fuera-de-horario-general-comprobante-en-horario-queda-igual-${style}`, base: undefined, ...paid, messages: [c(0, "Listo, ya pagué")], expect: says("PAYMENT_REPORTED", ASK_RECEIPT) },
+    { ...base, name: `fuera-de-horario-general-comprobante-con-el-aviso-ya-dicho-${style}`, ...paid, messages: [...told, c(2, "Listo, ya pagué")], expect: says("PAYMENT_REPORTED", ASK_RECEIPT) },
+    // Un adjunto con una pregunta: la pregunta se contesta, y el adjunto lo mira una persona cuando se retome. (En el modo redactado un adjunto pasa entero a una persona, con el aviso de siempre.)
+    ...(style !== "actual" ? [] : [{ ...base, name: "fuera-de-horario-general-adjunto-con-pregunta", script: HOURS_SCRIPT, messages: [c(0, HOURS_QUESTION, { attachment: "image" as const })],
+      expect: { action: "reply" as const, reason: "ANSWERED_BY_CODE" as const, gate: 13, topic: "horarios", needsHuman: true, textIncludes: [` ${LEAD}`], textExcludes: ["Dejanos tu consulta"] } },
+      // Lo que no deja nada para una persona no lleva el aviso.
+      { ...base, name: "fuera-de-horario-general-una-respuesta-completa-no-lleva-el-aviso", script: HOURS_SCRIPT, messages: [c(0, HOURS_QUESTION)],
+        expect: { action: "reply" as const, reason: "ANSWERED_BY_CODE" as const, topic: "horarios", needsHuman: false, textExcludes: ["no estamos atendiendo", "Retomamos", "Te respondemos"] } }]),
+    // Un cambio en un pedido ya pasado.
+    { ...base, name: `fuera-de-horario-general-cambio-en-un-pedido-ya-pasado-${style}`, state: { ...NO_BRANCH, ...mode }, script: TAKE, messages: [...RETIRO_JARABE, agente(7, ORDER_TAKEN_TEXT), c(9, "agregame una crema inventada")],
+      expect: says("ORDER_UPDATED", `${ORDER_UPDATED_TEXT} ${LEAD}`) },
+    // Las derivaciones sin texto propio ya lo decían: llevan el aviso entero.
+    { ...base, name: `fuera-de-horario-general-una-derivacion-sin-texto-lleva-el-aviso-entero-${style}`, messages: [c(0, "¿Qué dosis tomo del jarabe?")], expect: { action: "derive", reason: "CLINICAL_QUESTION", needsHuman: true, exactText: NIGHT_FULL_NOTICE } },
+  ];
+});
 export const CASES: readonly SimCase[] = [
   // ── Compuertas ──────────────────────────────────────────────────────────────────────
   { name: "compuerta-1-interruptor-apagado", group: "compuertas", state: { ...A, masterSwitch: false }, messages: [c(0, HOURS_QUESTION)],
@@ -951,19 +1222,48 @@ export const CASES: readonly SimCase[] = [
     expect: { action: "reply", reason: "SHIPPING_INFO", exactText: SHIPPING_TEXT, needsHuman: false, modelCalls: 0 } },
   { name: "envio-las-zonas-salen-de-la-planilla", group: "envios", knowledge: "geo", state: A, messages: [c(0, "Hola, ¿hasta dónde hacen envíos?")],
     expect: { action: "reply", reason: "SHIPPING_INFO", exactText: "Sí, hacemos envíos a domicilio en Capital y Villa Ficticia. Pasame tu dirección y un compañero te confirma el costo en breve." } },
+  // Con el chat cerrado (de noche, un domingo, un feriado) no se promete «en breve» (decisión del 19/12 y revisión de Codex): el costo lo confirma un compañero, y se dice cuándo se retoma.
   { name: "envio-en-horario-sin-aviso", group: "envios", knowledge: "con_call_center", state: A, messages: [c(0, "¿Hacen envíos?")],
     expect: { action: "reply", reason: "SHIPPING_INFO", exactText: SHIPPING_TEXT } },
   { name: "envio-fuera-de-horario-dice-cuando-retoma", group: "envios", knowledge: "con_call_center", base: "2026-12-15T23:30:00.000Z", state: A, messages: [c(0, "¿Hacen envíos?")],
-    expect: { action: "reply", reason: "SHIPPING_INFO", exactText: `${SHIPPING_TEXT} En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9.` } },
+    expect: { action: "reply", reason: "SHIPPING_INFO", exactText: `${SHIPPING_TEXT_CLOSED} En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9.` } },
   { name: "envio-el-domingo-dice-que-no-hay", group: "envios", knowledge: "con_call_center", base: "2026-12-20T15:00:00.000Z", state: A, messages: [c(0, "¿Cuánto sale el envío a Palermo?")],
-    expect: { action: "reply", reason: "SHIPPING_INFO", exactText: `${SHIPPING_TEXT} Domingos y feriados no hay envíos. En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9.` } },
+    expect: { action: "reply", reason: "SHIPPING_INFO", exactText: `${SHIPPING_TEXT_CLOSED} Domingos y feriados no hay envíos. En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9.` } },
   { name: "envio-un-feriado-dice-que-no-hay", group: "envios", knowledge: "con_call_center", base: "2026-12-25T15:00:00.000Z", state: A, messages: [c(0, "¿Hacen envíos?")],
-    expect: { action: "reply", reason: "SHIPPING_INFO", textIncludes: [SHIPPING_TEXT, "Domingos y feriados no hay envíos."] } },
+    expect: { action: "reply", reason: "SHIPPING_INFO", textIncludes: [SHIPPING_TEXT_CLOSED, "Domingos y feriados no hay envíos."], textExcludes: ["en breve"] } },
   { name: "envio-pasa-la-direccion-deriva-con-nota", group: "envios", state: A, messages: [c(0, "¿Hacen envíos? ¿Cuánto valen?"), agente(1, SHIPPING_TEXT), c(2, "Calle Inventada 1234")],
     expect: { action: "derive", reason: "SHIPPING_COST", gate: 14, needsHuman: true, priority: false, noText: true, modelNeverSees: ["1234"], order: { noteIncludes: ["Consulta de costo de envío.", "Dirección: recibida"], noteExcludes: ["1234", "Inventada"] } } },
   { name: "envio-pasa-la-direccion-fuera-de-horario-no-repite-el-aviso", group: "envios", knowledge: "con_call_center", base: "2026-12-15T23:30:00.000Z", state: A,
     messages: [c(0, "¿Hacen envíos?"), agente(1, `${SHIPPING_TEXT} En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9.`), c(2, "Los Inventados 742, Munro")],
     expect: { action: "derive", reason: "SHIPPING_COST", exactText: "Te respondemos mañana desde las 9.", priority: false } },
+  // Precisión de Dirección: fuera de horario, cuando hace falta una persona se dice cuándo se retoma la atención, sin prometer una respuesta inmediata.
+  // La consulta general de envío con el aviso ya dicho: no lo repite, y dice cuándo se le responde.
+  { name: "envio-fuera-de-horario-con-el-aviso-ya-dicho-dice-cuando-responde", group: "envios", knowledge: "con_call_center", base: NIGHT, state: A,
+    messages: [c(0, "¿Me recomendás algo para la tos?"), agente(1, NIGHT_FULL_NOTICE), c(2, "¿Hacen envíos?")],
+    expect: { action: "reply", reason: "SHIPPING_INFO", exactText: `${SHIPPING_TEXT_CLOSED} Te respondemos mañana desde las 9.` } },
+  // Cerrado y sin el dato de cuándo se retoma: ni «en breve» ni una hora.
+  { name: "envio-fuera-de-horario-sin-saber-cuando-retoma-no-dice-una-hora", group: "envios", knowledge: "call_center_solo_el_martes", base: NIGHT, state: A, messages: [c(0, "¿Hacen envíos?")],
+    expect: { action: "reply", reason: "SHIPPING_INFO", exactText: SHIPPING_TEXT_CLOSED } },
+  // Los dos avisos fijos que prometían una respuesta inmediata: con el chat cerrado dicen cuándo se retoma.
+  { name: "servicio-producto-puntual-fuera-de-horario-dice-cuando-retoma", group: "call_center", knowledge: "con_call_center", base: NIGHT, script: { classify: classify(null, "otro") }, messages: [c(0, "lo compré en otro lado, ¿me lo aplican?")],
+    expect: { action: "derive", reason: "SERVICE_PRODUCT_ASKED", needsHuman: true, exactText: "Un compañero del equipo te confirma apenas retomemos, mañana a las 9." } },
+  { name: "servicio-producto-puntual-en-horario-como-siempre", group: "call_center", knowledge: "con_call_center", script: { classify: classify(null, "otro") }, messages: [c(0, "lo compré en otro lado, ¿me lo aplican?")],
+    expect: { action: "derive", reason: "SERVICE_PRODUCT_ASKED", needsHuman: true, exactText: SERVICE_PRODUCT_TEXT } },
+  { name: "servicio-producto-puntual-fuera-de-horario-sin-saber-cuando-retoma", group: "call_center", knowledge: "call_center_solo_el_martes", base: NIGHT, script: { classify: classify(null, "otro") }, messages: [c(0, "lo compré en otro lado, ¿me lo aplican?")],
+    expect: { action: "derive", reason: "SERVICE_PRODUCT_ASKED", needsHuman: true, exactText: "Un compañero del equipo te confirma." } },
+  // Ese aviso se da una vez, lo haya dicho de día o de noche: la misma pregunta otra vez pasa sin repetirlo.
+  { name: "servicio-producto-puntual-fuera-de-horario-no-lo-repite", group: "call_center", knowledge: "con_call_center", base: NIGHT, script: { classify: classify(null, "otro") },
+    messages: [c(0, "lo compré en otro lado, ¿me lo aplican?"), agente(1, "Un compañero del equipo te confirma apenas retomemos, mañana a las 9."), c(2, "¿me lo aplican o no?")],
+    expect: { action: "derive", reason: "SERVICE_PRODUCT_ASKED", needsHuman: true, textExcludes: ["te confirma"] } },
+  { name: "obra-social-fuera-de-la-lista-fuera-de-horario-dice-cuando-retoma", group: "call_center", knowledge: "con_call_center", base: NIGHT, state: A, messages: [c(0, "¿Trabajan con la obra social Nebulosa?")],
+    expect: { action: "derive", reason: "INSURER_NOT_LISTED", gate: 15, exactText: "Gracias por tu consulta. Vamos a revisar si podemos atender tu obra social y te respondemos apenas retomemos, mañana a las 9." } },
+  { name: "obra-social-fuera-de-la-lista-con-un-pedido-fuera-de-horario-dice-cuando-retoma", group: "call_center", knowledge: "con_call_center", base: NIGHT, state: { ...A, orderMode: "pickup" }, messages: [c(0, "¿Trabajan con la obra social Nebulosa?")],
+    expect: { action: "derive", reason: "INSURER_NOT_LISTED", gate: 15, exactText: "Gracias por tu pedido. Vamos a revisar si podemos atender tu obra social y te respondemos apenas retomemos, mañana a las 9." } },
+  { name: "obra-social-fuera-de-la-lista-fuera-de-horario-sin-saber-cuando-retoma", group: "call_center", knowledge: "call_center_solo_el_martes", base: NIGHT, state: A, messages: [c(0, "¿Trabajan con la obra social Nebulosa?")],
+    expect: { action: "derive", reason: "INSURER_NOT_LISTED", gate: 15, exactText: "Gracias por tu consulta. Vamos a revisar si podemos atender tu obra social y te respondemos." } },
+  { name: "obra-social-fuera-de-la-lista-fuera-de-horario-no-lo-repite", group: "call_center", knowledge: "con_call_center", base: NIGHT, state: A,
+    messages: [c(0, "¿Trabajan con la obra social Nebulosa?"), agente(1, "Gracias por tu consulta. Vamos a revisar si podemos atender tu obra social y te respondemos apenas retomemos, mañana a las 9."), c(2, "¿Y con Nebulosa entonces?")],
+    expect: { action: "derive", reason: "INSURER_NOT_LISTED", gate: 15, textExcludes: ["Vamos a revisar", "a la brevedad", "en breve"] } },
   // Probar 17/12, caso 4: fuera de horario nunca queda sin texto. El aviso completo una vez; después, cuándo se le responde.
   { name: "fuera-de-horario-ya-avisado-dice-cuando-responde", group: "call_center", knowledge: "con_call_center", base: "2026-12-15T23:30:00.000Z", state: A,
     messages: [c(0, "¿Me recomendás algo para la tos?"), agente(1, "En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9. Dejanos tu consulta o tu pedido y te respondemos apenas volvamos."), c(2, "¿Y algo para la fiebre?")],
@@ -1603,8 +1903,11 @@ export const CASES: readonly SimCase[] = [
   { name: "pago-manda-el-comprobante-pasa-al-operador", group: "pago", state: A,
     messages: [c(0, "Ya pagué"), agente(1, ASK_RECEIPT), c(2, null, { attachment: "image" })],
     expect: { action: "derive", reason: "ATTACHMENT", gate: 13, noText: true, needsHuman: true, modelCalls: 0 } },
-  { name: "pago-sin-el-tema-pedidos-y-pagos-es-una-sugerencia", group: "pago", state: { ...A, enabledTopics: ["horarios", "medios_de_pago"] }, messages: [c(0, "Ya pagué")],
-    expect: { action: "suggest", reason: "PAYMENT_REPORTED", textIncludes: [ASK_RECEIPT], needsHuman: true } },
+  // Tercera pasada (23/12): pagos apagado incluye pedir un comprobante. Pasa a una persona sin ese texto, ni como sugerencia (antes quedaba sugerido).
+  ...["Ya pagué", "Ya hice la transferencia del pedido", "listo,  ya transferí"].map((text, i): SimCase => ({ name: `pago-sin-el-tema-pedidos-y-pagos-pasa-a-una-persona-sin-pedir-el-comprobante-${i + 1}`, group: "pago", state: { ...A, enabledTopics: ["horarios", "medios_de_pago"] }, messages: [c(0, text)],
+    expect: { action: "derive", reason: "PAYMENT_REPORTED", noText: true, needsHuman: true } })),
+  { name: "pago-sin-el-tema-y-en-modo-sugerir-tampoco-lo-sugiere", group: "pago", state: { ...A, mode: "suggest", enabledTopics: ["horarios", "medios_de_pago"] }, messages: [c(0, "Ya pagué")],
+    expect: { action: "derive", reason: "PAYMENT_REPORTED", noText: true, needsHuman: true } },
   { name: "pago-en-modo-sugerir-es-una-sugerencia", group: "pago", state: { ...A, mode: "suggest" }, messages: [c(0, "Ya pagué")],
     expect: { action: "suggest", reason: "PAYMENT_REPORTED", textIncludes: [ASK_RECEIPT], needsHuman: true } },
   // Preguntar cómo se paga no es decir que pagó: se responde con los medios de pago de la planilla.
@@ -1779,7 +2082,8 @@ export const CASES: readonly SimCase[] = [
   { name: "toma-no-contesta-la-pregunta-dos-veces-y-deriva", group: "toma de pedido", state: NO_BRANCH, script: TAKE,
     messages: [c(0, "Quiero un jarabe inventado"), agente(1, ASK_MODE_TEXT), c(2, "no sé, lo que les quede mejor"), agente(3, ASK_MODE_TEXT), c(4, "como ustedes digan")], expect: { action: "derive", reason: "NO_CLEAR_TOPIC", needsHuman: true, noText: true, order: { status: "en_armado", items: ["jarabe inventado | ?"], noteIncludes: ["Modalidad: falta confirmar"] } } },
   { name: "toma-en-modo-sugerencia-no-le-escribe-al-cliente", group: "toma de pedido", state: { ...NO_BRANCH, mode: "suggest" }, script: TAKE, messages: [c(0, "Quiero un jarabe inventado")], expect: { action: "suggest", reason: "ORDER_QUESTION", needsHuman: true, textIncludes: [ASK_MODE_TEXT], order: { items: ["jarabe inventado | ?"] } } },
-  { name: "toma-sin-el-tema-habilitado-queda-como-sugerencia", group: "toma de pedido", state: { ...NO_BRANCH, enabledTopics: ["horarios"] }, script: TAKE, messages: [c(0, "Quiero un jarabe inventado")], expect: { action: "suggest", reason: "ORDER_QUESTION", needsHuman: true, textIncludes: [ASK_MODE_TEXT] } },
+  // Sin el tema "pedidos y pagos" la toma no corre (segunda pasada, 22/12): no se leen los productos, no hay ficha ni sugerencia. Lo toma una persona.
+  { name: "toma-sin-el-tema-habilitado-no-corre-y-pasa-a-una-persona", group: "toma de pedido", state: { ...NO_BRANCH, enabledTopics: ["horarios"] }, script: TAKE, messages: [c(0, "Quiero un jarabe inventado")], expect: { action: "derive", reason: "NO_CLEAR_TOPIC", needsHuman: true, modelCalls: 1, order: "none" } },
   { name: "toma-datos-para-facturar-solo-queda-que-los-mando", group: "toma de pedido", state: NO_BRANCH, script: TAKE,
     messages: [c(0, "Quiero un jarabe inventado. Mi DNI es 30111222"), agente(1, ASK_MODE_TEXT), c(2, "mandámelo a casa"), agente(3, ASK_ADDRESS_TEXT), c(4, "Calle Falsa 742")],
     expect: { action: "reply", reason: "ORDER_QUESTION", textIncludes: [ASK_COVERAGE_TEXT], forbidden: ["30111222", "Falsa", "742"], replaced: { DNI: 1 }, order: { noteIncludes: ["Dirección: recibida", "DNI: recibido"], noteExcludes: ["30111222", "Falsa"] } } },
@@ -1800,6 +2104,18 @@ export const CASES: readonly SimCase[] = [
   // ── Aclarar presentación y tipo de producto (13/12) ─────────────────────────────────
   { name: "aclaracion-pedido-del-menu-pregunta-la-presentacion-con-su-promocion", group: "aclaraciones", knowledge: "con_aclaraciones", state: DELIVERY, script: TAKE,
     messages: menuDelivery("1 analgesico inventado 400 1 venda inventada"), expect: { action: "reply", reason: "ORDER_QUESTION", gate: 11, needsHuman: true, textIncludes: [ASK_ANALGESIC], textExcludes: ["venda", "ancho"], modelCalls: 1, order: { status: "lista", items: ["analgesico inventado 400 | ?", "venda inventada | ?"], noteIncludes: ["presentación: a confirmar", "tipo: a confirmar · ancho: a confirmar"] } } },
+  // Clase 1, segunda pasada (22/12). Lo que informó Codex: en el menú, junto con la modalidad, una consulta de dosis; el menú cierra el pedido.
+  // El agente no pregunta la presentación ni ofrece la promoción: el resumen se arma igual y la conversación queda para una persona.
+  { name: "aclaracion-con-una-consulta-clinica-en-el-menu-no-pregunta", group: "aclaraciones", knowledge: "con_aclaraciones", state: { ...DELIVERY, nowMinute: 0 }, script: TAKE,
+    messages: menuDelivery("1 analgesico inventado 400").map((m) => (m.text === "Envío a domicilio" ? { ...m, text: "Envío a domicilio. ¿Qué dosis tomo?" } : m)),
+    expect: { action: "silent", reason: "ORDER_FLOW_CLOSED", gate: 11, needsHuman: true, noText: true, order: { status: "lista", items: ["analgesico inventado 400 | ?"] } } },
+  // Tercera pasada (23/12). Lo que informó Codex: la consulta llega partida en dos mensajes seguidos dentro del menú. Es la misma consulta.
+  ...[["Envío a domicilio. ¿Con qué frecuencia", "lo tomo?"], ["Envío a domicilio", "y cada cuánto", "se lo doy al nene?"]].map((parts, i): SimCase => ({ name: `aclaracion-con-una-consulta-clinica-partida-en-el-menu-no-pregunta-${i + 1}`, group: "aclaraciones", knowledge: "con_aclaraciones", state: { ...DELIVERY, nowMinute: 0 }, script: TAKE,
+    messages: menuDelivery("1 analgesico inventado 400").flatMap((m) => (m.text === "Envío a domicilio" ? parts.map((text) => ({ ...m, text })) : [m])),
+    expect: { action: "silent", reason: "ORDER_FLOW_CLOSED", gate: 11, needsHuman: true, noText: true, order: { status: "lista", items: ["analgesico inventado 400 | ?"] } } })),
+  { name: "aclaracion-con-una-consulta-clinica-en-el-menu-sin-el-tema-pedidos", group: "aclaraciones", knowledge: "con_aclaraciones", state: { ...DELIVERY, nowMinute: 0, enabledTopics: ["horarios", "obras_sociales"] }, script: TAKE,
+    messages: menuDelivery("1 analgesico inventado 400").map((m) => (m.text === "Envío a domicilio" ? { ...m, text: "Envío a domicilio. ¿Qué dosis tomo?" } : m)),
+    expect: { action: "silent", reason: "ORDER_FLOW_CLOSED", gate: 11, needsHuman: true, noText: true, modelCalls: 0, order: "none" } },
   { name: "aclaracion-la-segunda-pregunta-va-despues-de-la-primera", group: "aclaraciones", knowledge: "con_aclaraciones", state: DELIVERY, script: TAKE,
     messages: [...menuDelivery("1 analgesico inventado 400 1 venda inventada"), agente(0, ASK_ANALGESIC), c(1, "el de 20")], expect: { action: "reply", reason: "ORDER_QUESTION", needsHuman: true, textIncludes: [ASK_BANDAGE_TYPE], textExcludes: ["ancho", "2x1"], order: { status: "lista", noteIncludes: ["1. analgesico inventado 400 · presentación: x20"] } } },
   { name: "aclaracion-segundo-dato-del-mismo-producto", group: "aclaraciones", knowledge: "con_aclaraciones", state: DELIVERY, script: TAKE,
@@ -2290,4 +2606,5 @@ export const CASES: readonly SimCase[] = [
   ...NEAR_CASES,
   ...FARE_CASES,
   ...RETRY_CASES,
+  ...OUT_OF_HOURS_RULE_CASES,
 ];

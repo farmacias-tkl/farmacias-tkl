@@ -57,7 +57,9 @@ export type InsurerOutcome =
   | { ok: true; template: Exclude<InsurerTemplate, "INSURER_UNDER_REVIEW" | "INSURER_UNDER_REVIEW_ORDER">; text: string; branchIds: string[]; named: string[]; all: boolean }
   | { ok: false; reason: InsurerDeriveReason };
 
-const UNDER_REVIEW = "Vamos a revisar si podemos atender tu obra social y te respondemos a la brevedad.";
+/** Con esto sigue el aviso de revisión, en horario y fuera de horario: sirve para no repetirlo. */
+export const INSURER_UNDER_REVIEW_START = "Vamos a revisar si podemos atender tu obra social y te respondemos";
+const UNDER_REVIEW = `${INSURER_UNDER_REVIEW_START} a la brevedad.`;
 /** Consulta sin pedido. */
 export const INSURER_UNDER_REVIEW_TEXT = `Gracias por tu consulta. ${UNDER_REVIEW}`;
 /** El cliente está haciendo un pedido, para retirar o con envío. */
@@ -84,6 +86,12 @@ export const insurerTexts = {
 };
 
 const PROGRAM_VALIDATES = "Al armar tu pedido validamos el descuento y te lo confirmamos.";
+/**
+ * Las frases de estos textos que anuncian que algo lo confirma una persona, esté o no la conversación marcada para el
+ * operador: la cobertura de una receta y el descuento de un programa. La regla general de fuera de horario (decide.ts)
+ * las mira para decir, con el chat cerrado, cuándo se retoma la atención.
+ */
+export const CONFIRMED_BY_A_PERSON: readonly string[] = [OPERATOR_CONFIRMS, PROGRAM_VALIDATES];
 export const programTexts = {
   accepted: (program: string) => `Sí, trabajamos con ${program}. ${PROGRAM_VALIDATES}`,
   someBranches: (where: string, program: string) => `Sí, trabajamos con ${program} ${where}. ${PROGRAM_VALIDATES}`,

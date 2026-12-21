@@ -6,8 +6,10 @@
  */
 import assert from "node:assert/strict";
 import { ASK_ADDRESS_TEXT, ASK_COVERAGE_TEXT, ASK_MODE_TEXT } from "../core/order-texts";
-import { KNOWLEDGE } from "../sim/cases";
-import { simulate, type SimMessage } from "../sim/runner";
+import { withOrderForm } from "../core/order-agent";
+import { revalidate } from "../core/revalidate";
+import { FARE_PLACES, KNOWLEDGE } from "../sim/cases";
+import { buildSnapshot, simulate, type SimMessage } from "../sim/runner";
 import type { GeoScript } from "./scripted";
 
 let passed = 0;
@@ -58,6 +60,72 @@ test("un mensaje que no trae otra dirección no toca lo calculado, y no vuelve a
   assert.deepEqual(second.geoCalls, []);
   assert.equal(second.order.form.delivery?.zone, "Capital");
   assert.match(second.order.note ?? "", /zona Capital, sale de TKL Inventada A\. Distancia en auto: 3,2 km/);
+});
+
+// ── Revisión de Codex: lo calculado con una planilla no se dice con otra ──────────────────────────
+const FARE_ON = { branchId: null, geolocation: "georef" as const };
+const located = (calls: readonly { kind: string; text?: string }[]) => calls.flatMap((call) => (call.kind === "locate" ? [call.text] : []));
+const ASKS_FARE = [c(0, "¿Cuánto sale el envío a Calle Inventada 1234?")];
+const ORDER_FARE = [...FIRST, agente(5, ASK_COVERAGE_TEXT), c(6, "¿Cuánto sale el envío?")];
+
+test("el mismo mensaje con la planilla cambiada: el importe es el de ahora, no el que quedó en la ficha", async () => {
+  const first = await simulate({ messages: ASKS_FARE, state: FARE_ON, geo: FARE_PLACES }, KNOWLEDGE.geo(), BASE);
+  assert.equal(first.decision.text, "El envío a esa dirección sale $6.000.");
+  const again = await simulate({ messages: ASKS_FARE, state: FARE_ON, geo: FARE_PLACES }, KNOWLEDGE.geo_otra_tarifa(), { ...BASE, priorForm: first.order.form });
+  assert.equal(again.decision.text, "El envío a esa dirección sale $9.999.");
+  assert.deepEqual(again.decision.shippingFare, { zone: "Capital", fare: 9999, table: { limitKm: 5, upTo: 9999, beyond: 12000 } });
+  assert.equal(again.order.form.delivery?.fare, 9999);
+  // Con el límite corrido, la misma distancia pasa a la otra banda.
+  const moved = await simulate({ messages: ASKS_FARE, state: FARE_ON, geo: FARE_PLACES }, KNOWLEDGE.geo_otro_limite(), { ...BASE, priorForm: first.order.form });
+  assert.equal(moved.decision.text, "El envío a esa dirección sale $8.000.");
+  // Sin cambios en la planilla, lo calculado se usa como está y no se busca de nuevo.
+  const same = await simulate({ messages: ASKS_FARE, state: FARE_ON, geo: FARE_PLACES }, KNOWLEDGE.geo(), { ...BASE, priorForm: first.order.form });
+  assert.equal(same.decision.text, "El envío a esa dirección sale $6.000.");
+  assert.deepEqual(same.geoCalls, []);
+});
+
+test("el mismo mensaje y la zona ya no está o sale de otra sucursal: se calcula de nuevo", async () => {
+  const first = await simulate({ messages: ASKS_FARE, state: FARE_ON, geo: FARE_PLACES }, KNOWLEDGE.geo(), BASE);
+  for (const sheet of ["geo_otra_sucursal", "geo_sin_la_zona"]) {
+    const again = await simulate({ messages: ASKS_FARE, state: FARE_ON, geo: FARE_PLACES }, KNOWLEDGE[sheet](), { ...BASE, priorForm: first.order.form });
+    assert.deepEqual(located(again.geoCalls), ["Calle Inventada 1234"], sheet);
+    assert.equal(again.order.form.delivery?.zone, sheet === "geo_sin_la_zona" ? "Centro" : "Capital", sheet);
+    assert.equal(again.order.form.delivery?.originBranchId, KNOWLEDGE[sheet]().source?.deliveryZones?.()[0].originBranchId, sheet);
+    assert.notEqual(again.order.form.delivery?.km, sheet === "geo_otra_sucursal" ? first.order.form.delivery?.km : null, sheet);
+  }
+});
+
+test("en un pedido, el importe que quedó en la ficha no se dice si la planilla cambió", async () => {
+  const first = await simulate({ messages: FIRST, state: ON, geo: GEO, script: script as never }, KNOWLEDGE.geo(), BASE);
+  assert.equal(first.order.form.delivery?.fare, 6000);
+  const told = await simulate({ messages: ORDER_FARE, state: ON, geo: GEO, script: script as never }, KNOWLEDGE.geo(), { ...BASE, priorForm: first.order.form });
+  assert.equal(told.decision.text, "El envío a esa dirección sale $6.000.");
+  // Subió la tarifa: se dice la de ahora, con la distancia que ya se había calculado. Y la ficha queda con el importe de ahora.
+  const raised = await simulate({ messages: ORDER_FARE, state: ON, geo: GEO, script: script as never }, KNOWLEDGE.geo_otra_tarifa(), { ...BASE, priorForm: first.order.form });
+  assert.equal(raised.decision.text, "El envío a esa dirección sale $9.999.");
+  assert.deepEqual(raised.decision.shippingFare, { zone: "Capital", fare: 9999, table: { limitKm: 5, upTo: 9999, beyond: 12000 } });
+  assert.deepEqual(raised.geoCalls, []);
+  assert.equal(raised.order.form.delivery?.fare, 9999);
+  assert.doesNotMatch(raised.order.note ?? "", /6\.000/);
+  // La zona ya no sale de esa sucursal, o no está: la distancia guardada no sirve. No se dice un importe: lo confirma una persona.
+  for (const sheet of ["geo_otra_sucursal", "geo_sin_la_zona"]) {
+    const gone = await simulate({ messages: ORDER_FARE, state: ON, geo: GEO, script: script as never }, KNOWLEDGE[sheet](), { ...BASE, priorForm: first.order.form });
+    assert.doesNotMatch(gone.decision.text ?? "", /\$/, sheet);
+    assert.equal(gone.decision.needsHuman, true, sheet);
+    assert.notEqual(gone.decision.reason, "SHIPPING_FARE", sheet);
+  }
+});
+
+test("antes de enviar: un importe decidido con una planilla no pasa con otra", async () => {
+  const first = await simulate({ messages: FIRST, state: ON, geo: GEO, script: script as never }, KNOWLEDGE.geo(), BASE);
+  const told = await simulate({ messages: ORDER_FARE, state: ON, geo: GEO, script: script as never }, KNOWLEDGE.geo(), { ...BASE, priorForm: first.order.form });
+  const snapshot = withOrderForm(buildSnapshot(ORDER_FARE, ON, BASE.base), told.order.form);
+  const check = (sheet: string) => { const k = KNOWLEDGE[sheet](); return revalidate(told.decision, snapshot, { knowledge: k.source, branchNames: { ...k.branchNames } }, told.order.form); };
+  assert.equal(check("geo").action, "keep");
+  for (const sheet of ["geo_otra_tarifa", "geo_otro_limite", "geo_otra_sucursal", "geo_sin_la_zona"]) assert.equal(check(sheet).action, "recalculate", sheet);
+  // Un importe que no es ninguno de los dos de la fila no pasa, aunque la fila sea la de ahora (así salía el importe viejo con la tabla nueva).
+  const mixed = { ...told.decision, text: "El envío a esa dirección sale $5.000.", shippingFare: { zone: "Capital", fare: 5000, table: { limitKm: 5, upTo: 6000, beyond: 8000 } } };
+  assert.equal(revalidate(mixed, snapshot, { knowledge: KNOWLEDGE.geo().source, branchNames: { ...KNOWLEDGE.geo().branchNames } }, told.order.form).action, "recalculate");
 });
 
 void Promise.all(pending).then(() => {

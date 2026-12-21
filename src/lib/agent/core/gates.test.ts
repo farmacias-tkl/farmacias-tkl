@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { DEFAULT_PRESCRIPTION_DOMAINS } from "./gate-patterns";
-import { GATE_ORDER, runGates, type GateOutcome } from "./gates";
+import { GATE_ORDER, clinicalTurn, runGates, type GateOutcome } from "./gates";
 import type { AgentConfig, ConversationSnapshot, MessageAuthor, SnapshotMessage } from "./types";
 
 let passed = 0;
@@ -390,6 +390,25 @@ test("el núcleo no importa nada del Call Center ni de la base", () => {
     const imports = [...text.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1]);
     for (const i of imports) assert.ok(/^\.\/|^\.\.\/channel\//.test(i), `${f} importa ${i}`);
   }
+});
+
+test("compuerta clínica, tercera pasada (23/12): la consulta partida en mensajes es una sola tanda del cliente; el aviso de espera no la corta, una respuesta sí, y dura hasta que contesta una persona", () => {
+  const NOTICE = "En este momento no estamos atendiendo por este chat. Retomamos mañana a las 9. Dejanos tu consulta o tu pedido y te respondemos apenas volvamos.";
+  const AGAIN = "Te respondemos mañana desde las 9.";
+  const cases: Array<[string, SnapshotMessage[], boolean]> = [
+    ["dos mensajes seguidos", [c(0, "¿Con qué frecuencia"), c(1, "lo tomo?")], true],
+    ["tres mensajes seguidos", [c(0, "cada cuánto"), c(1, "tengo que"), c(2, "dárselo?")], true],
+    ["el aviso de fuera de horario en el medio", [c(0, "¿Con qué frecuencia"), msg("agent", 1, NOTICE), c(2, "lo tomo?")], true],
+    ["los dos avisos en el medio, y otra pregunta después", [c(0, "cada cuánto"), msg("agent", 1, NOTICE), c(2, "se lo doy al nene"), msg("agent", 3, AGAIN), c(4, "¿Trabajan con Obra Social Alfa?")], true],
+    ["partida antes, y después el cierre del menú", [c(0, "¿Con qué frecuencia"), c(1, "lo tomo?"), msg("bot", 2, CLOSING), c(3, "¿Trabajan con Obra Social Alfa?")], true],
+    // Una respuesta de verdad corta la tanda: lo que escribe después es otra cosa, aunque junto con lo anterior se parezca.
+    ["una respuesta en el medio", [c(0, "¿Cuánto sale el jarabe?"), msg("agent", 1, "Los precios los ves en la tienda online."), c(2, "lo tomo, gracias")], false],
+    ["una pregunta del agente en el medio", [c(0, "Hola, cómo"), msg("agent", 1, "¿En qué sucursal?"), c(2, "tomo nota, en Ámbar")], false],
+    // Cuando contesta una persona, la consulta ya no está pendiente.
+    ["contestó una persona", [c(0, "¿Con qué frecuencia"), c(1, "lo tomo?"), msg("operator", 2, "Eso lo indica tu médico."), c(3, "¿Trabajan con Obra Social Alfa?")], false],
+    ["sin consulta clínica", [c(0, "¿Trabajan con"), c(1, "Obra Social Alfa?")], false],
+  ];
+  for (const [name, messages, expected] of cases) assert.equal(clinicalTurn(snap(messages)), expected, name);
 });
 
 console.log(`\ngates: ${passed} ok, ${failures.length} fail`);

@@ -50,17 +50,18 @@ import { GREETING_TEXT, isGreetingOnly } from "./greeting";
 import { branchLabel, dateSaid, hoursText, hoursWeekText, joinHoursTexts, namesOnlyBranch, openElsewhereText, type HoursDay } from "./hours-text";
 import { othersInZone } from "./branch-list";
 import { asksWhichOpen, openBranchesOn } from "./open-branches";
-import { ORDER_HOURS_PREFIX, OUT_OF_HOURS_PREFIX, answersLaterText, chatDayText, chatWeekText, isOpenAt, nextOpening, openNowText, orderHoursText, outOfHoursText, resumesAfterNoShippingDay, resumesText, type CallCenterDay } from "./call-center-hours";
+import { ORDER_HOURS_PREFIX, OUT_OF_HOURS_PREFIX, answersLaterText, chatDayText, chatWeekText, closedWaitText, isOpenAt, nextOpening, openNowText, orderHoursText, outOfHoursText, resumesAfterNoShippingDay, resumesText, saysWhenResumes, type CallCenterDay } from "./call-center-hours";
 import { asksAddress, asksSeveralBranches, branchAddressText, mentionsBranch, withoutStreetWord } from "./branch-address";
 import { relevantPromotions } from "./promo-relevance";
 import { asksCap, asksCapClearly, asksClinical, COMPOUNDED_TEXT, insistsInText, MATTER_RULES, matterAction, matterInText, PAYMENT_RECEIPT_TEXT, saysCancellation, type MatterReason, type MatterTemplate } from "./operator-matters";
-import { menuInCharge, runGates, windowClosed, type DeriveReason, type SilentReason } from "./gates";
+import { clinicalTurn, menuInCharge, runGates, windowClosed, type DeriveReason, type GateOutcome, type SilentReason } from "./gates";
 import { haversineKm, type GeoClient } from "./geo";
-import { areaKey } from "./geo-areas";
-import { deliveryFor, geoFor, knownPlaces, locateMessage, nearestToMessage, type DeliveryInfo } from "./geo-locate";
-import { fareOutcome, fareText, isCityZone, shippingPlace, toPersonText, SHIPPING_ASK_CROSS, SHIPPING_ASK_LOCALITY, SHIPPING_ASK_STREET_AGAIN, SHIPPING_FREE_TEXT, type PersonWhy } from "./shipping-fare";
-import { PLACE_ASKS, answeredPlace, asksPlace, crossPlaces, placeAt, placeText, streetOf, type PlaceAsk, type PlaceText } from "./geo-place";
-import { ALSO_NEAR_KM, NEAR_ASK_AREA_TEXT, NEAR_ASK_TEXT, NEAR_OFFER_TEXT, asksNearness, knownPlaceIn, looksLikeStreet, nearPlaceText, nearestText, placePartOf } from "./nearness";
+import { areaKey, isCityLocality, isPublicPlace, samePlaceName, searchArea } from "./geo-areas";
+import { deliveryFor, deliveryNow, geoFor, geoOn, knownPlaces, locateMessage, nearestToMessage, shippingGeoFor, shippingGeoOn, type DeliveryInfo } from "./geo-locate";
+import { areaSaid, destinationArea, withArea } from "./shipping-destination";
+import { fareOutcome, fareText, isCityZone, shippingPlace, toPersonText, SHIPPING_ASK_CROSS, SHIPPING_ASK_LOCALITY, SHIPPING_ASK_STREET, SHIPPING_ASK_STREET_AGAIN, SHIPPING_FREE_TEXT, type PersonWhy } from "./shipping-fare";
+import { PLACE_ASKS, answeredPlace, asksPlace, crossPlaces, placeAt, namesRecipient, placeText, streetOf, type PlaceAsk, type PlaceText } from "./geo-place";
+import { ALSO_NEAR_KM, NEAR_ASK_AREA_TEXT, NEAR_ASK_TEXT, NEAR_OFFER_TEXT, affirmedPlaceIn, asksNearness, knownPlacesIn, looksLikeStreet, nearPlaceText, nearestText, placeDoubt, placePartOf } from "./nearness";
 import { ASK_DELIVERY_ZONE_START, SAYS_DELIVERY, zoneNamedIn } from "./delivery-zone";
 import { specialDaysAsked, specialShippingText } from "./special-shipping";
 import { priceToPersonText, productSaid, readPriceTurn } from "./price-inquiry";
@@ -71,7 +72,7 @@ import { isWaiting, nextOrderStep, WAIT_MINUTES, waitNoticeText, type OrderReaso
 import { hasOrder, isActive, planOf, setField, type OrderForm } from "./order-form";
 import { ASK_ADDRESS_TEXT, ASK_MODE_TEXT, outOfHoursLead } from "./order-texts";
 import { isContraceptivePlan, namesContraceptive, PLAN_PICKUP_END, withContraceptivePlan, withoutVariantBase } from "./plans";
-import { answersShippingAddress, asksShipping, asksOnlyShippingCost, asksShippingAddress, bringsAddress, DEFAULT_SHIPPING_ZONES, isGeneralShippingTurn, NO_SHIPPING_DAYS_TEXT, planOrderShippingText, shippingInfoText, saysInProgress, shippingReason, shippingSaid, type ShippingReason } from "./shipping";
+import { answersShippingAddress, asksShipping, asksOnlyShippingCost, asksShippingAddress, bringsAddress, DEFAULT_SHIPPING_ZONES, isGeneralShippingTurn, costAnswerAddress, isShippingCostFollowUp, whenOrCostText, whenOrCostTurn, costOfWhatTurn, COST_OF_WHAT_ASK, NO_SHIPPING_DAYS_TEXT, planOrderShippingText, shippingInfoText, saysInProgress, shippingReason, shippingSaid, type ShippingReason } from "./shipping";
 import {
   INTENTS, MATTERS, QUERY_KINDS, TOPICS, type AgentModel, type ClassifyOutput, type Intent, type KnowledgeSource, type Matter, type ModelEntry, type ModelFailure, type ModelMessage, type ModelResult,
   type ModelUsage, type SelectFailure, type Topic,
@@ -83,13 +84,13 @@ import {
 } from "./pii-filter";
 import { joinKey } from "../channel/types";
 import { MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION } from "./gate-patterns";
-import { INSURER_UNDER_REVIEW_ORDER_TEXT, INSURER_UNDER_REVIEW_TEXT, STATES_AN_AMOUNT, insurerOutcome, isPlainName, planBranches, type InsurerMode, type InsurerOutcome, type InsurerTemplate } from "./insurer-reply";
+import { CONFIRMED_BY_A_PERSON, INSURER_UNDER_REVIEW_ORDER_TEXT, INSURER_UNDER_REVIEW_START, INSURER_UNDER_REVIEW_TEXT, STATES_AN_AMOUNT, insurerOutcome, isPlainName, planBranches, type InsurerMode, type InsurerOutcome, type InsurerTemplate } from "./insurer-reply";
 import { checkDraft, INSURER_DENIAL, MAX_REPLY_CHARS, type PostRule } from "./post-rules";
 import type { RedactedRule } from "./facts";
 import { asksPrice, dayOptions, PRICE_ASK_TEXT, readQueries, redactedReply, type Query, type RedactedInfo } from "./redacted";
 import { asksForProduct, orderedInSegment, type ClaimSignals } from "./text-rules";
 import { ASSISTANT_IDENTITY_PREFIX, ASSISTANT_IDENTITY_TEXT, asksIdentity, dropClosingQuestion, isIdentityQuestion, statesIdentity } from "./tone-rules";
-import { askServicePlaceText, SERVICE_ASK_TEXT, SERVICE_PRODUCT_TEXT, asksIfDone, asksPaperwork, asksSpecificApplication, readPlace, readServiceDialog, serviceAnswer, serviceConditions, servicesAsked, servicesOf, type Place, type ServicesAsked } from "./service-flow";
+import { askServicePlaceText, SERVICE_ASK_TEXT, SERVICE_PRODUCT_START, SERVICE_PRODUCT_TEXT, asksIfDone, asksPaperwork, asksSpecificApplication, readPlace, readServiceDialog, serviceAnswer, serviceConditions, servicesAsked, servicesOf, type Place, type ServicesAsked } from "./service-flow";
 import { GENERAL_APPLICATIONS, placeOptions, readNamedPlace, serviceOptions, withoutDiscarded, type NamedPlace, type PlaceOption, type ServiceOption } from "./choices";
 import type { AgentMode, ConversationSnapshot, OrderMode, SnapshotMessage } from "./types";
 
@@ -381,8 +382,40 @@ export async function decideWithForm(whole: ConversationSnapshot, deps: DecideDe
   }
   d = withSpecialShipping(d, s, deps, order?.form ?? null);
   d = withBenefitNotice(d, s, deps, order?.form ?? null);
+  const closed = outOfHoursFor(d, whole, deps);
+  if (closed !== null) d = { ...d, text: closed };
   const notice = hoursNoticeFor(d, whole, deps);
   return notice === null ? d : { ...d, ...notice };
+}
+
+/**
+ * La regla general de fuera de horario (Dirección, 21/12). Todo texto que se le manda al cliente y deja algo para
+ * una persona —la cobertura de una receta, un preparado magistral, un comprobante, un adjunto, un cambio en un
+ * pedido ya pasado— dice cuándo se retoma la atención, con el calendario de ese momento (feriados, fines de semana,
+ * el cambio de fecha a la medianoche). Es un solo lugar para todos los recorridos: mira la decisión ya armada, no
+ * qué recorrido la armó. Lo que ya lo dice por su cuenta (el precio o el costo que confirma una persona, las
+ * preguntas del pedido, el aviso de la espera) queda como está.
+ *
+ * Sin repetir: el aviso va una vez por cierre. Con el aviso ya dicho, una afirmación que deja la conversación marcada
+ * para el operador dice cuándo se le responde («Te respondemos mañana desde las 9.»), y una pregunta al cliente queda sola. Si el texto termina en una pregunta,
+ * el aviso va adelante y la pregunta queda al final, como en la toma del pedido.
+ *
+ * Devuelve el texto que le corresponde a esa decisión en ese instante, o `null` si no hay nada que agregar. La
+ * revalidación la llama igual antes de enviar: si falta el aviso, se decide de nuevo.
+ */
+export function outOfHoursFor(d: Decision, s: ConversationSnapshot, deps: Pick<DecideDeps, "knowledge" | "branchNames">): string | null {
+  const text0 = d.text;
+  if (text0 === null || d.action === "silent" || deps.knowledge === null || saysWhenResumes(text0)) return null;
+  // Deja algo para una persona: la conversación queda marcada para el operador, o el texto mismo anuncia que alguien lo confirma.
+  if (!d.needsHuman && !CONFIRMED_BY_A_PERSON.some((sentence) => text0.includes(sentence))) return null;
+  const now = new Date(s.now);
+  const when = answerWhen(deps.knowledge, now);
+  if (when.kind !== "closed") return null;
+  const said = noticeAlreadySaid(s, deps.knowledge, OUT_OF_HOURS_PREFIX, now), asks = /\?\s*$/.test(text0);
+  // Ya dicho: una pregunta queda sola, y sin nadie con algo pendiente no se promete una respuesta.
+  if (said && (asks || !d.needsHuman)) return null;
+  const text = said ? `${text0} ${answersLaterText(when.resumes)}` : asks ? `${outOfHoursLead(when.resumes)} ${text0}` : `${text0} ${outOfHoursLead(when.resumes)}`;
+  return text.length > MAX_REPLY_CHARS || leakCodes(text).length > 0 ? null : text;
 }
 
 /**
@@ -623,7 +656,95 @@ export function planInTalk(s: ConversationSnapshot, knowledge: KnowledgeSource, 
  * envíos, y fuera de horario, cuándo se retoma, si no se le dijo ya. `null`: no corresponde, o no se
  * puede escribir, y deriva. También la usa la revalidación antes de enviar.
  */
+/** ¿Ahí hay envíos con seguridad? El nombre es de una zona de la planilla, o un barrio porteño con una zona que cubre toda la ciudad. */
+function areaCovered(area: string, zones: readonly string[][]): boolean {
+  const city = (isPublicPlace(area) || isCityLocality(area)) && searchArea(area).province === "02";
+  return zones.some((localities) => localities.some((l) => samePlaceName(l, area) || (city && areaKey(l) === "caba")));
+}
+/** ¿Es un barrio porteño (o la ciudad) al que llega una zona que es toda de CABA? Ahí, con el plan, el envío es sin cargo. */
+function cityCovered(area: string, knowledge: KnowledgeSource): boolean {
+  if (!(isPublicPlace(area) || isCityLocality(area)) || searchArea(area).province !== "02") return false;
+  const zones = knowledge.deliveryZones?.() ?? [];
+  return zones.length === 0 || zones.some((zone) => isCityZone(zone) && zone.localities.some((l) => areaKey(l) === "caba" || samePlaceName(l, area)));
+}
+/**
+ * Lo que el cliente dijo en este tramo que puede traer el destino del envío, del más viejo al más nuevo y hasta el último mensaje
+ * (también los de la tanda actual: en sombra los mensajes llegan seguidos, sin una respuesta en el medio).
+ * El barrio que dio para otra consulta no cuenta (revisión de Codex): el de la sucursal más cercana, en la pregunta o en lo que
+ * contestó cuando se le pidió, y el que vino con una consulta por una obra social. Si ese mismo mensaje habla del envío, sí.
+ */
+/**
+ * Para qué pidió el agente un lugar (Dirección, 21/12: la memoria del destino va por finalidad). La pregunta es por otra cosa
+ * que un envío cuando es la de la sucursal más cercana, o la del barrio o la calle de una dirección dada para eso: la misma
+ * pregunta, cuando es por un envío, lo dice («Así te digo el costo», «Así confirmamos la zona del envío»).
+ */
+const asksPlaceForOther = (asked: string): boolean =>
+  asked.includes(NEAR_ASK_TEXT) || asked.includes(NEAR_ASK_AREA_TEXT) || asked.includes(NEAR_OFFER_TEXT) || (asksPlace(asked) && !/costo|env[ií]o/i.test(asked));
+function destinationTexts(s: ConversationSnapshot, knowledge: KnowledgeSource): string[] {
+  const fold = (text: string): string => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const names = knowledge.insurers.flatMap((i) => i.names).map((name) => fold(name)).filter((name) => name.length >= 3);
+  const insurer = (text: string): boolean => { const said = fold(text); return /(?<![a-z])(?:obra social|obras sociales|prepaga|prepagas)(?![a-z])/.test(said) || names.some((name) => said.includes(name)); };
+  const out: string[] = [];
+  let asked = "";
+  for (const m of saidInSegment(s)) {
+    const text = m.text as string;
+    if (m.author !== "customer") { asked = text; continue; }
+    const other = asksPlaceForOther(asked) || asksNearness(text) || insurer(text);
+    if (other && !SAYS_DELIVERY.test(text) && !asked.includes(ASK_DELIVERY_ZONE_START)) continue;
+    out.push(text);
+  }
+  return out;
+}
+export const planFreeAreaText = (plan: string, area: string): string => `Con ${plan}, el envío a ${area} es sin cargo.`;
+/**
+ * Lo último que escribió es el barrio o la localidad del envío, sin una calle ni otra pregunta ("estoy en Recoleta",
+ * "ya te dije Recoleta", "es para Villa Ficticia") (19/12). `null`: no. Con un pedido, un envío en curso o un asunto para una persona, tampoco.
+ */
+function areaTurn(s: ConversationSnapshot, knowledge: KnowledgeSource, form: OrderForm | null): { area: string | null; elsewhere: boolean; waiting: boolean; address: boolean } | null {
+  if ((form !== null && hasOrder(form)) || s.orderMode === "pickup" || s.orderMode === "delivery") return null;
+  if (asksForProduct(s.messages, s.segmentStartAt) || orderedInSegment(s.messages, s.segmentStartAt) || saysInProgress(shippingSaid(s))) return null;
+  const { turn, previous } = lastTurn(s);
+  const tail = publicOf(s);
+  for (let i = tail.length - 1; i >= 0 && tail[i].author === "customer"; i--) if (tail[i].text === null || tail[i].attachment !== null) return null;
+  if (turn.length === 0) return null;
+  const text = turn.map((m) => m.text as string).join("\n");
+  // Cada mensaje, corto: si lo corrige en otro mensaje antes de que se le conteste, son dos mensajes cortos.
+  if (/[?¿]/.test(text) || turn.length > 3 || turn.some((m) => (m.text as string).trim().split(/\s+/).length > 12) || matterInText(text) !== null || insistsInText(text)) return null;
+  // Si lo que se le había preguntado es otra cosa (la zona por la obra social, el lugar para la sucursal más cercana), la respuesta es de esa pregunta.
+  const asked = previous !== null && previous.author === "agent" ? (previous.text as string) : "";
+  if (asked.includes(ASK_DELIVERY_ZONE_START) || asksPlaceForOther(asked)) return null;
+  const places = knownPlaces(knowledge), waiting = previous !== null && asksShippingAddress(previous);
+  if (bringsAddress(text)) {
+    // Una calle: el barrio es el que trae al lado, o el que ya había dicho en este tramo.
+    const place = shippingPlace(text, places);
+    if (place === null || place.kind !== "address" || place.unsure === true) return null;
+    const area = place.locality !== undefined ? areaSaid(place.locality, places).area : destinationArea(destinationTexts(s, knowledge), places);
+    return area === null ? null : { area, elsewhere: false, waiting, address: true };
+  }
+  // Si en este tramo nombró a quien lo recibe, «es para Pilar» no es el barrio: el control es el de la memoria del destino.
+  const said = areaSaid(text, places, destinationTexts(s, knowledge).some(namesRecipient));
+  return said.area === null && !said.elsewhere ? null : { ...said, waiting, address: false };
+}
+/**
+ * Con el plan que tiene el envío sin cargo en CABA, el barrio alcanza (19/12): no hace falta la calle ni el servicio de mapas.
+ * Si el envío es para otro lado, se le pide la dirección (con el costo calculado por el código). `null`: no es eso. También la usa la revalidación.
+ */
+export function planAreaFor(s: ConversationSnapshot, knowledge: KnowledgeSource | null, form: OrderForm | null, byCode: boolean): string | null {
+  // Con el tema "envíos" fuera del alcance no se confirma el envío sin cargo a un destino, ni como respuesta ni como sugerencia (tercera
+  // pasada, 23/12). El beneficio general del plan es el texto de la planilla y sale por el tema obras sociales.
+  if (knowledge === null || !s.config.enabledTopics.includes("envios")) return null;
+  const said = areaTurn(s, knowledge, form);
+  if (said === null) return null;
+  const plan = planInTalk(s, knowledge, form);
+  if (plan === null) return null;
+  // Con la calle dicha, la respuesta es la del importe calculado: "a esa dirección". Fuera de la ciudad, la calle sigue al cálculo.
+  const text = said.area !== null && cityCovered(said.area, knowledge) ? (said.address ? SHIPPING_FREE_TEXT : planFreeAreaText(plan, said.area)) : byCode && !said.waiting && !said.address ? SHIPPING_ASK_STREET : null;
+  return text === null || text.length > MAX_REPLY_CHARS || leakCodes(text).length > 0 || mentionsContact(text, [...(s.contactNames ?? [])]) ? null : text;
+}
+
 export function shippingInfoFor(s: ConversationSnapshot, knowledge: KnowledgeSource | null, form: OrderForm | null, byCode = false): string | null {
+  const byPlan = planAreaFor(s, knowledge, form, byCode);
+  if (byPlan !== null) return byPlan;
   const plan = knowledge === null ? null : planInTalk(s, knowledge, form);
   if (plan !== null && form !== null && planOf(form) !== null && hasOrder(form) && isActive(form)) {
     if (!isGeneralShippingTurn(s)) return null;
@@ -639,25 +760,52 @@ export function shippingInfoFor(s: ConversationSnapshot, knowledge: KnowledgeSou
   const special = knowledge.specialShippingDays?.() ?? [];
   const todayISO = arDay(now);
   const answered = (text: string) => { const days = specialDaysAsked(text, todayISO, special); return days.days.length > 0 && !days.other; };
-  if (asksForProduct(s.messages, s.segmentStartAt) || orderedInSegment(s.messages, s.segmentStartAt) || !isGeneralShippingTurn(s, answered)) return null;
+  if (asksForProduct(s.messages, s.segmentStartAt) || orderedInSegment(s.messages, s.segmentStartAt)) return null;
+  // Ya se le dijo el importe y pregunta otra vez cuánto sale, sin decir de qué (precisión de Dirección): se le pregunta, una vez,
+  // antes de pasar a una persona. Lo que contesta a esa pregunta no es la consulta general.
+  const costOfWhat = costOfWhatTurn(s);
+  if (costOfWhat !== null) return costOfWhat.kind === "ask" ? COST_OF_WHAT_ASK : null;
+  const callCenter = knowledge.callCenter?.(now) ?? null;
+  const today = callCenter?.days.find((day) => day.offset === 0) ?? null;
+  const todaySpecial = special.find((day) => day.date === todayISO);
+  // Lo de hoy: lo que dice la hoja, si hoy está. Si no, los domingos y feriados no hay. Sin la hoja del Call Center se sabe igual qué día es; el feriado, no.
+  const todayNotice = todaySpecial !== undefined ? specialShippingText(todaySpecial, todayISO)
+    : (today !== null ? today.holiday || today.dayName === "domingo" : new Date(now.getTime() - 3 * 3_600_000).getUTCDay() === 0) ? NO_SHIPPING_DAYS_TEXT : null;
+  // El aviso de un día sin envíos va con la pregunta de aclaración y con el pedido de la dirección, una vez: si ya se le dijo en este tramo, no se repite.
+  const withToday = (text: string): string | null => {
+    const out = todayNotice === null || saidInSegment(s).some((m) => m.author === "agent" && (m.text as string).includes(todayNotice)) ? text : `${text} ${todayNotice}`;
+    return out.length > MAX_REPLY_CHARS || leakCodes(out).length > 0 ? null : out;
+  };
+  // «hacen envíos? cuando cobran?»: se le pregunta qué quiso decir, con el texto aprobado (Dirección, 20/12). Si contesta que era el costo, sigue como la pregunta por el costo.
+  const whenOrCost = plan === null ? whenOrCostTurn(s) : null;
+  if (whenOrCost?.kind === "ask") return withToday(whenOrCostText(whenOrCost));
+  if (whenOrCost?.kind === "payment") return null;
+  const costAnswer = whenOrCost?.kind === "cost";
+  // Era el costo, o ya se le dijo a dónde hay envíos y ahora pregunta el costo: se le pide la dirección, sin repetir el alcance (19/12).
+  if (byCode && plan === null && (knowledge.deliveryZones?.() ?? []).length > 0 && !saysInProgress(shippingSaid(s)) && (costAnswer || isShippingCostFollowUp(s))) return withToday(SHIPPING_ASK_STREET);
+  if (!costAnswer && !isGeneralShippingTurn(s, answered)) return null;
   const visible = saidInSegment(s);
   const days = specialDaysAsked(visible.slice(lastIndex(visible, (m) => m.author !== "customer") + 1).map((m) => m.text as string).join("\n"), todayISO, special);
   if (days.other) return null;
   const loaded = knowledge.deliveryZones?.().map((zone) => zone.name) ?? [];
   const zones = loaded.length > 0 ? loaded : DEFAULT_SHIPPING_ZONES;
   if (!zones.every(isPlainName)) return null;
-  const callCenter = knowledge.callCenter?.(now) ?? null;
-  const today = callCenter?.days.find((day) => day.offset === 0) ?? null;
-  const info = shippingInfoText(zones, plan, byCode && loaded.length > 0);
+  // El barrio o la localidad que nombró en la consulta: si ahí hay envíos con seguridad, se le contesta por ese lugar (19/12).
+  const named = areaSaid(visible.slice(lastIndex(visible, (m) => m.author !== "customer") + 1).map((m) => m.text as string).join("\n"), knownPlaces(knowledge)).area;
+  const covered = (knowledge.deliveryZones?.() ?? []).map((zone) => [...zone.localities]);
+  const to = byCode && loaded.length > 0 && named !== null && areaCovered(named, covered.length > 0 ? covered : DEFAULT_SHIPPING_ZONES.map((zone) => [zone])) ? named : null;
+  const closed = callCenter !== null && today !== null && today.ranges !== null && !isOpenAt(today.ranges, callCenter.time);
+  // Con el chat cerrado no se promete «en breve» (19/12): el costo lo confirma un compañero, y se le dice cuándo se retoma.
+  const info = ((text: string) => (closed ? text.replace(/ en breve\.$/, ".") : text))(shippingInfoText(zones, plan, byCode && loaded.length > 0, to));
   // Si pregunta por un día, primero va lo de ese día, y lo demás sin el "sí" adelante: ese día puede no haber.
   const parts = days.days.length > 0 ? [...days.days.map((day) => specialShippingText(day, todayISO)), info.replace(/^Sí, h/, "H")] : [info];
-  const todaySpecial = special.find((day) => day.date === todayISO);
-  // Lo de hoy: lo que dice la hoja, si hoy está. Si no, los domingos y feriados no hay. Sin la hoja del Call Center se sabe igual qué día es; el feriado, no.
-  if (todaySpecial !== undefined) { if (days.days.length === 0) parts.push(specialShippingText(todaySpecial, todayISO)); }
-  else if (today !== null ? today.holiday || today.dayName === "domingo" : new Date(now.getTime() - 3 * 3_600_000).getUTCDay() === 0) parts.push(NO_SHIPPING_DAYS_TEXT);
-  if (callCenter !== null && today !== null && today.ranges !== null && !isOpenAt(today.ranges, callCenter.time) && !noticeAlreadySaid(s, knowledge, OUT_OF_HOURS_PREFIX, now)) {
+  // Lo de hoy, salvo que ya lo haya dicho por el día que preguntó.
+  if (todayNotice !== null && (todaySpecial === undefined || days.days.length === 0)) parts.push(todayNotice);
+  // Con el costo calculado por el código falta solo un dato y no hace falta nadie: se pide sin anunciar que el chat está cerrado (19/12). El aviso va si después lo tiene que confirmar una persona.
+  if (!(byCode && loaded.length > 0) && closed && callCenter !== null) {
     const resumes = resumesText(callCenter.days, callCenter.time);
-    if (resumes !== null) parts.push(outOfHoursLead(resumes));
+    // Con el aviso ya dicho no se repite, y tampoco queda sin saber cuándo: va cuándo se le responde (precisión de Dirección).
+    if (resumes !== null) parts.push(noticeAlreadySaid(s, knowledge, OUT_OF_HOURS_PREFIX, now) ? answersLaterText(resumes) : outOfHoursLead(resumes));
   }
   const text = parts.join(" ");
   return text.length > MAX_REPLY_CHARS || leakCodes(text).length > 0 || mentionsContact(text, [...(s.contactNames ?? [])]) ? null : text;
@@ -700,18 +848,25 @@ export function fareTurn(s: ConversationSnapshot, knowledge: KnowledgeSource, fo
   if (turn.length === 0) return null;
   const text = turn.map((m) => m.text as string).join("\n");
   if (matterInText(text) !== null || insistsInText(text)) return null;
+  // Una pregunta nueva por la sucursal más cercana termina la espera del envío (segunda pasada, 22/12): la calle que trae es para esa pregunta,
+  // no la dirección del envío. No se cotiza ni se le suma el barrio que había dado para el envío.
+  if (turn.some((m) => asksNearness(m.text as string)) && !turn.some((m) => asksShipping(m.text as string))) return null;
   const waiting = previous !== null && asksShippingAddress(previous);
   const address = bringsAddress(text);
-  if (!waiting && !(address && turn.some((m) => asksShipping(m.text as string)))) return null;
+  const places = knownPlaces(knowledge);
+  // Con el plan del envío sin cargo ya nombrado, una dirección sola es para ese envío aunque no se le haya pedido (19/12).
+  const forPlan = address && placeText(text, places)?.kind === "address" && planInTalk(s, knowledge, form) !== null;
+  // "El costo. Calle Inventada 1234" después de la pregunta de aclaración: era el costo, y ya pasó la dirección (20/12).
+  const own = address ? costAnswerAddress(s) : null, clarified = own !== null;
+  if (!waiting && !forPlan && !clarified && !(address && turn.some((m) => asksShipping(m.text as string)))) return null;
   // Le habían pedido la dirección y contesta con otra cosa: una pregunta, un saludo, un cierre, "después te la paso".
   if (waiting && !address && (/[?¿]/.test(text) || STARTS_QUERY.test(text) || isGreetingOnly(text) || isClosingOnly(text) || !answersShippingAddress(s))) return null;
-  const places = knownPlaces(knowledge);
   const askedLocality = previous !== null && (previous.text as string).includes(SHIPPING_ASK_LOCALITY);
   const askedCross = previous !== null && (previous.text as string).includes(SHIPPING_ASK_CROSS);
   // El lugar de cada tanda, leído con la pregunta que contesta: el barrio se suma a la dirección que había dicho antes.
   const back = turnsBack(s);
   const placeOf = (i: number): PlaceText | null => {
-    const said = back[i];
+    const said = i === 0 && own !== null && back[0] !== undefined ? { ...back[0], text: own } : back[i];
     if (said === undefined) return null;
     const prior = said.asked !== null && said.asked.includes(SHIPPING_ASK_LOCALITY) ? placeOf(i + 1) : null;
     return prior !== null && prior.kind === "address" ? answeredPlace(said.text, prior.text, places) : shippingPlace(said.text, places);
@@ -719,7 +874,10 @@ export function fareTurn(s: ConversationSnapshot, knowledge: KnowledgeSource, fo
   // "¿Entre qué calles queda?": la esquina de la calle que había dicho con cada una de las que nombra.
   const street = askedCross ? placeOf(1) : null;
   const corners = street !== null && street.kind === "address" ? crossPlaces(text, street) : [];
-  const place = askedCross ? corners[0] ?? null : placeOf(0);
+  // El barrio o la localidad que ya había dicho para el envío en este tramo se suma a la calle: no se le pregunta de nuevo (19/12).
+  // Vale lo último que dijo, también en esta misma tanda. Si ahí la calle no se ubica, no se la busca en otro lado: se le pregunta.
+  const here = placeOf(0);
+  const place = askedCross ? corners[0] ?? null : here !== null && here.unsure !== true ? withArea(here, destinationArea(destinationTexts(s, knowledge), places)) : here;
   // Sin que se le haya pedido la dirección, lo que parecía una dirección y no lo es ("envío para ibuprofeno 600") no es esta consulta.
   if (!waiting && place?.kind !== "address") return null;
   const last = turn[turn.length - 1];
@@ -731,19 +889,35 @@ export function fareTurn(s: ConversationSnapshot, knowledge: KnowledgeSource, fo
  * El costo queda siempre en la ficha del operador; al cliente se le dice solo si lo pregunta. También la usa la revalidación.
  */
 export function orderFareTurn(s: ConversationSnapshot, form: OrderForm | null): boolean {
-  if (form === null || !hasOrder(form) || !isActive(form) || form.mode.value !== "delivery" || !form.billing.address || form.delivery === undefined) return false;
+  if (form === null || form.delivery === undefined || !asksOrderFare(s, form)) return false;
+  // Si después de la dirección que se ubicó escribió otra, lo calculado puede ser de la anterior: no se dice.
+  const at = s.messages.findIndex((m) => m.id === form.delivery?.messageId);
+  return at !== -1 && !s.messages.slice(at + 1).some((m) => m.author === "customer" && !m.isInternalNote && m.text !== null && bringsAddress(m.text));
+}
+/** En un pedido con envío y la dirección ya dicha: ¿lo último que escribió es la pregunta por el costo del envío, y nada más? */
+function asksOrderFare(s: ConversationSnapshot, form: OrderForm): boolean {
+  if (!hasOrder(form) || !isActive(form) || form.mode.value !== "delivery" || !form.billing.address) return false;
   const tail = publicOf(s);
   for (let i = tail.length - 1; i >= 0 && tail[i].author === "customer"; i--) if (tail[i].text === null || tail[i].attachment !== null) return false;
   const text = lastTurn(s).turn.map((m) => m.text as string).join("\n");
   if (text.trim() === "" || matterInText(text) !== null || insistsInText(text) || bringsAddress(text)) return false;
   const said = text.split(/[?¿!¡.\n]+/).filter((part) => /\p{L}/u.test(part) && !isGreetingOnly(part));
-  if (said.length !== 1 || !asksOnlyShippingCost(said[0])) return false;
-  // Si después de la dirección que se ubicó escribió otra, lo calculado puede ser de la anterior: no se dice.
-  const at = s.messages.findIndex((m) => m.id === form.delivery?.messageId);
-  return at !== -1 && !s.messages.slice(at + 1).some((m) => m.author === "customer" && !m.isInternalNote && m.text !== null && bringsAddress(m.text));
+  return said.length === 1 && asksOnlyShippingCost(said[0]);
+}
+/** La última dirección que escribió para el pedido, antes de la tanda actual, leída con la pregunta que contestaba. `null`: no hay una que sea una calle. */
+function orderAddress(s: ConversationSnapshot, knowledge: KnowledgeSource): { place: PlaceText; messageId: string } | null {
+  const said = saidInSegment(s), places = knownPlaces(knowledge);
+  let end = said.length - 1;
+  while (end >= 0 && said[end].author === "customer") end--;
+  for (let i = end; i >= 0; i--) {
+    if (said[i].author !== "customer" || (i + 1 < said.length && said[i + 1].author === "customer")) continue;
+    const place = placeAt(said, i, places);
+    if (place !== null && place.kind === "address") return place.unsure === true ? null : { place, messageId: said[i].id };
+  }
+  return null;
 }
 /** ¿El costo del envío lo calcula el código? Hace falta el servicio de mapas prendido y la hoja "Zonas de envío". */
-export const faresByCode = (s: ConversationSnapshot, knowledge: KnowledgeSource | null): boolean => s.config.geolocation !== undefined && knowledge !== null && (knowledge.deliveryZones?.() ?? []).length > 0;
+export const faresByCode = (s: ConversationSnapshot, knowledge: KnowledgeSource | null): boolean => shippingGeoOn(s.config, "fare") && knowledge !== null && (knowledge.deliveryZones?.() ?? []).length > 0;
 
 /**
  * En el modo redactado (17/12), una consulta de envío que no es de un pedido sigue: la contesta el
@@ -824,7 +998,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   const derive = (reason: DecisionReason, extra: Partial<Decision> = {}): Decision => ({ ...base, action: "derive", reason, needsHuman: true, ...extra });
 
   // La toma de pedido (rama 3). Con la ficha como está, el próximo paso lo decide el código y el
-  // texto también es suyo. El permiso es el del tema "pedidos y pagos": sin él queda como sugerencia.
+  // texto también es suyo. El permiso es el del tema "pedidos y pagos": sin él pasa a una persona, sin texto.
   // Una pregunta no marca la conversación (el agente la está atendiendo), salvo que haya una
   // receta, que siempre mira una persona, o que el pedido ya esté en manos del equipo; el pedido
   // terminado, o una sugerencia, sí.
@@ -859,9 +1033,26 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     // Con el menú otra vez con la palabra, o con la ventana de 24 horas cerrada, no se le escribe.
     // Tampoco si lo último que se dijo es del agente: sin un mensaje nuevo del cliente no se avanza ni se repregunta.
     const lastPublic = [...s.messages].reverse().find((m) => !m.isInternalNote);
+    // Con una consulta clínica sin contestar en lo que el cliente escribió (segunda pasada, 22/12), tampoco: el resumen se arma igual
+    // y la conversación queda para una persona, sin la pregunta por la presentación ni la promoción.
+    if (clinicalTurn(s)) return { ...closed, needsHuman: true };
     const ask = s.status === "pending" || windowClosed(s) || lastPublic?.author === "agent" ? null : orderStep({ gate: gate.gate, orderSummary: closed.orderSummary, orderSummaryAllowed: true });
     return ask !== null && ask.reason === "ORDER_QUESTION" ? ask : closed;
   }
+  /** Lo que frenó una compuerta pasa a una persona con su motivo. */
+  const deriveByGate = (gate: Extract<GateOutcome, { action: "derive" }>, modelUsage: ModelUsage[] = []): Decision => derive(gate.reason, {
+    modelUsage,
+    gate: gate.gate,
+    // Un reclamo, una urgencia, un cliente que insiste o un pago mientras el menú sigue a cargo: prioridad para el operador.
+    priority: gate.reason === "CLAIM" || gate.reason === "URGENT" || gate.reason === "INSISTING" || gate.reason === "PAYMENT_IN_MENU",
+    claim: "claim" in gate ? gate.claim : null,
+    // La 14 no frena el resumen interno. Si hay un pedido que resumir lo decide el 7b; sin tramo conocido no hay resumen.
+    orderSummaryAllowed: "orderSummaryAllowed" in gate && s.segmentStartAt !== null,
+  });
+  // El control clínico (Dirección, 21/12): sobre el turno completo, una sola vez y antes de cualquier recorrido que pueda cotizar, pedir una
+  // dirección, seguir la toma de un pedido o contestar una consulta comercial. Con una consulta clínica en el turno, todo pasa a una persona:
+  // si además frenó una compuerta (una receta, un adjunto, un reclamo), con ese motivo. Un pedido escrito suelto conserva su resumen interno.
+  if (clinicalTurn(s)) return gate.action === "derive" ? deriveByGate(gate) : derive("CLINICAL_QUESTION", { orderSummaryAllowed: looseOrderSummaryAllowed(s) });
   if (gate.action === "derive" && (gate.gate === 13 || gate.gate === 14) && order?.consumed === true && !turnAsks && (gate.gate === 14 || form?.prescription.received === true)
     // "cuanto sale el envio", sin signo, es la pregunta por el costo y no la respuesta a lo que se le preguntó (18/12).
     && !(gate.gate === 14 && faresByCode(s, knowledgeOrNull) && orderFareTurn(s, form))) {
@@ -891,9 +1082,34 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   const shippingPasses = redacted && gate.action === "derive" && gate.gate === 14 && redactedShipping(s, form);
   if (shippingPasses) Object.assign(base, { gate: 14, orderSummaryAllowed: s.segmentStartAt !== null });
   // El costo del envío calculado (18/12): con el servicio de mapas y la hoja "Zonas de envío", lo contesta el código en los dos modos.
-  const fareGeo = s.clock === true || insurerAside || !faresByCode(s, knowledgeOrNull) ? null : geoFor(s.config, deps.geo);
+  // La pregunta de aclaración por «cuando cobran» y su respuesta las lee el código en los dos modos (20/12).
+  const whenOrCost = gate.action === "derive" && gate.gate === 14 && !insurerAside && (form === null || !hasOrder(form)) && (knowledgeOrNull === null || planInTalk(s, knowledgeOrNull, form) === null) ? whenOrCostTurn(s) : null;
+  // Era el momento del pago: no hay un dato cargado para eso, lo contesta una persona.
+  if (whenOrCost?.kind === "payment" && gate.action === "derive") return derive(gate.reason, { gate: 14, topic: "envios", intent: "consulta", topicEnabled: s.config.enabledTopics.includes("envios") });
+  // Ya se le dijo el importe, preguntó otra vez cuánto sale y a la pregunta de aclaración contestó que era un producto (precisión de Dirección):
+  // sigue como una consulta de precio. El nombre no se repite: lo que escribió no pasó todavía por el filtro.
+  const costOfWhat = gate.action === "derive" && gate.gate === 14 && !insurerAside && s.clock !== true && (form === null || !hasOrder(form))
+    && !asksForProduct(s.messages, s.segmentStartAt) && !orderedInSegment(s.messages, s.segmentStartAt) ? costOfWhatTurn(s) : null;
+  if (costOfWhat?.kind === "product") {
+    const allowed = identityAction(s.config.mode, s.config.enabledTopics);
+    const when = knowledgeOrNull === null ? ({ kind: "unknown" } as const) : answerWhen(knowledgeOrNull, now);
+    const noticeSaid = knowledgeOrNull !== null && noticeAlreadySaid(s, knowledgeOrNull, OUT_OF_HOURS_PREFIX, now);
+    if (allowed !== null) {
+      return costOfWhat.generic ? { ...base, gate: 14, action: allowed, reason: "PRICE_ASKED", template: "PRICE_ASK", text: PRICE_ASK_TEXT }
+        : { ...base, gate: 14, action: allowed, reason: "PRICE_TO_PERSON", needsHuman: true, template: "PRICE_TO_PERSON", text: priceToPersonText(null, when, noticeSaid) };
+    }
+  }
+  const fareGeo = s.clock === true || insurerAside || !faresByCode(s, knowledgeOrNull) ? null : shippingGeoFor(s.config, deps.geo, "fare");
   const fareAsked = gate.action === "derive" && gate.gate === 14 && gate.reason === "SHIPPING_COST" && fareGeo !== null && knowledgeOrNull !== null ? fareTurn(s, knowledgeOrNull, form) : null;
-  if (fareAsked !== null && fareGeo !== null && knowledgeOrNull !== null) {
+  // Con el plan y el barrio dichos no hace falta ubicar nada: va antes del cálculo, y no depende del servicio de mapas (19/12).
+  const planArea = gate.action === "derive" && gate.gate === 14 && !insurerAside ? planAreaFor(s, knowledgeOrNull, form, fareGeo !== null) : null;
+  if (planArea !== null) {
+    const allowed = effectiveAction(s.config.mode, "envios", s.config.enabledTopics);
+    if (allowed === "reply" || s.config.mode === "suggest") {
+      return { ...base, action: allowed as "reply" | "suggest", needsHuman: allowed !== "reply", reason: "SHIPPING_INFO", template: "SHIPPING_INFO", gate: 14, topic: "envios", intent: "consulta", text: planArea, topicEnabled: s.config.enabledTopics.includes("envios") };
+    }
+  }
+  if (planArea === null && fareAsked !== null && fareGeo !== null && knowledgeOrNull !== null) {
     const knowledge = knowledgeOrNull;
     const zones = knowledge.deliveryZones?.() ?? [];
     const about = { gate: 14, topic: "envios" as const, intent: "consulta" as const, topicEnabled: s.config.enabledTopics.includes("envios") };
@@ -914,9 +1130,13 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
       decided = fareAsked.askedCross ? toPerson("ambigua", null) : fareAsked.askedLocality || agentSaid(SHIPPING_ASK_STREET_AGAIN) ? toPerson("no_ubicada", null) : asks(SHIPPING_ASK_STREET_AGAIN);
     } else {
       // Lo que ya se calculó para este mismo mensaje no se busca de nuevo (una vuelta por una nota interna, o una sugerencia sin mandar).
-      const kept = form !== null && form.delivery !== undefined && form.delivery.messageId === fareAsked.messageId ? (({ messageId: _id, ...rest }) => rest)(form.delivery) : null;
+      // Vale mientras la fila de la zona sea la misma: con otra, la tarifa se decide de nuevo; y si la zona ya no está, se busca otra vez (revisión de Codex).
+      const kept = form !== null && form.delivery !== undefined && form.delivery.messageId === fareAsked.messageId
+        ? deliveryNow((({ messageId: _id, ...rest }) => rest)(form.delivery), { zones, doubtKm: knowledge.deliveryDoubtKm?.() }) : null;
       const lookup = (place: PlaceText) => deliveryFor(fareGeo, place, { zones, doubtKm: knowledge.deliveryDoubtKm?.(), branchPoint: (id) => knowledge.branchPoint?.(id) ?? null, known: knownPlaces(knowledge) });
+      // Si con el barrio o la localidad que dijo no se ubica, no se prueba con la calle sola: daría el costo de otra dirección (revisión de Codex).
       let info = kept ?? await lookup(fareAsked.place);
+      const asked = fareAsked.place;
       // Dijo dos calles ("entre X y Z"): si la esquina con la primera no se ubica, se prueba con la otra.
       // Y si las dos se ubican y no dan lo mismo (otra zona, otro importe), no se elige: lo confirma una persona.
       for (const other of kept === null ? fareAsked.alternatives : []) {
@@ -932,7 +1152,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
       }
       const zone = info === null || info.zone === null ? undefined : zones.find((z) => z.name === info.zone);
       const outcome = fareOutcome(info, { plan: planInTalk(s, knowledge, form) !== null, cityZone: isCityZone(zone), askedLocality: fareAsked.askedLocality || agentSaid(SHIPPING_ASK_LOCALITY),
-        hasLocality: fareAsked.place.locality !== undefined, askedCross: fareAsked.askedCross || agentSaid(SHIPPING_ASK_CROSS) || fareAsked.place.unsure === true });
+        hasLocality: asked.locality !== undefined, askedCross: fareAsked.askedCross || agentSaid(SHIPPING_ASK_CROSS) });
       decided = outcome.kind === "ask" ? asks(outcome.ask === "cross" ? SHIPPING_ASK_CROSS : SHIPPING_ASK_LOCALITY)
         : outcome.kind === "person" ? toPerson(outcome.why, outcome.zone)
         : can === null ? null
@@ -941,12 +1161,23 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     }
     if (decided !== null) return decided;
   }
+  // Con el cálculo del costo prendido y sin lo calculado en la ficha (la zona apagada, o prendida sola cuando se tomó la dirección): ante la
+  // pregunta explícita por el costo, se calcula con la dirección que escribió para el pedido (revisión de Codex). Una búsqueda, y queda en la ficha.
+  if (gate.action === "derive" && gate.gate === 14 && fareGeo !== null && knowledgeOrNull !== null && form !== null && (form.delivery === undefined || form.delivery.zoneOnly === true) && asksOrderFare(s, form)) {
+    const knowledge = knowledgeOrNull, written = orderAddress(s, knowledge);
+    const info = written === null ? null : await deliveryFor(fareGeo, written.place, { zones: knowledge.deliveryZones?.() ?? [], doubtKm: knowledge.deliveryDoubtKm?.(), branchPoint: (id) => knowledge.branchPoint?.(id) ?? null, known: knownPlaces(knowledge) });
+    if (written !== null && info !== null) form.delivery = { ...info, messageId: written.messageId };
+  }
   // En un pedido con envío, con la dirección ya ubicada: si pregunta el costo, se le dice lo que quedó en la ficha. No se busca de nuevo.
   if (gate.action === "derive" && gate.gate === 14 && fareGeo !== null && knowledgeOrNull !== null && form !== null && form.delivery !== undefined && orderFareTurn(s, form)) {
-    const knowledge = knowledgeOrNull, info = form.delivery;
+    const knowledge = knowledgeOrNull;
+    // Lo de la ficha, con la planilla de ahora (revisión de Codex): si la fila cambió, el importe es el de ahora, y la ficha queda con ese.
+    // Si la zona ya no está o sale de otra sucursal, no hay importe que decir: lo confirma una persona. Acá no se busca de nuevo.
+    const info = deliveryNow(form.delivery, { zones: knowledge.deliveryZones?.() ?? [], doubtKm: knowledge.deliveryDoubtKm?.() });
+    if (info !== null) form.delivery = info;
     const allowed = effectiveAction(s.config.mode, "envios", s.config.enabledTopics);
     const can = allowed === "reply" || s.config.mode === "suggest" ? (allowed as "reply" | "suggest") : null;
-    const zone = info.zone === null ? undefined : (knowledge.deliveryZones?.() ?? []).find((z) => z.name === info.zone);
+    const zone = info === null || info.zone === null ? undefined : (knowledge.deliveryZones?.() ?? []).find((z) => z.name === info.zone);
     const outcome = fareOutcome(info, { plan: planInTalk(s, knowledge, form) !== null, cityZone: isCityZone(zone), askedLocality: true });
     const about = { gate: 14, topic: "envios" as const, intent: "consulta" as const, topicEnabled: s.config.enabledTopics.includes("envios"), orderSummaryAllowed: s.segmentStartAt !== null };
     const text = outcome.kind === "fare" ? fareText(outcome.fare) : outcome.kind === "free" ? SHIPPING_FREE_TEXT
@@ -955,11 +1186,11 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
       return outcome.kind === "person"
         ? { ...base, ...about, action: can, needsHuman: true, reason: outcome.why === "duda" ? "SHIPPING_COST_DOUBT" : "SHIPPING_COST", template: "SHIPPING_TO_PERSON", text }
         : { ...base, ...about, action: can, needsHuman: can !== "reply" || form.prescription.received || form.status !== "en_armado", reason: "SHIPPING_FARE", template: outcome.kind === "free" ? "SHIPPING_FREE" : "SHIPPING_FARE", text,
-          ...(outcome.kind === "fare" && info.zone !== null && zone !== undefined && zone.fare !== null ? { shippingFare: { zone: info.zone, fare: outcome.fare, table: { ...zone.fare } } } : {}) };
+          ...(outcome.kind === "fare" && info !== null && info.zone !== null && zone !== undefined && zone.fare !== null ? { shippingFare: { zone: info.zone, fare: outcome.fare, table: { ...zone.fare } } } : {}) };
     }
   }
   // El envío del plan anticonceptivos lo contesta el código en los dos modos (17/12): dentro de CABA no hay costo que confirmar.
-  if (gate.action === "derive" && gate.gate === 14 && !insurerAside && (!redacted || fareGeo !== null || (knowledgeOrNull !== null && planInTalk(s, knowledgeOrNull, form) !== null))) {
+  if (gate.action === "derive" && gate.gate === 14 && !insurerAside && (!redacted || fareGeo !== null || whenOrCost !== null || (knowledgeOrNull !== null && planInTalk(s, knowledgeOrNull, form) !== null))) {
     const text = shippingInfoFor(s, knowledgeOrNull, form, fareGeo !== null);
     const allowed = effectiveAction(s.config.mode, "envios", s.config.enabledTopics);
     // Con el tema apagado pasa a una persona, como siempre. En "solo sugerir", la sugerencia queda con la conversación marcada.
@@ -979,17 +1210,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     }
     asideUsage = answer.modelUsage;
   }
-  if (gate.action === "derive" && !shippingPasses && !insurerAside) {
-    return derive(gate.reason, {
-      modelUsage: asideUsage,
-      gate: gate.gate,
-      // Un reclamo, una urgencia, un cliente que insiste o un pago mientras el menú sigue a cargo: prioridad para el operador.
-      priority: gate.reason === "CLAIM" || gate.reason === "URGENT" || gate.reason === "INSISTING" || gate.reason === "PAYMENT_IN_MENU",
-      claim: "claim" in gate ? gate.claim : null,
-      // La 14 no frena el resumen interno. Si hay un pedido que resumir lo decide el 7b; sin tramo conocido no hay resumen.
-      orderSummaryAllowed: "orderSummaryAllowed" in gate && s.segmentStartAt !== null,
-    });
-  }
+  if (gate.action === "derive" && !shippingPasses && !insurerAside) return deriveByGate(gate, asideUsage);
 
   // Un pedido escrito suelto ("quiero un ibuprofeno") lleva resumen, responda lo que responda el agente.
   if (looseOrderSummaryAllowed(s)) base.orderSummaryAllowed = true;
@@ -1067,15 +1288,17 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   const handoff = { needsHuman: orderInProgress };
   // El aviso se da una vez: si ya está en la conversación, deriva sin repetirlo. Se mira la
   // conversación entera, como al buscar qué nombró: lo de un tramo anterior ya tuvo su aviso.
-  const notices: readonly string[] = [INSURER_UNDER_REVIEW_TEXT, INSURER_UNDER_REVIEW_ORDER_TEXT];
+  // Se reconoce por cómo empieza: con el chat cerrado termina con cuándo se retoma.
+  const notices: readonly string[] = [INSURER_UNDER_REVIEW_START];
   const alreadyNotified = publicMessages.some((m) => m.author === "agent" && m.text !== null && notices.some((n) => (m.text as string).includes(n)));
-  const notice = (text: string) => (mayReplyInsurer && !alreadyNotified ? withIdentity(text) : null);
+  // Con el chat cerrado no promete una respuesta «a la brevedad»: dice cuándo se retoma (precisión de Dirección).
+  const notice = (text: string) => (mayReplyInsurer && !alreadyNotified ? withIdentity(closedWaitText(text, knowledgeOrNull?.callCenter?.(new Date(s.now)) ?? null)) : null);
   // Lo último que hay es la respuesta del agente y el cliente no escribió después: no hay nada
   // que contestar. Sin esto, una segunda corrida sobre la misma conversación respondería otra vez.
   // Si lo último es el aviso de revisión, sigue: el pase a una persona tiene que quedar hecho.
   const lastAgentText = lastReply !== -1 && publicMessages[lastReply].author === "agent" ? publicMessages[lastReply].text ?? "" : null;
   // Lo mismo con el aviso del producto puntual de servicios: se deriva otra vez, sin repetir el texto.
-  if (lastAgentText !== null && sinceLastReply.length === 0 && lastAgentText.includes(SERVICE_PRODUCT_TEXT)) return derive("SERVICE_PRODUCT_ASKED", { topic: "servicios" });
+  if (lastAgentText !== null && sinceLastReply.length === 0 && lastAgentText.includes(SERVICE_PRODUCT_START)) return derive("SERVICE_PRODUCT_ASKED", { topic: "servicios" });
   if (lastAgentText !== null && sinceLastReply.length === 0 && !notices.some((n) => lastAgentText.includes(n))) {
     return { ...base, action: "silent", reason: "NO_CUSTOMER_MESSAGE" };
   }
@@ -1095,7 +1318,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   const afterAgent = lastReply !== -1 && publicMessages[lastReply].author === "agent" && (segmentStart === null || publicMessages[lastReply].at.getTime() >= segmentStart);
   // Tampoco si el agente dejó algo pendiente en este tramo (el presupuesto del magistral, el comprobante, una obra social en revisión).
   const leftPending = publicMessages.some((m) => m.author === "agent" && m.text !== null && (segmentStart === null || m.at.getTime() >= segmentStart)
-    && [COMPOUNDED_TEXT, PAYMENT_RECEIPT_TEXT, SERVICE_PRODUCT_TEXT, ...notices].some((t) => (m.text as string).includes(t)));
+    && [COMPOUNDED_TEXT, PAYMENT_RECEIPT_TEXT, SERVICE_PRODUCT_START, ...notices].some((t) => (m.text as string).includes(t)));
   if (afterAgent && !answersQuestion && !orderInProgress && !leftPending && !operatorAttended
     && sinceLastReply.length > 0 && sinceLastReply.every((m) => m.text !== null && m.attachment === null && isClosingOnly(m.text))) {
     if (publicMessages.some((m) => m.author === "agent" && m.text !== null && m.text.includes(FAREWELL_START))) return { ...base, action: "silent", reason: "FAREWELL_ALREADY_SAID" };
@@ -1237,9 +1460,13 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   const deliveryZones = knowledgeOrNull?.deliveryZones?.() ?? [];
   const zoneAsked = lastAgentText !== null && sinceLastReply.length > 0 && lastAgentText.includes(ASK_DELIVERY_ZONE_START);
   const deliveryTalk = deliveryZones.length > 0 && (zoneAsked || (asked.insurerIds.length > 0 && SAYS_DELIVERY.test(turnQuery)));
+  // Con el tema "envíos" fuera del alcance no se resuelve el despacho (tercera pasada, 23/12): ni la zona que ubicó un pedido ni la que nombra
+  // el cliente. La zona queda sin saberse, y lo que dependa de ella pasa a una persona (más abajo, en `insurerAt`): no se le pregunta.
+  const shippingOn = enabledTopics.includes("envios");
   const deliveryOriginId = ((): string | null | undefined => {
     if (deliveryZones.length === 0) return undefined;
     const inOrder = form !== null && hasOrder(form);
+    if (!shippingOn) return inOrder ? undefined : null;
     if (inOrder && form.delivery?.originBranchId != null) return form.delivery.originBranchId;
     const zonePlaces = { zones: deliveryZones, branches: branches ?? [] };
     const said = publicMessages.filter((m) => m.author === "customer" && m.text !== null && inThisSegment(m));
@@ -1271,6 +1498,8 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     const about: InsurerMode = asMode ?? (insurerMode === "delivery" && spoken.kind === "branches" && spoken.current && !SAYS_DELIVERY.test(turnQuery) ? "inquiry" : insurerMode === "inquiry" && deliveryTalk ? "delivery" : insurerMode);
     // En una consulta por una zona se contesta con todas las de ahí, aunque se sepa la sucursal.
     const outcome = insurerOutcome(id, { knowledge: knowledgeOrNull, mode: about, branchId: about === "inquiry" && zoneIds.length > 1 ? null : at, zoneIds, branchNames, deliveryOriginId });
+    // Con envíos apagado, una respuesta que depende de a dónde va el envío no se arma ni se pregunta la zona: pasa a una persona.
+    if (!shippingOn && outcome.ok && outcome.template === "INSURER_ASK_ZONE") return { ok: false, reason: "INSURER_NO_DATA" };
     // Los nombres los carga una persona: el texto armado se mira igual que cualquier texto que sale.
     return outcome.ok && (outcome.text.length > MAX_REPLY_CHARS || leakCodes(outcome.text).length > 0 || INSURER_DENIAL.test(outcome.text) || mentionsContact(outcome.text, contactNames))
       ? { ok: false, reason: "INSURER_NO_DATA" } : outcome;
@@ -1323,11 +1552,16 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   // Lo que contesta después de que se le pidió la calle, o el barrio de esa calle: es una respuesta si no trae una consulta propia.
   const nearWaiting = lastAgentText !== null && sinceLastReply.length > 0 && (lastAgentText.includes(NEAR_OFFER_TEXT) || lastAgentText.includes(NEAR_ASK_TEXT) || lastAgentText.includes(NEAR_ASK_AREA_TEXT) || (asksPlace(lastAgentText, "locality") && (agentSaid(NEAR_OFFER_TEXT) || agentSaid(NEAR_ASK_TEXT) || publicMessages.some((m) => m.author === "customer" && inThisSegment(m) && m.text !== null && asksNearness(m.text)))));
   const nearFollow = nearOnly && !nearTurn && nearWaiting && !/[?¿]/.test(turnQuery) && !STARTS_QUERY.test(turnQuery);
-  if (nearTurn || nearFollow) {
+  // Se le preguntó el barrio y contesta con otra pregunta por un lugar («¿me pasás la dirección?») sin decir dónde está ni de qué sucursal:
+  // la aclaración no resolvió la duda. Sin mapa (diciembre) no se abre otra aclaración: pasa a una persona.
+  const nearStill = nearOnly && !nearTurn && !nearFollow && nearWaiting && /[?¿]/.test(turnQuery) && /(?<![\p{L}])(?:direcci[oó]n|d[oó]nde|ubicaci[oó]n|c[oó]mo llego|queda|sucursal)(?![\p{L}])/iu.test(turnQuery)
+    && geoFor(s.config, deps.geo, "nearness") === null && knownPlacesIn(turnQuery, [...knownPlaces(knowledge), ...Object.values(branchNames).map(String)]).length === 0;
+  if (nearTurn || nearFollow || nearStill) {
     const about = { topic: "sucursales" as const, intent: "consulta" as const, topicEnabled: enabledTopics.includes("sucursales") };
     const allowed = effectiveAction(mode, "sucursales", enabledTopics);
     if (allowed === null) return derive("TOPIC_NOT_DRAFTED", about);
-    const geo = geoFor(s.config, deps.geo);
+    if (nearStill) return derive("BRANCH_NOT_IDENTIFIED", about);
+    const geo = geoFor(s.config, deps.geo, "nearness");
     const places = knownPlaces(knowledge);
     const said = (ids: readonly string[], text: (items: Array<{ name: string; address: string }>) => string): Decision | null => {
       const items = ids.map((id) => ({ name: Object.hasOwn(branchNames, id) ? String(branchNames[id]) : "", address: knowledge.branchAddress?.(id)?.address ?? "" }));
@@ -1348,6 +1582,21 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     }
     // Lo que no parece una calle (habla de él, o de su salud) no sale al servicio de mapas.
     if (place !== null && place.kind === "address" && !looksLikeStreet(streetOf(place))) place = null;
+    // La regla conservadora de diciembre (decisión de Dirección, 20/12): sin mapa, la lista de sucursales sale solo de una localidad dicha
+    // sin dudas. Negada, corregida, dicha con dudas o junto a otra, no se asume ninguna ni se pregunta de nuevo: pasa a una persona. El
+    // nombre de la calle no cuenta: puede parecerse al de una localidad. La lectura completa de correcciones queda para enero, con el mapa.
+    if (geo === null && placeDoubt(place !== null && place.kind === "address" ? turnQuery.split(streetOf(place)).join(" ") : turnQuery, places)) return derive("BRANCH_NOT_IDENTIFIED", about);
+    // Un barrio o una localidad de la planilla: las sucursales de ahí, todas. `offer`: se le ofrece medir desde una calle.
+    // Con una dirección, la localidad es la que dijo con ella, o lo que escribió fuera de la calle: el nombre de la calle puede parecerse al de
+    // otra localidad ("Calle Villa Ficticia 10, Loma Falsa") (revisión de Codex, 21/12).
+    // Y solo la que afirmó (segunda pasada, 22/12): «…, no es en Villa Ficticia» no dice que esté ahí. Con dirección o sin ella (tercera
+    // pasada, 23/12): «¿Qué sucursal me queda cerca? No estoy en Villa Ficticia» tampoco.
+    const label = place !== null && place.kind === "address" ? affirmedPlaceIn(place.locality ?? turnQuery.split(streetOf(place)).join(" "), places) : affirmedPlaceIn(turnQuery, places);
+    const byLabel = (offer: boolean): Decision | null => {
+      if (label === null || !isPlainName(label)) return null;
+      const ids = branches.filter((b) => [b.locality ?? "", ...(b.neighborhoods ?? [])].some((zone) => zone !== "" && areaKey(zone) === areaKey(label))).map((b) => b.id);
+      return said(ids, (items) => nearPlaceText(label, items, offer));
+    };
     if (geo !== null && place !== null && place.kind === "address") {
       const found = await locateMessage(geo, place, undefined, places);
       if (found?.ok) {
@@ -1355,15 +1604,18 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
         const near = measured.filter((m, i) => i === 0 || (i < 3 && m.km <= ALSO_NEAR_KM)).map((m) => m.id);
         const reply = said(near, nearestText);
         if (reply !== null) return reply;
-      } else if (!agentSaid(PLACE_ASKS.locality)) return ask(PLACE_ASKS.locality);
+      } else {
+        // El servicio de mapas falló o no ubicó la calle (revisión de Codex): si con la dirección dijo una localidad de la planilla, se contesta con esa,
+        // sin volver a ofrecerle medir desde una calle. Se le pregunta el barrio solo si la planilla tampoco alcanza.
+        const reply = byLabel(false);
+        if (reply !== null) return reply;
+        if (!agentSaid(PLACE_ASKS.locality)) return ask(PLACE_ASKS.locality);
+        // Ya se le preguntó dónde queda y sigue sin ubicarse ahí (segunda pasada, 22/12): no se le pide la calle otra vez. Pasa a una persona.
+        return derive("BRANCH_NOT_IDENTIFIED", about);
+      }
     }
-    // Un barrio o una localidad de la planilla: las sucursales de ahí, todas.
-    const label = knownPlaceIn(turnQuery, places);
-    if (label !== null) {
-      const ids = branches.filter((b) => [b.locality ?? "", ...(b.neighborhoods ?? [])].some((zone) => zone !== "" && areaKey(zone) === areaKey(label))).map((b) => b.id);
-      const reply = isPlainName(label) ? said(ids, (items) => nearPlaceText(label, items, geo !== null)) : null;
-      if (reply !== null) return reply;
-    }
+    const reply = byLabel(geo !== null);
+    if (reply !== null) return reply;
     // Sin coincidencia: se le pide la calle y la altura (o el barrio, sin servicio de mapas), una vez.
     if (geo !== null && !agentSaid(NEAR_ASK_TEXT)) return ask(NEAR_ASK_TEXT);
     if (geo === null && !agentSaid(NEAR_ASK_AREA_TEXT)) return ask(NEAR_ASK_AREA_TEXT);
@@ -1536,7 +1788,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     let place: Place = service === null || branches === null ? { kind: "none" } : readPlace(answerText, branches, true);
     // Un lugar que la planilla no conoce (una dirección, un barrio sin sucursal, una referencia): la más cercana que tenga el servicio.
     // Si el servicio de mapas no lo ubica, vale la lectura de siempre.
-    const geo = geoFor(s.config, deps.geo);
+    const geo = geoFor(s.config, deps.geo, "nearness");
     if (geo !== null && service !== null && branches !== null && (place.kind === "elsewhere" || place.kind === "none")) {
       const offers = (b: KnownBranch) => service.services.filter((asked) => asked.rows.some((r) => r.branchId === b.id && r.available)).length;
       const all = branches.filter((b) => offers(b) === service.services.length);
@@ -1677,8 +1929,9 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   // Servicios (14/12): pregunta si le aplican un medicamento o producto puntual ("¿me aplican X?",
   // "lo compré en otro lado, ¿me lo aplican?"). No lo contesta el agente: un texto fijo, una vez, y pasa a una persona.
   if ((topic === "servicios" || topic === null) && matter === null && asksSpecificApplication(turnQuery, topic === "servicios" && c.clear)) {
-    const said = publicMessages.some((m) => m.author === "agent" && m.text !== null && m.text.includes(SERVICE_PRODUCT_TEXT));
-    const text = effectiveAction(mode, "servicios", enabledTopics) === "reply" && !said ? withIdentity(SERVICE_PRODUCT_TEXT) : null;
+    const said = publicMessages.some((m) => m.author === "agent" && m.text !== null && m.text.includes(SERVICE_PRODUCT_START));
+    // Con el chat cerrado no promete «en breve»: dice cuándo se retoma (precisión de Dirección).
+    const text = effectiveAction(mode, "servicios", enabledTopics) === "reply" && !said ? withIdentity(closedWaitText(SERVICE_PRODUCT_TEXT, knowledgeOrNull?.callCenter?.(new Date(s.now)) ?? null)) : null;
     return derive("SERVICE_PRODUCT_ASKED", { ...known, topic: "servicios", topicEnabled: enabledTopics.includes("servicios"), template: text === null ? null : "SERVICE_PRODUCT", text });
   }
   if (redacted) {
@@ -1706,6 +1959,8 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
       services: services.map((o) => o.option),
       // Sin nombrar ninguna ahora ("¿y en la otra?"), la única que nombró en la conversación.
       plan: planInTalk(s, knowledge, form) ?? askedInsurers.filter(isContraceptivePlan).map((id) => knowledge.insurerDisplayName(id))[0] ?? null,
+      fareByCode: fareGeo !== null,
+      faresOn: faresByCode(s, knowledge),
       insurers: askedInsurers.length > 0 ? askedInsurers : namedInsurers.length === 1 ? namedInsurers : [],
       insurerAt: (id, ids) => insurerAt(id, ids.length === 1 ? ids[0] : null, ids.length > 1 ? ids : []),
       benefits: benefitFacts,

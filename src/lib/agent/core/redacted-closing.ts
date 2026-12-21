@@ -5,7 +5,8 @@
  */
 import { isOpenAt, resumesText } from "./call-center-hours";
 import type { KnowledgeSource, QueryKind } from "./model";
-import { planAddressText, SHIPPING_ASK_ADDRESS_START } from "./shipping";
+import { planAddressText, planStreetText, SHIPPING_ASK_ADDRESS_START } from "./shipping";
+import { SHIPPING_ASK_STREET } from "./shipping-fare";
 
 export type AnswerWhen = { kind: "open" } | { kind: "closed"; resumes: string } | { kind: "unknown" };
 
@@ -26,13 +27,16 @@ const LABELS: Readonly<Record<Exclude<QueryKind, "costo_envio">, string>> = {
 };
 
 /** `plan`: el plan anticonceptivos con que consulta, si es ese: dentro de CABA el envío es sin cargo (17/12). */
-export function closingText(pending: readonly QueryKind[], when: AnswerWhen, plan: string | null = null): string {
+/** `byCode`: el costo del envío lo calcula el código (19/12): se le pide la calle y la altura, y no se promete a nadie por el costo. */
+export function closingText(pending: readonly QueryKind[], when: AnswerWhen, plan: string | null = null, byCode = false): string {
   const end = when.kind === "open" ? " en breve." : when.kind === "closed" ? ` apenas retomemos, ${when.resumes}.` : ".";
   const labels = [...new Set(pending.flatMap((kind) => (kind === "costo_envio" ? [] : [LABELS[kind]])))];
   const cost = pending.includes("costo_envio");
   const list = labels.length <= 1 ? labels.join("") : `${labels.slice(0, -1).join(", ")} y ${labels[labels.length - 1]}`;
   const others = labels.length === 0 ? "" : `${list.charAt(0).toUpperCase()}${list.slice(1)} ${labels.length > 1 ? "te los" : labels[0] === LABELS.stock ? "te la" : "te lo"} confirma un compañero`;
   if (!cost) return others === "" ? "" : `${others}${end}`;
+  // Con el plan (revisión de Codex) se conserva el beneficio en CABA, y para afuera se pide lo mismo: el costo lo dice el agente.
+  if (byCode) { const ask = plan === null ? SHIPPING_ASK_STREET : planStreetText(plan); return others === "" ? ask : `${others}${end} ${ask}`; }
   const ask = plan === null ? SHIPPING_ASK_ADDRESS_START : planAddressText(plan);
   return others === "" ? `${ask} y un compañero te confirma el costo${end}` : `${others}. ${ask} y te confirma también el costo del envío${end}`;
 }
