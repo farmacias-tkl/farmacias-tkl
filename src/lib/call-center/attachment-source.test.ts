@@ -179,7 +179,7 @@ test("12. initialStorageFields (E5): sin ctx → NO_ORIGIN SOURCE_NOT_CAPTURED; 
 // ── Probe: forma enmascarada (E4) ────────────────────────────────────────────────────
 test("13. describeSourceUrlShape: solo tokens técnicos literales; sin filename/signed id/nombres/valores de query", () => {
   const u = `https://${HOST}/rails/active_storage/blobs/redirect/eyJfcmFpbHMiOnsiZGF0YSI6MTIzfX0--SENTINELsig/juanperez/12345/abcdef/receta%20SENTINEL_FILENAME.pdf?disposition=inline&X-AMZ-SIGNATURE=SENTINEL_QVAL&token=SENTINEL_TOKVAL&juanperez=1`;
-  const s = describeSourceUrlShape(u);
+  const s = describeSourceUrlShape(u, [HOST]);
   assert.equal(s.valid, true);
   if (!s.valid) return;
   assert.equal(s.scheme, "https");
@@ -191,6 +191,13 @@ test("13. describeSourceUrlShape: solo tokens técnicos literales; sin filename/
   for (const leak of ["SENTINEL", "juanperez", "receta", "eyJ", "inline", "token"]) {
     assert.ok(!json.includes(leak), `no debe filtrar ${leak}`);
   }
+});
+
+test("13a. describeSourceUrlShape: un host que no está en la lista de la configuración, o un esquema raro, no se copia", () => {
+  const s = describeSourceUrlShape(`https://5490000000000.${HOST}/x`, [HOST]);
+  assert.ok(s.valid); assert.equal(s.hostname, "otro"); assert.equal(JSON.stringify(s).includes("5490000000000"), false);
+  const t = describeSourceUrlShape("x5490000000000://a/b", []);
+  assert.ok(t.valid); assert.deepEqual([t.scheme, t.hostname], ["otro", "otro"]); assert.equal(JSON.stringify(t).includes("5490000000000"), false);
 });
 
 test("13b. describeSourceUrlShape: URL inválida → {valid:false,length} sin contenido", () => {
@@ -215,7 +222,7 @@ test("15. probe: loguea forma enmascarada (sin URL) y respeta el tope por instan
   assert.equal(logs.length, 5, "default PROBE_MAX=5");
   for (const l of logs) {
     assert.ok(l.startsWith("[attachment-source-probe]"));
-    assert.ok(!/SENTINEL|https:\/\//.test(l), "el log no contiene la URL ni partes sensibles");
+    assert.ok(!l.includes(HOST) && !/SENTINEL|https:\/\//.test(l), "el log no contiene la URL ni partes sensibles");
   }
   __resetAttachmentSourceStateForTests();
   const c = captureConsole(() => {

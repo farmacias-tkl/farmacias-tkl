@@ -245,9 +245,10 @@ export type SourceUrlShape =
 /**
  * Forma enmascarada de una URL: literal SOLO para la lista fija de segmentos/nombres técnicos;
  * todo otro segmento → "{num|hex|b64|other:len}", el último siempre "{file}"; query names fuera
- * de la lista → "{param}"; NUNCA valores de query, filename ni ids firmados.
+ * de la lista → "{param}"; el host solo si es uno de la configuración (el que manda Emozion es texto
+ * ajeno), y si no "otro"; NUNCA valores de query, filename ni ids firmados.
  */
-export function describeSourceUrlShape(u: string): SourceUrlShape {
+export function describeSourceUrlShape(u: string, allowedHosts: readonly string[] = []): SourceUrlShape {
   const length = typeof u === "string" ? u.length : 0;
   let url: URL;
   try { url = new URL(u); } catch { return { valid: false, length }; }
@@ -256,8 +257,8 @@ export function describeSourceUrlShape(u: string): SourceUrlShape {
   const queryKeys = [...new Set([...url.searchParams.keys()].map((k) => QUERY_NAME_BY_LOWER.get(k.toLowerCase()) ?? "{param}"))];
   return {
     valid: true,
-    scheme: url.protocol.replace(/:$/, ""),
-    hostname: url.hostname,
+    scheme: url.protocol === "https:" ? "https" : url.protocol === "http:" ? "http" : "otro",
+    hostname: allowedHosts.includes(url.hostname) ? url.hostname : "otro",
     pathPattern: "/" + masked.join("/"),
     queryKeys,
     hasUserinfo: Boolean(url.username || url.password),
@@ -285,10 +286,11 @@ export function isProbeActive(env: Env, now: Date): boolean {
 export function maybeProbeSourceUrls(eventId: string, rawAttachments: unknown, env: Env = process.env, now: Date = new Date()): boolean {
   try {
     if (!isProbeActive(env, now) || !Array.isArray(rawAttachments)) return false;
+    const allowed = getAllowedHosts(env);
     const shapes = rawAttachments
       .map((a) => (a && typeof a === "object" && !Array.isArray(a) ? (a as Record<string, unknown>).data_url : undefined))
       .filter((d): d is string => typeof d === "string" && d.length > 0)
-      .map((d) => describeSourceUrlShape(d));
+      .map((d) => describeSourceUrlShape(d, allowed));
     if (shapes.length === 0) return false;
     probeCount++;
     console.log("[attachment-source-probe]", JSON.stringify({ eventId, attachmentCount: rawAttachments.length, shapes }));

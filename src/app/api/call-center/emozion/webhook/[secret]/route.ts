@@ -303,7 +303,7 @@ export async function POST(req: NextRequest, { params }: { params: { secret: str
     });
     eventId = ev.id;
     // Solo códigos y números internos (webhook-log.ts): ni el motivo, ni el identificador del mensaje, ni lo recibido.
-    console.log("[emozion-webhook]", receivedLogLine({ eventId: ev.id, eventType, externalConversationId, externalMessageId, status }, SUPPORTED_EVENTS));
+    console.log("[emozion-webhook]", receivedLogLine({ eventId: ev.id, eventType, externalMessageId, status }, SUPPORTED_EVENTS));
   } catch (e) {
     // No se pudo ni persistir → 5xx para que Emozion reintente (única red de seguridad).
     // B6.3-C2b: código seguro, NUNCA e.message (Prisma incluye los args: payload con PII y
