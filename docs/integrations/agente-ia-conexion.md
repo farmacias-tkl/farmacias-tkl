@@ -106,8 +106,12 @@ momento de preguntar). Es la misma regla que frena la evaluación (`eval/assembl
      para descartar el mensaje: no queda ningún registro de decisión, el trabajo sigue anotado y
      pasa al final de la cola. Después de un mensaje se espera un instante (hasta 1,2 segundos) a
      que la ingesta termine, que es lo normal; el barrido no espera, vuelve en la pasada siguiente.
-     Un aviso de entrega (`message_updated`) no cuenta: no trae nada que cambie una decisión. El
-     barrido informa cuántas conversaciones dejó para después por esto (`behind`).
+     Un aviso de entrega (`message_updated`) no cuenta: no trae nada que cambie una decisión.
+     Tampoco cuenta un evento que la ingesta sí procesó (tiene su hora de procesado, que solo se
+     escribe al aplicar su efecto) y quedó figurando con error: hasta el 20/12 una segunda
+     ejecución podía marcar así un evento ya procesado. Uno que falló sin haberse procesado nunca
+     sigue contando. El barrido informa cuántas conversaciones dejó para después por esto
+     (`behind`).
      **Lo que se leyó antes de una espera no vale después de ella.** Si hubo que esperar y la base
      se puso al día, la conversación se lee de nuevo (la ingesta pudo aplicar una pausa, una
      persona u otro mensaje), y la autorización de cada salida al modelo (el agente prendido y la

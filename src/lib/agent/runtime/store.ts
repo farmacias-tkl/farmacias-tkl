@@ -101,8 +101,12 @@ const HELD_MARK = `((e.payload -> '${AGENT_MARKER_KEY}' ->> 'paused') = 'true' O
  * entrando y los que fallaron (pueden reintentarse durante ese mismo plazo). Mientras haya uno, la
  * base está ATRASADA respecto de lo que ya se recibió: puede faltarle una pausa, una persona
  * asignada, un cierre o un mensaje. Un aviso de entrega no cuenta: no trae nada que cambie una decisión.
+ * Tampoco cuenta un evento que la ingesta sí procesó (tiene su hora de procesado: solo se escribe al aplicar su
+ * efecto) y que quedó figurando con error porque otra ejecución lo encontró ya sin contenido. Uno que falló sin
+ * haberse procesado nunca, o que está entrando, sí cuenta.
  */
 const UNPROCESSED_EVENTS = (conversation: string) => `e."externalConversationId" = ${conversation} AND e.status IN ('RECEIVED', 'ERROR')
+  AND e."processedAt" IS NULL
   AND e."eventType" <> 'message_updated' AND e."receivedAt" > ${NOW} - interval '${MARKER_SCAN_HOURS} hours'`;
 /**
  * La base no está al día con lo que ya se recibió de esa conversación: no se decide ni sale nada

@@ -1532,6 +1532,32 @@ async function main() {
       const t = await turns("dc1");
       assert.equal(t.length, 1); assert.equal(t[0].triggerMessageId, m); assert.equal(t[0].status, "DECIDIDO");
     });
+    await check("un evento que la ingesta sí procesó y quedó marcado con error (los PAYLOAD_MISSING de producción) no deja la base atrasada; uno que falló de verdad y uno que está entrando sí", async () => {
+      await settle();
+      // Procesado y después degradado por otra ejecución: tiene su hora de procesado y ya no tiene contenido. La base está al día.
+      await open("dc1p"); const m = await say("dc1p", "CUSTOMER", 58, PROMO);
+      await eventOf("ev-dc1p", "dc1p", "conversation_updated", "ERROR");
+      await x(`UPDATE "WebhookEvent" SET "processedAt" = timezone('utc', now()), payload = NULL, attempts = 2, error = 'processor.tx|ProcessError|PAYLOAD_MISSING|' WHERE id = 'ev-dc1p'`);
+      const calls = tapped(async () => {});
+      const r = await runConversation("dc1p", workerFor("dc1p", production({ model: calls.model })));
+      assert.ok(r.ran && !r.behind);
+      assert.ok(calls.out.calls > 0);
+      const t = await turns("dc1p");
+      assert.equal(t.length, 1); assert.equal(t[0].triggerMessageId, m);
+      // Falló de verdad (nunca se procesó, sin contenido), o está entrando: la base sigue atrasada y nadie decide.
+      for (const [conv, n, status] of [["dc1q", 58, "ERROR"], ["dc1r", 58, "RECEIVED"]] as const) {
+        await open(conv); await say(conv, "CUSTOMER", n, PROMO);
+        await eventOf(`ev-${conv}`, conv, "conversation_updated", status);
+        if (status === "ERROR") await x(`UPDATE "WebhookEvent" SET payload = NULL, attempts = 1, error = 'processor.tx|ProcessError|PAYLOAD_MISSING|' WHERE id = $1`, `ev-${conv}`);
+        const before = calls.out.calls;
+        const held = await runConversation(conv, workerFor(conv, production({ model: calls.model })));
+        assert.equal(held.ran && held.behind, true, status);
+        assert.equal(calls.out.calls, before, status);
+        assert.deepEqual(await turns(conv), [], status);
+        // Para que no quede frenando lo que sigue.
+        await x(`UPDATE "WebhookEvent" SET status = 'PROCESSED', "processedAt" = timezone('utc', now()), payload = NULL WHERE id = $1`, `ev-${conv}`);
+      }
+    });
     await check("un aviso de entrega sin procesar no atrasa nada: no trae nada que cambie una decisión", async () => {
       await settle();
       await open("dc1b"); await say("dc1b", "CUSTOMER", 58, PROMO);
