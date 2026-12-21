@@ -52,7 +52,8 @@ function world(over: Partial<World>): { w: World; deps: ProductionDeps } {
   const call = async () => { w.modelCalls++; return { ok: true } as never; };
   const deps: ProductionDeps = {
     db: db as never, env: { VERCEL_ENV: "production", AGENT_RUNTIME_MODE: "sombra" }, now: () => NOW, enteredAt: NOW,
-    model: () => ({ classify: call, draft: call, verify: call, extract: call }) as never,
+    // Cada llamada que sale queda anotada, como hace el modelo real; una que no llegó a salir, no.
+    model: (_id, record) => { const sent = async () => { await record({} as never); return call(); }; return { classify: sent, draft: sent, verify: sent, extract: sent } as never; },
     recorder: () => async () => undefined,
     knowledge: async () => ({ source: null, branchNames: {} }),
     geo: () => ({
@@ -140,6 +141,22 @@ test("si el agente se apagó y se volvió a prender entre dos salidas, esa decis
   await context.deps.model.classify({} as never);
   await context.deps.geo.locate(PLACE);
   assert.equal(w.modelCalls, 1); assert.equal(w.mapCalls, 0); assert.equal(context.stopped(), "SWITCHED_OFF");
+});
+
+test("un pedido que no llegó a salir no cuenta como gasto aunque después falle la lectura", async () => {
+  const { w, deps } = world({});
+  deps.model = () => ({ classify: async () => { w.modelCalls++; return { ok: false, failure: "error", usage: null }; } }) as never;
+  const worker = workerFor("c1", deps);
+  const first = await worker.context({ token: "permiso" });
+  assert.ok(!("off" in first));
+  await first.deps.model.classify({} as never);
+  const second = await worker.context({ token: "permiso" });
+  assert.ok(!("off" in second));
+  const db = deps.db as unknown as { $queryRawUnsafe(sql: string): Promise<unknown> };
+  const read = db.$queryRawUnsafe.bind(db);
+  db.$queryRawUnsafe = async (sql: string) => { if (/LEFT JOIN "AgentConversationState"/.test(sql)) throw new Error("se cortó"); return read(sql); };
+  await second.deps.model.classify({} as never);
+  assert.equal(second.spentThenFailed?.(), false);
 });
 
 test("la lectura de control falla en el recálculo después de que la primera vuelta gastó: queda a la vista para contar el intento", async () => {

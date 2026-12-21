@@ -118,15 +118,10 @@ export function workerFor(conversationId: string, p: ProductionDeps, seen?: Seen
     const write = p.recorder(mode === "sombra" ? "sombra" : null);
     // Un error al registrar no corta la decisión en curso, pero no sale ninguna llamada más: no se gasta sin dejar registro.
     // Una llamada que salió y no se pudo anotar: no sale ninguna más, y queda contada en la decisión para el tope del día.
-    const record: ModelCallRecorder = async (call) => { try { await write(call); } catch { recordFailed = true; unrecorded++; } };
-    const real = p.model(conversationId, record);
-    if (real === null) throw new ModelUnavailable();
-    // Cada llamada que de verdad sale (ya pasó todos los controles) queda contada.
-    const inner = { ...real } as Record<string, unknown>;
-    for (const task of ["classify", "draft", "verify", "extract", "understand", "compose"] as const) {
-      const call = real[task] as ((i: unknown) => Promise<unknown>) | undefined;
-      if (typeof call === "function") inner[task] = (i: unknown) => { sent++; return call.call(real, i); };
-    }
+    // Cada llamada que llegó al servicio se anota (model/anthropic.ts); un pedido que no llegó a salir, no. Esa es la cuenta.
+    const record: ModelCallRecorder = async (call) => { sent++; try { await write(call); } catch { recordFailed = true; unrecorded++; } };
+    const inner = p.model(conversationId, record);
+    if (inner === null) throw new ModelUnavailable();
     // La lista de obras sociales que recibe el filtro en este turno: la aprobación se pide para esta, no para la que esté vigente al preguntar.
     const insurers = knowledge.source === null ? null : insurersFingerprint(knowledge.source.insurers);
     const leakGate = async (): Promise<LeakState> => {
@@ -175,7 +170,7 @@ export function workerFor(conversationId: string, p: ProductionDeps, seen?: Seen
       if (state !== "ok") stopped = state;
       return state === "ok";
     };
-    const model = guardModel(inner as unknown as AgentModel, { now: p.now, deadline, callMaxMs: CALL_MAX_MS, recordFailed: () => recordFailed, allowed });
+    const model = guardModel(inner, { now: p.now, deadline, callMaxMs: CALL_MAX_MS, recordFailed: () => recordFailed, allowed });
     const maps = uses !== null ? p.geo() : null;
     // Antes de cada consulta al mapa, lo mismo que antes de cada llamada al modelo y que los usos del mapa sigan como
     // cuando empezó la decisión. Los usos, el agente prendido, la pausa y el permiso salen de una sola lectura, la
@@ -267,9 +262,14 @@ async function purgeExpired(p: Pick<ProductionDeps, "db" | "now">): Promise<{ pu
  * Fuera del despliegue de producción no se toca la base.
  */
 export async function sweep(p: ProductionDeps, options: { limit: number }): Promise<SweepResult> {
-  if (p.env.VERCEL_ENV !== "production") return NOTHING;
+  return (await sweepCounting(p, options)).result;
+}
+
+/** El barrido, y de las conversaciones que miró cuántas siguen con trabajo al terminar, por cualquier motivo. */
+async function sweepCounting(p: ProductionDeps, options: { limit: number }): Promise<{ result: SweepResult; left: number }> {
+  if (p.env.VERCEL_ENV !== "production") return { result: NOTHING, left: 0 };
   const cleaned = await purgeExpired(p);
-  if (cleaned === null) return NOTHING;
+  if (cleaned === null) return { result: NOTHING, left: 0 };
   const { purged, current } = cleaned;
   const mode = effectiveMode(runtimeMode(p.env), current?.config ?? null);
   // Los avisos que se perdieron entre la ingesta y la cola: se anotan los que están dentro del plazo. Apagado por la
@@ -280,7 +280,7 @@ export async function sweep(p: ProductionDeps, options: { limit: number }): Prom
     try { recovered = (await recoverLostNotes(p.db, { maxAgeMinutes: mode === "apagado" || !current?.config ? null : current.config.maxAgeMinutes, limit: MARKERS_PER_SWEEP })).noted; }
     catch { console.error("[agent-runtime] no se pudieron mirar los avisos perdidos"); }
   }
-  if (mode === "apagado") return { ...NOTHING, purged };
+  if (mode === "apagado") return { result: { ...NOTHING, purged }, left: 0 };
   const deadline = p.enteredAt.getTime() + RUN_BUDGET_MS - 2 * CALL_MAX_MS;
   // Un mensaje del cliente cuyo aviso se perdió entre la ingesta y la cola: se encuentra acá.
   if (current?.config) await requeueUnnoted(p.db, current.config.maxAgeMinutes);
@@ -291,11 +291,12 @@ export async function sweep(p: ProductionDeps, options: { limit: number }): Prom
     // El barrido no espera a una base atrasada: vuelve solo en la pasada siguiente.
     const outcome = await runConversation(id, { ...workerFor(id, p), patient: false });
     if (!outcome.ran) { if (outcome.reason === "off") break; continue; }
-    ran++; turns += outcome.turns; if (outcome.failed) failed++;
-    // Quedó para después: la base estaba atrasada, o se le acabó el tiempo antes de cerrar nada.
-    if (outcome.behind === true || (outcome.turns === 0 && outcome.skipped === 0 && !outcome.failed)) behind++;
+    ran++; turns += outcome.turns; if (outcome.failed) failed++; if (outcome.behind === true) behind++;
   }
-  return { mode, pending: ids.length, ran, turns, failed, purged, recovered, behind };
+  // Las que siguen con trabajo después de esta pasada, por el motivo que sea (atrasada, sin tiempo, una falla, otro mensaje).
+  const left = ids.length === 0 ? 0 : Number((await p.db.$queryRawUnsafe<Array<{ n: unknown }>>(
+    `SELECT count(*) AS n FROM "AgentConversationState" WHERE "conversationId" = ANY($1::text[]) AND "dirtySeq" > "doneSeq"`, ids))[0]?.n ?? 0);
+  return { result: { mode, pending: ids.length, ran, turns, failed, purged, recovered, behind }, left };
 }
 
 const countsOf = ({ mode: _mode, ...counts }: SweepResult): Record<string, number> => counts;
@@ -310,8 +311,8 @@ export const canStillDecide = (enteredAt: Date, now: Date): boolean => now.getTi
  */
 async function sweepWithTurn(p: ProductionDeps, turn: string, limit: number): Promise<SweepResult> {
   try {
-    const result = await sweep(p, { limit });
-    await finishSweep(p.db, turn, countsOf(result), result.pending > result.ran || result.behind > 0).catch(() => {});
+    const { result, left } = await sweepCounting(p, { limit });
+    await finishSweep(p.db, turn, { ...countsOf(result), left }, left > 0 || result.failed > 0).catch(() => {});
     return result;
   } catch (e) { await finishSweep(p.db, turn, null).catch(() => {}); throw e; }
 }

@@ -2171,6 +2171,12 @@ async function main() {
       assert.ok(r !== "busy" && r.pending === 1 && r.turns === 0, JSON.stringify(r));
       assert.equal((await turnRow()).status, "PARTIAL");
       await x(`DELETE FROM "WebhookEvent" WHERE id = 'ev-pp1'`);
+      // Una falla técnica deja la conversación pendiente: tampoco es SUCCESS.
+      await age(400); await open("pp2"); await say("pp2", "CUSTOMER", 58, PROMO);
+      const broken = production({ model: () => { throw new Error("se cayó"); } });
+      const r2 = await sweepOnSchedule(broken, { limit: 10 });
+      assert.ok(r2 !== "busy" && r2.failed >= 1, JSON.stringify(r2));
+      assert.equal((await turnRow()).status, "PARTIAL");
     });
     await check("sin margen de tiempo no se gasta el turno; apagado por la variable, o fuera de producción, un evento no toca la base", async () => {
       await age(400); const before = await turnRow();
