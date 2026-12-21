@@ -115,6 +115,7 @@ export default async function CallCenterPage({
         sealed={sealed}
         sort={sort}
         stuck={stuck}
+        page={pageInfo.page}
         statuses={STATUS_ORDER.map((s) => ({ value: s, label: STATUS_META[s].label }))}
         operators={operatorOptions(accounts, operator)}
       />

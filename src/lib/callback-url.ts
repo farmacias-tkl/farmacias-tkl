@@ -64,11 +64,15 @@ export function loginHref(path: string): string {
 }
 
 /**
- * Destino después de entrar. Con una ruta interna pedida, esa. Sin ella, el de siempre:
+ * Destino después de entrar. Con una ruta interna pedida, esa, sin lo buscado en la bandeja (pathToReturn). Sin ella, el de siempre:
  * Dirección al dashboard ejecutivo y el resto a la plataforma.
  */
 export function afterLoginTarget(callbackUrl: string | null | undefined, isOwner: boolean): string {
-  return internalCallbackUrl(callbackUrl) ?? (isOwner ? "/executive" : "/dashboard");
+  const path = internalCallbackUrl(callbackUrl);
+  if (path === null) return isOwner ? "/executive" : "/dashboard";
+  // Un enlace al login armado antes de cerrar la búsqueda puede traer lo buscado en la vuelta: tampoco se pide con eso.
+  const url = new URL(path, "http://interno.invalid");
+  return pathToReturn(url.pathname, url.search);
 }
 
 /**

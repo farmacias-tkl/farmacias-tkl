@@ -15,13 +15,15 @@ interface Props {
   sort: InboxSort;
   /** Filtro "Trabados en el bot" activo. */
   stuck: boolean;
+  /** La página que se está mostrando. */
+  page: number;
   statuses: Array<{ value: string; label: string }>;
   operators: Array<{ value: string; label: string }>;
 }
 
-/** Una bandeja: lo buscado, los filtros y el orden. La página no: cualquier cambio vuelve a la primera. */
-interface View { status: string | null; operator: string | null; q: string | null; sort: InboxSort; stuck: boolean }
-const viewKey = (v: View) => JSON.stringify([v.status, v.operator, v.q, v.sort, v.stuck]);
+/** Una bandeja: lo buscado, los filtros, el orden y la página. Cualquier cambio desde acá vuelve a la primera. */
+interface View { status: string | null; operator: string | null; q: string | null; sort: InboxSort; stuck: boolean; page: number }
+const viewKey = (v: View) => JSON.stringify([v.status, v.operator, v.q, v.sort, v.stuck, v.page]);
 
 /** Pausa al escribir antes de buscar sola. Con Enter busca en el momento. */
 const SEARCH_DELAY_MS = 500;
@@ -33,7 +35,7 @@ const control = "h-9 rounded-lg border border-gray-300 bg-white text-[13px] text
 // filtro anterior). Lo buscado va cerrado: puede ser el nombre o el teléfono de un cliente. Cualquier
 // cambio vuelve a la página 1. Sin JavaScript es un formulario común, con su botón; manda el texto en el
 // cuerpo y vuelve a la bandeja con la búsqueda cerrada.
-export default function InboxFilters({ status, operator, q, sealed, sort, stuck, statuses, operators }: Props) {
+export default function InboxFilters({ status, operator, q, sealed, sort, stuck, page, statuses, operators }: Props) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [text, setText] = useState(q ?? "");
@@ -41,10 +43,11 @@ export default function InboxFilters({ status, operator, q, sealed, sort, stuck,
   const [failed, setFailed] = useState(false);
   const turns = useRef(latestOnly()).current;
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const form = useRef<HTMLFormElement>(null);
   // La bandeja que se está mostrando, la última que se pidió desde acá (texto, filtros y orden juntos) y las
   // anteriores que todavía pueden estar cargando.
-  const shown = useRef<View>({ status, operator, q, sort, stuck });
-  shown.current = { status, operator, q, sort, stuck };
+  const shown = useRef<View>({ status, operator, q, sort, stuck, page });
+  shown.current = { status, operator, q, sort, stuck, page };
   const latest = useRef<View>(shown.current);
   const sent = useRef(new Set<string>());
   const here = viewKey(shown.current);
@@ -77,16 +80,18 @@ export default function InboxFilters({ status, operator, q, sealed, sort, stuck,
     window.addEventListener("popstate", onHistory);
     return () => window.removeEventListener("popstate", onHistory);
   }, [turns]);
-  // Elegir un enlace a otra pantalla (abrir una conversación) ya es salir, aunque tarde en cargar: la búsqueda
-  // que se estaba preparando no puede salir después y traer de vuelta la bandeja. Abrirlo en otra pestaña no es salir.
+  // Elegir un enlace de afuera del buscador (abrir una conversación, otra página de la bandeja) ya es irse, aunque
+  // tarde en cargar: la búsqueda que se estaba preparando no puede salir después y llevar a otro lado. Lo escrito
+  // sin buscar vuelve a ser lo que se ve. Abrirlo en otra pestaña no es irse.
   useEffect(() => {
     const onLeave = (e: MouseEvent) => {
       if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
       const link = e.target instanceof Element ? e.target.closest("a") : null;
-      if (link === null || !link.href || (link.target !== "" && link.target !== "_self") || link.pathname === window.location.pathname) return;
+      if (link === null || !link.href || (link.target !== "" && link.target !== "_self") || form.current?.contains(link)) return;
       if (timer.current) clearTimeout(timer.current);
       turns.cancel();
       setSealing(false);
+      setText(shown.current.q ?? "");
     };
     document.addEventListener("click", onLeave, true);
     return () => document.removeEventListener("click", onLeave, true);
@@ -114,7 +119,7 @@ export default function InboxFilters({ status, operator, q, sealed, sort, stuck,
     if (timer.current) clearTimeout(timer.current);
     sent.current.add(viewKey(latest.current));
     // Parte de lo último que se pidió, no de lo que se ve: un filtro recién elegido puede no haber llegado todavía.
-    const target: View = { ...latest.current, ...next, q: nextQ };
+    const target: View = { ...latest.current, ...next, q: nextQ, page: 1 };
     latest.current = target;
     setFailed(false);
     const open = (search: string | null) => {
@@ -150,6 +155,7 @@ export default function InboxFilters({ status, operator, q, sealed, sort, stuck,
 
   return (
     <form
+      ref={form}
       method="post"
       action="/api/call-center/search"
       role="search"

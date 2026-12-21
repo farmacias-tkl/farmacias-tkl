@@ -75,6 +75,12 @@ test("lo buscado en un enlace viejo de la bandeja no se copia a la dirección de
   assert.equal(pathToReturn("/call-center", ""), "/call-center");
 });
 
+test("un enlace al login guardado antes, con lo buscado en la vuelta: después de entrar no se pide con eso", () => {
+  assert.equal(afterLoginTarget("/call-center?status=PENDIENTE&q=ana&page=2", false), "/call-center?status=PENDIENTE&page=2");
+  assert.equal(afterLoginTarget("/call-center?q=1100000000", true), "/call-center");
+  assert.equal(afterLoginTarget("/call-center/agente/probar?q=algo", false), "/call-center/agente/probar?q=algo");
+});
+
 test("el buscador sin sesión: nunca se reenvía el pedido al login", () => {
   assert.equal(searchWithoutSession("/api/call-center/search", "application/json"), 401);
   assert.equal(searchWithoutSession("/api/call-center/search", null), 401);
