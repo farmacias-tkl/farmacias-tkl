@@ -2058,17 +2058,20 @@ async function main() {
     const turnRow = async () => (await q<{ status: string; ms: number | null; rows: number | null; w: Record<string, number> | null }>(`SELECT status::text AS status, "durationMs" AS ms, "rowsProcessed" AS rows, warnings AS w FROM "SyncLog" WHERE id = '${SWEEP_ROW}'`))[0];
     const age = (seconds: number) => x(`UPDATE "SyncLog" SET "createdAt" = timezone('utc', now()) - ($1::int * interval '1 second') WHERE id = '${SWEEP_ROW}'`, seconds);
     await check("el turno del barrido: de muchos que llegan a la vez gana uno, dentro de los cinco minutos no hay otro, y usa siempre la misma fila", async () => {
-      const race = async () => (await Promise.all(Array.from({ length: 12 }, () => claimSweep(root, 300)))).filter((t) => t !== null).length;
+      const race = async () => (await Promise.all(Array.from({ length: 12 }, () => claimSweep(root, "WEBHOOK", 300)))).filter((t) => t !== null).length;
       assert.equal(await race(), 1, "la primera vez, sin fila");
       assert.equal(await race(), 0, "recién tomado");
       await age(295); assert.equal(await race(), 0, "a los 4:55");
       await age(300); assert.equal(await race(), 1, "a los cinco minutos");
       assert.equal(await n(`SELECT count(*) AS n FROM "SyncLog" WHERE source = 'EMOZION' AND id = '${SWEEP_ROW}'`), 1);
       assert.equal((await turnRow()).status, "PARTIAL");
+      const by = async () => (await q<{ t: string }>(`SELECT "triggeredBy"::text AS t FROM "SyncLog" WHERE id = '${SWEEP_ROW}'`))[0].t;
+      assert.equal(await by(), "WEBHOOK");
+      await age(400); assert.ok(await claimSweep(root, "CRON", 300)); assert.equal(await by(), "CRON", "queda a la vista quién barrió");
     });
     await check("un barrido que termina tarde no pisa lo que anotó el turno siguiente", async () => {
-      await age(400); const old = await claimSweep(root, 300);
-      await age(400); const next = await claimSweep(root, 300);
+      await age(400); const old = await claimSweep(root, "WEBHOOK", 300);
+      await age(400); const next = await claimSweep(root, "WEBHOOK", 300);
       assert.ok(old !== null && next !== null && old !== next);
       await finishSweep(root, next, { turns: 7 });
       await finishSweep(root, old, null);
@@ -2119,7 +2122,7 @@ async function main() {
       const row = await turnRow(); assert.equal(row.status, "ERROR"); assert.equal(row.w, null);
       await age(400); assert.ok(await sweepOnEvent(production(), { limit: 10 }));
     });
-    await check("un barrido que se quedó sin tiempo antes de decidir nada no cuenta: el evento siguiente recupera lo pendiente", async () => {
+    await check("un barrido que se quedó sin tiempo antes de decidir nada no adelanta el siguiente: queda pendiente para el turno de cinco minutos después, y la hora del turno es la real", async () => {
       await settle(); await age(400); await open("st1"); await say("st1", "CUSTOMER", 58, PROMO);
       // Entra con margen y se le va el tiempo mientras prepara la cola.
       let gone = false;
@@ -2127,9 +2130,12 @@ async function main() {
       const late = production({ db: slow as never, enteredAt: new Date(clock.getTime() - 20_000), now: () => new Date(clock.getTime() + (gone ? 5_000 : 0)) });
       const first = await sweepOnEvent(late, { limit: 10 });
       assert.equal(first?.pending, 1); assert.equal(first?.ran, 0);
+      assert.equal(await sweepOnEvent(production(), { limit: 10 }), null, "no se repite la limpieza ni la recuperación enseguida");
+      const since = (await q<{ s: number }>(`SELECT extract(epoch FROM timezone('utc', now()) - "createdAt")::int AS s FROM "SyncLog" WHERE id = '${SWEEP_ROW}'`))[0].s;
+      assert.ok(since < 60, `el turno figura empezado hace ${since} s`);
+      await age(301);
       const second = await sweepOnEvent(production(), { limit: 10 });
       assert.equal(second?.turns, 1); assert.equal((await turns("st1"))[0].status, "DECIDIDO");
-      assert.equal(await sweepOnEvent(production(), { limit: 10 }), null);
     });
     await check("la última lectura falla un instante: no sale nada, y el mensaje queda pendiente en vez de darse por visto", async () => {
       await settle(); await open("lf1"); await say("lf1", "CUSTOMER", 58, PROMO);
@@ -2142,6 +2148,16 @@ async function main() {
       broken = false;
       await runConversation("lf1", workerFor("lf1", production({ db: flaky, model: calls.model })));
       assert.ok(calls.out.calls >= 2); assert.equal((await turns("lf1"))[0].status, "DECIDIDO");
+    });
+    await check("la última lectura falla una y otra vez DESPUÉS de una llamada: el intento queda contado y el mensaje deja de gastar al tercero", async () => {
+      await settle(); await open("lf2"); await say("lf2", "CUSTOMER", 58, PROMO);
+      let broken = false;
+      const flaky = { $queryRawUnsafe: (sql: string, ...a: unknown[]) => { if (broken && / AS newer\b/.test(sql)) throw new Error("se cortó"); return root.$queryRawUnsafe(sql, ...a); }, $executeRawUnsafe: (sql: string, ...a: unknown[]) => root.$executeRawUnsafe(sql, ...a), $transaction: (fn: Parameters<RuntimeRoot["$transaction"]>[0]) => root.$transaction(fn) };
+      const calls = tapped(async (c) => { if (c >= 1) broken = true; });
+      for (let i = 0; i < 6; i++) { broken = false; await runConversation("lf2", workerFor("lf2", production({ db: flaky, model: calls.model }))); }
+      assert.ok(calls.out.calls <= 3, `salieron ${calls.out.calls} llamadas`);
+      const t = await turns("lf2");
+      assert.equal(t.length, 1); assert.equal(t[0].checkReason, "ATTEMPTS");
     });
     await check("sin margen de tiempo no se gasta el turno; apagado por la variable, o fuera de producción, un evento no toca la base", async () => {
       await age(400); const before = await turnRow();

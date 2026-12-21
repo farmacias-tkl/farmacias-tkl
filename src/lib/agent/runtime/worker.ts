@@ -77,6 +77,8 @@ export interface TurnContext {
   stopped(): Stop | null;
   /** Cuántas llamadas al modelo de este contexto salieron y no se pudieron anotar en el registro de consumo. */
   unrecorded?(): number;
+  /** ¿Falló la lectura de control después de que ya había salido alguna llamada con este contexto? */
+  spentThenFailed?(): boolean;
 }
 
 export type LeakState = "ok" | "LEAK_GATE" | "LEAK_GATE_ERROR" | "SWITCHED_OFF";
@@ -419,7 +421,10 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
           // al proceso una y otra vez; una postergación no se repite sola: mientras la base siga atrasada la corrida siguiente
           // frena antes de llamar al modelo, y para postergarse otra vez después de llamarlo tiene que entrar otro evento en
           // el medio de esa decisión. Lo que se gastó queda anotado y cuenta contra el tope del día.
-          if (counted) { try { await undoAttempt(w.db, conversationId, token, attemptOn); } catch { /* queda contado */ } }
+          // Salvo que la postergación venga de una lectura de control que falló después de gastar: eso sí se puede repetir
+          // solo, sin otro evento. Queda contado, y termina en el límite de intentos en vez de gastar de nuevo sin fin.
+          const spent = used.some((c) => c.spentThenFailed?.() === true);
+          if (counted && !spent) { try { await undoAttempt(w.db, conversationId, token, attemptOn); } catch { /* queda contado */ } }
           try { await postpone(w.db, conversationId, token); } catch { /* queda donde estaba */ }
           break;
         }

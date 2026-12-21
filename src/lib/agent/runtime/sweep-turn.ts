@@ -22,26 +22,25 @@ export const SWEEP_SECONDS = 5 * 60;
 
 const NOW = "timezone('utc', now())";
 
-/** Toma el turno si el último barrido empezó hace `gapSeconds` o más. Devuelve la marca de ese turno, o `null` si no toca. */
-export async function claimSweep(db: RuntimeDb, gapSeconds: number = SWEEP_SECONDS): Promise<string | null> {
+/** Toma el turno (`by`: quién lo pide, la tarea o un evento) si el último barrido empezó hace `gapSeconds` o más. Devuelve la marca de ese turno, o `null` si no toca. */
+export async function claimSweep(db: RuntimeDb, by: "CRON" | "WEBHOOK", gapSeconds: number = SWEEP_SECONDS): Promise<string | null> {
   const turn = randomUUID();
   const rows = await db.$queryRawUnsafe<Array<{ id: string }>>(
     `INSERT INTO "SyncLog" AS s (id, source, status, message, "syncDate", "triggeredBy", "createdAt")
-     VALUES ('${SWEEP_ROW}', 'EMOZION', 'PARTIAL', $1, ${NOW}::date, 'WEBHOOK', ${NOW})
-     ON CONFLICT (id) DO UPDATE SET status = 'PARTIAL', message = $1, "rowsProcessed" = NULL, warnings = NULL, "durationMs" = NULL, "syncDate" = EXCLUDED."syncDate", "createdAt" = EXCLUDED."createdAt"
+     VALUES ('${SWEEP_ROW}', 'EMOZION', 'PARTIAL', $1, ${NOW}::date, $3::"SyncTrigger", ${NOW})
+     ON CONFLICT (id) DO UPDATE SET status = 'PARTIAL', message = $1, "rowsProcessed" = NULL, warnings = NULL, "durationMs" = NULL, "syncDate" = EXCLUDED."syncDate", "triggeredBy" = EXCLUDED."triggeredBy", "createdAt" = EXCLUDED."createdAt"
      WHERE s."createdAt" <= ${NOW} - ($2::int * interval '1 second')
-     RETURNING s.id`, turn, gapSeconds);
+     RETURNING s.id`, turn, gapSeconds, by);
   return rows.length === 0 ? null : turn;
 }
 
 /**
- * Cómo terminó ese turno: solo cantidades. `null`: falló. `giveBack`: no llegó a hacer nada, el turno
- * queda libre para el que siga. Si otro barrido ya tomó el turno siguiente, no toca nada.
+ * Cómo terminó ese turno: solo cantidades. `null`: falló. `PARTIAL`: había conversaciones pendientes y
+ * no llegó a decidir ninguna; quedan para el turno siguiente. La hora del turno no se toca. Si otro barrido ya tomó el turno siguiente, no toca nada.
  */
-export async function finishSweep(db: RuntimeDb, turn: string, counts: Readonly<Record<string, number>> | null, giveBack = false): Promise<void> {
+export async function finishSweep(db: RuntimeDb, turn: string, counts: Readonly<Record<string, number>> | null, unfinished = false): Promise<void> {
   await db.$executeRawUnsafe(
-    `UPDATE "SyncLog" SET status = $2::"SyncStatus", "rowsProcessed" = $3::int, warnings = $4::jsonb, "durationMs" = GREATEST(0, (extract(epoch FROM ${NOW} - "createdAt") * 1000)::int),
-       "createdAt" = CASE WHEN $5::boolean THEN "createdAt" - ($6::int * interval '1 second') ELSE "createdAt" END
+    `UPDATE "SyncLog" SET status = $2::"SyncStatus", "rowsProcessed" = $3::int, warnings = $4::jsonb, "durationMs" = GREATEST(0, (extract(epoch FROM ${NOW} - "createdAt") * 1000)::int)
      WHERE id = '${SWEEP_ROW}' AND message = $1`,
-    turn, counts === null ? "ERROR" : giveBack ? "PARTIAL" : "SUCCESS", counts?.turns ?? null, counts === null ? null : JSON.stringify(counts), giveBack, SWEEP_SECONDS);
+    turn, counts === null ? "ERROR" : unfinished ? "PARTIAL" : "SUCCESS", counts?.turns ?? null, counts === null ? null : JSON.stringify(counts));
 }
