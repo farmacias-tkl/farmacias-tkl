@@ -93,6 +93,9 @@ export default function InboxFilters({ status, operator, q, sealed, sort, stuck,
       if (timer.current) clearTimeout(timer.current);
       turns.cancel();
       setSealing(false);
+      // Lo cancelado no cuenta como pedido: escribirlo de nuevo lo busca.
+      sent.current.clear();
+      latest.current = shown.current;
       setText(shown.current.q ?? "");
     };
     document.addEventListener("click", onLeave, true);

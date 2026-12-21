@@ -2,6 +2,9 @@ const { PHASE_PRODUCTION_BUILD } = require("next/constants");
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  // La barra final la saca el middleware, que limpia antes lo buscado en la bandeja (src/lib/callback-url.ts,
+  // pathToReturn). La redirección propia de Next corre antes que el middleware y repetiría la consulta tal cual.
+  skipTrailingSlashRedirect: true,
   experimental: {
     serverComponentsExternalPackages: ["@prisma/client", "bcryptjs"],
   },

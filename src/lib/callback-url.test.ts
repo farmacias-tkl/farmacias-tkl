@@ -92,7 +92,11 @@ test("la pantalla del login con una vuelta que trae lo buscado: se pide de nuevo
   // Lo que ya está limpio, o no es una vuelta válida, no cambia: null.
   assert.equal(cleanLoginSearch("?callbackUrl=%2Fcall-center%3Fstatus%3DPENDIENTE"), null);
   assert.equal(cleanLoginSearch(""), null);
-  assert.equal(cleanLoginSearch("?callbackUrl=https%3A%2F%2Fotro.sitio%2F%3Fq%3Da"), null);
+  assert.equal(cleanLoginSearch("?expired=1"), null);
+  // Una vuelta que no se acepta (otro sitio, la propia bandeja con la dirección entera, demasiado larga) se saca: no queda en la barra.
+  assert.equal(cleanLoginSearch("?callbackUrl=https%3A%2F%2Fotro.sitio%2F%3Fq%3Da"), "");
+  assert.equal(cleanLoginSearch(`?callbackUrl=${encodeURIComponent("https://app.ejemplo.invalid/call-center?q=ana")}&expired=1`), "?expired=1");
+  assert.equal(cleanLoginSearch(`?callbackUrl=${encodeURIComponent("/call-center?q=" + "a".repeat(3000))}`), "");
 });
 
 test("el buscador sin sesión: nunca se reenvía el pedido al login", () => {

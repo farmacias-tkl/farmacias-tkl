@@ -47,14 +47,21 @@ export function pathToReturn(pathname: string, search: string): string {
 }
 
 /**
- * La consulta de la pantalla del login, sin lo buscado en la vuelta. `null`: no hace falta cambiarla.
+ * La consulta de la pantalla del login, sin lo buscado en la vuelta, y sin la vuelta si no es una ruta
+ * interna válida. `null`: no hace falta cambiarla.
  * Se aplica antes de mostrarla: si no, la dirección del login, y lo que el inicio de sesión manda con
  * ella, llevan el nombre o el teléfono.
  */
 export function cleanLoginSearch(search: string): string | null {
   const params = new URLSearchParams(search);
+  if (!params.has("callbackUrl")) return null;
   const path = internalCallbackUrl(params.get("callbackUrl"));
-  if (path === null) return null;
+  // Una vuelta que no se acepta no sirve para nada y puede traer cualquier cosa: se saca.
+  if (path === null || params.getAll("callbackUrl").length > 1) {
+    params.delete("callbackUrl");
+    const rest = params.toString();
+    return rest ? `?${rest}` : "";
+  }
   const url = new URL(path, "http://interno.invalid");
   const clean = pathToReturn(url.pathname, url.search);
   if (clean === path) return null;

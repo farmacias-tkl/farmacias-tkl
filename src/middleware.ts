@@ -18,7 +18,18 @@ function toLogin(req: NextRequest, expired: boolean): NextResponse {
   return NextResponse.redirect(url, asSearch === "login" ? 303 : undefined);
 }
 
+/** `/x/` → `/x`, como hacía Next, pero sin lo buscado en la bandeja. `null`: no termina en barra. */
+function withoutTrailingSlash(req: NextRequest): NextResponse | null {
+  const { pathname, search } = req.nextUrl;
+  if (pathname === "/" || !pathname.endsWith("/")) return null;
+  const bare = pathname.replace(/\/+$/, "") || "/";
+  return NextResponse.redirect(new URL(pathToReturn(bare, search), req.url), 308);
+}
+
 export default auth((req: NextRequest & { auth: any }) => {
+  // Antes que todo, también que el webhook: es lo que antes hacía Next.
+  const slashless = withoutTrailingSlash(req);
+  if (slashless !== null) return slashless;
   const { pathname } = req.nextUrl;
   const session = req.auth;
   const host = req.headers.get("host") ?? "";
