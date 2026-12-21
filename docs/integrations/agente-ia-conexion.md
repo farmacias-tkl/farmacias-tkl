@@ -256,8 +256,15 @@ Fuente: documentación del proveedor, «Rate limits → Spend limits» y «Works
    conversación → se le contesta a Emozion → **después** de contestar, la misma función decide
    (`after-response.ts`). La ingesta no espera al modelo. El tiempo que tiene el agente se cuenta desde
    que entró el pedido, no desde que terminó la ingesta.
-2. Cada 5 minutos, una tarea de GitHub Actions (`agent-runtime-sweep.yml`, secreto propio
-   `AGENT_RUNTIME_SWEEP_SECRET`) pide el barrido: vacía el texto vencido —también con el agente
+2. **El barrido** lo disparan los propios eventos de Emozion, como máximo uno cada 5 minutos entre todos
+   los procesos (`sweep-turn.ts`): cualquier evento, después de contestado y después de la decisión de su
+   mensaje, pregunta si toca. El turno se toma en la base en una sola sentencia, sobre una única fila de
+   `SyncLog` (`agent-runtime-sweep`), donde quedan cuándo empezó el último, cuánto tardó y sus
+   cantidades. Un error del barrido no llega a la ingesta. Sin eventos no hay barrido: lo pendiente se
+   retoma con el primero que entre. Una tarea de GitHub Actions (`agent-runtime-sweep.yml`, secreto
+   propio `AGENT_RUNTIME_SWEEP_SECRET`) lo pide además por su cuenta, cada 5 minutos en teoría: GitHub
+   atrasa horas las tareas programadas de este repositorio (medido el 21/12), así que no se depende de
+   ella. Si coincide con uno que puede estar corriendo, contesta `busy` y no hace nada. Cada barrido vacía el texto vencido —también con el agente
    apagado—, recupera los avisos que se perdieron (ver abajo), busca mensajes del cliente que hayan
    quedado sin anotar y decide lo que quedó pendiente.
    Una conversación que otro proceso está decidiendo no se toca y un mensaje ya decidido no se
@@ -536,7 +543,8 @@ COMMIT;
 Ninguna tabla copia el texto de un mensaje del cliente como un campo. Lo que el agente habría
 contestado, su nota y la decisión sí pueden reproducir partes de lo que el cliente escribió (un
 producto, una calle en una respuesta sobre el envío). Vencido el plazo, la pantalla deja de mostrarlo
-en el momento; el borrado físico lo hace el barrido siguiente (cada 5 minutos). Si el barrido no
+en el momento; el borrado físico lo hace el barrido siguiente (con el agente apagado por la variable del servidor,
+solo el de la tarea de GitHub). Si el barrido no
 corre, el texto sigue guardado, sin mostrarse, hasta que corra.
 
 ## Variables y secretos nuevos (los carga Dirección; nunca en el repo)

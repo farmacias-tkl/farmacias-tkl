@@ -11,6 +11,7 @@
  *  4. Vacía el texto vencido, también con el agente apagado (por la variable del servidor o por la
  *     configuración: → 200 "off" con lo vaciado), y decide lo pendiente si está prendido → 200 con
  *     cantidades (production.ts).
+ *     Si otro barrido puede estar corriendo (lo disparó un evento) → 200 "busy", sin hacer nada.
  *  5. Si algo falla → 500 sin detalle. Al registro va solo el tipo de error.
  *
  * La respuesta lleva solo el estado y cantidades: nunca un identificador, un texto ni un mensaje de error.
@@ -27,12 +28,13 @@ const ONE_HEADER_VALUE = /^[\x21-\x7E]+$/;
 
 export interface SweepResponse { status: number; body: Record<string, string | number> | null }
 
-export async function handleSweep(req: { authorization: string | null }, deps: { env: Record<string, string | undefined>; sweep: (limit: number) => Promise<SweepResult> }): Promise<SweepResponse> {
+export async function handleSweep(req: { authorization: string | null }, deps: { env: Record<string, string | undefined>; sweep: (limit: number) => Promise<SweepResult | "busy"> }): Promise<SweepResponse> {
   const secret = deps.env[SWEEP_SECRET_ENV];
   if (!isUsableSecret(secret) || !ONE_HEADER_VALUE.test(secret)) return { status: 503, body: { status: "unavailable" } };
   if (!verifyBearer(req.authorization, secret)) return { status: 401, body: null };
   try {
     const r = await deps.sweep(SWEEP_LIMIT);
+    if (r === "busy") return { status: 200, body: { status: "busy" } };
     return { status: 200, body: { status: r.mode === "apagado" ? "off" : "ok", pending: r.pending, ran: r.ran, turns: r.turns, failed: r.failed, purged: r.purged, recovered: r.recovered, behind: r.behind } };
   } catch (e) {
     const code = failureCode(e);

@@ -17,8 +17,9 @@ import { anthropicModel } from "../agent/model/anthropic";
 import { buildAgentClient } from "../agent/model/client";
 import { failureCode } from "../agent/runtime/failure-code";
 import type { ProductionDeps, SeenInEvent } from "../agent/runtime/production";
-import { runAfterMessage, sweep } from "../agent/runtime/production";
+import { runAfterMessage, sweepOnEvent, sweepOnSchedule } from "../agent/runtime/production";
 import type { RuntimeRoot } from "../agent/runtime/store";
+import { SWEEP_LIMIT } from "../agent/runtime/sweep-handler";
 import { loadTryKnowledge } from "../agent/try/knowledge";
 import { modelCallRecorder } from "../agent/usage/record";
 
@@ -59,4 +60,20 @@ export async function decideAfterMessage(prisma: PrismaClient, externalConversat
   }
 }
 
-export const sweepPending = (prisma: PrismaClient, enteredAt: Date, limit: number) => sweep(productionDeps(prisma, enteredAt), { limit });
+export const sweepPending = (prisma: PrismaClient, enteredAt: Date, limit: number) => sweepOnSchedule(productionDeps(prisma, enteredAt), { limit });
+
+/** Cada cuánto pregunta este proceso, como mucho, si toca barrer: con decenas de eventos por minuto no hace falta preguntarle a la base en cada uno. */
+export const ASK_EVERY_MS = 30_000;
+let lastAsked = Number.NEGATIVE_INFINITY;
+
+/** Un evento ya contestado: si toca, recupera lo pendiente de todas las conversaciones. Nunca tira: un error del barrido no es un error de la ingesta. */
+export async function sweepAfterEvent(prisma: PrismaClient, enteredAt: Date): Promise<void> {
+  const asked = Date.now();
+  if (asked - lastAsked < ASK_EVERY_MS) return;
+  lastAsked = asked;
+  try { await sweepOnEvent(productionDeps(prisma, enteredAt), { limit: SWEEP_LIMIT }); }
+  catch (e) {
+    const code = failureCode(e);
+    console.error("[agent-runtime] barrido:", code);
+  }
+}

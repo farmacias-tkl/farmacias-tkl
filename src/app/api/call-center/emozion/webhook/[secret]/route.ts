@@ -321,6 +321,8 @@ export async function POST(req: NextRequest, { params }: { params: { secret: str
   // Procesamiento síncrono: solo para eventos RECEIVED (IGNORED/ERROR no tienen dominio que
   // procesar). Aunque el processor falle, respondemos 200 — el evento ya está persistido y
   // queda como ERROR para reproceso. El processor maneja su propia atomicidad y errores.
+  // La decisión del agente que deja este evento, si deja alguna: el barrido espera a que termine.
+  let deciding: Promise<void> = Promise.resolve();
   if (status === "RECEIVED") {
     try {
       const result = await processWebhookEvent(eventId);
@@ -352,7 +354,8 @@ export async function POST(req: NextRequest, { params }: { params: { secret: str
           // Si esta corrida no llega, lo toma el barrido periódico.
           if (noted) {
             const conversation = externalConversationId;
-            afterResponse(import("@/lib/call-center/agent-runtime").then((m) => m.decideAfterMessage(prisma, conversation, enteredAt, seenInEvent)));
+            deciding = import("@/lib/call-center/agent-runtime").then((m) => m.decideAfterMessage(prisma, conversation, enteredAt, seenInEvent));
+            afterResponse(deciding);
           }
         } catch (e) {
           // El código sale de la lista cerrada del agente: el nombre de un error lo arma quien lo tira.
@@ -363,6 +366,13 @@ export async function POST(req: NextRequest, { params }: { params: { secret: str
     } catch (e) {
       console.error("[emozion-webhook] processor threw:", JSON.stringify({ eventId, code: safeErrorCode(e, "route.process") }));
     }
+  }
+
+  // Con el agente prendido, los eventos sostienen el barrido de lo pendiente (como máximo uno cada cinco minutos entre
+  // todos: sweep-turn.ts). Corre después de contestarle a Emozion y de la decisión de este mensaje, y nunca tira: ni
+  // demora la ingesta ni la hace fallar. Apagado no se arma nada.
+  if (runtimeMode(process.env) !== "apagado") {
+    afterResponse(deciding.catch(() => {}).then(() => import("@/lib/call-center/agent-runtime")).then((m) => m.sweepAfterEvent(prisma, enteredAt)));
   }
 
   return NextResponse.json({ ok: true, status }, { status: 200 });

@@ -1269,6 +1269,43 @@ async function main() {
         Object.assign(process.env, saved);
       }
     });
+    await check("receptor por HTTP con el agente prendido: contesta sin esperar el barrido, el barrido corre después, uno solo para varios eventos, y si falla la ingesta no se entera", async () => {
+      const saved = { ...process.env };
+      const CONTEXT = Symbol.for("@vercel/request-context");
+      const globals = globalThis as unknown as Record<symbol, unknown>;
+      const later: Promise<unknown>[] = [];
+      globals[CONTEXT] = { get: () => ({ waitUntil: (w: Promise<unknown>) => { later.push(w); } }) };
+      Object.assign(process.env, { VERCEL_ENV: "production", EMOZION_WEBHOOK_SECRET: "secreto-de-prueba-inventado", AGENT_RUNTIME_MODE: "sombra" });
+      delete process.env.ANTHROPIC_API_KEY; delete process.env.EMOZION_DEBUG_CAPTURE;
+      const row = () => prisma.syncLog.findUnique({ where: { id: "agent-runtime-sweep" } });
+      try {
+        const { POST } = await import("../../app/api/call-center/emozion/webhook/[secret]/route");
+        const { NextRequest } = await import("next/server");
+        const secret = "secreto-de-prueba-inventado";
+        const post = (n: number) => POST(new NextRequest(`https://plataforma.invalid/api/call-center/emozion/webhook/${secret}`, { method: "POST", body: JSON.stringify(rawMsg({ convId: 39400 + n, msgId: 940000 + n, sourceId: `wamid-barrido-${n}`, mt: "incoming", content: "hola (barrido)", senderId: 555, senderType: null, phone: `+549110000940${n}` })), headers: { "content-type": "application/json" } }), { params: { secret } });
+        assert.equal(await row(), null);
+        // Una traba en la fila del barrido: si la respuesta lo esperara, este pedido no terminaría.
+        const responses = await prisma.$transaction(async (tx) => {
+          await tx.$executeRawUnsafe(`LOCK TABLE "SyncLog" IN ACCESS EXCLUSIVE MODE`);
+          return Promise.race([Promise.all([1, 2, 3].map(post)), new Promise<null>((done) => setTimeout(() => done(null), 8000))]);
+        }, { timeout: 15000 });
+        assert.ok(responses !== null, "contestó sin esperar el barrido");
+        assert.deepEqual(responses.map((r) => r.status), [200, 200, 200]);
+        assert.equal(await prisma.webhookEvent.count({ where: { externalConversationId: { in: ["39401", "39402", "39403"] }, status: "PROCESSED" } }), 3);
+        assert.ok(later.length >= 3, "el trabajo quedó para después de contestar");
+        await Promise.all(later);
+        const swept = await row();
+        assert.ok(swept, "un evento barrió"); assert.equal(swept.status, "SUCCESS");
+        assert.equal(await prisma.syncLog.count({ where: { id: "agent-runtime-sweep" } }), 1);
+        // Sin configuración guardada el agente está apagado: no hay ninguna decisión ni llamada al modelo.
+        assert.equal(await prisma.agentModelCall.count({ where: { source: "sombra" } }), 0);
+      } finally {
+        delete globals[CONTEXT];
+        for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+        Object.assign(process.env, saved);
+        await prisma.syncLog.deleteMany({ where: { id: "agent-runtime-sweep" } });
+      }
+    });
     await check("barrido por HTTP sin su secreto: contesta «no disponible» sin llegar a la base (la base a la que apunta ni siquiera existe)", async () => {
       // En otro proceso, apuntando a un puerto cerrado: si el barrido tocara la base, fallaría con otro estado.
       const script = `import("./src/app/api/sync/agent-runtime-sweep/route").then(async (m) => { const ns = await import("next/server"); const NextRequest = ns.NextRequest ?? ns.default.NextRequest; const POST = m.POST ?? m.default.POST; const r = await POST(new NextRequest("https://plataforma.invalid/api/sync/agent-runtime-sweep", { method: "POST", headers: { authorization: "Bearer cualquiera" } })); console.log("ESTADO=" + r.status + " " + JSON.stringify(await r.json().catch(() => null))); });`;

@@ -2029,6 +2029,83 @@ async function main() {
       assert.deepEqual(await sweep(production({ db: noDb, env: { AGENT_RUNTIME_MODE: "sombra", VERCEL_ENV: "preview" } }), { limit: 10 }), { mode: "apagado", pending: 0, ran: 0, turns: 0, failed: 0, purged: 0, recovered: 0, behind: 0 });
     });
 
+    // ── El barrido que disparan los eventos ──
+    const { claimSweep, finishSweep, SWEEP_ROW } = await import("./sweep-turn");
+    const { sweepOnEvent, sweepOnSchedule } = await import("./production");
+    const turnRow = async () => (await q<{ status: string; ms: number | null; rows: number | null; w: Record<string, number> | null }>(`SELECT status::text AS status, "durationMs" AS ms, "rowsProcessed" AS rows, warnings AS w FROM "SyncLog" WHERE id = '${SWEEP_ROW}'`))[0];
+    const age = (seconds: number) => x(`UPDATE "SyncLog" SET "createdAt" = timezone('utc', now()) - ($1::int * interval '1 second') WHERE id = '${SWEEP_ROW}'`, seconds);
+    await check("el turno del barrido: de muchos que llegan a la vez gana uno, dentro de los cinco minutos no hay otro, y usa siempre la misma fila", async () => {
+      const race = async () => (await Promise.all(Array.from({ length: 12 }, () => claimSweep(root, 300)))).filter((t) => t !== null).length;
+      assert.equal(await race(), 1, "la primera vez, sin fila");
+      assert.equal(await race(), 0, "recién tomado");
+      await age(295); assert.equal(await race(), 0, "a los 4:55");
+      await age(300); assert.equal(await race(), 1, "a los cinco minutos");
+      assert.equal(await n(`SELECT count(*) AS n FROM "SyncLog" WHERE source = 'EMOZION' AND id = '${SWEEP_ROW}'`), 1);
+      assert.equal((await turnRow()).status, "PARTIAL");
+    });
+    await check("un barrido que termina tarde no pisa lo que anotó el turno siguiente", async () => {
+      await age(400); const old = await claimSweep(root, 300);
+      await age(400); const next = await claimSweep(root, 300);
+      assert.ok(old !== null && next !== null && old !== next);
+      await finishSweep(root, next, { turns: 7 });
+      await finishSweep(root, old, null);
+      const row = await turnRow(); assert.equal(row.status, "SUCCESS"); assert.equal(row.rows, 7); assert.ok(row.ms !== null && row.ms >= 0);
+    });
+    await check("un evento recupera lo pendiente de OTRAS conversaciones una sola vez, y el siguiente ya no barre", async () => {
+      await settle(); await age(400); await saveCfg(db, shadowConfig({ dailyCapMicroUsd: 50_000_000 }), "u-1");
+      for (const id of ["es1", "es2", "es3"]) { await open(id); await say(id, "CUSTOMER", 58, PROMO); }
+      const calls = tapped(async () => {});
+      const first = await sweepOnEvent(production({ model: calls.model }), { limit: 10 });
+      assert.equal(first?.ran, 3); assert.equal(first?.turns, 3);
+      const spent = calls.out.calls; assert.ok(spent > 0);
+      for (const id of ["es1", "es2", "es3"]) { const t = await turns(id); assert.equal(t.length, 1); assert.equal(t[0].status, "DECIDIDO"); }
+      assert.equal(await sweepOnEvent(production({ model: calls.model }), { limit: 10 }), null);
+      assert.equal(calls.out.calls, spent);
+      const row = await turnRow(); assert.equal(row.status, "SUCCESS"); assert.equal(row.rows, 3); assert.equal(row.w?.pending, 3);
+      // Lo anotado son cantidades y nada más.
+      assert.ok(Object.values(row.w ?? {}).every((v) => typeof v === "number"));
+    });
+    await check("barridos y corridas inmediatas a la vez sobre las mismas conversaciones: una decisión y un consumo por mensaje", async () => {
+      await settle();
+      // Cuánto gasta una sola corrida de ese mensaje, para comparar.
+      await open("eq0"); await say("eq0", "CUSTOMER", 58, PROMO);
+      const one = tapped(async () => {}); await runConversation("eq0", workerFor("eq0", production({ model: one.model })));
+      const ids = ["eq1", "eq2", "eq3"];
+      for (const id of ids) { await open(id); await say(id, "CUSTOMER", 58, PROMO); }
+      const calls = tapped(async () => { await new Promise((done) => setTimeout(done, 20)); });
+      const p = () => production({ model: calls.model });
+      // Sin el turno de por medio: aunque dos barridos coincidieran, no duplican.
+      await Promise.all([sweep(p(), { limit: 10 }), sweep(p(), { limit: 10 }), ...ids.map((id) => runConversation(id, workerFor(id, p())))]);
+      await sweep(p(), { limit: 10 });
+      for (const id of ids) { const t = await turns(id); assert.equal(t.length, 1, id); assert.equal(t[0].status, "DECIDIDO"); }
+      assert.equal(calls.out.calls, one.out.calls * ids.length);
+    });
+    await check("la tarea programada no corre a la vez que un barrido de un evento; con ese ya terminado, sí, y un evento posterior no barre de nuevo", async () => {
+      await settle(); await age(10);
+      assert.equal(await sweepOnSchedule(production(), { limit: 10 }), "busy");
+      await age(61);
+      const r = await sweepOnSchedule(production(), { limit: 10 });
+      assert.ok(r !== "busy" && r.mode === "sombra");
+      assert.equal(await sweepOnEvent(production(), { limit: 10 }), null);
+    });
+    await check("el barrido de un evento falla: queda anotado como error, sin el motivo, y el turno siguiente se toma igual", async () => {
+      await age(400);
+      const broken = { $queryRawUnsafe: (sql: string, ...a: unknown[]) => { if (/to_regclass/.test(sql)) throw new Error("dato +000000"); return root.$queryRawUnsafe(sql, ...a); }, $executeRawUnsafe: (sql: string, ...a: unknown[]) => root.$executeRawUnsafe(sql, ...a), $transaction: (fn: Parameters<RuntimeRoot["$transaction"]>[0]) => root.$transaction(fn) };
+      await assert.rejects(sweepOnEvent(production({ db: broken }), { limit: 10 }));
+      const row = await turnRow(); assert.equal(row.status, "ERROR"); assert.equal(row.w, null);
+      await age(400); assert.ok(await sweepOnEvent(production(), { limit: 10 }));
+    });
+    await check("sin margen de tiempo no se gasta el turno; apagado por la variable, o fuera de producción, un evento no toca la base", async () => {
+      await age(400); const before = await turnRow();
+      assert.equal(await sweepOnEvent(production({ enteredAt: new Date(clock.getTime() - 22_000) }), { limit: 10 }), null);
+      assert.deepEqual(await turnRow(), before);
+      const noDb = { $queryRawUnsafe: async () => { throw new Error("no debería leer"); }, $executeRawUnsafe: async () => { throw new Error("no debería escribir"); }, $transaction: async () => { throw new Error("no"); } };
+      for (const env of [{ VERCEL_ENV: "production" }, { VERCEL_ENV: "preview", AGENT_RUNTIME_MODE: "sombra" }]) assert.equal(await sweepOnEvent(production({ db: noDb, env }), { limit: 10 }), null);
+      // La tarea programada, apagado el agente, sigue vaciando lo vencido sin tomar ningún turno.
+      const off = await sweepOnSchedule(production({ env: { VERCEL_ENV: "production" } }), { limit: 10 });
+      assert.ok(off !== "busy" && off.mode === "apagado"); assert.deepEqual(await turnRow(), before);
+    });
+
     await check("guardar la configuración: el usuario se vuelve a leer dentro de la misma transacción, y dos guardados a la vez quedan en fila", async () => {
       const { saveConfigLocked } = await import("./config-store");
       const user = `INSERT INTO "User" (id, name, email, "passwordHash", role, active, "updatedAt")`;

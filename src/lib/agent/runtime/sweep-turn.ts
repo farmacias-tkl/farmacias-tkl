@@ -1,0 +1,45 @@
+/**
+ * El turno del barrido (21/12): quién barre ahora, y cada cuánto.
+ *
+ * El barrido lo piden dos: los propios eventos de Emozion (como máximo uno cada EVENT_SWEEP_SECONDS)
+ * y la tarea de GitHub, que no es puntual. Cada pedido puede caer en un proceso distinto, así que el
+ * turno se toma en la base y en una sola sentencia: de los que llegan a la vez, gana uno.
+ *
+ * El turno es UNA fila de "SyncLog", siempre la misma (SWEEP_ROW): no crece y no hace falta cambiar
+ * la base. Deja a la vista cuándo empezó el último barrido, cuánto tardó y qué encontró, en
+ * cantidades. Un barrido que se cortó por la mitad queda en PARTIAL y sin duración; el turno siguiente
+ * se puede tomar igual, porque lo que cuenta es cuándo empezó.
+ *
+ * El turno evita barridos de más. Que dos barridos no decidan ni gasten dos veces no depende de él:
+ * lo garantiza el permiso de cada conversación (store.ts, claim).
+ */
+import { randomUUID } from "node:crypto";
+import type { RuntimeDb } from "./store";
+
+export const SWEEP_ROW = "agent-runtime-sweep";
+/** Cada cuánto, como mucho, un evento dispara un barrido. */
+export const EVENT_SWEEP_SECONDS = 5 * 60;
+/** Lo que puede durar un barrido, como mucho (la función se corta a los 60 segundos): antes de eso, puede haber otro corriendo. */
+export const SWEEP_MAX_SECONDS = 60;
+
+const NOW = "timezone('utc', now())";
+
+/** Toma el turno si el último barrido empezó hace `gapSeconds` o más. Devuelve la marca de ese turno, o `null` si no toca. */
+export async function claimSweep(db: RuntimeDb, gapSeconds: number): Promise<string | null> {
+  const turn = randomUUID();
+  const rows = await db.$queryRawUnsafe<Array<{ id: string }>>(
+    `INSERT INTO "SyncLog" AS s (id, source, status, message, "syncDate", "triggeredBy", "createdAt")
+     VALUES ('${SWEEP_ROW}', 'EMOZION', 'PARTIAL', $1, ${NOW}::date, 'WEBHOOK', ${NOW})
+     ON CONFLICT (id) DO UPDATE SET status = 'PARTIAL', message = $1, "rowsProcessed" = NULL, warnings = NULL, "durationMs" = NULL, "syncDate" = EXCLUDED."syncDate", "createdAt" = EXCLUDED."createdAt"
+     WHERE s."createdAt" <= ${NOW} - ($2::int * interval '1 second')
+     RETURNING s.id`, turn, gapSeconds);
+  return rows.length === 0 ? null : turn;
+}
+
+/** Cómo terminó ese turno: solo cantidades. `null`: falló. Si otro barrido ya tomó el turno siguiente, no toca nada. */
+export async function finishSweep(db: RuntimeDb, turn: string, counts: Readonly<Record<string, number>> | null): Promise<void> {
+  await db.$executeRawUnsafe(
+    `UPDATE "SyncLog" SET status = $2::"SyncStatus", "rowsProcessed" = $3::int, warnings = $4::jsonb, "durationMs" = GREATEST(0, (extract(epoch FROM ${NOW} - "createdAt") * 1000)::int)
+     WHERE id = '${SWEEP_ROW}' AND message = $1`,
+    turn, counts === null ? "ERROR" : "SUCCESS", counts?.turns ?? null, counts === null ? null : JSON.stringify(counts));
+}
