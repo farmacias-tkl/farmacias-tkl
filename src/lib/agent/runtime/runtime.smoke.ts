@@ -2159,6 +2159,19 @@ async function main() {
       const t = await turns("lf2");
       assert.equal(t.length, 1); assert.equal(t[0].checkReason, "ATTEMPTS");
     });
+    await check("la tarea programada sin margen no toma el turno; y si lo pendiente quedó postergado, el turno queda PARTIAL", async () => {
+      await settle(); await age(400);
+      const before = await turnRow();
+      assert.equal(await sweepOnSchedule(production({ enteredAt: new Date(clock.getTime() - 30_000) }), { limit: 10 }), "busy");
+      assert.deepEqual(await turnRow(), before, "el turno no se tocó");
+      await open("pp1"); await say("pp1", "CUSTOMER", 58, PROMO);
+      await event("ev-pp1", "pp1", "e-pp1-otro", null, "0 minutes", "RECEIVED", { message: { body: "texto inventado" } });
+      await x(`UPDATE "WebhookEvent" SET "processedAt" = NULL WHERE id = 'ev-pp1'`);
+      const r = await sweepOnSchedule(production(), { limit: 10 });
+      assert.ok(r !== "busy" && r.pending === 1 && r.turns === 0, JSON.stringify(r));
+      assert.equal((await turnRow()).status, "PARTIAL");
+      await x(`DELETE FROM "WebhookEvent" WHERE id = 'ev-pp1'`);
+    });
     await check("sin margen de tiempo no se gasta el turno; apagado por la variable, o fuera de producción, un evento no toca la base", async () => {
       await age(400); const before = await turnRow();
       assert.equal(await sweepOnEvent(production({ enteredAt: new Date(clock.getTime() - 22_000) }), { limit: 10 }), null);

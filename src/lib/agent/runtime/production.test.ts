@@ -142,6 +142,25 @@ test("si el agente se apagó y se volvió a prender entre dos salidas, esa decis
   assert.equal(w.modelCalls, 1); assert.equal(w.mapCalls, 0); assert.equal(context.stopped(), "SWITCHED_OFF");
 });
 
+test("la lectura de control falla en el recálculo después de que la primera vuelta gastó: queda a la vista para contar el intento", async () => {
+  const { w, deps } = world({});
+  const worker = workerFor("c1", deps);
+  const first = await worker.context({ token: "permiso" });
+  assert.ok(!("off" in first));
+  await first.deps.model.classify({} as never);
+  assert.equal(w.modelCalls, 1);
+  const second = await worker.context({ token: "permiso" });
+  assert.ok(!("off" in second));
+  const db = deps.db as unknown as { $queryRawUnsafe(sql: string): Promise<unknown> };
+  const read = db.$queryRawUnsafe.bind(db);
+  // Solo la última lectura antes de salir: la de la conversación.
+  db.$queryRawUnsafe = async (sql: string) => { if (/LEFT JOIN "AgentConversationState"/.test(sql)) throw new Error("se cortó"); return read(sql); };
+  await second.deps.model.classify({} as never);
+  assert.equal(w.modelCalls, 1);
+  assert.equal(second.stopped(), "BEHIND");
+  assert.equal(second.spentThenFailed?.(), true);
+});
+
 test("si entre dos consultas un uso se apagó y se volvió a prender, esa decisión no consulta más el mapa", async () => {
   const { w, deps } = world({ document: MAPS });
   const { geo } = await mapOf(deps);

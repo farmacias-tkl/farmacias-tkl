@@ -100,6 +100,10 @@ export async function currentMode(p: Pick<ProductionDeps, "db" | "env">): Promis
 export interface SeenInEvent { labels?: readonly string[]; human?: boolean; messageId?: string | null }
 
 export function workerFor(conversationId: string, p: ProductionDeps, seen?: SeenInEvent): WorkerDeps {
+  // De toda la corrida, no de un contexto: una decisión que se recalcula arma otro. Si salió alguna llamada y
+  // después falló una lectura de control, el intento queda contado (worker.ts).
+  let sent = 0;
+  let readFailed = false;
   const deadline = new Date(p.enteredAt.getTime() + RUN_BUDGET_MS);
   // Lo que frena por lo que traía el evento, aunque la base todavía no lo tenga. Lo aplica el trabajador, al mensaje de ese evento.
   const seenHeld: Hold | null = hasPause(seen?.labels) ? "PAUSED" : seen?.human === true ? "HUMAN_ASSIGNED" : null;
@@ -114,12 +118,15 @@ export function workerFor(conversationId: string, p: ProductionDeps, seen?: Seen
     const write = p.recorder(mode === "sombra" ? "sombra" : null);
     // Un error al registrar no corta la decisión en curso, pero no sale ninguna llamada más: no se gasta sin dejar registro.
     // Una llamada que salió y no se pudo anotar: no sale ninguna más, y queda contada en la decisión para el tope del día.
-    let sent = 0;
-    // La última lectura falló después de que ya había salido alguna llamada.
-    let readFailed = false;
-    const record: ModelCallRecorder = async (call) => { sent++; try { await write(call); } catch { recordFailed = true; unrecorded++; } };
-    const inner = p.model(conversationId, record);
-    if (inner === null) throw new ModelUnavailable();
+    const record: ModelCallRecorder = async (call) => { try { await write(call); } catch { recordFailed = true; unrecorded++; } };
+    const real = p.model(conversationId, record);
+    if (real === null) throw new ModelUnavailable();
+    // Cada llamada que de verdad sale (ya pasó todos los controles) queda contada.
+    const inner = { ...real } as Record<string, unknown>;
+    for (const task of ["classify", "draft", "verify", "extract", "understand", "compose"] as const) {
+      const call = real[task] as ((i: unknown) => Promise<unknown>) | undefined;
+      if (typeof call === "function") inner[task] = (i: unknown) => { sent++; return call.call(real, i); };
+    }
     // La lista de obras sociales que recibe el filtro en este turno: la aprobación se pide para esta, no para la que esté vigente al preguntar.
     const insurers = knowledge.source === null ? null : insurersFingerprint(knowledge.source.insurers);
     const leakGate = async (): Promise<LeakState> => {
@@ -164,11 +171,11 @@ export function workerFor(conversationId: string, p: ProductionDeps, seen?: Seen
           },
         )) ?? "ok";
         // Una lectura que falló no dice nada de la conversación: no sale nada, y el mensaje queda pendiente (no se da por visto).
-      } catch { state = "BEHIND"; readFailed = sent > 0 || readFailed; }
+      } catch { state = "BEHIND"; readFailed = true; }
       if (state !== "ok") stopped = state;
       return state === "ok";
     };
-    const model = guardModel(inner, { now: p.now, deadline, callMaxMs: CALL_MAX_MS, recordFailed: () => recordFailed, allowed });
+    const model = guardModel(inner as unknown as AgentModel, { now: p.now, deadline, callMaxMs: CALL_MAX_MS, recordFailed: () => recordFailed, allowed });
     const maps = uses !== null ? p.geo() : null;
     // Antes de cada consulta al mapa, lo mismo que antes de cada llamada al modelo y que los usos del mapa sigan como
     // cuando empezó la decisión. Los usos, el agente prendido, la pausa y el permiso salen de una sola lectura, la
@@ -201,7 +208,7 @@ export function workerFor(conversationId: string, p: ProductionDeps, seen?: Seen
       leakGate,
       stopped: () => stopped,
       unrecorded: () => unrecorded,
-      spentThenFailed: () => readFailed,
+      spentThenFailed: () => sent > 0 && readFailed,
     };
   };
   const sha = p.env.VERCEL_GIT_COMMIT_SHA;
@@ -284,7 +291,9 @@ export async function sweep(p: ProductionDeps, options: { limit: number }): Prom
     // El barrido no espera a una base atrasada: vuelve solo en la pasada siguiente.
     const outcome = await runConversation(id, { ...workerFor(id, p), patient: false });
     if (!outcome.ran) { if (outcome.reason === "off") break; continue; }
-    ran++; turns += outcome.turns; if (outcome.failed) failed++; if (outcome.behind === true) behind++;
+    ran++; turns += outcome.turns; if (outcome.failed) failed++;
+    // Quedó para después: la base estaba atrasada, o se le acabó el tiempo antes de cerrar nada.
+    if (outcome.behind === true || (outcome.turns === 0 && outcome.skipped === 0 && !outcome.failed)) behind++;
   }
   return { mode, pending: ids.length, ran, turns, failed, purged, recovered, behind };
 }
@@ -296,13 +305,13 @@ export const canStillDecide = (enteredAt: Date, now: Date): boolean => now.getTi
 
 /**
  * Barre con el turno tomado y deja anotado cómo terminó. Que esa anotación falle no cambia el resultado.
- * Si había trabajo y no llegó a decidir nada queda en PARTIAL: lo pendiente lo decide el turno
+ * Si quedó trabajo sin cerrar (no llegó, o lo postergó) queda en PARTIAL: lo pendiente lo decide el turno
  * siguiente, cinco minutos después. No se adelanta: la limpieza y la recuperación ya se hicieron.
  */
 async function sweepWithTurn(p: ProductionDeps, turn: string, limit: number): Promise<SweepResult> {
   try {
     const result = await sweep(p, { limit });
-    await finishSweep(p.db, turn, countsOf(result), result.pending > result.ran).catch(() => {});
+    await finishSweep(p.db, turn, countsOf(result), result.pending > result.ran || result.behind > 0).catch(() => {});
     return result;
   } catch (e) { await finishSweep(p.db, turn, null).catch(() => {}); throw e; }
 }
@@ -314,6 +323,8 @@ async function sweepWithTurn(p: ProductionDeps, turn: string, limit: number): Pr
  */
 export async function sweepOnSchedule(p: ProductionDeps, options: { limit: number }): Promise<SweepResult | "busy"> {
   if (runtimeMode(p.env) === "apagado") return sweep(p, options);
+  // Igual que un evento: sin margen para decidir, no se toma el turno.
+  if (!canStillDecide(p.enteredAt, p.now())) return "busy";
   const turn = await claimSweep(p.db, "CRON");
   return turn === null ? "busy" : sweepWithTurn(p, turn, options.limit);
 }
