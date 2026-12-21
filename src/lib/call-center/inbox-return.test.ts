@@ -7,6 +7,8 @@ import assert from "node:assert/strict";
 import { inboxHref } from "./inbox-pagination";
 import { inboxReturnFor, inboxReturnHref, inboxReturnToStore, storedIsFromAnotherUser } from "./inbox-return";
 
+/** Una búsqueda cerrada, con la forma que tiene de verdad. */
+const CERRADA = "Ab_-9".repeat(20);
 const YO = { userId: "u1", conversationId: "abc" };
 /** Guardar desde la lista y leer desde la conversación, con el mismo usuario y conversación. */
 const inboxReturnFromStored = (inbox: string | null | undefined) =>
@@ -24,8 +26,8 @@ test("ida y vuelta: se vuelve a la misma bandeja", () => {
     inboxHref(null, 1),
     inboxHref("ASIGNADA", 1),
     inboxHref(null, 7),
-    inboxHref("PENDIENTE", 3, "9001", { q: "ana maría", sort: "wait" }),
-    inboxHref(null, 1, null, { q: "50% & raro=?#", sort: "wait" }),
+    inboxHref("PENDIENTE", 3, "9001", { sealed: CERRADA, sort: "wait" }),
+    inboxHref(null, 1, null, { sealed: CERRADA }),
   ];
   for (const inbox of casos) assert.equal(inboxReturnFromStored(inbox), inbox, inbox);
 });
@@ -39,8 +41,8 @@ test("lo guardado que no es un enlace de la bandeja se descarta", () => {
 });
 
 test("lo guardado vale solo para la conversación abierta desde la lista y para quien la abrió", () => {
-  const stored = inboxReturnToStore(YO, "/call-center?status=ASIGNADA&q=ana");
-  assert.equal(inboxReturnFor(stored, YO), "/call-center?status=ASIGNADA&q=ana");
+  const stored = inboxReturnToStore(YO, `/call-center?status=ASIGNADA&b=${CERRADA}`);
+  assert.equal(inboxReturnFor(stored, YO), `/call-center?status=ASIGNADA&b=${CERRADA}`);
   // Otra conversación (abierta desde Métricas o por un enlace): bandeja sin filtros.
   assert.equal(inboxReturnFor(stored, { userId: "u1", conversationId: "otra" }), "/call-center");
   // Otro usuario en la misma pestaña: no ve lo que buscó el anterior, y se borra.
@@ -65,15 +67,12 @@ test("entrada directa, sin parámetros: vuelve a /call-center", () => {
 });
 
 test("valores que no son válidos se descartan; nunca sale de /call-center", () => {
-  assert.equal(inboxReturnHref({ status: "INVENTADO", operator: "a b/../x", sort: "otro", page: "-4", q: "   " }), "/call-center");
+  assert.equal(inboxReturnHref({ status: "INVENTADO", operator: "a b/../x", sort: "otro", page: "-4", b: "   " }), "/call-center");
   assert.equal(inboxReturnHref({ status: "RESUELTA", page: "abc" }), "/call-center?status=RESUELTA");
-  for (const q of ["//otro.sitio", "https://otro.sitio", "\\\\otro"]) {
-    const href = inboxReturnHref({ q });
-    assert.ok(href.startsWith("/call-center?q="), href);
-    assert.equal(new URL(href, "http://interno.invalid").origin, "http://interno.invalid");
-  }
+  // Lo que no tiene la forma de una búsqueda cerrada no pasa, tampoco un texto a la vista.
+  for (const b of ["//otro.sitio", "https://otro.sitio", "\\\\otro", "ana maría", "1100000000"]) assert.equal(inboxReturnHref({ b }), "/call-center", b);
   // Un parámetro repetido llega como lista: se descarta.
-  const repetido = { status: ["ASIGNADA", "PENDIENTE"], q: ["a", "b"], page: ["2", "3"] } as unknown as Record<string, string>;
+  const repetido = { status: ["ASIGNADA", "PENDIENTE"], b: ["a", "b"], page: ["2", "3"] } as unknown as Record<string, string>;
   assert.equal(inboxReturnHref(repetido), "/call-center");
 });
 

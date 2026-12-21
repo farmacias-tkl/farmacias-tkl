@@ -3,12 +3,15 @@ import Link from "next/link";
 import { useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Search, X } from "lucide-react";
+import { latestOnly, requestSeal } from "@/lib/call-center/search-navigation";
 import { INBOX_QUERY_MAX, inboxHref, parseQuery, type InboxSort } from "@/lib/call-center/inbox-pagination";
 
 interface Props {
   status: string | null;
   operator: string | null;
   q: string | null;
+  /** Lo mismo que `q`, cerrado: es lo que va en la URL. */
+  sealed: string | null;
   sort: InboxSort;
   /** Filtro "Trabados en el bot" activo. */
   stuck: boolean;
@@ -23,12 +26,16 @@ const control = "h-9 rounded-lg border border-gray-300 bg-white text-[13px] text
 
 // Filtros de la bandeja en una línea: buscador, estado, trabados en el bot, operador y orden. Se aplican al
 // elegirlos y quedan en la URL (el enlace se puede guardar o compartir y "atrás" vuelve al
-// filtro anterior). Cualquier cambio vuelve a la página 1. Sin JavaScript es un formulario
-// GET común, con su botón.
-export default function InboxFilters({ status, operator, q, sort, stuck, statuses, operators }: Props) {
+// filtro anterior). Lo buscado va cerrado: puede ser el nombre o el teléfono de un cliente. Cualquier
+// cambio vuelve a la página 1. Sin JavaScript es un formulario común, con su botón; manda el texto en el
+// cuerpo y vuelve a la bandeja con la búsqueda cerrada.
+export default function InboxFilters({ status, operator, q, sealed, sort, stuck, statuses, operators }: Props) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [text, setText] = useState(q ?? "");
+  const [sealing, setSealing] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const turns = useRef(latestOnly()).current;
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Lo que este cuadro mandó a buscar: lo último, y lo anterior que todavía puede estar cargando.
   const latest = useRef<string | null>(q);
@@ -44,32 +51,57 @@ export default function InboxFilters({ status, operator, q, sort, stuck, statuse
     sent.current.clear();
     latest.current = q;
     if (timer.current) clearTimeout(timer.current);
+    turns.cancel();
+    setSealing(false);
     setText(q ?? "");
-  }, [q]);
-  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
+  }, [q, turns]);
+  // Al salir de la bandeja no queda ninguna búsqueda que después la traiga de vuelta.
+  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); turns.cancel(); }, [turns]);
 
   // Todo enlace y todo cambio de filtro lleva el texto que está escrito en el cuadro, aunque
   // todavía no se haya buscado: así elegir un estado mientras se escribe no pierde ninguno de
   // los dos.
   const draft = parseQuery(text);
-  const href = (next: { status?: string | null; operator?: string | null; q?: string | null; sort?: InboxSort; stuck?: boolean }) =>
+  type Next = { status?: string | null; operator?: string | null; sort?: InboxSort; stuck?: boolean };
+  // Los enlaces a la vista llevan la última búsqueda hecha. Lo que se está escribiendo se suma al elegirlos (go).
+  const href = (next: Next, search: string | null = sealed) =>
     inboxHref(
       next.status !== undefined ? next.status : status, 1,
       next.operator !== undefined ? next.operator : operator,
-      { q: next.q !== undefined ? next.q : draft, sort: next.sort ?? sort, stuck: next.stuck ?? stuck },
+      { sealed: search, sort: next.sort ?? sort, stuck: next.stuck ?? stuck },
     );
-  /** Navega llevando `nextQ` como búsqueda y cancela la búsqueda automática pendiente: hay una sola navegación. */
-  const go = (url: string, nextQ: string | null, replace = false) => {
+  /**
+   * Navega llevando `nextQ` como búsqueda y cancela la automática pendiente: hay una sola navegación. Si
+   * ese texto todavía no está cerrado, primero se lo pide al servidor; nunca navega con el texto a la vista.
+   */
+  const go = async (next: Next, nextQ: string | null, replace = false) => {
     if (timer.current) clearTimeout(timer.current);
     sent.current.add(latest.current);
     latest.current = nextQ;
-    startTransition(() => (replace ? router.replace(url) : router.push(url)));
+    setFailed(false);
+    const open = (search: string | null) => {
+      const url = href(next, search);
+      startTransition(() => (replace ? router.replace(url) : router.push(url)));
+    };
+    if (nextQ === null || nextQ === q) { turns.cancel(); setSealing(false); open(nextQ === null ? null : sealed); return; }
+    setSealing(true);
+    try {
+      const done = await turns.run(() => requestSeal(nextQ));
+      if (done === null) return;
+      setSealing(false);
+      open(done.value);
+    } catch {
+      // Queda como estaba, con lo escrito en el cuadro: se puede volver a buscar.
+      latest.current = q;
+      setSealing(false);
+      setFailed(true);
+    }
   };
 
   const search = (value: string, replace: boolean) => {
     if (timer.current) clearTimeout(timer.current);
     const next = parseQuery(value);
-    if (next !== latest.current) go(href({ q: next }), next, replace);
+    if (next !== latest.current) void go({}, next, replace);
   };
   const onType = (value: string) => {
     setText(value);
@@ -80,10 +112,10 @@ export default function InboxFilters({ status, operator, q, sort, stuck, statuse
 
   return (
     <form
-      method="get"
-      action="/call-center"
+      method="post"
+      action="/api/call-center/search"
       role="search"
-      aria-busy={pending}
+      aria-busy={pending || sealing}
       onSubmit={(e) => { e.preventDefault(); search(text, false); }}
       className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2"
     >
@@ -126,7 +158,7 @@ export default function InboxFilters({ status, operator, q, sort, stuck, statuse
                 // Con una tecla de abrir en otra pestaña se deja al navegador.
                 if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
                 e.preventDefault();
-                go(href({ status: s.value || null }), draft);
+                void go({ status: s.value || null }, draft);
               }}
               aria-current={active ? "true" : undefined}
               className={`inline-flex h-9 items-center rounded-full border px-3.5 text-[13px] font-medium no-underline ${
@@ -145,7 +177,7 @@ export default function InboxFilters({ status, operator, q, sort, stuck, statuse
         onClick={(e) => {
           if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
           e.preventDefault();
-          go(href({ stuck: !stuck }), draft);
+          void go({ stuck: !stuck }, draft);
         }}
         role="switch"
         aria-checked={stuck}
@@ -162,7 +194,7 @@ export default function InboxFilters({ status, operator, q, sort, stuck, statuse
         <select
           name="operator"
           value={operator ?? ""}
-          onChange={(e) => go(href({ operator: e.target.value || null }), draft)}
+          onChange={(e) => void go({ operator: e.target.value || null }, draft)}
           className={`${control} max-w-[14rem] px-2 font-normal`}
         >
           <option value="">Todos</option>
@@ -175,13 +207,15 @@ export default function InboxFilters({ status, operator, q, sort, stuck, statuse
         <select
           name="sort"
           value={sort === "wait" ? "espera" : ""}
-          onChange={(e) => go(href({ sort: e.target.value === "espera" ? "wait" : "recent" }), draft)}
+          onChange={(e) => void go({ sort: e.target.value === "espera" ? "wait" : "recent" }, draft)}
           className={`${control} px-2 font-normal`}
         >
           <option value="">Actividad reciente</option>
           <option value="espera">Mayor espera</option>
         </select>
       </label>
+
+      {failed && <p role="alert" className="w-full text-[13px] text-red-700">No se pudo buscar. Probá de nuevo.</p>}
 
       <noscript>
         <button type="submit" className="h-9 rounded-lg border border-gray-900 bg-gray-900 px-3.5 text-[13px] font-medium text-white">Aplicar</button>

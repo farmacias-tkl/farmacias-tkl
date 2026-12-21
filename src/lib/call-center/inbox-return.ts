@@ -10,14 +10,15 @@
  * Métricas, o por un enlace), o con otro usuario en la misma pestaña, se vuelve a /call-center.
  * Además se vuelve a validar con las mismas funciones que usa la bandeja.
  */
-import { inboxHref, parsePage, parseQuery, parseSort, parseStuck } from "./inbox-pagination";
+import { inboxHref, parsePage, parseSealed, parseSort, parseStuck } from "./inbox-pagination";
 import { operatorFilterValue, parseOperatorFilter } from "./operator-display";
 import { parseStatus } from "./status-display";
 
 export interface InboxReturnParams {
   status?: string;
   operator?: string;
-  q?: string;
+  /** Lo buscado, cerrado (inbox-search.ts). */
+  b?: string;
   sort?: string;
   page?: string;
   trabados?: string;
@@ -32,7 +33,7 @@ export function inboxReturnHref(params: InboxReturnParams): string {
     parseStatus(params.status),
     parsePage(params.page),
     operatorFilterValue(parseOperatorFilter(params.operator)),
-    { q: parseQuery(params.q), sort: parseSort(params.sort), stuck: parseStuck(params.trabados) },
+    { sealed: parseSealed(params.b), sort: parseSort(params.sort), stuck: parseStuck(params.trabados) },
   );
 }
 
@@ -77,5 +78,5 @@ function inboxHrefFromStored(stored: string): string {
   if (stored.slice(0, at === -1 ? stored.length : at) !== "/call-center" || at === -1) return "/call-center";
   const params = new URLSearchParams(stored.slice(at + 1));
   const one = (k: string) => (params.getAll(k).length === 1 ? params.get(k) ?? undefined : undefined);
-  return inboxReturnHref({ status: one("status"), operator: one("operator"), q: one("q"), sort: one("sort"), page: one("page"), trabados: one("trabados") });
+  return inboxReturnHref({ status: one("status"), operator: one("operator"), b: one("b"), sort: one("sort"), page: one("page"), trabados: one("trabados") });
 }

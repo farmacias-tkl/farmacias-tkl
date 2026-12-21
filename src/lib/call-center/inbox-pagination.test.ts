@@ -74,10 +74,10 @@ test("búsqueda por teléfono: solo con 3 dígitos o más", () => {
 });
 
 test("enlace: conserva lo buscado y el orden; el orden de siempre no va en la URL", () => {
-  assert.equal(inboxHref(null, 1, null, { q: "ana maría" }), "/call-center?q=ana+mar%C3%ADa");
-  assert.equal(inboxHref("PENDIENTE", 2, "9001", { q: "ana", sort: "wait" }), "/call-center?status=PENDIENTE&operator=9001&q=ana&sort=espera&page=2");
+  assert.equal(inboxHref(null, 1, null, { sealed: "CERRADO" }), "/call-center?b=CERRADO");
+  assert.equal(inboxHref("PENDIENTE", 2, "9001", { sealed: "CERRADO", sort: "wait" }), "/call-center?status=PENDIENTE&operator=9001&b=CERRADO&sort=espera&page=2");
   assert.equal(inboxHref(null, 1, null, { sort: "recent" }), "/call-center");
-  assert.equal(inboxHref(null, 1, null, { q: null, sort: "wait" }), "/call-center?sort=espera");
+  assert.equal(inboxHref(null, 1, null, { sealed: null, sort: "wait" }), "/call-center?sort=espera");
 });
 
 test("trabados en el bot: solo \"1\" activa el filtro, y el enlace lo conserva", () => {
@@ -85,7 +85,7 @@ test("trabados en el bot: solo \"1\" activa el filtro, y el enlace lo conserva",
   for (const otro of [undefined, "", "0", "true", "si", "1; DROP"]) assert.equal(parseStuck(otro), false, String(otro));
   assert.equal(inboxHref(null, 1, null, { stuck: true }), "/call-center?trabados=1");
   assert.equal(inboxHref(null, 1, null, { stuck: false }), "/call-center");
-  assert.equal(inboxHref("PENDIENTE", 2, "9001", { q: "ana", sort: "wait", stuck: true }), "/call-center?status=PENDIENTE&operator=9001&trabados=1&q=ana&sort=espera&page=2");
+  assert.equal(inboxHref("PENDIENTE", 2, "9001", { sealed: "CERRADO", sort: "wait", stuck: true }), "/call-center?status=PENDIENTE&operator=9001&trabados=1&b=CERRADO&sort=espera&page=2");
 });
 
 console.log(`\ninbox-pagination: ${passed} ok, ${failures.length} fail`);

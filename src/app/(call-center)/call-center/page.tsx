@@ -1,8 +1,10 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { STATUS_META, STATUS_ORDER, parseStatus } from "@/lib/call-center/status-display";
 import { formatDateTimeAR } from "@/lib/dates/format";
-import { INBOX_PAGE_SIZE, inboxHref, inboxPageInfo, parsePage, parseQuery, parseSort, parseStuck } from "@/lib/call-center/inbox-pagination";
+import { INBOX_PAGE_SIZE, inboxHref, inboxPageInfo, parsePage, parseSealed, parseSort, parseStuck } from "@/lib/call-center/inbox-pagination";
+import { openSearch, sealedInboxHref } from "@/lib/call-center/inbox-search";
 import { countInbox, lastActivity, loadInboxConfig, loadInboxPageIds, loadInboxRowDetails } from "@/lib/call-center/inbox-list";
 import { WAIT_META, previewText, rowWait, type RowWait } from "@/lib/call-center/inbox-row";
 import { BOT_STUCK_META, botStuck, type BotStuck } from "@/lib/call-center/bot-stuck";
@@ -19,7 +21,8 @@ export const metadata = { title: "Call Center — Conversaciones" };
 
 // Bandeja: conversaciones con filtro por estado, por operador y de trabadas en el bot,
 // búsqueda por nombre o teléfono y dos órdenes (actividad reciente, mayor espera). Todo queda
-// en la URL.
+// en la URL; lo buscado, cerrado, porque puede ser el nombre o el teléfono de un cliente
+// (inbox-search.ts).
 // "Operador" es la cuenta de Emozion asignada; el nombre sale de la configuración de métricas.
 // Paginada: trae INBOX_PAGE_SIZE filas por página y solo las columnas que muestra.
 //
@@ -43,8 +46,11 @@ function StatusBadge({ status }: { status: keyof typeof STATUS_META }) {
 export default async function CallCenterPage({
   searchParams,
 }: {
-  searchParams: { status?: string; page?: string; operator?: string; q?: string; sort?: string; trabados?: string };
+  searchParams: { status?: string; page?: string; operator?: string; b?: string; q?: string; sort?: string; trabados?: string };
 }) {
+  // Un enlace de antes, con lo buscado a la vista: lleva a la misma bandeja con lo buscado cerrado.
+  if (searchParams.q !== undefined) redirect(sealedInboxHref(searchParams));
+
   // El texto filtrado de la prueba de fuga se borra a los 30 días de cerrada la revisión. No hay
   // una tarea programada de la que colgarlo: corre cada vez que alguien entra a la bandeja,
   // sea quien sea (no muestra ni devuelve nada: solo vacía lo vencido). Solo desde producción,
@@ -56,12 +62,16 @@ export default async function CallCenterPage({
   const status = parseStatus(searchParams.status);
   const operator = parseOperatorFilter(searchParams.operator);
   const operatorValue = operatorFilterValue(operator);
-  const q = parseQuery(searchParams.q);
+  const given = parseSealed(searchParams.b);
+  const q = given ? openSearch(given) : null;
+  // Lo que no se puede abrir no se arrastra a los demás enlaces: se avisa y se muestra la bandeja sin búsqueda.
+  const sealed = q ? given : null;
+  const unreadable = searchParams.b !== undefined && q === null;
   const sort = parseSort(searchParams.sort);
   const stuck = parseStuck(searchParams.trabados);
   const { accounts, wait } = await loadInboxConfig(now);
   const filters = { status, operator, q, stuck };
-  const href = (page: number) => inboxHref(status, page, operatorValue, { q, sort, stuck });
+  const href = (page: number) => inboxHref(status, page, operatorValue, { sealed, sort, stuck });
 
   const total = await countInbox(filters, accounts);
   const pageInfo = inboxPageInfo(total, parsePage(searchParams.page));
@@ -102,11 +112,18 @@ export default async function CallCenterPage({
         status={status}
         operator={operatorValue}
         q={q}
+        sealed={sealed}
         sort={sort}
         stuck={stuck}
         statuses={STATUS_ORDER.map((s) => ({ value: s, label: STATUS_META[s].label }))}
         operators={operatorOptions(accounts, operator)}
       />
+
+      {unreadable && (
+        <p role="status" className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[13px] text-amber-900">
+          La búsqueda de este enlace ya no se puede leer. Escribila de nuevo.
+        </p>
+      )}
 
       <div data-layout="inbox-columns" className="grid grid-cols-1 gap-4">
         <section aria-label="Lista de conversaciones" className="min-w-0">

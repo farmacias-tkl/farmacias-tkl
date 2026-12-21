@@ -58,7 +58,12 @@ export function parseStuck(value: string | undefined): boolean {
 /** Largo máximo de lo que se busca. */
 export const INBOX_QUERY_MAX = 80;
 
-/** ?q= → texto a buscar, sin espacios de más y con largo acotado; null si queda vacío. */
+/** ?b= → lo buscado, cerrado (inbox-search.ts lo abre). null si no tiene esa forma. */
+export function parseSealed(value: string | undefined): string | null {
+  return typeof value === "string" && /^[A-Za-z0-9_-]{80,600}$/.test(value) ? value : null;
+}
+
+/** Texto a buscar, sin espacios de más y con largo acotado; null si queda vacío. */
 export function parseQuery(value: string | undefined): string | null {
   if (typeof value !== "string") return null;
   const q = value.replace(/\s+/g, " ").trim().slice(0, INBOX_QUERY_MAX).trim();
@@ -73,17 +78,18 @@ export function queryDigits(q: string | null): string | null {
 
 /**
  * Enlace de la bandeja conservando los filtros de estado, de operador y de trabados en el
- * bot, lo buscado y el orden. La página 1 y el orden de siempre no van en la URL.
+ * bot, lo buscado y el orden. La página 1 y el orden de siempre no van en la URL. Lo buscado va
+ * cerrado (`sealed`): el texto puede ser un nombre o un teléfono y la URL queda en los registros.
  */
 export function inboxHref(
   status: string | null, page: number, operator: string | null = null,
-  extra: { q?: string | null; sort?: InboxSort; stuck?: boolean } = {},
+  extra: { sealed?: string | null; sort?: InboxSort; stuck?: boolean } = {},
 ): string {
   const params = new URLSearchParams();
   if (status) params.set("status", status);
   if (operator) params.set("operator", operator);
   if (extra.stuck) params.set("trabados", "1");
-  if (extra.q) params.set("q", extra.q);
+  if (extra.sealed) params.set("b", extra.sealed);
   if (extra.sort === "wait") params.set("sort", "espera");
   if (page > 1) params.set("page", String(page));
   const qs = params.toString();
