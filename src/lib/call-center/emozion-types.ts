@@ -46,6 +46,8 @@ export interface EmozionMessage {
   source_id?: string | null;
   private?: boolean | null;
   created_at?: string | number | null; // fork real: STRING ISO ("2026-...-03:00")
+  /** Solo en message_updated: cómo quedó el mensaje ("sent", "delivered", "read", "failed"). */
+  status?: string | null;
   conversation_id?: number | null;     // para validación de consistencia (si viene)
   account?: { id?: number | null } | null; // message_created: account.id = account_id real
   account_id?: number | null;
@@ -150,6 +152,13 @@ export interface NormalizedMessage {
   sentAt: Date;
   isActivity: boolean; // message_type 2 → no se persiste como ConversationMessage
   attachments: NormalizedAttachment[]; // B2.1: metadata de adjuntos (todos), sin bytes/URL. [] si no hay.
+}
+
+/** Lo único que se toma de un message_updated: qué mensaje y cómo quedó. Nunca el texto. */
+export interface NormalizedMessageUpdate {
+  /** El id del mensaje en Emozion, como texto. */
+  providerMessageId: string;
+  status: "sent" | "delivered" | "read" | "failed";
 }
 
 export interface NormalizedStatusEvent {

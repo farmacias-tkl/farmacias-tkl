@@ -1,0 +1,85 @@
+name: Agente IA — barrido de lo pendiente
+
+# Cada 5 minutos le pide a la plataforma que decida las conversaciones que quedaron pendientes
+# (un proceso que se cayó, un pico de mensajes) y que vacíe el texto vencido de las decisiones.
+# El camino normal no es este: cada mensaje se decide apenas llega. Esto es la red de seguridad.
+# GitHub no garantiza la puntualidad de las tareas programadas: puede demorar varios minutos.
+#
+# No publica nada en Emozion. Con el agente apagado la plataforma contesta "off" y no hace nada.
+#
+# Secretos del repositorio:
+#   DASHBOARD_URL                la dirección de producción (la misma de las sincronizaciones)
+#   AGENT_RUNTIME_SWEEP_SECRET   propio de esta tarea: una sola línea de 32 caracteres o más, sin
+#                                espacios; el mismo valor va cargado en Vercel, en producción.
+#                                Mientras no esté cargado, la tarea termina sin hacer nada.
+#
+# Este registro es público. De lo que responde la plataforma se imprimen solo cantidades, y solo
+# si la respuesta entera es la esperada.
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+# No usa el repositorio ni su token.
+permissions: {}
+
+concurrency:
+  group: agent-runtime-sweep
+  cancel-in-progress: false
+
+jobs:
+  sweep:
+    name: Decidir lo pendiente
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Pedir el barrido
+        shell: bash
+        env:
+          DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
+          SWEEP_SECRET: ${{ secrets.AGENT_RUNTIME_SWEEP_SECRET }}
+        run: |
+          export LC_ALL=C
+          if [ -z "$SWEEP_SECRET" ]; then
+            echo "AGENT_RUNTIME_SWEEP_SECRET no está cargado: el agente todavía no corre. Nada que hacer."
+            exit 0
+          fi
+          if [ -z "$DASHBOARD_URL" ]; then
+            echo "::error::Falta cargar DASHBOARD_URL en los secretos del repositorio."
+            exit 1
+          fi
+          if [[ ! "$SWEEP_SECRET" =~ ^[!-~]{32,}$ ]]; then
+            echo "::error::AGENT_RUNTIME_SWEEP_SECRET tiene que ser una sola línea de 32 caracteres o más, sin espacios."
+            exit 1
+          fi
+          URL="${DASHBOARD_URL%/}"
+          if [[ "$URL" != https://* ]]; then
+            echo "::error::DASHBOARD_URL tiene que empezar con https://"
+            exit 1
+          fi
+
+          BODY_FILE="$(mktemp)"
+          # El encabezado con el secreto le llega a curl por la entrada, no como argumento. Solo
+          # por https, y sin seguir redirecciones: el secreto no sale hacia otra dirección.
+          # Sin reintentos: si un barrido falla, el siguiente llega en cinco minutos.
+          HTTP_STATUS=$(printf 'Authorization: Bearer %s' "$SWEEP_SECRET" | curl --silent --header @- \
+            --proto '=https' --request POST "${URL}/api/sync/agent-runtime-sweep" \
+            --output "$BODY_FILE" --write-out "%{http_code}" --max-time 90) || HTTP_STATUS=""
+          if [[ ! "$HTTP_STATUS" =~ ^[1-5][0-9][0-9]$ ]]; then HTTP_STATUS="sin respuesta"; fi
+          BODY=""
+          if [ "$(wc -c < "$BODY_FILE")" -le 400 ]; then BODY="$(cat "$BODY_FILE")"; fi
+          rm -f "$BODY_FILE"
+          echo "Estado: $HTTP_STATUS"
+
+          N='(0|[1-9][0-9]{0,5})'
+          SHAPE="^\{\"status\":\"(ok|off)\",\"pending\":$N,\"ran\":$N,\"turns\":$N,\"failed\":$N,\"purged\":$N\}$"
+          if [ "$HTTP_STATUS" = "200" ] && [[ "$BODY" =~ $SHAPE ]]; then
+            echo "Agente: ${BASH_REMATCH[1]}. Pendientes: ${BASH_REMATCH[2]}. Conversaciones decididas: ${BASH_REMATCH[3]}. Decisiones: ${BASH_REMATCH[4]}. Con fallo: ${BASH_REMATCH[5]}. Textos vencidos vaciados: ${BASH_REMATCH[6]}."
+            if [ "${BASH_REMATCH[5]}" != "0" ]; then
+              echo "::warning::Hubo conversaciones con fallo técnico. Ver Agente IA → Operación."
+            fi
+            exit 0
+          fi
+          echo "::error::La plataforma no confirmó el barrido."
+          exit 1

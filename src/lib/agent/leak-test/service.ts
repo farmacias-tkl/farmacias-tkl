@@ -516,16 +516,28 @@ function runInfo(row: RunRow, items: ReadonlyArray<{ state: ItemState; stratum: 
   };
 }
 
-/** Las corridas, de la más nueva a la más vieja, con sus cantidades. Sin texto. */
-export async function listLeakTestRuns(prisma: PrismaClient): Promise<LeakTestRunInfo[]> {
-  const now = await currentIdentity(prisma);
+async function runsFor(prisma: PrismaClient, now: { code: string; insurers: string | null }): Promise<LeakTestRunInfo[]> {
   const runs = await prisma.agentLeakTestRun.findMany({ orderBy: { number: "desc" }, select: { ...RUN, items: { select: { ...STATE, stratum: true } } } });
   return runs.map(({ items, ...row }) => runInfo(row, items.map((i) => ({ state: toState(i), stratum: i.stratum })), now));
 }
 
+/** Las corridas, de la más nueva a la más vieja, con sus cantidades. Sin texto. */
+export async function listLeakTestRuns(prisma: PrismaClient): Promise<LeakTestRunInfo[]> {
+  return runsFor(prisma, await currentIdentity(prisma));
+}
+
 /** La regla de paso con el código de ahora (review.ts). */
 export async function loadLeakTestGate(prisma: PrismaClient): Promise<LeakTestGate> {
-  return leakTestGate((await listLeakTestRuns(prisma)).map((r) => r.gate));
+  return (await loadLeakTestGateNow(prisma)).gate;
+}
+
+/**
+ * La regla de paso, y el filtro para el que se evaluó: el código de ahora y la lista de obras
+ * sociales vigente en ESA lectura. Quien va a usar otra lista puede ver que no es la aprobada.
+ */
+export async function loadLeakTestGateNow(prisma: PrismaClient): Promise<{ gate: LeakTestGate; identity: { code: string; insurers: string | null } }> {
+  const identity = await currentIdentity(prisma);
+  return { gate: leakTestGate((await runsFor(prisma, identity)).map((r) => r.gate)), identity };
 }
 
 const LIST_ITEM = { id: true, position: true, conversationId: true, stratum: true, ...STATE } as const;

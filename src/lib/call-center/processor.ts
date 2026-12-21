@@ -10,6 +10,8 @@ import { parseTransientSourceUrls } from "./attachment-source";
 import { safeErrorCode } from "./safe-error";
 import { loadClosureLabels, loadSystemAccounts } from "./closure-labels";
 import type { NormalizedConversation, NormalizedMessage, NormalizedStatusEvent, NormalizedUpdateEvent } from "./emozion-types";
+import { DELIVERY_STATUSES } from "../agent/runtime/store";
+import { keptAgentMarker } from "../agent/runtime/lost-notes";
 
 /**
  * Processor del webhook Emozion (Sprint 4B, commit 4/4). Toma un WebhookEvent (RECEIVED),
@@ -41,6 +43,7 @@ type ProcessErrorCode =
   | "MESSAGE_PAYLOAD_INVALID"
   | "STATUS_PAYLOAD_INVALID"
   | "UPDATE_PAYLOAD_INVALID"
+  | "MESSAGE_UPDATE_PAYLOAD_INVALID"
   | "MESSAGE_OUT_OF_ORDER"
   | "STATUS_OUT_OF_ORDER"
   | "UPDATE_OUT_OF_ORDER"
@@ -249,6 +252,15 @@ export async function processWebhookEvent(webhookEventId: string): Promise<Proce
           if (r.outcome === "needsRetry") throw new ProcessError("needsRetry", "UPDATE_OUT_OF_ORDER");
           break;
         }
+        case "message_updated": {
+          // El estado de entrega de un mensaje. Sirve solo para los mensajes que publique el agente, y
+          // el agente todavía no publica nada: el evento se reconoce y no se escribe nada. No toca
+          // Conversation ni ConversationMessage, ni ninguna tabla del agente (esté el gate aplicado o no).
+          // Cuando exista un modo que publique, acá se actualiza su AgentAction (store.ts, applyDelivery).
+          const u = payload.messageUpdate as { providerMessageId?: unknown; status?: unknown } | null | undefined;
+          if (!u || typeof u.providerMessageId !== "string" || !(DELIVERY_STATUSES as readonly unknown[]).includes(u.status)) throw new ProcessError("error", "MESSAGE_UPDATE_PAYLOAD_INVALID");
+          break;
+        }
         default:
           throw new ProcessError("error", "EVENT_TYPE_UNSUPPORTED");
       }
@@ -291,7 +303,9 @@ export async function processWebhookEvent(webhookEventId: string): Promise<Proce
       data: {
         status: "PROCESSED",
         processedAt: new Date(),
-        payload: Prisma.JsonNull, // minimización: el dato ya vive en el dominio
+        // Minimización: el dato ya vive en el dominio. Del contenido queda, como mucho, la marca del agente (el inbox y
+        // si traía la pausa o una persona: lost-notes.ts), hasta que su aviso quedó anotado. Apagado, no hay marca.
+        payload: keptAgentMarker(ev.payload) ?? Prisma.JsonNull,
         // B6.3-C2: origen transitorio anulado en el MISMO update. DbNull (SQL NULL), NO JsonNull:
         // los barridos e invariantes usan `IS NULL`.
         transientSourceUrls: Prisma.DbNull,

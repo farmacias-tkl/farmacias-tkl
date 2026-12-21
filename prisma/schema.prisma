@@ -1471,6 +1471,8 @@ model Conversation {
   messages               ConversationMessage[]
   stateHistory           ConversationStateHistory[]
   attachments            ConversationAttachment[]
+  /// El estado del agente IA para esta conversación (src/lib/agent/runtime).
+  agentState             AgentConversationState?
 
   @@index([status])
   @@index([assignedToUserId])
@@ -2340,4 +2342,133 @@ model AgentEvalMark {
 
   @@unique([caseId, reading])
   @@index([userId])
+}
+
+// ============================================================================
+// AGENTE IA — Conexión con la operación (19/12/2026)
+//
+// Tres tablas nuevas. El código las usa con SQL directo (src/lib/agent/runtime/
+// store.ts). Ninguna guarda el texto de un mensaje del cliente, su teléfono, su
+// nombre ni su dirección: eso sigue solo en Conversation y ConversationMessage.
+// ============================================================================
+
+/// Una fila por conversación: lo que el agente recuerda entre un turno y el
+/// siguiente, y la cola de trabajo de esa conversación.
+model AgentConversationState {
+  conversationId       String       @id
+  conversation         Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  /// El inbox de Emozion, como llegó en el evento. NULL: no se sabe, y el agente no actúa.
+  inboxId              String?
+  /// El tramo (la última reapertura) al que pertenece `stored`. Si la conversación se reabre, lo guardado no se usa.
+  segmentStartAt       DateTime?
+  /// El estado opaco del motor (src/lib/agent/runtime/turn.ts). Sin datos personales.
+  stored               Json?
+  /// El último mensaje del cliente que ya se decidió (ConversationMessage.id).
+  lastTriggerMessageId String?
+  /// Sube con cada mensaje nuevo del cliente. Hay trabajo pendiente si es mayor que `doneSeq`.
+  dirtySeq             Int          @default(0)
+  doneSeq              Int          @default(0)
+  /// El permiso de quien está decidiendo esta conversación. Uno a la vez.
+  leaseToken           String?
+  leaseUntil           DateTime?
+  /// Intentos sin terminar sobre `attemptMessageId`. Se cuentan antes de llamar al modelo. Con 3 el trabajo se cierra hasta el próximo mensaje.
+  failures             Int          @default(0)
+  /// El mensaje del cliente (ConversationMessage.id) sobre el que se cuentan los intentos.
+  attemptMessageId     String?
+  createdAt            DateTime     @default(now())
+  updatedAt            DateTime     @default(now())
+
+  turns                AgentTurn[]
+
+  @@index([leaseUntil])
+}
+
+/// Cada decisión del agente sobre una conversación real. En modo sombra es lo
+/// único que queda: no se publica nada.
+model AgentTurn {
+  id               String                 @id
+  conversationId   String
+  state            AgentConversationState @relation(fields: [conversationId], references: [conversationId], onDelete: Cascade)
+  createdAt        DateTime               @default(now())
+  /// El mensaje del cliente que se decidió (ConversationMessage.id).
+  triggerMessageId String
+  segmentStartAt   DateTime?
+  /// sombra | sugerencias | respuestas
+  mode             String
+  /// DECIDIDO | REEMPLAZADO (llegó otro mensaje mientras se decidía) | DESCARTADO (dejó de valer al revalidar) | FALLO
+  status           String
+  /// reply | suggest | derive | silent. NULL en un fallo.
+  action           String?
+  reason           String?
+  gate             Int?
+  topic            String?
+  template         String?
+  needsHuman       Boolean                @default(false)
+  priority         Boolean                @default(false)
+  /// Lo que le habría dicho al cliente. Ya pasó el control final de datos.
+  text             String?
+  /// La nota que habría dejado para el operador.
+  note             String?
+  /// La decisión completa, para evaluarla. Lleva identificadores, no texto del cliente.
+  decision         Json?
+  /// La revalidación antes de ejecutar: keep | recalculate | discard | derive, y por qué.
+  checkAction      String?
+  checkReason      String?
+  /// Por qué hubo que decidir de nuevo en el mismo turno. NULL: alcanzó con una vuelta.
+  redecided        String?
+  /// Con qué versión del código, del conocimiento y de la configuración se decidió.
+  agentVersion     String?
+  knowledgeVersion Int?
+  config           Json?
+  /// Código fijo del fallo técnico. Nunca el texto del error.
+  failure          String?
+  /// Llamadas al modelo de esta decisión que salieron y no se pudieron anotar en el registro de
+  /// consumo. Cuentan contra el tope de gasto del día por su máximo.
+  unrecordedCalls  Int                    @default(0)
+  ms               Int                    @default(0)
+
+  actions          AgentAction[]
+
+  @@unique([conversationId, triggerMessageId])
+  /// Para que una acción pueda referirse a la decisión con su conversación y su modo.
+  @@unique([id, conversationId, mode])
+  @@index([createdAt])
+  @@index([mode, createdAt])
+}
+
+/// Lo que el agente publica en el canal: una respuesta o una nota interna. En
+/// modo sombra esta tabla no recibe filas (lo impide una restricción de la base).
+model AgentAction {
+  id                String    @id
+  turnId            String
+  /// La decisión de la que sale, que tiene que ser de la misma conversación y del mismo modo:
+  /// una acción no puede colgar de una decisión de sombra ni de otra conversación.
+  turn              AgentTurn @relation(fields: [turnId, conversationId, mode], references: [id, conversationId, mode], onDelete: Cascade, onUpdate: NoAction)
+  conversationId    String
+  /// respuesta | nota | etiqueta
+  kind              String
+  /// sugerencias | respuestas. Nunca sombra.
+  mode              String
+  /// La misma acción con la misma clave no se envía dos veces.
+  dedupeKey         String    @unique
+  /// prepared | sent | delivered | read | failed | uncertain
+  status            String
+  /// El identificador del mensaje en el proveedor, cuando lo aceptó.
+  providerMessageId String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @default(now())
+
+  @@index([conversationId, status])
+  @@index([providerMessageId])
+}
+
+/// La configuración del agente conectado a la operación, con versiones: cada cambio es una fila
+/// nueva y vale la de número más alto. Sin ninguna fila, o si la última no tiene la forma
+/// esperada, el agente queda apagado (src/lib/agent/runtime/config.ts).
+model AgentRuntimeConfig {
+  number      Int      @id @default(autoincrement())
+  createdAt   DateTime @default(now())
+  /// Quién la guardó. Sin relación: una baja de usuario no borra el historial.
+  createdById String?
+  document    Json
 }

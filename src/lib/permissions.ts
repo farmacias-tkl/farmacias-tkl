@@ -180,6 +180,26 @@ export function canViewAgentUsage(u: { role: UserRole } | null | undefined): boo
 }
 
 // ---------------------------------------------------------------------------
+// Operación del agente IA sobre conversaciones reales (/call-center/agente/operacion y su API)
+//
+// Ver: el modo vigente, el gasto del día y las decisiones del agente, con el texto que habría
+// mandado (se guarda pocos días). Supervisión, Administrador y Dirección.
+// Cambiar la configuración (modo, temas, mapas, tope): solo Dirección.
+// ---------------------------------------------------------------------------
+
+export const AGENT_OPERATION_ROLES: readonly UserRole[] = ["OWNER", "ADMIN", "SUPERVISOR"];
+
+/** ¿Puede ver la operación del agente y sus decisiones? */
+export function canViewAgentOperation(u: { role: UserRole } | null | undefined): boolean {
+  return !!u && AGENT_OPERATION_ROLES.includes(u.role);
+}
+
+/** ¿Puede cambiar la configuración del agente (prenderlo, apagarlo, habilitar temas)? Solo Dirección. */
+export function canConfigureAgentRuntime(u: { role: UserRole } | null | undefined): boolean {
+  return !!u && u.role === "OWNER";
+}
+
+// ---------------------------------------------------------------------------
 // Chat de prueba del agente IA (/call-center/agente/probar y su API)
 //
 // Decisión de Dirección/Supervisión del 12/12/2026: Supervisión, Administrador y Dirección le

@@ -306,6 +306,10 @@ export function anthropicModel(config: AnthropicModelConfig): AgentModel {
       task, model: settings.model, ms: now() - started,
       inputTokens: Number(response?.usage?.input_tokens) || 0, outputTokens: Number(response?.usage?.output_tokens) || 0,
     };
+    // La respuesta llegó sin decir cuánto consumió (falta el bloque, o no trae números): la llamada se hizo y se
+    // factura igual. Queda sin costo estimado, que para el tope de gasto cuenta por su máximo; no con costo cero.
+    const counted = (n: unknown) => typeof n === "number" && Number.isFinite(n) && n >= 0;
+    const tokensUnknown = !counted(response?.usage?.input_tokens) || !counted(response?.usage?.output_tokens);
     const parsed = schema.safeParse(response?.parsed_output);
     const failure: ModelFailure | null = response?.stop_reason === "refusal" ? "refusal"
       // Cortada por largo, o con cualquier otro final que no sea el normal: no se usa a medias.
@@ -313,6 +317,7 @@ export function anthropicModel(config: AnthropicModelConfig): AgentModel {
     await log({
       result: failure === null ? "ok" : "error", failure, inputTokens: usage.inputTokens, outputTokens: usage.outputTokens,
       cacheReadTokens: Number(response?.usage?.cache_read_input_tokens) || 0, cacheWriteTokens: Number(response?.usage?.cache_creation_input_tokens) || 0, ms: usage.ms,
+      ...(tokensUnknown ? { tokensUnknown: true } : {}),
     });
     if (failure !== null || !parsed.success) return { ok: false, failure: failure ?? "invalid_output", usage };
     return { ok: true, value: parsed.data as T, usage };

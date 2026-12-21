@@ -27,7 +27,7 @@ import { evaluateConversation, leakTestFilterConfig, type LeakTestMessage } from
 import { FILTER_FINGERPRINT } from "../leak-test/fingerprint";
 import { insurersFingerprint } from "../leak-test/identity";
 import { contactNamesOf } from "../leak-test/photo";
-import { loadLeakTestGate } from "../leak-test/service";
+import { loadLeakTestGateNow } from "../leak-test/service";
 import { cutConversation, frameOf, type Cut, type EvalFrame, type EvalStoredMessage } from "./cut";
 import { modelFingerprint } from "./model-config";
 import { PLANS, RUN_CAP_MICRO_USD, evalWindows, pickEvalSample, type EvalCandidate, type EvalKind, type FlaggedGroup, type QuotaResult } from "./plan";
@@ -75,22 +75,38 @@ export type CurrentConditions =
   | { ok: true; conditions: EvalConditions; insurers: readonly PiiFilterInsurer[]; content: KnowledgeContent; leakRun: number }
   | { ok: false; code: "no_knowledge" | "knowledge_invalid" | "leak_gate" };
 
+/**
+ * ¿La prueba de fuga permite mandar conversaciones reales al modelo, con el filtro de ahora?
+ * La regla de paso (leak-test/review.ts) y, además, que no haya una fuga marcada en una evaluación
+ * después de que empezó la prueba vigente (revisión del 13/12, M4). La usan la evaluación y el
+ * agente sobre conversaciones reales: es una sola regla. Si la base falla, tira.
+ *
+ * `used`: la huella de la lista de obras sociales que quien pregunta le va a pasar al filtro
+ * (`null`: no tiene ninguna). Con eso, la aprobación vale solo si esa lista es la misma con la que
+ * se evaluó la regla de paso: una lista leída un instante antes, que ya no es la vigente, no pasa.
+ */
+export async function loadLeakClearance(prisma: PrismaClient, used?: { insurers: string | null }): Promise<{ ok: true; runNumber: number } | { ok: false }> {
+  const { gate, identity } = await loadLeakTestGateNow(prisma);
+  if (!gate.ok) return { ok: false };
+  if (used !== undefined && (used.insurers === null || used.insurers !== identity.insurers)) return { ok: false };
+  // La marca detiene la corrida en el acto, así que su hora es la de la detención.
+  const marked = await prisma.agentEvalRun.findMany({ where: { stopReason: "LEAK_MARKED" }, select: { closedAt: true } });
+  if (marked.length > 0) {
+    const leakTest = await prisma.agentLeakTestRun.findUnique({ where: { number: gate.runNumber }, select: { startedAt: true } });
+    if (leakMarkBlocks(marked.map((r) => r.closedAt), leakTest?.startedAt ?? null)) return { ok: false };
+  }
+  return { ok: true, runNumber: gate.runNumber };
+}
+
 /** Con qué se evaluaría ahora: el filtro, el conocimiento, las instrucciones, y si la prueba de fuga lo permite. */
 export async function loadCurrentConditions(prisma: PrismaClient, style?: "redactado"): Promise<CurrentConditions> {
   let knowledge;
   try { knowledge = await loadCurrentKnowledge(prisma); }
   catch (e) { if (e instanceof KnowledgeInvalidError) return { ok: false, code: "knowledge_invalid" }; throw e; }
   if (!knowledge) return { ok: false, code: "no_knowledge" };
-  const gate = await loadLeakTestGate(prisma);
+  // La prueba de fuga, y que no haya una fuga marcada después de que empezó. Se comprueba al armar y antes de cada tanda.
+  const gate = await loadLeakClearance(prisma);
   if (!gate.ok) return { ok: false, code: "leak_gate" };
-  // Si en una evaluación alguien marcó que quedó un dato, hace falta una prueba de fuga iniciada
-  // después de esa marca (revisión del 13/12, M4). La marca detiene la corrida en el acto, así
-  // que su hora es la de la detención. Se comprueba al armar y antes de cada tanda.
-  const marked = await prisma.agentEvalRun.findMany({ where: { stopReason: "LEAK_MARKED" }, select: { closedAt: true } });
-  if (marked.length > 0) {
-    const leakTest = await prisma.agentLeakTestRun.findUnique({ where: { number: gate.runNumber }, select: { startedAt: true } });
-    if (leakMarkBlocks(marked.map((r) => r.closedAt), leakTest?.startedAt ?? null)) return { ok: false, code: "leak_gate" };
-  }
   const content = contentOf(knowledge.document);
   const insurers = knowledgeSource(content, knowledge.number).insurers;
   return {
