@@ -1209,6 +1209,23 @@ async function main() {
       const t = await turns("l4");
       assert.equal(t.length, 1); assert.equal(t[0].triggerMessageId, m); assert.equal(t[0].status, "DECIDIDO"); assert.notEqual(t[0].reason, "RESOLVED"); assert.notEqual(t[0].reason, "OUT_OF_SCOPE");
     });
+    await check("la marca pendiente con la pausa es de otro mensaje: el que se decide no se da por visto por eso, queda pendiente hasta que se anote", async () => {
+      await settle();
+      await open("otra1"); const old = await say("otra1", "CUSTOMER", 50, HOURS, false); await say("otra1", "CUSTOMER", 58, PROMO);
+      await event("ev-otra1", "otra1", await extOf(old), { ...MARK, paused: true });
+      const calls = tapped(async () => {});
+      await runConversation("otra1", workerFor("otra1", production({ model: calls.model })));
+      assert.equal(calls.out.calls, 0); assert.deepEqual((await turns("otra1")).map((t) => [t.status, t.checkReason]), []);
+      const st = await state("otra1"); assert.ok(st.dirtySeq > st.doneSeq, "sigue pendiente");
+      // Aparece en el medio, después de empezar a decidir: tampoco se descarta.
+      await open("otra2"); const oldB = await say("otra2", "CUSTOMER", 50, HOURS, false); await say("otra2", "CUSTOMER", 58, PROMO);
+      const mid = tapped(async (c) => { if (c === 1) await event("ev-otra2", "otra2", await extOf(oldB), { ...MARK, paused: true }); });
+      await runConversation("otra2", workerFor("otra2", production({ model: mid.model })));
+      assert.equal(mid.out.calls, 1); assert.deepEqual((await turns("otra2")).map((t) => [t.status, t.checkReason]), []);
+      await x(`DELETE FROM "WebhookEvent" WHERE id IN ('ev-otra1', 'ev-otra2')`);
+      await runConversation("otra1", workerFor("otra1", production()));
+      assert.equal((await turns("otra1"))[0].status, "DECIDIDO");
+    });
     await check("el primer aviso perdido traía la pausa: al recuperarlo tampoco sale nada al modelo", async () => {
       await settle();
       await open("l7"); const m = await say("l7", "CUSTOMER", 58, PROMO, false);
@@ -1487,9 +1504,15 @@ async function main() {
       const r = await runConversation("c9", workerFor("c9", production({ model: cut.model })));
       assert.equal(cut.out.calls, 1);
       assert.equal(r.ran && r.turns, 0);
-      const t = await turns("c9");
-      assert.equal(t.length, 1); assert.equal(t[0].status, "DESCARTADO"); assert.equal(t[0].checkReason, "PAUSED"); assert.equal(t[0].text, null);
+      // La pausa vino con otro mensaje: este no se da por visto, queda pendiente. Cuando la base se pone al día, la pausa lo frena.
+      assert.equal((await turns("c9")).length, 0);
+      const st = await state("c9"); assert.ok(st.dirtySeq > st.doneSeq);
       await x(`DELETE FROM "WebhookEvent" WHERE id = 'ev-c9'`);
+      await x(`UPDATE "Conversation" SET "externalLabels" = ARRAY['ia_pausa'] WHERE id = 'c9'`);
+      await runConversation("c9", workerFor("c9", production({ model: cut.model })));
+      assert.equal(cut.out.calls, 1);
+      const t = await turns("c9");
+      assert.equal(t.length, 1); assert.notEqual(t[0].action, "reply"); assert.equal(t[0].text, null);
     });
     await check("la marca más nueva es la que vale: una pausa de un mensaje anterior no frena si el mensaje siguiente entró sin ella", async () => {
       await settle();
@@ -2083,7 +2106,8 @@ async function main() {
     await check("la tarea programada no corre a la vez que un barrido de un evento; con ese ya terminado, sí, y un evento posterior no barre de nuevo", async () => {
       await settle(); await age(10);
       assert.equal(await sweepOnSchedule(production(), { limit: 10 }), "busy");
-      await age(61);
+      await age(290); assert.equal(await sweepOnSchedule(production(), { limit: 10 }), "busy", "el límite es uno solo para los dos: cinco minutos");
+      await age(301);
       const r = await sweepOnSchedule(production(), { limit: 10 });
       assert.ok(r !== "busy" && r.mode === "sombra");
       assert.equal(await sweepOnEvent(production(), { limit: 10 }), null);
@@ -2094,6 +2118,30 @@ async function main() {
       await assert.rejects(sweepOnEvent(production({ db: broken }), { limit: 10 }));
       const row = await turnRow(); assert.equal(row.status, "ERROR"); assert.equal(row.w, null);
       await age(400); assert.ok(await sweepOnEvent(production(), { limit: 10 }));
+    });
+    await check("un barrido que se quedó sin tiempo antes de decidir nada no cuenta: el evento siguiente recupera lo pendiente", async () => {
+      await settle(); await age(400); await open("st1"); await say("st1", "CUSTOMER", 58, PROMO);
+      // Entra con margen y se le va el tiempo mientras prepara la cola.
+      let gone = false;
+      const slow = { $queryRawUnsafe: async (sql: string, ...a: unknown[]) => { const rows = await root.$queryRawUnsafe(sql, ...a); if (/INSERT INTO "SyncLog"/.test(sql)) gone = true; return rows; }, $executeRawUnsafe: (sql: string, ...a: unknown[]) => root.$executeRawUnsafe(sql, ...a), $transaction: (fn: Parameters<RuntimeRoot["$transaction"]>[0]) => root.$transaction(fn) };
+      const late = production({ db: slow as never, enteredAt: new Date(clock.getTime() - 20_000), now: () => new Date(clock.getTime() + (gone ? 5_000 : 0)) });
+      const first = await sweepOnEvent(late, { limit: 10 });
+      assert.equal(first?.pending, 1); assert.equal(first?.ran, 0);
+      const second = await sweepOnEvent(production(), { limit: 10 });
+      assert.equal(second?.turns, 1); assert.equal((await turns("st1"))[0].status, "DECIDIDO");
+      assert.equal(await sweepOnEvent(production(), { limit: 10 }), null);
+    });
+    await check("la última lectura falla un instante: no sale nada, y el mensaje queda pendiente en vez de darse por visto", async () => {
+      await settle(); await open("lf1"); await say("lf1", "CUSTOMER", 58, PROMO);
+      let broken = true;
+      const flaky = { $queryRawUnsafe: (sql: string, ...a: unknown[]) => { if (broken && / AS newer\b/.test(sql)) throw new Error("se cortó"); return root.$queryRawUnsafe(sql, ...a); }, $executeRawUnsafe: (sql: string, ...a: unknown[]) => root.$executeRawUnsafe(sql, ...a), $transaction: (fn: Parameters<RuntimeRoot["$transaction"]>[0]) => root.$transaction(fn) };
+      const calls = tapped(async () => {});
+      await runConversation("lf1", workerFor("lf1", production({ db: flaky, model: calls.model })));
+      assert.equal(calls.out.calls, 0, "llamadas"); assert.deepEqual((await turns("lf1")).map((t) => [t.status, t.checkReason, (t as { failure?: string }).failure]), []);
+      const st = await state("lf1"); assert.ok(st.dirtySeq > st.doneSeq, "sigue pendiente");
+      broken = false;
+      await runConversation("lf1", workerFor("lf1", production({ db: flaky, model: calls.model })));
+      assert.ok(calls.out.calls >= 2); assert.equal((await turns("lf1"))[0].status, "DECIDIDO");
     });
     await check("sin margen de tiempo no se gasta el turno; apagado por la variable, o fuera de producción, un evento no toca la base", async () => {
       await age(400); const before = await turnRow();

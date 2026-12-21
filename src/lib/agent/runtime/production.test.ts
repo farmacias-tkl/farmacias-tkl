@@ -130,6 +130,18 @@ for (const use of ["nearness", "zone", "fare"] as const) {
   });
 }
 
+test("si el agente se apagó y se volvió a prender entre dos salidas, esa decisión no llama más al modelo ni al mapa", async () => {
+  const { w, deps } = world({ document: MAPS });
+  const context = await workerFor("c1", deps).context({ token: "permiso" });
+  assert.ok(!("off" in context) && context.deps.geo);
+  await context.deps.model.classify({} as never);
+  assert.equal(w.modelCalls, 1);
+  w.newer.push({ ...MAPS, mode: "apagado" }, MAPS);
+  await context.deps.model.classify({} as never);
+  await context.deps.geo.locate(PLACE);
+  assert.equal(w.modelCalls, 1); assert.equal(w.mapCalls, 0); assert.equal(context.stopped(), "SWITCHED_OFF");
+});
+
 test("si entre dos consultas un uso se apagó y se volvió a prender, esa decisión no consulta más el mapa", async () => {
   const { w, deps } = world({ document: MAPS });
   const { geo } = await mapOf(deps);

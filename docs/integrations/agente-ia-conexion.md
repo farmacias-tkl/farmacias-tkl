@@ -264,7 +264,8 @@ Fuente: documentación del proveedor, «Rate limits → Spend limits» y «Works
    retoma con el primero que entre. Una tarea de GitHub Actions (`agent-runtime-sweep.yml`, secreto
    propio `AGENT_RUNTIME_SWEEP_SECRET`) lo pide además por su cuenta, cada 5 minutos en teoría: GitHub
    atrasa horas las tareas programadas de este repositorio (medido el 21/12), así que no se depende de
-   ella. Si coincide con uno que puede estar corriendo, contesta `busy` y no hace nada. Cada barrido vacía el texto vencido —también con el agente
+   ella. Vale el mismo límite: si ya hubo uno hace
+   menos de 5 minutos, contesta `busy` y no hace nada. Cada barrido vacía el texto vencido —también con el agente
    apagado—, recupera los avisos que se perdieron (ver abajo), busca mensajes del cliente que hayan
    quedado sin anotar y decide lo que quedó pendiente.
    Una conversación que otro proceso está decidiendo no se toca y un mensaje ya decidido no se

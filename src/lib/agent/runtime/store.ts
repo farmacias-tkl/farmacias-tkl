@@ -251,10 +251,9 @@ export async function requeueUnnoted(db: RuntimeDb, maxAgeMinutes: number): Prom
  * (es lo mismo que entiende la ingesta de un evento, y la compuerta del motor al empezar).
  *
  * Mira además los eventos de esa conversación, que pueden no estar reflejados en la base todavía:
- *  - el último mensaje cuyo aviso todavía no quedó anotado (su evento conserva la marca): si traía
- *    la pausa o una persona, frena igual;
- *  - cualquier otra marca pendiente con la pausa o una persona, o cualquier evento recibido y sin
- *    procesar: la base está atrasada (`BEHIND`) y no sale nada hasta que se ponga al día.
+ * una marca pendiente con la pausa o una persona, o un evento recibido y sin procesar. La base está
+ * atrasada (`BEHIND`) y no sale nada hasta que se ponga al día. No se sabe acá de qué mensaje es la
+ * marca: si es del que se está decidiendo, lo descarta `pendingHold`.
  *
  * EN LA MISMA LECTURA vienen las versiones de la configuración guardadas después de `sinceConfig` (la
  * que usa esta decisión), de la más vieja a la más nueva, tal como están en la base. Leerlas aparte
@@ -263,9 +262,8 @@ export async function requeueUnnoted(db: RuntimeDb, maxAgeMinutes: number): Prom
  * también se ve.
  */
 export async function heldBack(db: RuntimeDb, conversationId: string, agentSenderId: string | null, token: string | null | undefined, sinceConfig: number): Promise<{ held: Hold | "GONE" | Behind | null; newerConfigs: unknown[] }> {
-  const rows = await db.$queryRawUnsafe<Array<Pick<RuntimeConversation, "status" | "externalAssigneeId" | "externalAssigneeType" | "assignedToUserId" | "externalLabels"> & { leaseToken: string | null; marker: unknown; held: boolean; behind: boolean; newer?: unknown }>>(
+  const rows = await db.$queryRawUnsafe<Array<Pick<RuntimeConversation, "status" | "externalAssigneeId" | "externalAssigneeType" | "assignedToUserId" | "externalLabels"> & { leaseToken: string | null; held: boolean; behind: boolean; newer?: unknown }>>(
     `SELECT c.status::text AS status, c."externalAssigneeId", c."externalAssigneeType", c."assignedToUserId", c."externalLabels", st."leaseToken",
-       (SELECT e.payload -> '${AGENT_MARKER_KEY}' FROM "WebhookEvent" e WHERE ${MARKED_EVENTS(`c."externalConversationId"`)} ORDER BY e."receivedAt" DESC, e.id DESC LIMIT 1) AS marker,
        EXISTS (SELECT 1 FROM "WebhookEvent" e WHERE ${MARKED_EVENTS(`c."externalConversationId"`)} AND ${HELD_MARK}) AS held,
        EXISTS (SELECT 1 FROM "WebhookEvent" e WHERE ${UNPROCESSED_EVENTS(`c."externalConversationId"`)}) AS behind,
        (SELECT jsonb_agg(g."document" ORDER BY g."number") FROM "AgentRuntimeConfig" g WHERE g."number" > $2::int) AS newer
@@ -278,7 +276,7 @@ export async function heldBack(db: RuntimeDb, conversationId: string, agentSende
     if (hasPause(row.externalLabels)) return "PAUSED";
     const assignee = assigneeOf(row, agentSenderId).kind;
     if (assignee === "human" || assignee === "unknown") return "HUMAN_ASSIGNED";
-    return holdOf(row.marker) ?? (row.held === true || row.behind === true ? "BEHIND" : null);
+    return row.held === true || row.behind === true ? "BEHIND" : null;
   })();
   return { held, newerConfigs };
 }
@@ -288,8 +286,8 @@ export async function heldBack(db: RuntimeDb, conversationId: string, agentSende
  * al mensaje que se está por decidir (`messageExternalIds`), aunque la base todavía no lo refleje?
  * Así tampoco se arma una respuesta que no necesita al modelo.
  *
- *  - La pausa o la persona (`Hold`): el último mensaje que entró cuyo aviso todavía no quedó
- *    anotado la traía, o la traía el evento de alguno de `messageExternalIds`. Ese mensaje no se decide.
+ *  - La pausa o la persona (`Hold`): la traía el evento de alguno de `messageExternalIds`. Ese
+ *    mensaje no se decide.
  *  - `BEHIND`: hay otra marca pendiente con la pausa o una persona (de otro mensaje: falta que su
  *    aviso quede anotado para saber a cuál le toca), o hay un evento recibido y sin procesar. La
  *    base está atrasada: no se decide ahora, y el trabajo queda anotado.
@@ -298,17 +296,14 @@ export async function heldBack(db: RuntimeDb, conversationId: string, agentSende
  * tapan la del mensaje que se decide.
  */
 export async function pendingHold(db: RuntimeDb, conversationId: string, messageExternalIds: readonly string[]): Promise<Hold | Behind | null> {
-  const rows = await db.$queryRawUnsafe<Array<{ newest: unknown; held: Array<{ message: string | null; marker: unknown }> | null; behind: boolean }>>(
+  const rows = await db.$queryRawUnsafe<Array<{ held: Array<{ message: string | null; marker: unknown }> | null; behind: boolean }>>(
     `SELECT
-       (SELECT e.payload -> '${AGENT_MARKER_KEY}' FROM "WebhookEvent" e WHERE ${MARKED_EVENTS(`c."externalConversationId"`)} ORDER BY e."receivedAt" DESC, e.id DESC LIMIT 1) AS newest,
        (SELECT jsonb_agg(jsonb_build_object('message', e."externalMessageId", 'marker', e.payload -> '${AGENT_MARKER_KEY}') ORDER BY e."receivedAt" DESC, e.id DESC)
           FROM "WebhookEvent" e WHERE ${MARKED_EVENTS(`c."externalConversationId"`)} AND ${HELD_MARK}) AS held,
        EXISTS (SELECT 1 FROM "WebhookEvent" e WHERE ${UNPROCESSED_EVENTS(`c."externalConversationId"`)}) AS behind
      FROM "Conversation" c WHERE c.id = $1`, conversationId);
   const row = rows[0];
   if (row === undefined) return null;
-  const newest = holdOf(row.newest);
-  if (newest !== null) return newest;
   const held = row.held ?? [];
   for (const mark of held) {
     const hold = mark.message !== null && messageExternalIds.includes(mark.message) ? holdOf(mark.marker) : null;

@@ -48,7 +48,7 @@ import { guardModel } from "./guard";
 import { recoverLostNotes } from "./lost-notes";
 import type { RuntimeRoot } from "./store";
 import { heldBack, hasPause, isMissingAgentTables, pendingConversations, requeueUnnoted, settledAfter, type Hold } from "./store";
-import { claimSweep, EVENT_SWEEP_SECONDS, finishSweep, SWEEP_MAX_SECONDS } from "./sweep-turn";
+import { claimSweep, finishSweep } from "./sweep-turn";
 import { runtimeMode } from "./trigger";
 import { runConversation, type LeakState, type Off, type Stop, type TurnContext, type WorkerDeps, type WorkerOutcome } from "./worker";
 
@@ -156,11 +156,12 @@ export function workerFor(conversationId: string, p: ProductionDeps, seen?: Seen
             const last = await heldBack(p.db, conversationId, config.agentSenderId, lease?.token, current.number);
             if (last.newerConfigs.some((d) => !keepsGeoUses(d))) geoChanged = true;
             if (last.held !== null) return last.held;
-            const newest = last.newerConfigs.at(-1);
-            return newest !== undefined && effectiveMode(runtimeMode(p.env), parseRuntimeConfig(newest)) === "apagado" ? "SWITCHED_OFF" : null;
+            // Apagado en cualquiera de esas versiones, aunque ya esté prendido de nuevo: esta decisión empezó antes.
+            return last.newerConfigs.some((d) => effectiveMode(runtimeMode(p.env), parseRuntimeConfig(d)) === "apagado") ? "SWITCHED_OFF" : null;
           },
         )) ?? "ok";
-      } catch { state = "GONE"; }
+        // Una lectura que falló no dice nada de la conversación: no sale nada, y el mensaje queda pendiente (no se da por visto).
+      } catch { state = "BEHIND"; }
       if (state !== "ok") stopped = state;
       return state === "ok";
     };
@@ -286,23 +287,31 @@ export async function sweep(p: ProductionDeps, options: { limit: number }): Prom
 
 const countsOf = ({ mode: _mode, ...counts }: SweepResult): Record<string, number> => counts;
 
-/** Barre con el turno tomado y deja anotado cómo terminó. Que esa anotación falle no cambia el resultado. */
+/** ¿A un pedido que entró en ese momento le queda tiempo para empezar una decisión? */
+export const canStillDecide = (enteredAt: Date, now: Date): boolean => now.getTime() < enteredAt.getTime() + RUN_BUDGET_MS - 2 * CALL_MAX_MS;
+
+/**
+ * Barre con el turno tomado y deja anotado cómo terminó. Que esa anotación falle no cambia el resultado.
+ * Si había trabajo y se quedó sin tiempo antes de empezar ninguna decisión, devuelve el turno: no
+ * recuperó nada, y lo pendiente no espera otros cinco minutos por eso.
+ */
 async function sweepWithTurn(p: ProductionDeps, turn: string, limit: number): Promise<SweepResult> {
   try {
     const result = await sweep(p, { limit });
-    await finishSweep(p.db, turn, countsOf(result)).catch(() => {});
+    const outOfTime = result.pending > 0 && result.ran === 0 && !canStillDecide(p.enteredAt, p.now());
+    await finishSweep(p.db, turn, countsOf(result), outOfTime).catch(() => {});
     return result;
   } catch (e) { await finishSweep(p.db, turn, null).catch(() => {}); throw e; }
 }
 
 /**
- * El barrido que pide la tarea programada. `"busy"`: hay otro que puede estar corriendo (lo disparó un
- * evento hace menos de lo que dura uno). Con la variable del servidor apagada no hay turnos: solo se
+ * El barrido que pide la tarea programada, con el mismo límite que los eventos. `"busy"`: ya hubo uno
+ * hace menos de cinco minutos. Con la variable del servidor apagada no hay turnos: solo se
  * vacía el texto vencido, y no se escribe nada más.
  */
 export async function sweepOnSchedule(p: ProductionDeps, options: { limit: number }): Promise<SweepResult | "busy"> {
   if (runtimeMode(p.env) === "apagado") return sweep(p, options);
-  const turn = await claimSweep(p.db, SWEEP_MAX_SECONDS);
+  const turn = await claimSweep(p.db);
   return turn === null ? "busy" : sweepWithTurn(p, turn, options.limit);
 }
 
@@ -314,7 +323,7 @@ export async function sweepOnSchedule(p: ProductionDeps, options: { limit: numbe
 export async function sweepOnEvent(p: ProductionDeps, options: { limit: number }): Promise<SweepResult | null> {
   if (runtimeMode(p.env) === "apagado") return null;
   // Sin margen no se toma el turno: lo gastaría sin recuperar nada. Lo toma el evento siguiente.
-  if (p.now().getTime() >= p.enteredAt.getTime() + RUN_BUDGET_MS - 2 * CALL_MAX_MS) return null;
-  const turn = await claimSweep(p.db, EVENT_SWEEP_SECONDS);
+  if (!canStillDecide(p.enteredAt, p.now())) return null;
+  const turn = await claimSweep(p.db);
   return turn === null ? null : sweepWithTurn(p, turn, options.limit);
 }
