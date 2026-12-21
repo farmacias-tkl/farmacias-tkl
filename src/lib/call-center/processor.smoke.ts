@@ -1317,7 +1317,7 @@ async function main() {
       const later: Promise<unknown>[] = [];
       globals[CONTEXT] = { get: () => ({ waitUntil: (w: Promise<unknown>) => { later.push(w); } }) };
       Object.assign(process.env, { VERCEL_ENV: "production", EMOZION_WEBHOOK_SECRET: "secreto-de-prueba-inventado", AGENT_RUNTIME_MODE: "sombra" });
-      delete process.env.ANTHROPIC_API_KEY; delete process.env.EMOZION_DEBUG_CAPTURE;
+      delete process.env.EMOZION_DEBUG_CAPTURE;
       const row = () => prisma.syncLog.findUnique({ where: { id: "agent-runtime-sweep" } });
       try {
         const { POST } = await import("../../app/api/call-center/emozion/webhook/[secret]/route");
