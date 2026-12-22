@@ -4,7 +4,7 @@
  *   npx tsx src/lib/callback-url.test.ts
  */
 import assert from "node:assert/strict";
-import { afterLoginTarget, cleanLoginSearch, internalCallbackUrl, loginHref, loginRedirectFor, pathToReturn, searchWithoutSession } from "./callback-url";
+import { afterLoginTarget, cleanLoginSearch, slashlessTarget, internalCallbackUrl, loginHref, loginRedirectFor, pathToReturn, searchWithoutSession } from "./callback-url";
 
 let passed = 0;
 const failures: string[] = [];
@@ -97,6 +97,16 @@ test("la pantalla del login con una vuelta que trae lo buscado: se pide de nuevo
   assert.equal(cleanLoginSearch("?callbackUrl=https%3A%2F%2Fotro.sitio%2F%3Fq%3Da"), "");
   assert.equal(cleanLoginSearch(`?callbackUrl=${encodeURIComponent("https://app.ejemplo.invalid/call-center?q=ana")}&expired=1`), "?expired=1");
   assert.equal(cleanLoginSearch(`?callbackUrl=${encodeURIComponent("/call-center?q=" + "a".repeat(3000))}`), "");
+});
+
+test("sin la barra final: la bandeja sin lo buscado, el login sin una vuelta con lo buscado o inválida, lo demás igual", () => {
+  assert.equal(slashlessTarget("/call-center/", "?q=ana&status=PENDIENTE"), "/call-center?status=PENDIENTE");
+  assert.equal(slashlessTarget("/login/", `?callbackUrl=${encodeURIComponent("/call-center?q=ana&page=2")}`), `/login?callbackUrl=${encodeURIComponent("/call-center?page=2")}`);
+  assert.equal(slashlessTarget("/login/", `?callbackUrl=${encodeURIComponent("https://otro.sitio/?q=ana")}&expired=1`), "/login?expired=1");
+  assert.equal(slashlessTarget("/login//", "?expired=1"), "/login?expired=1");
+  assert.equal(slashlessTarget("/empleados/", "?q=algo"), "/empleados?q=algo");
+  assert.equal(slashlessTarget("/", "?q=algo"), null);
+  assert.equal(slashlessTarget("/call-center", "?q=ana"), null);
 });
 
 test("el buscador sin sesión: nunca se reenvía el pedido al login", () => {

@@ -69,6 +69,17 @@ export function cleanLoginSearch(search: string): string | null {
   return `?${params.toString()}`;
 }
 
+/**
+ * Adónde va una ruta con barra final, sin ella (lo que hacía Next). La bandeja sin lo buscado; el
+ * login sin una vuelta con lo buscado o inválida. `null`: no termina en barra, o es la raíz.
+ */
+export function slashlessTarget(pathname: string, search: string): string | null {
+  if (pathname === "/" || !pathname.endsWith("/")) return null;
+  const bare = pathname.replace(/\/+$/, "") || "/";
+  if (bare === "/login") return `/login${cleanLoginSearch(search) ?? search}`;
+  return pathToReturn(bare, search);
+}
+
 /** El buscador de la bandeja: recibe un POST con lo buscado en el cuerpo. */
 const SEARCH_PATH = "/api/call-center/search";
 /**

@@ -1,8 +1,8 @@
 import { auth } from "@/lib/auth";
 import { canViewExecutive, canViewCallCenter, routeDecision } from "@/lib/permissions";
-import { afterLoginTarget, cleanLoginSearch, pathToReturn, searchWithoutSession } from "@/lib/callback-url";
+import { afterLoginTarget, cleanLoginSearch, pathToReturn, searchWithoutSession, slashlessTarget } from "@/lib/callback-url";
 import { NextResponse } from "next/server";
-import type { NextRequest } from "next/server";
+import type { NextFetchEvent, NextRequest } from "next/server";
 
 const NON_OWNER_MAX_AGE_SEC = 8 * 60 * 60; // 8h
 
@@ -18,18 +18,7 @@ function toLogin(req: NextRequest, expired: boolean): NextResponse {
   return NextResponse.redirect(url, asSearch === "login" ? 303 : undefined);
 }
 
-/** `/x/` → `/x`, como hacía Next, pero sin lo buscado en la bandeja. `null`: no termina en barra. */
-function withoutTrailingSlash(req: NextRequest): NextResponse | null {
-  const { pathname, search } = req.nextUrl;
-  if (pathname === "/" || !pathname.endsWith("/")) return null;
-  const bare = pathname.replace(/\/+$/, "") || "/";
-  return NextResponse.redirect(new URL(pathToReturn(bare, search), req.url), 308);
-}
-
-export default auth((req: NextRequest & { auth: any }) => {
-  // Antes que todo, también que el webhook: es lo que antes hacía Next.
-  const slashless = withoutTrailingSlash(req);
-  if (slashless !== null) return slashless;
+const withSession = auth((req: NextRequest & { auth: any }) => {
   const { pathname } = req.nextUrl;
   const session = req.auth;
   const host = req.headers.get("host") ?? "";
@@ -135,6 +124,16 @@ export default auth((req: NextRequest & { auth: any }) => {
   }
   return NextResponse.next();
 });
+
+/**
+ * `/x/` → `/x`, como hacía Next (next.config.js), sin lo buscado (callback-url.ts, slashlessTarget). Va
+ * antes que la sesión, también que el webhook: sobre el pedido original, con su dominio y su método (308).
+ */
+export default function middleware(req: NextRequest, ev: NextFetchEvent) {
+  const target = slashlessTarget(req.nextUrl.pathname, req.nextUrl.search);
+  if (target !== null) return NextResponse.redirect(new URL(target, req.url), 308);
+  return (withSession as unknown as (r: NextRequest, e: NextFetchEvent) => ReturnType<typeof NextResponse.next>)(req, ev);
+}
 
 export const config = {
   // Archivos de public/ afuera: sin sesión o sin permiso caían en un redirect, y

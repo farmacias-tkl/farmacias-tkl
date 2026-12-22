@@ -50,6 +50,8 @@ export default function InboxFilters({ status, operator, q, sealed, sort, stuck,
   shown.current = { status, operator, q, sort, stuck, page };
   const latest = useRef<View>(shown.current);
   const sent = useRef(new Set<string>());
+  // Lo que se pidió y no se pudo cerrar (falló el servidor): buscar de nuevo lo mismo lo reintenta tal cual, con sus filtros.
+  const retry = useRef<View | null>(null);
   const here = viewKey(shown.current);
 
   // El cuadro tiene un borrador (lo que se escribe) y la URL tiene lo buscado. Cuando llega
@@ -62,6 +64,7 @@ export default function InboxFilters({ status, operator, q, sealed, sort, stuck,
     if (here === viewKey(latest.current)) { sent.current.clear(); return; }
     if (sent.current.delete(here)) return;
     sent.current.clear();
+    retry.current = null;
     latest.current = shown.current;
     if (timer.current) clearTimeout(timer.current);
     turns.cancel();
@@ -75,6 +78,7 @@ export default function InboxFilters({ status, operator, q, sealed, sort, stuck,
       turns.cancel();
       setSealing(false);
       sent.current.clear();
+      retry.current = null;
       latest.current = shown.current;
       // Dos entradas pueden mostrar la misma bandeja: lo escrito y cancelado vuelve a ser lo que se ve.
       setText(shown.current.q ?? "");
@@ -95,6 +99,7 @@ export default function InboxFilters({ status, operator, q, sealed, sort, stuck,
       setSealing(false);
       // Lo cancelado no cuenta como pedido: escribirlo de nuevo lo busca.
       sent.current.clear();
+      retry.current = null;
       latest.current = shown.current;
       setText(shown.current.q ?? "");
     };
@@ -124,7 +129,8 @@ export default function InboxFilters({ status, operator, q, sealed, sort, stuck,
     if (timer.current) clearTimeout(timer.current);
     sent.current.add(viewKey(latest.current));
     // Parte de lo último que se pidió, no de lo que se ve: un filtro recién elegido puede no haber llegado todavía.
-    const target: View = { ...latest.current, ...next, q: nextQ, page: 1 };
+    const target: View = { ...(retry.current ?? latest.current), ...next, q: nextQ, page: 1 };
+    retry.current = null;
     latest.current = target;
     setFailed(false);
     const open = (search: string | null) => {
@@ -141,6 +147,7 @@ export default function InboxFilters({ status, operator, q, sealed, sort, stuck,
     } catch {
       // Queda como estaba, con lo escrito en el cuadro: se puede volver a buscar.
       latest.current = shown.current;
+      retry.current = target;
       setSealing(false);
       setFailed(true);
     }
@@ -149,7 +156,7 @@ export default function InboxFilters({ status, operator, q, sealed, sort, stuck,
   const search = (value: string, replace: boolean) => {
     if (timer.current) clearTimeout(timer.current);
     const next = parseQuery(value);
-    if (next !== latest.current.q) void go({}, next, replace);
+    if (next !== latest.current.q || retry.current !== null) void go({}, next, replace);
   };
   const onType = (value: string) => {
     setText(value);
