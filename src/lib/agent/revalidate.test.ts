@@ -34,6 +34,7 @@ const msg = (author: MessageAuthor, minute: number, text: string): SnapshotMessa
 
 const SCOPE = { provider: "prueba", accountId: "cuenta-1", inboxId: "inbox-1", channel: "whatsapp" };
 const CONFIG: AgentConfig = { mode: "reply", enabledTopics: ["horarios", "promociones", "pedidos_y_pagos"], scopes: [SCOPE], prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS };
+const plainSnap = (messages: SnapshotMessage[], o: Partial<ConversationSnapshot> = {}): ConversationSnapshot => snap(messages, o);
 function snap(messages: SnapshotMessage[], o: Partial<ConversationSnapshot> = {}): ConversationSnapshot {
   return {
     ref: { ...SCOPE, conversationId: "conv-1" }, status: "open", assignee: { kind: "none" }, labels: [],
@@ -465,6 +466,66 @@ test("17/12 · el aviso de que responde una persona se mantiene en horario; si c
   assert.deepEqual([next.action, next.text], ["derive", null]);
   const kept = revalidate(next, snap(said), { knowledge: withSheet, branchNames: BN });
   assert.equal(`${kept.action}:${kept.reason}`, "keep:UNCHANGED");
+});
+
+test("precisión de Dirección · el aviso fijo de una derivación dice lo del momento en que se manda: «a la brevedad» no sale con el chat cerrado, ni «apenas retomemos» con el chat atendiendo", async () => {
+  const content = sampleContent();
+  content.atencionCallCenter = [1, 2, 3, 4, 5].map((dia) => ({ dia, franjas: [{ from: "09:00", to: "19:00" }] }));
+  const withSheet = knowledgeSource(content, 7);
+  const night = new Date("2026-12-15T23:30:00.000Z"), morning = new Date("2026-12-16T12:05:00.000Z");
+  const messages = [msg("customer", 0, "¿Trabajan con la obra social Nebulosa?")];
+  const config = { ...CONFIG, enabledTopics: [...CONFIG.enabledTopics, "obras_sociales"] };
+  const snap = (list: SnapshotMessage[], o: Partial<ConversationSnapshot> = {}) => plainSnap(list, { config, ...o });
+  const check = (d: Awaited<ReturnType<typeof decide>>, now: Date, knowledge: KnowledgeSource | null = withSheet) => { const v = revalidate(d, snap(messages, { now }), { knowledge, branchNames: BN }); return `${v.action}:${v.reason}`; };
+  const day = await decide(snap(messages), { model: scriptedModel({}), knowledge: withSheet, branchNames: BN });
+  assert.deepEqual([day.action, day.template, day.text], ["derive", "INSURER_UNDER_REVIEW", "Gracias por tu consulta. Vamos a revisar si podemos atender tu obra social y te respondemos a la brevedad."]);
+  assert.equal(check(day, new Date(snap(messages).now.getTime() + 60_000)), "keep:UNCHANGED");
+  assert.equal(check(day, night), "recalculate:CITED_DATA_EXPIRED");
+  const closed = await decide(snap(messages, { now: night }), { model: scriptedModel({}), knowledge: withSheet, branchNames: BN });
+  assert.equal(closed.text, "Gracias por tu consulta. Vamos a revisar si podemos atender tu obra social y te respondemos apenas retomemos, mañana a las 9.");
+  assert.equal(check(closed, new Date(night.getTime() + 60_000)), "keep:UNCHANGED");
+  // A la mañana siguiente ya está atendiendo, y pasada la medianoche «mañana» ya es hoy.
+  assert.equal(check(closed, morning), "recalculate:CITED_DATA_EXPIRED");
+  assert.equal(check(closed, new Date("2026-12-16T04:00:00.000Z")), "recalculate:CITED_DATA_EXPIRED");
+  // Sin la hoja no se sabe si atiende: el texto de siempre se mantiene.
+  const plain = await decide(snap(messages), { model: scriptedModel({}), knowledge: KNOWLEDGE, branchNames: BN });
+  assert.equal(check(plain, night, KNOWLEDGE), "keep:UNCHANGED");
+});
+
+test("regla general de fuera de horario · lo que una respuesta dice de cuándo se retoma tiene que ser lo del instante en que se manda", async () => {
+  const content = sampleContent();
+  content.atencionCallCenter = [1, 2, 3, 4, 5].map((dia) => ({ dia, franjas: [{ from: "09:00", to: "19:00" }] }));
+  const withSheet = knowledgeSource(content, 7);
+  const COMPOUNDED = "La receta del preparado magistral pasa a nuestro laboratorio y te avisamos con el presupuesto.";
+  const LEAD = "En este momento no estamos atendiendo por este chat.";
+  // De Argentina: martes 18:58, 19:02, 23:52 y 23:58; miércoles 00:02 y 09:05.
+  const [evening, closing, late, later, midnight, morning] = ["2026-12-15T21:58:00.000Z", "2026-12-15T22:02:00.000Z", "2026-12-16T02:52:00.000Z", "2026-12-16T02:58:00.000Z", "2026-12-16T03:02:00.000Z", "2026-12-16T12:05:00.000Z"].map((iso) => new Date(iso));
+  const written = (when: Date, text: string): SnapshotMessage => ({ id: `m${++seq}`, author: "customer", isInternalNote: false, at: new Date(when.getTime() - 60_000), text, attachment: null });
+  const scripts: Array<[string, Script, string]> = [
+    ["¿Hacen preparados magistrales?", { classify: { value: { topic: null, intent: "otro", clear: false, matter: "magistral" } } } as Script, `${COMPOUNDED} `],
+    ["Listo, ya pagué", { classify: { value: { topic: null, intent: "otro", clear: false, matter: "pago_realizado" } } } as Script, ""],
+  ];
+  for (const [text, script, start] of scripts) {
+    const decideAt = async (now: Date, knowledge: KnowledgeSource = withSheet) => { const messages = [written(now, text)]; return { messages, d: await decide(plainSnap(messages, { now }), { model: scriptedModel(script), knowledge, branchNames: BN }) }; };
+    const check = (turn: Awaited<ReturnType<typeof decideAt>>, now: Date, knowledge: KnowledgeSource = withSheet) => { const v = revalidate(turn.d, plainSnap(turn.messages, { now }), { knowledge, branchNames: BN }); return `${v.action}:${v.reason}`; };
+    // El caso de la revisión de Codex: decidida un martes a las 23:52, «mañana a las 9» ya no vale a las 00:02 del miércoles.
+    const night = await decideAt(late);
+    assert.ok(night.d.text !== null && night.d.text.startsWith(start) && night.d.text.includes(`${LEAD} Retomamos mañana a las 9.`), `${text}: ${night.d.text}`);
+    assert.equal(check(night, later), "keep:UNCHANGED", text);
+    assert.equal(check(night, midnight), "recalculate:CITED_DATA_EXPIRED", text);
+    assert.ok((await decideAt(midnight)).d.text?.includes(`${LEAD} Retomamos hoy a las 9.`), text);
+    // A la mañana ya atiende: tampoco vale.
+    assert.equal(check(night, morning), "recalculate:CITED_DATA_EXPIRED", text);
+    // Decidida con el chat atendiendo y mandada con el chat cerrado: le falta el aviso.
+    const day = await decideAt(evening);
+    assert.ok(day.d.text !== null && !day.d.text.includes(LEAD), text);
+    assert.equal(check(day, new Date(evening.getTime() + 60_000)), "keep:UNCHANGED", text);
+    assert.equal(check(day, closing), "recalculate:CITED_DATA_EXPIRED", text);
+    // Sin la hoja no se sabe si atiende: no dice nada del horario, y se mantiene a cualquier hora.
+    const plain = await decideAt(late, KNOWLEDGE);
+    assert.ok(plain.d.text !== null && !plain.d.text.includes(LEAD), text);
+    assert.equal(check(plain, midnight, KNOWLEDGE), "keep:UNCHANGED", text);
+  }
 });
 
 test("adjunto con pregunta (15/12): la respuesta se mantiene con la compuerta 13 por detrás; una respuesta común no vale si después aparece un adjunto", async () => {

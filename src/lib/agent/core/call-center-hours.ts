@@ -108,6 +108,29 @@ export const outOfHoursText = (resumes: string): string => `${OUT_OF_HOURS_PREFI
 export const answersLaterText = (resumes: string): string => `Te respondemos ${resumes.replace(" a las ", " desde las ")}.`;
 
 /**
+ * Las tres formas con que un texto del agente dice cuándo se retoma la atención: «Retomamos mañana a las 9.»,
+ * «…apenas retomemos, mañana a las 9.» y «Te respondemos mañana desde las 9.». Todos los textos las arman con
+ * `resumesText`, así que se pueden leer de vuelta: la regla general de fuera de horario (Dirección, 21/12) las usa
+ * para no decirlo dos veces en una respuesta, y la revalidación para saber si lo dicho sigue siendo lo de ese instante.
+ */
+export const saysWhenResumes = (text: string): boolean => /(?:Retomamos |apenas retomemos, |Te respondemos )/.test(text);
+/** ¿Lo que dice es ese momento de reapertura, y no otro? */
+export const saysResumes = (text: string, resumes: string): boolean => [`Retomamos ${resumes}.`, `apenas retomemos, ${resumes}.`, answersLaterText(resumes)].some((form) => text.includes(form));
+
+/**
+ * Un aviso fijo que termina prometiendo una respuesta inmediata («en breve», «a la brevedad»), con el chat cerrado
+ * (precisión de Dirección): en vez de eso dice cuándo se retoma la atención, con la misma forma que el aviso de un
+ * reclamo. Cerrado y sin saber cuándo se retoma, no dice ni una cosa ni la otra. Sin el dato de hoy no se sabe si
+ * está atendiendo: queda como está.
+ */
+export function closedWaitText(text: string, callCenter: { days: readonly CallCenterDay[]; time: string } | null): string {
+  const today = callCenter?.days.find((day) => day.offset === 0) ?? null;
+  if (callCenter === null || today === null || today.ranges === null || isOpenAt(today.ranges, callCenter.time)) return text;
+  const resumes = resumesText(callCenter.days, callCenter.time);
+  return text.replace(/ (?:en breve|a la brevedad)\.$/, resumes === null ? "." : ` apenas retomemos, ${resumes}.`);
+}
+
+/**
  * El día en que se retoma viene después de un domingo o de un feriado (17/12): el aviso suma que esos
  * días no hay envíos. `yesterdayHoliday`: si ayer fue feriado, para cuando se retoma hoy mismo.
  */

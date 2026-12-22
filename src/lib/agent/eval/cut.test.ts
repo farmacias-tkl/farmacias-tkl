@@ -6,6 +6,9 @@
 import assert from "node:assert/strict";
 import { HOME_DELIVERY_OPTION, MENU_CLOSING_PREFIX, PICKUP_OPTION } from "../core/gate-patterns";
 import { runGates } from "../core/gates";
+import { TOPICS } from "../core/model";
+import { ORDERS_AND_PAYMENTS_TOPIC, matterAction, takesOrders } from "../core/operator-matters";
+import { EVAL_TOPICS } from "./marks";
 import { attachmentKind, branchOf, cutConversation, evalSnapshot, frameOf, orderModeOf, type EvalStoredMessage } from "./cut";
 
 let passed = 0;
@@ -108,6 +111,13 @@ test("la foto: abierta, sin asignar, todos los temas, y las compuertas la dejan 
   assert.equal(s.segmentStartAt?.getTime(), BASE);
   assert.ok(s.messages.every((m) => m.at <= s.now));
   assert.equal(runGates(s).action, "pass");
+  // "Todos los temas" es todo lo que el motor consulta como permiso: los temas que mide la evaluación y el de pedidos y pagos.
+  // Sin ese, el motor no toma el pedido y la evaluación no tendría fichas ni resúmenes que medir.
+  for (const topic of EVAL_TOPICS) assert.ok(s.config.enabledTopics.includes(topic), topic);
+  assert.equal(takesOrders(s.config), true);
+  assert.equal(matterAction(s.config.mode, s.config.enabledTopics), "reply");
+  // Y nada que el motor no conozca.
+  for (const topic of s.config.enabledTopics) assert.ok(topic === ORDERS_AND_PAYMENTS_TOPIC || (TOPICS as readonly string[]).includes(topic), topic);
   // En la medición del modo redactado la foto lo lleva; en las demás no.
   const redacted = evalSnapshot({ conversationId: "conv-inventada", cut, frame: { branchId: "b1", orderMode: null }, displayName: null, replyStyle: "redactado" });
   assert.deepEqual([s.config.replyStyle, redacted.config.replyStyle], [undefined, "redactado"]);

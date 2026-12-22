@@ -364,8 +364,19 @@ async function main() {
       assert.deepEqual([...new Set(pair.map((q) => q.body.model))].sort(), ["claude-haiku-5-5", "claude-sonnet-5-5"]);
       if (process.env.EVAL_SMOKE_DEBUG) console.log(done.map((k) => { const d = k.decision as unknown as import("./run").StoredDecision; return `${k.group}: ${d.action} ${d.reason} gate=${d.gate} calls=${d.calls.length}`; }).join("\n"));
       const replied = done.filter((k) => (k.decision as { action: string }).action === "reply");
-      assert.ok(replied.length > 0);
-      for (const k of replied) {
+      // Las respuestas informativas pasan por los dos modelos. La pregunta de un pedido la escribe el código: no clasifica ni redacta.
+      const answered = replied.filter((k) => (k.decision as { reason: string }).reason === "ANSWERED");
+      assert.ok(answered.length > 0);
+      for (const k of replied.filter((r) => !answered.includes(r))) {
+        const decision = k.decision as unknown as import("./run").StoredDecision;
+        assert.equal(decision.reason, "ORDER_QUESTION", `${k.group}: ${decision.reason}`);
+        assert.equal(decision.writtenBy, "codigo");
+        assert.deepEqual([decision.draft.base, decision.draft.alternative], [null, null]);
+        assert.ok(typeof (k.output as { reply: unknown }).reply === "string");
+      }
+      // Con el permiso de pedidos y pagos en la foto, el motor toma el pedido: un caso de pedido leyó sus productos con los dos modelos.
+      assert.ok(done.some((k) => k.group.startsWith("pedido_") && (k.decision as unknown as import("./run").StoredDecision).calls.length > 0));
+      for (const k of answered) {
         const decision = k.decision as unknown as import("./run").StoredDecision;
         const output = k.output as unknown as import("./run").StoredOutput;
         assert.ok(typeof output.reply === "string" && output.reply.length > 0);

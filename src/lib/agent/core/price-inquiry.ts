@@ -7,6 +7,9 @@
 import { answersLaterText, outOfHoursText } from "./call-center-hours";
 import type { AnswerWhen } from "./redacted-closing";
 
+/** Sin el producto, se le pregunta cuál, una vez. */
+export const PRICE_ASK_TEXT = "¿De qué producto querés saber el precio?";
+
 const L = "\\p{L}";
 const PRICE = new RegExp(
   `(?<![${L}])(?:precios?|presupuestos?|cotizaci[oó]n|(?:a\\s+)?cu[aá]nto\\s+(?:me\\s+|nos\\s+)?(?:sale|salen|saldr[ií]a|cuesta|cuestan|costar[ií]a|vale|valen|est[aá]|est[aá]n|es|ser[ií]a)|qu[eé]\\s+(?:sale|salen|vale|valen|cuesta|cuestan))(?![${L}])`, "giu");

@@ -66,6 +66,35 @@ Los tres interruptores de mapas (cercanía, zona de envío y costo) van a entrar
 `AgentConfig` como un campo opcional nuevo. Hasta que el frente A lo lea, el frente B traduce:
 con alguno prendido, `geolocation` lleva el proveedor; con todos apagados, no va.
 
+### 5. Los permisos por tema: qué cubre cada uno (decisiones de Dirección, 20/12)
+
+Un tema fuera de `enabledTopics` no se contesta, y lo que depende de él no corre.
+
+| Permiso | Qué cubre hoy |
+|---|---|
+| `medios_de_pago` | Informar los medios de pago aceptados. Es un tema seguro y es independiente de los cobros. |
+| `pedidos_y_pagos` | La toma del pedido (leer productos, la ficha, el resumen y la nota para el operador) y los asuntos que resuelve una persona: el pago informado (pedir el comprobante), la cancelación, el aviso de magistrales y el tope de la obra social. |
+| `envios` | El costo y la zona de un envío, la gratuidad de un plan para una dirección, y el mapa para un envío. |
+
+- **Diciembre:** `envios` y `pedidos_y_pagos` deshabilitados, y el mapa apagado (cercanía, zona y
+  tarifa). Con `pedidos_y_pagos` deshabilitado tampoco se sugiere el aviso de magistrales, porque
+  comparte permiso con el pedido de comprobante. Dirección lo aceptó para diciembre.
+- **Pendiente para enero:** separar esos permisos, para que el aviso de magistrales (informativo)
+  se pueda habilitar sin habilitar la toma de pedidos ni el pedido de comprobante.
+- **La evaluación** corre con todos los temas y con `pedidos_y_pagos` (`eval/cut.ts`): mide qué
+  respondería el motor, también los pedidos.
+- **La sucursal más cercana, sin mapa (regla conservadora de diciembre, decisión de Dirección del
+  20/12).** La lista de sucursales sale solo de **una** localidad dicha sin dudas. Si la localidad
+  está negada o en una oración con una negación («En Villa Ficticia no tengo auto»), corregida
+  («…, perdón, en…»), dicha con dudas («creo que», «capaz»), como alternativa («… o …») o junto a
+  otra localidad, no se asume ninguna y no se pregunta de nuevo: **pasa a una persona**. Si el
+  cliente no dijo ninguna, se le pregunta el barrio una sola vez; si la respuesta no lo dice sin
+  dudas, o es otra pregunta por un lugar, también pasa a una persona (`core/nearness.ts`,
+  `placeDoubt`). La lectura completa de direcciones, correcciones y geolocalización queda para
+  enero, junto con el mapa.
+- **El mapa** no se habilita, tampoco en sombra, hasta resolver el riesgo pendiente de su
+  autorización (apagar un uso mientras hay una consulta en curso; lo lleva el frente B).
+
 ## Qué no hace cada uno
 
 - El frente A no importa nada de `runtime/` (salvo `turn.ts`), de `channel/` ni de la base.

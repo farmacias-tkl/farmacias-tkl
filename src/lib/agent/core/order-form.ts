@@ -556,7 +556,8 @@ function deliveryLines(d: NonNullable<OrderForm["delivery"]>, deps: NoteDeps): s
   const fare = d.result === "ok" && d.fare !== null ? `Tarifa de la planilla${plan ? ", si es fuera de CABA" : ""}: $${d.fare.toLocaleString("es-AR")}, a confirmar por el operador.`
     : d.result === "duda" ? (d.line === true ? "Está en la franja de duda de la tarifa (por la línea recta no se sabe de qué lado del límite cae el recorrido): la define el operador." : "Está en el margen de duda de la tarifa: la define el operador.")
     : d.result === "sin_tarifa" ? "La zona no tiene tarifa cargada." : null;
-  const line = [`Envío: zona ${d.zone}, sale de ${origin}.`, ...(km === null || fare === null ? ["No se pudo calcular la distancia."] : [km, fare])].join(" ");
+  // Con el cálculo del costo apagado queda solo la zona: no hubo una distancia que calcular.
+  const line = [`Envío: zona ${d.zone}, sale de ${origin}.`, ...(d.zoneOnly === true ? [] : km === null || fare === null ? ["No se pudo calcular la distancia."] : [km, fare])].join(" ");
   const route = deps.route?.(d.originBranchId, d.messageId) ?? null;
   return route === null ? [line] : [line, `Recorrido: ${route}`];
 }
@@ -650,7 +651,12 @@ export function parseOrderForm(v: unknown): OrderForm | null {
   if (registeredInsurer !== undefined && registeredInsurer !== null && !(isObject(registeredInsurer) && exact(registeredInsurer, ["text"])
     && (registeredInsurer.text === null || (typeof registeredInsurer.text === "string" && isCopyable(registeredInsurer.text))))) return null;
   if (writtenInsurer !== undefined && writtenInsurer !== null && !(typeof writtenInsurer === "string" && isCopyable(writtenInsurer))) return null;
-  if (delivery !== undefined && !(isObject(delivery) && (delivery.line === undefined || delivery.line === true) && exact(Object.fromEntries(Object.entries(delivery).filter(([key]) => key !== "line")), ["result", "zone", "originBranchId", "km", "fare", "messageId"]) && (DELIVERY_RESULTS as readonly unknown[]).includes(delivery.result)
+  // `sheet`, también optativo: la fila de la zona y el margen de duda con que se decidió la tarifa. Solo números.
+  const isSheet = (x: unknown): boolean => isObject(x) && exact(x, ["fare", "doubtKm"]) && typeof x.doubtKm === "number" && Number.isFinite(x.doubtKm)
+    && (x.fare === null || (isObject(x.fare) && exact(x.fare, ["limitKm", "upTo", "beyond"]) && [x.fare.limitKm, x.fare.upTo, x.fare.beyond].every((n) => typeof n === "number" && Number.isFinite(n))));
+  if (delivery !== undefined && !(isObject(delivery) && (delivery.line === undefined || delivery.line === true) && (delivery.sheet === undefined || isSheet(delivery.sheet))
+    && (delivery.zoneOnly === undefined || (delivery.zoneOnly === true && delivery.result === "sin_distancia"))
+    && exact(Object.fromEntries(Object.entries(delivery).filter(([key]) => key !== "line" && key !== "sheet" && key !== "zoneOnly")), ["result", "zone", "originBranchId", "km", "fare", "messageId"]) && (DELIVERY_RESULTS as readonly unknown[]).includes(delivery.result)
     && optional(delivery.zone, 120) && optional(delivery.originBranchId, 64) && optional(delivery.messageId, 100)
     && [delivery.km, delivery.fare].every((n) => n === null || typeof n === "number") && isCoherentDelivery(delivery as unknown as DeliveryInfo))) return null;
   if (!exact(rest, FORM_KEYS) || v.version !== 1 || !short(v.conversationKey) || typeof v.segmentStartAt !== "number" || !STATUSES.includes(v.status as string)) return null;

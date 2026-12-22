@@ -31,7 +31,9 @@ export const SERVICE_ASK_TEXT = "¿Qué sucursal te queda más cómoda para pasa
 /** Contestó con un lugar que no se pudo ubicar (17/12): la localidad, o la calle y la altura. */
 export const askServicePlaceText = (ask: PlaceAsk) => `${PLACE_ASKS[ask]} Así te digo qué sucursal te queda más cerca.`;
 const SERVICE_PLACE_ASKS: readonly string[] = [askServicePlaceText("locality"), askServicePlaceText("street")];
-export const SERVICE_PRODUCT_TEXT = "Un compañero del equipo te confirma en breve.";
+/** Con esto empieza el aviso del producto puntual, en horario y fuera de horario: sirve para no repetirlo. */
+export const SERVICE_PRODUCT_START = "Un compañero del equipo te confirma";
+export const SERVICE_PRODUCT_TEXT = `${SERVICE_PRODUCT_START} en breve.`;
 
 /** Una fila de la hoja Servicios, de una sucursal que atiende público. */
 export interface ServiceRow {

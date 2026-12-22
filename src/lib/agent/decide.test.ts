@@ -16,7 +16,7 @@ import { INSURER_UNDER_REVIEW_ORDER_TEXT, INSURER_UNDER_REVIEW_TEXT, insurerText
 import { CLAIM_TEXT as CLAIM_NOTICE_TEXT, HANDOFF_TEXT, claimClosedText } from "./core/handoff";
 import { SERVICE_PRODUCT_TEXT } from "./core/service-flow";
 import { ASSISTANT_IDENTITY_PREFIX, ASSISTANT_IDENTITY_TEXT } from "./core/tone-rules";
-import { COMPOUNDED_TEXT, PAYMENT_RECEIPT_TEXT } from "./core/operator-matters";
+import { asksClinical, COMPOUNDED_TEXT, PAYMENT_RECEIPT_TEXT } from "./core/operator-matters";
 import { BRANCH_A, BRANCH_B, BRANCH_DEPOSITO, sampleContent } from "./knowledge/fixture";
 
 const BRANCH_C = "suc-inventada-c";
@@ -1277,16 +1277,18 @@ test("pago · si el cliente dice que pagó, pide el comprobante una vez y marca 
   // Ya lo pidió: no lo repite. Pasa a una persona, sin texto.
   const again = await run([c(0, "Ya pagué"), msg("agent", 1, PAYMENT_RECEIPT_TEXT), c(2, "Ya te dije que pagué")], MATTER("pago_realizado"));
   assert.deepEqual([short(again.decision), again.decision.text, again.decision.needsHuman], ["derive:PAYMENT_REPORTED", null, true]);
-  // En "solo sugerir", o sin ningún tema habilitado, queda como sugerencia; la marca para el operador va igual.
+  // En "solo sugerir", con el tema habilitado, queda como sugerencia; la marca para el operador va igual.
   const suggest = await run([c(0, "Ya pagué")], MATTER("pago_realizado"), { config: { ...CONFIG, mode: "suggest" } });
   assert.deepEqual([short(suggest.decision), suggest.decision.needsHuman], ["suggest:PAYMENT_REPORTED", true]);
-  const noTopics = await run([c(0, "Ya pagué")], MATTER("pago_realizado"), { config: { ...CONFIG, enabledTopics: [] } });
-  assert.equal(short(noTopics.decision), "suggest:PAYMENT_REPORTED");
-  // 13/12: el permiso es propio. Con otros temas habilitados y sin "pedidos y pagos", queda como sugerencia.
-  const otherTopics = await run([c(0, "Ya pagué")], MATTER("pago_realizado"), { config: { ...CONFIG, enabledTopics: ["horarios", "medios_de_pago"] } });
-  assert.deepEqual([short(otherTopics.decision), otherTopics.decision.needsHuman], ["suggest:PAYMENT_REPORTED", true]);
+  // 13/12: el permiso es propio, el del tema "pedidos y pagos". Tercera pasada (23/12): sin ese tema no hay texto, ni como sugerencia
+  // (antes quedaba sugerido): pagos apagado incluye pedir un comprobante. Pasa a una persona, con la marca.
+  for (const config of [{ ...CONFIG, enabledTopics: [] }, { ...CONFIG, enabledTopics: ["horarios", "medios_de_pago"] }, { ...CONFIG, mode: "suggest" as const, enabledTopics: ["horarios", "medios_de_pago"] }]) {
+    const off = await run([c(0, "Ya pagué")], MATTER("pago_realizado"), { config });
+    assert.deepEqual([short(off.decision), off.decision.text, off.decision.needsHuman], ["derive:PAYMENT_REPORTED", null, true]);
+  }
+  // El aviso del magistral tiene el mismo permiso: sin el tema tampoco se sugiere.
   const compounded = await run([c(0, "¿Hacen magistrales?")], MATTER("magistral"), { config: { ...CONFIG, enabledTopics: ["horarios"] } });
-  assert.deepEqual([short(compounded.decision), compounded.decision.needsHuman], ["suggest:COMPOUNDED", true]);
+  assert.deepEqual([short(compounded.decision), compounded.decision.text, compounded.decision.needsHuman], ["derive:COMPOUNDED", null, true]);
   // Si el comprobante ya lo pidió un operador con el mismo texto, tampoco se repite.
   const byOperator = await run([c(0, "Ya pagué"), msg("operator", 1, PAYMENT_RECEIPT_TEXT), msg("agent", 2, "Hoy TKL Inventada A abre de 08:00 a 20:00."), c(3, "Ya pagué")], MATTER("pago_realizado"));
   assert.deepEqual([short(byOperator.decision), byOperator.decision.text], ["derive:PAYMENT_REPORTED", null]);
@@ -1591,6 +1593,69 @@ test("segunda vuelta (A3): una cancelación negada no es una cancelación, y el 
   }
   const cap = await run([c(0, "Ya pagué. ¿Cuántas cajas por año me cubre Obra Social Alfa?")], { classify: CLASSIFY_INSURER }, PICKUP);
   assert.deepEqual([short(cap.decision), cap.decision.text], ["derive:INSURER_CAP", null]);
+});
+
+test("clase 1, segunda pasada (22/12): la dosis, la frecuencia o cómo se toma un medicamento es una consulta clínica con cualquier tiempo del verbo, con otras palabras en el medio y con espacios de más", async () => {
+  for (const text of ["¿Cada cuánto debería tomar el jarabe?", "¿Cada cuánto  se toma el jarabe?", "cada   cuánto lo tomaba", "cada cuánto tendría que tomarlo", "¿Cuántas veces por día lo tengo que tomar?", "cuantas veces al dia se aplica",
+    "¿con qué frecuencia se toma?", "¿Cómo lo tomo?", "como se toma el jarabe", "¿Cuándo la tengo que tomar, antes de comer?", "hasta cuándo tengo que tomarla", "¿Debería tomarlo con la comida?", "¿hay que tomarlo en ayunas?",
+    "por cuántos días lo tomo", "qué  dosis tomo", "¿Trabajan con Obra Social Alfa? ¿Cada cuánto debería tomar el jarabe?"]) assert.equal(asksClinical(text), true, text);
+  for (const text of ["¿Cuándo me toman el pedido?", "¿Cómo tomo un turno?", "¿Toman tarjeta?", "¿Cuándo toman la presión?", "¿Cada cuánto hacen aplicaciones de vacunas?", "¿Aplican inyecciones?", "¿Tengo que tomar un turno?",
+    "¿Cómo hago para tomar un turno?", "¿Hacen toma de presión?", "¿cuándo toman pedidos por acá?", "Quiero un jarabe para la tos"]) assert.equal(asksClinical(text), false, text);
+});
+
+test("compuerta clínica, tercera pasada (23/12): cuánto, cada cuánto o cómo se da, se toma o se aplica un medicamento, con el verbo en cualquier persona y tiempo (por raíz); ante la duda es clínica", async () => {
+  // Lo que informó Codex, y la misma clase con verbos, personas y tiempos que no están escritos en ninguna lista del código.
+  for (const text of ["¿Cada cuánto debería darle el jarabe?", "¿Cada cuánto  debería darle el jarabe?", "¿Trabajan con Obra Social Alfa? ¿Cada cuánto  debería darle el jarabe?", "Quiero dos jarabe inventado. ¿Cada cuánto debería darle el jarabe?",
+    "cada cuanto se lo doy", "¿Cuántas veces por día le pongo las gotas?", "con qué frecuencia hay que inyectarse", "¿Cómo se lo administro al nene?", "¿cuánto le suministramos?", "¿A qué hora conviene que lo ingiera?",
+    "¿Cada cuánto habría que colocarle el parche?", "¿cómo me la aplicaría?", "¿cada cuánto tomaríamos el antibiótico?", "hasta cuándo se lo tengo que seguir dando", "¿cuánto tomaba?", "¿Cuándo le doy la pastilla?", "¿Cómo uso esta crema?",
+    "la crema ¿cómo se usa?", "¿Cada cuánto va el jarabe?", "¿cuántas gotas le dieron?", "¿Tengo que dárselo con la comida?", "¿Cuánto le doy?", "¿cada cuánto se aplicaba la pomada?", "Y cuantas veces se lo pusiste", "¿Cómo tomo el Fulanol?",
+    "cuantos ml le damos", "¿Cada cuánto le toca dárselo?", "¿Con qué frecuencia\nlo tomo?", "cada cuánto\ntengo que\ndárselo?", "¿Cuántas   veces   se   lo   administraron?", "cuando lo suministrabamos de noche le caía mal"]) assert.equal(asksClinical(text), true, text);
+  // Dar, aplicar, usar y poner son de cualquier cosa: un descuento, un cupón, un turno o un dato no son un medicamento. Y lo que hace la farmacia, tampoco.
+  for (const text of ["¿Cómo aplico el descuento de Obra Social Alfa?", "¿Cómo uso el cupón?", "¿cuándo dan turnos?", "¿Cuánto sale el jarabe?", "¿Cómo pongo mi dirección?", "¿Cuántos comprimidos trae la caja?", "¿cada cuánto reponen?",
+    "¿cómo doy de baja el pedido?", "¿Cuánto les doy de seña?", "¿Cómo te doy la receta?", "¿Cómo se toma el pedido?", "¿Cuándo puedo pasar a tomar la presión?", "¿Cómo le doy mis datos?", "¿cómo se da de alta?", "¿Cómo hago para usar la tarjeta?",
+    "¿Cuándo aplican el 2x1?", "¿Debo aplicar el descuento yo?", "¿Tengo que usar la credencial?", "¿Cómo se aplica el reintegro?", "¿Cuándo dan el resultado?", "Quiero dos jarabe inventado", "¿Tienen jarabe inventado?", "¿Hasta cuándo dura la promo?",
+    "Hola, cómo va? Tomo nota, gracias", "¿Trabajan con Obra Social Alfa?", "¿Cómo pago?"]) assert.equal(asksClinical(text), false, text);
+  // Más variantes propias (no hay otra revisión): el plural del interrogativo, los pronombres pegados a una forma larga, la cantidad en gotas
+  // o en disparos con cualquier verbo, y a quién se le da.
+  for (const text of ["¿Cuántas le doy?", "cuantos le pongo por dia", "¿Cuántas se toman por día?", "¿cómo hay que dárselas?", "¿Cuánto debo darle?", "¿Cuántos puff le hago?", "¿Cuánta le pondrían?", "¿Cuántas gotitas son?", "cada cuantas hs va",
+    "¿Cuántos ml le corresponden?", "¿cuántas gotas le dieron?", "¿Cada cuánto le tengo que dar el ibuprofeno?", "¿Cuánto ibuprofeno le doy?", "¿Y cuándo se la inyecto?", "cada cuanto me lo tendria que estar aplicando", "¿A qué hora se lo damos?",
+    "¿Cuánto debe tomar un nene de 3 años?", "¿cómo se colocan los óvulos?", "¿Cuántas veces me inyecté?", "Cuando lo tomaste?", "¿cómo administrarle las gotas?", "¿Cuántas veces la toman los chicos?"]) assert.equal(asksClinical(text), true, text);
+  // Lo que hace la farmacia («me lo dan», «me aplican», «dan») no es darle un medicamento a alguien.
+  for (const text of ["¿En cuántos días me lo dan?", "¿Cuántas cuotas dan?", "¿Cuántos puntos me dan?", "¿Cuántas cajas me dan con la receta?", "¿Cuándo me dan el pedido?", "¿Cuánto me aplican de descuento?", "¿Cada cuánto dan turnos para vacunas?",
+    "¿Cuántas veces puedo usar la receta?", "¿Cómo pongo el código?", "¿Cuándo le dan el turno a mi mamá?", "¿Cuándo le aplican el descuento?", "¿Cuándo le toman la presión?", "¿Cuántas unidades trae?", "¿Hasta cuándo tengo para retirar?", "¿Cuántos días tarda el envío?",
+    "¿Con qué frecuencia pasan por Villa Ficticia?", "¿Por cuántos días guardan el pedido?", "¿Cuánto tiempo tengo que esperar?", "¿De cuántos mg es?", "¿Cuántos descuentos puedo usar?", "Hola cómo andan, doy mi dirección: Calle Melliza 300"]) assert.equal(asksClinical(text), false, text);
+  // «Aplicar un descuento» no abre un pendiente clínico: la pregunta que sigue se contesta.
+  const discount = await run([c(0, "¿Cómo aplico el descuento de Obra Social Alfa?")], HAPPY);
+  assert.notEqual(discount.decision.reason, "CLINICAL_QUESTION");
+});
+
+test("compuerta clínica, cuarta pasada (20/12, confirmación conjunta): cómo o cuándo se da, se aplica o se usa un producto nombrado por su marca es clínica, y «le dé» separado es el verbo dar", async () => {
+  // Un nombre de marca no está en ninguna lista. Se reconoce por cómo está dicho: va sin artículo, o con mayúscula en el medio de la
+  // oración, o dice a quién se le da («le», «se», «me pongo»). Ante la duda es clínica.
+  for (const text of ["¿Cómo se usa Inventol?", "como uso inventol", "¿cómo me pongo Inventina?", "¿Cuándo le doy Inventol al nene?", "¿Cómo le doy el Inventol?", "¿cuándo se coloca la Inventina?",
+    "¿Cómo uso el Inventol?", "¿De qué manera aplico la Inventina Forte?", "¿En qué momento le pongo Inventol?", "¿cómo se da el inventol a un bebé?", "¿Cómo me aplico la inventina?", "¿Cómo les doy Inventol a los chicos?",
+    // «Dé» y «den» separados de su pronombre.
+    "¿A qué hora conviene que le dé las gotas?", "¿Cuándo conviene que se lo dé?", "¿En qué momento conviene que le dé Inventol?", "¿Cómo conviene que se la den?", "¿Cuándo hay que hacer que le den el antibiótico?",
+    // Con otra pregunta al lado, la clínica sigue siendo clínica.
+    "¿Cómo se usa Inventol? ¿Aceptan Obra Social Alfa?", "¿Hasta qué hora abren? ¿Y cómo le doy Inventol?", "¿Hasta cuándo puedo usar Inventol?"]) assert.equal(asksClinical(text), true, text);
+  // Lo que se usa, se da o se pone en una farmacia y no es un medicamento: lo dice la palabra, o lo que la sigue («de la obra social»).
+  // Y lo que hace la farmacia («usan», «das», «le dan») no es darle un medicamento a alguien.
+  for (const text of ["¿Hasta cuándo puedo usar mi credencial de Obra Social Alfa?", "¿Hasta cuándo puedo usar la credencial?", "¿Cómo uso la app?", "¿Cómo se usa la credencial digital?", "¿Cómo les doy el número de afiliado?",
+    "¿Cómo le doy el número de la receta?", "¿Cuánto sale la de 500?", "No sé de qué obra social es, ¿cómo averiguo?", "¿Cuándo le dan el alta?", "¿Cómo uso los puntos de la tarjeta?", "¿Cómo pongo el carnet de la prepaga?",
+    "¿Cómo usan Mercado Pago?", "¿Cuándo das turnos?", "¿Cómo te doy el carnet?", "¿Cómo se pone la dirección?", "¿Cuándo me das el ticket?", "¿Cómo uso mi cuenta?", "COMO PONGO MI DIRECCION", "¿Cuándo le dan el resultado a mi mamá?"]) assert.equal(asksClinical(text), false, text);
+  // En la conversación: la pregunta clínica pasa a una persona aunque al lado haya una consulta de un tema seguro, y no sale ningún texto.
+  for (const text of ["¿Cómo se usa Inventol? ¿Trabajan con Obra Social Alfa?", "¿A qué hora cierran hoy? ¿Y cómo le doy Inventol al nene?", "¿Aceptan Obra Social Alfa? ¿A qué hora conviene que le dé las gotas?"]) {
+    const d = (await run([c(0, text)], HAPPY)).decision;
+    assert.deepEqual([d.action, d.reason, d.text], ["derive", "CLINICAL_QUESTION", null], text);
+  }
+  // Y la que no es clínica se sigue contestando.
+  const card = (await run([c(0, "¿Hasta cuándo puedo usar mi credencial de Obra Social Alfa? ¿A qué hora cierran hoy?")], HAPPY)).decision;
+  assert.notEqual(card.reason, "CLINICAL_QUESTION");
+});
+
+test("clase 1 (Dirección, 21/12): «cada cuánto se toma» es una consulta clínica, con o sin las horas; cada cuánto pasa otra cosa, no", async () => {
+  for (const text of ["cada cuánto se toma", "¿Cada cuanto lo tomo?", "cada cuánto tiempo se toma?", "y cada cuánto se lo doy al nene", "cada cuanto hay que aplicarla", "cada cuántas horas", "cada cuantos dias se aplica", "cada cuánto me lo pongo"]) assert.equal(asksClinical(text), true, text);
+  for (const text of ["cada cuánto reponen stock", "cada cuánto pasa el cadete", "¿cada cuánto hacen envíos?", "cada cuánto cambian las promos"]) assert.equal(asksClinical(text), false, text);
 });
 
 test("segunda vuelta (A3): la consulta clínica se lee en el turno entero, antes de cualquier texto; pagar con tarjeta no lo es", async () => {

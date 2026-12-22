@@ -22,6 +22,10 @@
  *      (un adjunto con una pregunta que el agente sabe responder: decide.ts)
  *  14  consulta de envío que depende del recorrido .......... derivar la respuesta al cliente
  *
+ * El control clínico (Dirección, 21/12) va sobre el turno completo y antes de cualquier recorrido que pueda cotizar, pedir una dirección o
+ * contestar una consulta comercial: con una consulta clínica en lo que el cliente escribió y nadie le contestó (`clinicalTurn`), la 14 no
+ * entra, y decide.ts la pasa a una persona antes de mirar nada más. Se evalúa una sola vez, acá, y vale igual al revisar antes de enviar.
+ *
  * La 14 frena solo la respuesta visible. "Quiero X a domicilio" es un pedido normal: su resumen
  * interno para el operador se arma igual. Por eso su resultado lo dice (`orderSummaryAllowed`),
  * y por eso va después de la 11: un pedido que cerró su recorrido por el menú ya salió por ahí.
@@ -41,8 +45,9 @@ import { scopeKey } from "../channel/types";
 import {
   MENU_LEAVE_ORDER_OPTIONS, MENU_ORDER_FLOW_FRAGMENT, MENU_ORDER_OPTION, PAUSE_LABEL, PAYMENT_LINK_REGEX, prescriptionLinkRegex, prescriptionMentionRegex,
 } from "./gate-patterns";
-import { talksPayment } from "./operator-matters";
-import { answersShippingAddress, asksShipping, shippingReason, shippingSaid, type ShippingReason } from "./shipping";
+import { saysWhenResumes } from "./call-center-hours";
+import { asksClinical, talksPayment } from "./operator-matters";
+import { answersShippingAddress, asksShipping, isShippingCostFollowUp, shippingReason, whenOrCostTurn, shippingSaid, type ShippingReason } from "./shipping";
 import { claimSignals, compiled, hasClaim, isInsisting, isMenuClosing, isUrgent, type ClaimSignals } from "./text-rules";
 import type { ConversationSnapshot, SnapshotMessage } from "./types";
 
@@ -174,6 +179,34 @@ function menuGate(s: ConversationSnapshot): GateOutcome | null {
 }
 
 /**
+ * ¿Hay una consulta clínica en el turno? El turno es todo lo que el cliente escribió en este tramo desde lo último que se le contestó: en
+ * uno o en varios mensajes seguidos, en cualquier orden y junto con lo que sea (una dirección, la respuesta a una pregunta, otra consulta).
+ * El aviso de que le responde una persona no contesta nada, y quien llama ya lo sacó de la foto. Lo de un tramo anterior no cuenta.
+ */
+export function clinicalTurn(s: ConversationSnapshot): boolean {
+  const visible = s.messages.filter((m) => !m.isInternalNote && (s.segmentStartAt === null || m.at >= s.segmentStartAt));
+  // Sigue pendiente hasta que contesta una persona (segunda pasada, 22/12). El aviso de fuera de horario, el cierre automático del menú
+  // o cualquier otra cosa que le haya escrito el agente no contestan una consulta clínica: lo que el cliente escriba después, de otro
+  // tema, no sale como si nada. Cuenta todo lo que escribió el cliente en este tramo desde lo último que dijo un operador.
+  let from = 0;
+  visible.forEach((m, i) => { if (m.author === "operator") from = i + 1; });
+  // Tanda por tanda, no mensaje por mensaje (tercera pasada, 23/12): la consulta puede llegar partida en mensajes seguidos («¿Con qué
+  // frecuencia» y «lo tomo?»), ahora o antes. Una tanda son los mensajes seguidos del cliente, hasta que se le contesta algo.
+  // El aviso de espera (fuera de horario: dice cuándo se retoma y no pregunta nada) no contesta ni corta la tanda: si llegó entre los
+  // dos pedazos, siguen siendo una consulta. El aviso de que responde una persona ya lo sacó de la foto quien llama.
+  const waits = (m: SnapshotMessage): boolean => m.text !== null && saysWhenResumes(m.text) && !/[?¿]/.test(m.text);
+  const runs: string[][] = [];
+  let open = false;
+  for (const m of visible.slice(from)) {
+    if (m.author !== "customer") { if (!waits(m)) open = false; continue; }
+    if (m.text === null) continue;
+    if (!open) { runs.push([]); open = true; }
+    runs[runs.length - 1].push(m.text);
+  }
+  return runs.some((run) => asksClinical(run.join(" ")));
+}
+
+/**
  * `attachmentAside`: no frena por el adjunto (compuerta 13). Lo usa decide.ts para ver si la pregunta
  * que vino con el adjunto tiene respuesta; el adjunto queda marcado para el operador igual.
  */
@@ -231,14 +264,24 @@ export function runGates(s: ConversationSnapshot, attachmentAside = false): Gate
   const current = customer.filter(inSegment);
   if (current.some((m) => m.text !== null && prescription.some((rx) => rx.test(m.text as string)))) return { action: "derive", gate: 13, reason: "PRESCRIPTION_LINK" };
   if (!attachmentAside && current.some((m) => m.attachment !== null)) return { action: "derive", gate: 13, reason: "ATTACHMENT" };
+  // Una consulta clínica en el turno no entra a la 14: no se cotiza, no se pide la dirección ni se contesta por el envío. La deriva decide.ts.
+  if (clinicalTurn(s)) return { action: "pass" };
   // 14. Todo lo que el cliente escribió en el tramo, como el reclamo: una consulta de envío a la
   // que el agente ya contestó "te derivo" sigue siendo de una persona ("¿y el envío?"). Si el agente
   // ya le contestó la consulta general y le pidió la dirección (17/12), cuenta lo que escribió después.
   // Que la consulta general la conteste el código lo decide decide.ts (isGeneralShippingTurn).
+  // Lo que contesta a la pregunta de aclaración por «cuando cobran» (20/12): si era el momento del pago, es una consulta de envío para una
+  // persona, no la del costo. El motivo sale de acá, y la decisión usa el mismo: si no, la revisión antes de enviar la da por cambiada.
+  const whenOrCost = whenOrCostTurn(s);
+  if (whenOrCost?.kind === "payment") return { action: "derive", gate: 14, reason: "SHIPPING_QUERY", orderSummaryAllowed: true };
   const said = shippingSaid(s);
   const first = said.findIndex(asksShipping);
   if (first >= 0) return { action: "derive", gate: 14, reason: shippingReason(said.slice(first)), orderSummaryAllowed: true };
   if (answersShippingAddress(s)) return { action: "derive", gate: 14, reason: "SHIPPING_COST", orderSummaryAllowed: true };
+  // Ya se le dijo a dónde hay envíos y pregunta el costo sin nombrar el envío ("¿y cuánto sale?", "q valen?"): sigue siendo esa consulta (19/12).
+  if (isShippingCostFollowUp(s)) return { action: "derive", gate: 14, reason: "SHIPPING_COST", orderSummaryAllowed: true };
+  // «cuando cobran?» después de saber que hay envíos, y lo que contesta a la pregunta de aclaración: es esa misma consulta (20/12).
+  if (whenOrCost !== null) return { action: "derive", gate: 14, reason: "SHIPPING_COST", orderSummaryAllowed: true };
 
   return { action: "pass" };
 }
