@@ -74,7 +74,11 @@ export async function sweepAfterEvent(prisma: PrismaClient, enteredAt: Date): Pr
   if (!canStillSweep(enteredAt, new Date(asked))) return;
   if (asked - lastAsked < ASK_EVERY_MS) return;
   lastAsked = asked;
-  try { await sweepOnEvent(productionDeps(prisma, enteredAt), { limit: SWEEP_LIMIT }); }
+  try {
+    const r = await sweepOnEvent(productionDeps(prisma, enteredAt), { limit: SWEEP_LIMIT });
+    // Queda también en el turno, para la tarea programada (sweep-turn.ts).
+    if (r?.recoveryFailed) console.error("[agent-runtime] barrido: no se pudieron recuperar los avisos perdidos");
+  }
   catch (e) {
     const code = failureCode(e);
     console.error("[agent-runtime] barrido:", code);

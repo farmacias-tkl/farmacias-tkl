@@ -48,7 +48,7 @@ import { guardModel } from "./guard";
 import { recoverLostNotes } from "./lost-notes";
 import type { RuntimeRoot } from "./store";
 import { heldBack, hasPause, isMissingAgentTables, pendingConversations, requeueUnnoted, settledAfter, type Hold } from "./store";
-import { claimSweep, finishSweep } from "./sweep-turn";
+import { claimSweep, finishSweep, pendingAlert } from "./sweep-turn";
 import { runtimeMode } from "./trigger";
 import { runConversation, type LeakState, type Off, type Stop, type TurnContext, type WorkerDeps, type WorkerOutcome } from "./worker";
 
@@ -338,10 +338,14 @@ export const canStillSweep = (enteredAt: Date, now: Date): boolean => canStillDe
  * Si quedó trabajo sin cerrar (no llegó, o lo postergó) queda en PARTIAL: lo pendiente lo decide el turno
  * siguiente, cinco minutos después. No se adelanta: la limpieza y la recuperación ya se hicieron.
  */
-async function sweepWithTurn(p: ProductionDeps, turn: string, limit: number): Promise<SweepResult> {
+async function sweepWithTurn(p: ProductionDeps, turn: string, limit: number, by: "CRON" | "WEBHOOK"): Promise<SweepResult> {
   try {
-    const { result, left, incomplete } = await sweepCounting(p, { limit });
-    await finishSweep(p.db, turn, { ...countsOf(result), left, ...(incomplete ? { incomplete: 1 } : {}) }, left > 0 || result.failed > 0 || incomplete).catch(() => {});
+    const counted = await sweepCounting(p, { limit });
+    const { left, incomplete } = counted;
+    // La tarea programada informa también la falla que vio antes un barrido de un evento (quedó pendiente en el turno).
+    const earlier = by === "CRON" && (await pendingAlert(p.db, turn).catch(() => false));
+    const result: SweepResult = earlier ? { ...counted.result, recoveryFailed: true } : counted.result;
+    await finishSweep(p.db, turn, { ...countsOf(counted.result), left, ...(incomplete ? { incomplete: 1 } : {}) }, left > 0 || result.failed > 0 || incomplete, by === "CRON").catch(() => {});
     return result;
   } catch (e) { await finishSweep(p.db, turn, null).catch(() => {}); throw e; }
 }
@@ -356,7 +360,7 @@ export async function sweepOnSchedule(p: ProductionDeps, options: { limit: numbe
   // Igual que un evento: sin margen para decidir, no se toma el turno.
   if (!canStillSweep(p.enteredAt, p.now())) return "busy";
   const turn = await claimSweep(p.db, "CRON");
-  return turn === null ? "busy" : sweepWithTurn(p, turn, options.limit);
+  return turn === null ? "busy" : sweepWithTurn(p, turn, options.limit, "CRON");
 }
 
 /**
@@ -369,5 +373,5 @@ export async function sweepOnEvent(p: ProductionDeps, options: { limit: number }
   // Sin margen no se toma el turno: lo gastaría sin recuperar nada. Lo toma el evento siguiente.
   if (!canStillSweep(p.enteredAt, p.now())) return null;
   const turn = await claimSweep(p.db, "WEBHOOK");
-  return turn === null ? null : sweepWithTurn(p, turn, options.limit);
+  return turn === null ? null : sweepWithTurn(p, turn, options.limit, "WEBHOOK");
 }

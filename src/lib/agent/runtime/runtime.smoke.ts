@@ -2252,6 +2252,24 @@ async function main() {
         assert.ok(Date.now() - start < 7_000, `tardó ${Date.now() - start} ms: esperó la lectura lenta`);
       } finally { await stray; await x(`DELETE FROM "WebhookEvent" WHERE id = 'ev-rs1'`); await settle(); }
     });
+    await check("si la recuperación falla en un barrido de un evento, la tarea programada se entera aunque entre medio haya otro barrido de un evento", async () => {
+      await settle(); await age(400);
+      await open("rf1"); const m = await say("rf1", "CUSTOMER", 58, HOURS, false); await event("ev-rf1", "rf1", await extOf(m), MARK);
+      const broken = { $queryRawUnsafe: (sql: string, ...a: unknown[]) => root.$queryRawUnsafe(sql, ...a), $executeRawUnsafe: (sql: string, ...a: unknown[]) => { if (/INSERT INTO "AgentConversationState"/.test(sql)) throw new Error("se cortó"); return root.$executeRawUnsafe(sql, ...a); }, $transaction: (fn: Parameters<RuntimeRoot["$transaction"]>[0]) => root.$transaction(fn) };
+      const first = await sweepOnEvent(production({ db: broken as never }), { limit: 10 });
+      assert.equal(first?.recoveryFailed, true, "el barrido del evento vio la falla");
+      await x(`DELETE FROM "WebhookEvent" WHERE id = 'ev-rf1'`);
+      await age(301);
+      const between = await sweepOnEvent(production(), { limit: 10 });
+      assert.ok(between !== null && between.recoveryFailed === undefined, "otro barrido de un evento, sin falla propia");
+      await age(301);
+      const cron = await sweepOnSchedule(production(), { limit: 10 });
+      assert.ok(cron !== "busy" && cron.recoveryFailed === true, "la tarea programada informa la falla que vio un evento");
+      await age(301);
+      const after = await sweepOnSchedule(production(), { limit: 10 });
+      assert.ok(after !== "busy" && after.recoveryFailed === undefined, "una vez informada, no se repite");
+      await settle();
+    });
     await check("un evento con muy poco margen no toma el turno: la preparación también necesita tiempo", async () => {
       await settle(); await age(400); const before = await turnRow();
       // Le quedan 10 ms para empezar una decisión: no alcanza para preparar la cola.
