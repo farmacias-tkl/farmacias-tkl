@@ -48,3 +48,20 @@ M4 a M7 hay que correrlas cada día; M1 a M3, M8 y M9 se pueden correr después.
   procesando el texto, lo que requiere autorización aparte.
 - **Continuidad real, conversión y abandono:** en la sombra el cliente nunca ve la respuesta del agente.
   Requieren simulaciones de conversaciones completas o una prueba con clientes.
+
+## Limitaciones conocidas que la sombra va a mostrar
+
+Los seis casos reportados el 22/12 están en el banco de conversaciones (`src/lib/agent/sim/conversation-cases.ts`,
+casos «reportado-*»), con la configuración en que se vieron y con la de la sombra. Lo que hoy no da lo esperado
+queda marcado como pendiente:
+
+- **Redactado con un tema apagado:** prepara una sugerencia en lugar de pasar el caso a una persona. En la
+  sombra no se publica nada, pero ese turno no cuenta como derivado (M4: «a una persona» sin la marca).
+- **Una consulta de otro tema después de un envío pendiente:** pasa entera a la persona y no se contesta. M5
+  la muestra como derivación por la consulta de envío anterior.
+- **Un mensaje nuestro que solo menciona la dirección:** el pedido siguiente se lee como respuesta a un pedido
+  de datos y el producto se vuelve a preguntar.
+- **Con pedidos y pagos fuera de los temas:** el pedido pasa a una persona sin nota con el producto.
+
+Los casos de envíos con el mapa encendido (barrio y después calle, barrio de CABA con el beneficio) dan lo
+esperado en el banco; la sombra no los ve porque corre sin mapa y sin el tema envíos.
