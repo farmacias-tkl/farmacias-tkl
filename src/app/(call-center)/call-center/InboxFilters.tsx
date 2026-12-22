@@ -65,6 +65,7 @@ export default function InboxFilters({ status, operator, q, sealed, sort, stuck,
     if (sent.current.delete(here)) return;
     sent.current.clear();
     retry.current = null;
+    setFailed(false);
     latest.current = shown.current;
     if (timer.current) clearTimeout(timer.current);
     turns.cancel();
@@ -79,6 +80,7 @@ export default function InboxFilters({ status, operator, q, sealed, sort, stuck,
       setSealing(false);
       sent.current.clear();
       retry.current = null;
+      setFailed(false);
       latest.current = shown.current;
       // Dos entradas pueden mostrar la misma bandeja: lo escrito y cancelado vuelve a ser lo que se ve.
       setText(shown.current.q ?? "");
@@ -100,6 +102,7 @@ export default function InboxFilters({ status, operator, q, sealed, sort, stuck,
       // Lo cancelado no cuenta como pedido: escribirlo de nuevo lo busca.
       sent.current.clear();
       retry.current = null;
+      setFailed(false);
       latest.current = shown.current;
       setText(shown.current.q ?? "");
     };
