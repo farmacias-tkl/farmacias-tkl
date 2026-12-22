@@ -49,6 +49,11 @@ export interface AgentConfig {
   geoUses?: { nearness: boolean; zone: boolean; fare: boolean };
   /** Cómo contesta las consultas informativas. Sin el campo, como siempre; "redactado" (17/12): el modelo redacta con los datos que le pasa el código (redacted.ts). */
   replyStyle?: "redactado";
+  /**
+   * Con conversaciones reales (22/12): un tema que no está habilitado pasa a una persona. No se redacta, no queda como
+   * sugerencia y no se consulta el mapa por él. Sin el campo, como Probar: el tema apagado queda como sugerencia.
+   */
+  draftOnlyEnabledTopics?: boolean;
 }
 
 export interface ConversationSnapshot {

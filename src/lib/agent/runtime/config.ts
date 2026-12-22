@@ -138,7 +138,7 @@ export function geoUsesOf(config: RuntimeConfig, mode: ConfigMode, perUse = true
  * La configuración del motor con los tres interruptores del mapa (los lee core; sin el campo, no hay mapas) y la
  * marca de que un tema que no está habilitado no se redacta (la lee core: `effectiveAction`).
  */
-export type EngineConfig = AgentConfig & { geoUses?: GeoUses; draftOnlyEnabledTopics?: boolean };
+export type EngineConfig = AgentConfig & { geoUses?: GeoUses };
 
 /**
  * Lo que recibe el motor en ese modo. Decide como si fuera a contestar en los temas habilitados:

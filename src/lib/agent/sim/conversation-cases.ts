@@ -117,7 +117,6 @@ const SHADOW_TOPICS = ["horarios", "sucursales", "obras_sociales", "retiro", "se
 const NO_MAP_ASKS_ADDRESS: TurnExpect = { outcome: "aclaracion", resolved: ["si hacen envíos"], pending: ["costo del envío: falta la dirección"], says: ["hacemos envíos", "dirección"], notSays: ["$"], human: false };
 /** Las fallas conocidas de los seis casos del 22/12. `knownOnly` es lo que hoy da distinto, como lo escribe el informe. */
 const K22 = {
-  disabledTopic: { known: { redactado: "Redactado, con el tema envíos apagado, prepara una sugerencia en lugar de pasar el caso a una persona (el permiso del tema se aplica tarde: lo informó Codex el 22/12)" }, knownOnly: ["no quedó marcada para el operador"] },
   afterShipping: { known: "Con una consulta de envío pendiente para una persona, la consulta siguiente de otro tema habilitado no se contesta: pasa entera a la persona", knownOnly: ['falta en la respuesta: "trabajamos con Obra Social Alfa"'] },
   productLost: { known: "Un mensaje nuestro que solo menciona la dirección hace que «Necesito jarabe inventado» se lea como respuesta a un pedido de datos: el producto queda tapado y se vuelve a preguntar", knownOnly: ['pregunta de nuevo: "qué necesitás"', 'falta en la nota: "jarabe inventado"'] },
   productNoteInShadow: { known: "Con pedidos y pagos fuera de los temas, el pedido pasa a una persona sin nota: el operador no recibe el producto que ya dijo", knownOnly: ['falta en la nota: "jarabe inventado"'] },
@@ -1446,14 +1445,14 @@ export const CONVERSATIONS: Conversation[] = [
   // tema envíos, que pasa a una persona por diseño. El barrio seguido de la calle y el barrio de CABA con el beneficio necesitan el mapa:
   // los cubren «sin-plan-barrio-y-despues-esquina», «sin-plan-esquina-y-despues-barrio», «barrio-y-calle-seguidos-se-ubica»,
   // «plan-con-envio-sin-cargo-alcanza-el-barrio» y «plan-repite-el-barrio-*».
-  ...[{ label: "como-en-probar", state: { branchId: null } }, { label: "en-la-sombra", state: { branchId: null, enabledTopics: SHADOW_TOPICS } }].flatMap(({ label, state }): Conversation[] => [
+  ...[{ label: "como-en-probar", state: { branchId: null } }, { label: "en-la-sombra", state: { branchId: null, enabledTopics: SHADOW_TOPICS, draftOnlyEnabledTopics: true } }].flatMap(({ label, state }): Conversation[] => [
     {
       name: `reportado-hacen-envios-que-valen-${label}`, priority: "22/12-1",
       about: label === "en-la-sombra" ? "«Hola, hacen envíos? Qué valen?» con el tema envíos apagado: pasa a una persona con un texto, por diseño"
         : "«Hola, hacen envíos? Qué valen?» sin mapa: se contesta lo que sale de la planilla (a dónde hay envíos) y se pide la dirección para que una persona confirme el importe",
       knowledge: "envio_costo", base: DEFAULT_BASE, state, script: SHIPPING,
       steps: [label === "en-la-sombra"
-        ? c("Hola, hacen envíos? Qué valen?", { outcome: "derivacion", pending: ["envíos: fuera de los temas habilitados"], notSays: ["$"], human: true, ...K22.disabledTopic })
+        ? c("Hola, hacen envíos? Qué valen?", { outcome: "derivacion", pending: ["envíos: fuera de los temas habilitados"], notSays: ["$"], human: true })
         : c("Hola, hacen envíos? Qué valen?", NO_MAP_ASKS_ADDRESS)],
     },
     {
@@ -1461,7 +1460,7 @@ export const CONVERSATIONS: Conversation[] = [
       about: "Pregunta si hacen envíos y después escribe solo «Costo del envío»: sigue la misma consulta, sin repetir la cobertura",
       knowledge: "envio_costo", base: DEFAULT_BASE, state, script: SHIPPING,
       steps: label === "en-la-sombra"
-        ? [c("hola hacen envios?", { outcome: "derivacion", notSays: ["$"], human: true, ...K22.disabledTopic }), c("Costo del envío", { outcome: "derivacion", notSays: ["$"], human: true, ...K22.disabledTopic })]
+        ? [c("hola hacen envios?", { outcome: "derivacion", notSays: ["$"], human: true }), c("Costo del envío", { outcome: "derivacion", notSays: ["$"], human: true })]
         : [c("hola hacen envios?", NO_MAP_ASKS_ADDRESS),
           c("Costo del envío", { outcome: "derivacion", pending: ["costo del envío: lo confirma una persona"], says: ["compañero"], redundant: ["hacemos envíos a domicilio en"], notSays: ["$"], human: true })],
     },
@@ -1470,7 +1469,7 @@ export const CONVERSATIONS: Conversation[] = [
       about: "Después de una consulta de envío, «¿Atienden Obra Social Alfa?» es otra consulta, de un tema habilitado: se contesta, aunque el envío siga para una persona",
       knowledge: "envio_costo", base: DEFAULT_BASE, state, script: SHIPPING,
       steps: label === "en-la-sombra"
-        ? [c("Hola, cuanto sale el envio?", { outcome: "derivacion", notSays: ["$"], human: true, ...K22.disabledTopic }),
+        ? [c("Hola, cuanto sale el envio?", { outcome: "derivacion", notSays: ["$"], human: true }),
           c("Atienden obra social alfa?", { outcome: "parcial", resolved: ["obra social"], pending: ["el envío sigue para una persona"], says: ["trabajamos con Obra Social Alfa"], notSays: ["$", "calle"], human: true, ...K22.afterShipping }, INSURER)]
         : [c("Hola, cuanto sale el envio?", NO_MAP_ASKS_ADDRESS),
           c("Atienden obra social alfa?", { outcome: "completa", resolved: ["obra social"], says: ["trabajamos con Obra Social Alfa"], notSays: ["$", "calle"], human: false }, INSURER)],

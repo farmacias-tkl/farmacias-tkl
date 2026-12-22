@@ -1202,9 +1202,13 @@ test("en 'solo sugerir' no hay respuesta pública aunque el tema esté habilitad
   assert.deepEqual([short(suggest.decision), suggest.decision.text], ["suggest:ANSWERED", "Aceptamos tarjeta de débito."]);
   const notEnabled = await run(PAY_QUESTION(), PAY, { config: { ...CONFIG, enabledTopics: [] } });
   assert.equal(short(notEnabled.decision), "suggest:ANSWERED");
-  assert.equal(effectiveAction("off", "horarios", ["horarios"]), null);
-  assert.equal(effectiveAction("reply", "horarios", ["horarios"]), "reply");
-  assert.equal(effectiveAction("extended", "retiro", ["horarios"]), "suggest");
+  assert.equal(effectiveAction("off", "horarios", ["horarios"], undefined), null);
+  assert.equal(effectiveAction("reply", "horarios", ["horarios"], undefined), "reply");
+  assert.equal(effectiveAction("extended", "retiro", ["horarios"], undefined), "suggest");
+  // Con conversaciones reales (22/12): un tema apagado no da nada, ni sugerencia; uno habilitado, igual que siempre.
+  assert.equal(effectiveAction("reply", "envios", ["horarios"], true), null);
+  assert.equal(effectiveAction("reply", "horarios", ["horarios"], true), "reply");
+  assert.equal(effectiveAction("suggest", "envios", ["horarios"], true), null);
 });
 
 // ── La decisión no lleva texto del cliente ───────────────────────────────────────────

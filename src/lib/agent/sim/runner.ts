@@ -57,6 +57,8 @@ export interface SimState {
   geoUses?: { nearness: boolean; zone: boolean; fare: boolean };
   /** Cómo contesta las consultas informativas. Sin el campo, como siempre. */
   replyStyle?: "redactado";
+  /** Como en producción (22/12): un tema apagado pasa a una persona, sin sugerencia. Sin el campo, como Probar. */
+  draftOnlyEnabledTopics?: boolean;
   contactNames?: string[];
 }
 
@@ -174,7 +176,7 @@ export function buildSnapshot(messages: readonly SimMessage[], state: SimState, 
     segmentStartAt: segment === null ? null : at(segment),
     pending: { unconfirmedAgentSend: state.unconfirmedAgentSend === true, errorFlagged: state.errorFlagged === true },
     masterSwitch: state.masterSwitch ?? true,
-    config: { mode: state.mode ?? "reply", enabledTopics: [...(state.enabledTopics ?? DEFAULT_TOPICS)], scopes: [{ ...SCOPE }], prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS, ...(state.geolocation === undefined ? {} : { geolocation: state.geolocation }), ...(state.geoUses === undefined ? {} : { geoUses: { ...state.geoUses } }), ...(state.replyStyle === "redactado" ? { replyStyle: "redactado" as const } : {}) },
+    config: { mode: state.mode ?? "reply", enabledTopics: [...(state.enabledTopics ?? DEFAULT_TOPICS)], scopes: [{ ...SCOPE }], prescriptionDomains: DEFAULT_PRESCRIPTION_DOMAINS, ...(state.geolocation === undefined ? {} : { geolocation: state.geolocation }), ...(state.geoUses === undefined ? {} : { geoUses: { ...state.geoUses } }), ...(state.replyStyle === "redactado" ? { replyStyle: "redactado" as const } : {}), ...(state.draftOnlyEnabledTopics === true ? { draftOnlyEnabledTopics: true } : {}) },
     branchId: state.branchId === undefined ? null : state.branchId,
     orderMode: state.orderMode ?? null,
     contactNames: [...(state.contactNames ?? [])],

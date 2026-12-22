@@ -111,17 +111,21 @@ export function revalidate(decision: Decision, whole: ConversationSnapshot, deps
     const allowed = noTopic ? identityAction(s.config.mode, s.config.enabledTopics)
       // Una respuesta redactada (17/12) necesita el permiso de todos los temas que contesta; la de un precio no es de ninguno.
       : decision.redacted !== undefined ? (decision.redacted.topics.length === 0 ? identityAction(s.config.mode, s.config.enabledTopics)
-        : decision.redacted.topics.map((t) => effectiveAction(s.config.mode, t, s.config.enabledTopics)).reduce((a, b) => (a === null || b === null ? null : a === "reply" ? b : a)))
-      : decision.topic === null ? null : effectiveAction(s.config.mode, decision.topic, s.config.enabledTopics);
+        : decision.redacted.topics.map((t) => effectiveAction(s.config.mode, t, s.config.enabledTopics, s.config.draftOnlyEnabledTopics)).reduce((a, b) => (a === null || b === null ? null : a === "reply" ? b : a)))
+      : decision.topic === null ? null : effectiveAction(s.config.mode, decision.topic, s.config.enabledTopics, s.config.draftOnlyEnabledTopics);
     const disabled = decision.topicEnabled === true && decision.topic !== null && !s.config.enabledTopics.includes(decision.topic);
     // La respuesta a la pregunta que vino con un adjunto (15/12) no se descarta: el adjunto tiene que quedar para una persona. Se decide de nuevo.
     // Tampoco la de una consulta de envío (17/12): sin ella, la consulta es de una persona.
     const withAttachment = (decision.action === "reply" && decision.gate === 13 && ANSWERS.includes(decision.reason)) || decision.reason === "SHIPPING_INFO" || decision.reason === "REDACTED";
-    if (allowed === null || disabled || (decision.action === "reply" && allowed !== "reply")) return { action: withAttachment ? "recalculate" : "discard", reason: "MODE_NO_LONGER_ALLOWS" };
+    // Con conversaciones reales (22/12), un tema apagado pasa a una persona: no se descarta, se decide de nuevo y sale la derivación.
+    const handOff = s.config.draftOnlyEnabledTopics === true && s.config.mode !== "off";
+    if (allowed === null || disabled || (decision.action === "reply" && allowed !== "reply")) return { action: withAttachment || handOff ? "recalculate" : "discard", reason: "MODE_NO_LONGER_ALLOWS" };
+    // Una sugerencia no puede salir con conversaciones reales: viene de antes del permiso, o de otra configuración.
+    if (handOff && decision.action === "suggest") return { action: "recalculate", reason: "MODE_NO_LONGER_ALLOWS" };
   }
   // Una derivación que lleva un aviso para el cliente (obra social fuera de la lista): el aviso también necesita permiso.
   // No se descarta: el pase a una persona sigue haciendo falta. Se decide de nuevo y sale sin el aviso.
-  if (decision.action === "derive" && decision.text !== null && decision.topic !== null && effectiveAction(s.config.mode, decision.topic, s.config.enabledTopics) !== "reply") {
+  if (decision.action === "derive" && decision.text !== null && decision.topic !== null && effectiveAction(s.config.mode, decision.topic, s.config.enabledTopics, s.config.draftOnlyEnabledTopics) !== "reply") {
     return { action: "recalculate", reason: "MODE_NO_LONGER_ALLOWS" };
   }
   // Una reapertura sin mensaje: es otro tramo.

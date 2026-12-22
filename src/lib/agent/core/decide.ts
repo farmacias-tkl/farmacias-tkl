@@ -235,9 +235,13 @@ export const FAILURE_REASON: Record<ModelFailure, "MODEL_REFUSAL" | "MODEL_INVAL
 /**
  * Qué permite el modo con una respuesta lista: en "solo sugerir" no hay respuesta pública
  * aunque el tema esté habilitado; en los otros dos, solo si el tema está habilitado.
+ * Con `draftOnly` (conversaciones reales, 22/12), un tema apagado no da nada: `null`, y cada recorrido
+ * pasa a una persona antes de redactar, ubicar o consultar el mapa. Es obligatorio para que ningún
+ * llamado se olvide del permiso.
  */
-export function effectiveAction(mode: AgentMode, topic: Topic, enabledTopics: readonly string[]): "reply" | "suggest" | null {
+export function effectiveAction(mode: AgentMode, topic: Topic, enabledTopics: readonly string[], draftOnly: boolean | undefined): "reply" | "suggest" | null {
   if (mode === "off") return null;
+  if (draftOnly === true && !enabledTopics.includes(topic)) return null;
   if (mode === "suggest") return "suggest";
   return enabledTopics.includes(topic) ? "reply" : "suggest";
 }
@@ -544,7 +548,7 @@ export function hoursNoticeFor(d: Decision, s: ConversationSnapshot, deps: Pick<
   if (d.action !== "derive" || !d.needsHuman || d.text !== null || d.gate === 0 || deps.knowledge === null) return null;
   if (identityAction(s.config.mode, s.config.enabledTopics) !== "reply") return null;
   // El aviso de una derivación de un tema necesita el permiso de ese tema, igual que al revalidar.
-  if (d.topic !== null && effectiveAction(s.config.mode, d.topic, s.config.enabledTopics) !== "reply") return null;
+  if (d.topic !== null && effectiveAction(s.config.mode, d.topic, s.config.enabledTopics, s.config.draftOnlyEnabledTopics) !== "reply") return null;
   const now = new Date(s.now);
   const knowledge = deps.knowledge;
   // No se le escribe al cliente con el menú todavía a cargo, ni con la ventana de 24 horas vencida.
@@ -1104,7 +1108,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   // Con el plan y el barrio dichos no hace falta ubicar nada: va antes del cálculo, y no depende del servicio de mapas (19/12).
   const planArea = gate.action === "derive" && gate.gate === 14 && !insurerAside ? planAreaFor(s, knowledgeOrNull, form, fareGeo !== null) : null;
   if (planArea !== null) {
-    const allowed = effectiveAction(s.config.mode, "envios", s.config.enabledTopics);
+    const allowed = effectiveAction(s.config.mode, "envios", s.config.enabledTopics, s.config.draftOnlyEnabledTopics);
     if (allowed === "reply" || s.config.mode === "suggest") {
       return { ...base, action: allowed as "reply" | "suggest", needsHuman: allowed !== "reply", reason: "SHIPPING_INFO", template: "SHIPPING_INFO", gate: 14, topic: "envios", intent: "consulta", text: planArea, topicEnabled: s.config.enabledTopics.includes("envios") };
     }
@@ -1113,7 +1117,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     const knowledge = knowledgeOrNull;
     const zones = knowledge.deliveryZones?.() ?? [];
     const about = { gate: 14, topic: "envios" as const, intent: "consulta" as const, topicEnabled: s.config.enabledTopics.includes("envios") };
-    const allowed = effectiveAction(s.config.mode, "envios", s.config.enabledTopics);
+    const allowed = effectiveAction(s.config.mode, "envios", s.config.enabledTopics, s.config.draftOnlyEnabledTopics);
     const can = allowed === "reply" || s.config.mode === "suggest" ? (allowed as "reply" | "suggest") : null;
     const agentSaid = (text: string) => saidInSegment(s).some((m) => m.author === "agent" && (m.text as string).includes(text));
     const fits = (text: string) => text.length <= MAX_REPLY_CHARS && leakCodes(text).length === 0 && !mentionsContact(text, contactNames);
@@ -1175,7 +1179,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     // Si la zona ya no está o sale de otra sucursal, no hay importe que decir: lo confirma una persona. Acá no se busca de nuevo.
     const info = deliveryNow(form.delivery, { zones: knowledge.deliveryZones?.() ?? [], doubtKm: knowledge.deliveryDoubtKm?.() });
     if (info !== null) form.delivery = info;
-    const allowed = effectiveAction(s.config.mode, "envios", s.config.enabledTopics);
+    const allowed = effectiveAction(s.config.mode, "envios", s.config.enabledTopics, s.config.draftOnlyEnabledTopics);
     const can = allowed === "reply" || s.config.mode === "suggest" ? (allowed as "reply" | "suggest") : null;
     const zone = info === null || info.zone === null ? undefined : (knowledge.deliveryZones?.() ?? []).find((z) => z.name === info.zone);
     const outcome = fareOutcome(info, { plan: planInTalk(s, knowledge, form) !== null, cityZone: isCityZone(zone), askedLocality: true });
@@ -1192,7 +1196,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   // El envío del plan anticonceptivos lo contesta el código en los dos modos (17/12): dentro de CABA no hay costo que confirmar.
   if (gate.action === "derive" && gate.gate === 14 && !insurerAside && (!redacted || fareGeo !== null || whenOrCost !== null || (knowledgeOrNull !== null && planInTalk(s, knowledgeOrNull, form) !== null))) {
     const text = shippingInfoFor(s, knowledgeOrNull, form, fareGeo !== null);
-    const allowed = effectiveAction(s.config.mode, "envios", s.config.enabledTopics);
+    const allowed = effectiveAction(s.config.mode, "envios", s.config.enabledTopics, s.config.draftOnlyEnabledTopics);
     // Con el tema apagado pasa a una persona, como siempre. En "solo sugerir", la sugerencia queda con la conversación marcada.
     if (text !== null && (allowed === "reply" || s.config.mode === "suggest")) {
       return { ...base, action: allowed as "reply" | "suggest", needsHuman: allowed !== "reply", reason: "SHIPPING_INFO", template: "SHIPPING_INFO", gate: gate.gate, topic: "envios", intent: "consulta", text, topicEnabled: s.config.enabledTopics.includes("envios") };
@@ -1231,6 +1235,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   // modelo se copia ahora.
   const mode = s.config.mode;
   const enabledTopics = [...s.config.enabledTopics];
+  const draftOnly = s.config.draftOnlyEnabledTopics;
   const publicMessages = s.messages.filter((m) => !m.isInternalNote).map((m) => ({ ...m, at: new Date(m.at) }));
   const lastReply = lastIndex(publicMessages, (m) => m.author === "operator" || m.author === "agent" || m.author === "bot");
   const sinceLastReply = publicMessages.slice(lastReply + 1).filter((m) => m.author === "customer");
@@ -1272,7 +1277,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   if (filtered.unlistedInsurer && !knowledgeOrNull) return derive("INSURER_NO_DATA", { gate: 15, topic: "obras_sociales" });
   // Fuera de la lista: el aviso de que se va a revisar, y pasa a una persona.
   // El texto va solo si el modo deja responder ese tema: en "solo sugerir" o con el tema apagado, deriva sin texto.
-  const mayReplyInsurer = effectiveAction(mode, "obras_sociales", enabledTopics) === "reply";
+  const mayReplyInsurer = effectiveAction(mode, "obras_sociales", enabledTopics, draftOnly) === "reply";
   const segmentStart = segmentMs(s);
   const orderStarted = s.messages.some((m) => !m.isInternalNote && m.text !== null && (segmentStart === null || m.at.getTime() >= segmentStart) && (
     (m.author === "customer" && m.text.trim() === MENU_ORDER_OPTION) || (m.author === "bot" && m.text.includes(MENU_ORDER_FLOW_FRAGMENT))));
@@ -1355,7 +1360,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   /** La pregunta, si el modo deja decir algo de ese tema. `null`: no se pregunta, y sigue como siempre (deriva). */
   const askBranch = (topic: Topic, extra: Partial<Decision> = {}): Decision | null => {
     if (!mayAskBranch || here !== null || !TOPICS_THAT_ASK_BRANCH.includes(topic)) return null;
-    const allowed = effectiveAction(mode, topic, enabledTopics);
+    const allowed = effectiveAction(mode, topic, enabledTopics, draftOnly);
     // Si nombró una zona con varias, se pregunta entre esas.
     const among = zone.length > 1 ? (branches as KnownBranch[]).filter((b) => zone.includes(b.id)) : null;
     const text = question(among === null ? askBranchText(branches as KnownBranch[]) : askBranchAmongText(among.map((b) => b.name)));
@@ -1558,7 +1563,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     && geoFor(s.config, deps.geo, "nearness") === null && knownPlacesIn(turnQuery, [...knownPlaces(knowledge), ...Object.values(branchNames).map(String)]).length === 0;
   if (nearTurn || nearFollow || nearStill) {
     const about = { topic: "sucursales" as const, intent: "consulta" as const, topicEnabled: enabledTopics.includes("sucursales") };
-    const allowed = effectiveAction(mode, "sucursales", enabledTopics);
+    const allowed = effectiveAction(mode, "sucursales", enabledTopics, draftOnly);
     if (allowed === null) return derive("TOPIC_NOT_DRAFTED", about);
     if (nearStill) return derive("BRANCH_NOT_IDENTIFIED", about);
     const geo = geoFor(s.config, deps.geo, "nearness");
@@ -1653,7 +1658,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   const benefitTurn = !benefitsOpen ? null : readBenefitTurn(safeTurn, { benefits: benefitList, insurerIds: asked.insurerIds, branchNames: (branches ?? []).flatMap((b) => [b.name, ...(b.locality === null ? [] : [b.locality])]) });
   if (benefitTurn !== null) {
     const about = { topic: "promociones" as const, intent: "consulta" as const, topicEnabled: enabledTopics.includes("promociones") };
-    const allowed = effectiveAction(mode, "promociones", enabledTopics);
+    const allowed = effectiveAction(mode, "promociones", enabledTopics, draftOnly);
     // Si pregunta con qué se suma, la hoja lo tiene que decir. Si no lo dice, lo contesta una persona.
     const targets = benefitTurn.targets;
     if (allowed === null || targets === "unknown" || benefitTurn.benefits.some((b) => targets.some((target) => !b.adds.includes(target) && !b.notAdds.includes(target)))) return derive("TOPIC_NOT_DRAFTED", about);
@@ -1688,7 +1693,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
     const ids = planNow || saidBefore ? withContraceptivePlan(asking, listed) : asking;
     if (ids.length !== 1 || deliveryOriginId == null) return derive(ids.length !== 1 ? "TOPIC_NOT_DRAFTED" : "INSURER_NO_DATA", about);
     const outcome = insurerAt(ids[0], null, [], "delivery");
-    const allowed = effectiveAction(mode, "obras_sociales", enabledTopics);
+    const allowed = effectiveAction(mode, "obras_sociales", enabledTopics, draftOnly);
     if (!outcome.ok || outcome.template === "INSURER_ASK_ZONE" || allowed === null) return derive(outcome.ok ? "INSURER_NO_DATA" : outcome.reason, about);
     return { ...base, ...about, ...handoff, action: allowed, reason: outcome.template === "PROGRAM_ACCEPTED" ? "PROGRAM_ACCEPTED" : "INSURER_ACCEPTED", template: outcome.template, text: withIdentity(outcome.text) };
   }
@@ -1712,7 +1717,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
 
   // Servicios (14/12): vacunas, inyecciones y toma de presión los contesta el código con la planilla.
   const serviceReply = (service: ServicesAsked, place: Exclude<Place, { kind: "none" }>, extra: Partial<Decision>): Decision | null => {
-    const allowed = effectiveAction(mode, "servicios", enabledTopics);
+    const allowed = effectiveAction(mode, "servicios", enabledTopics, draftOnly);
     if (allowed === null || branches === null) return null;
     const answer = serviceAnswer({ ...service, place, branches, allKnown: Object.keys(branchNames).every((id) => knowledge.allBranchIds.includes(id)), address: (id) => knowledge.branchAddress?.(id) ?? null, hoursToday: (id) => knowledge.hoursToday?.(id, now) ?? null, maxChars: MAX_REPLY_CHARS });
     // Lo cargó una persona: el texto armado pasa el mismo control que cualquier texto que sale. La altura de una calle es lo único que se le perdona.
@@ -1798,7 +1803,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
       if (near.ids.length > 0) place = { kind: "nearest", ids: near.ids };
       // Hay más de un lugar igual, o la referencia no se conoce: se le pregunta lo que falta, una vez (17/12).
       const ask = near.ask;
-      const allowed = effectiveAction(mode, "servicios", enabledTopics);
+      const allowed = effectiveAction(mode, "servicios", enabledTopics, draftOnly);
       if (ask !== null && allowed !== null && !publicMessages.some((m) => m.author === "agent" && inThisSegment(m) && asksPlace(m.text, ask))) {
         return { ...base, ...handoff, action: allowed, reason: "BRANCH_ASKED", template: "ASK_SERVICE_BRANCH", text: askServicePlaceText(ask), topic: "servicios", intent: "consulta", topicEnabled: enabledTopics.includes("servicios") };
       }
@@ -1931,7 +1936,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   if ((topic === "servicios" || topic === null) && matter === null && asksSpecificApplication(turnQuery, topic === "servicios" && c.clear)) {
     const said = publicMessages.some((m) => m.author === "agent" && m.text !== null && m.text.includes(SERVICE_PRODUCT_START));
     // Con el chat cerrado no promete «en breve»: dice cuándo se retoma (precisión de Dirección).
-    const text = effectiveAction(mode, "servicios", enabledTopics) === "reply" && !said ? withIdentity(closedWaitText(SERVICE_PRODUCT_TEXT, knowledgeOrNull?.callCenter?.(new Date(s.now)) ?? null)) : null;
+    const text = effectiveAction(mode, "servicios", enabledTopics, draftOnly) === "reply" && !said ? withIdentity(closedWaitText(SERVICE_PRODUCT_TEXT, knowledgeOrNull?.callCenter?.(new Date(s.now)) ?? null)) : null;
     return derive("SERVICE_PRODUCT_ASKED", { ...known, topic: "servicios", topicEnabled: enabledTopics.includes("servicios"), template: text === null ? null : "SERVICE_PRODUCT", text });
   }
   if (redacted) {
@@ -1965,7 +1970,7 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
       insurerAt: (id, ids) => insurerAt(id, ids.length === 1 ? ids[0] : null, ids.length > 1 ? ids : []),
       benefits: benefitFacts,
       askZone: (text) => {
-        const allowed = effectiveAction(mode, "obras_sociales", enabledTopics);
+        const allowed = effectiveAction(mode, "obras_sociales", enabledTopics, draftOnly);
         return zoneAskedBefore || allowed === null ? null : { ...base, ...known, ...handoff, topic: "obras_sociales", topicEnabled: enabledTopics.includes("obras_sociales"), action: allowed, reason: "BRANCH_ASKED", template: "INSURER_ASK_ZONE", text: withIdentity(text) };
       },
       // Con un pedido en marcha la próxima pregunta es la del pedido.
@@ -1975,14 +1980,16 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
       failureReason: FAILURE_REASON,
       askBranch: (about, among) => { if (here === null && among.length > 1) zone = [...among]; return askBranch(about, { ...known, ...handoff }); },
       askServiceBranch: () => {
-        const allowed = effectiveAction(mode, "servicios", enabledTopics);
+        const allowed = effectiveAction(mode, "servicios", enabledTopics, draftOnly);
         return serviceDialog.asked || dialog.asked || allowed === null ? null
           : { ...base, ...known, ...handoff, topic: "servicios", topicEnabled: enabledTopics.includes("servicios"), action: allowed, reason: "BRANCH_ASKED", template: "ASK_SERVICE_BRANCH", text: SERVICE_ASK_TEXT };
       },
       allowed: (topics) => {
+        if (mode === "off") return null;
         if (topics.length === 0) return identityAction(mode, enabledTopics);
-        const each = topics.map((t) => effectiveAction(mode, t, enabledTopics));
-        return each.includes(null) ? null : each.every((a) => a === "reply") ? "reply" : "suggest";
+        const each = topics.map((t) => effectiveAction(mode, t, enabledTopics, draftOnly));
+        // Con el agente prendido, `null` es un tema que no está habilitado con conversaciones reales: pasa a una persona.
+        return each.includes(null) ? "derive" : each.every((a) => a === "reply") ? "reply" : "suggest";
       },
       derive, withIdentity, mentionsContact: (text) => mentionsContact(text, contactNames),
     });
@@ -1992,8 +1999,8 @@ async function decideTurn(s: ConversationSnapshot, deps: DecideDeps, order: Orde
   if (!c.clear || topic === null) return derive("NO_CLEAR_TOPIC", known);
   if (intent !== "consulta") return derive("INTENT_NOT_HANDLED", known);
 
-  const action = effectiveAction(mode, topic, enabledTopics);
-  if (action === null) return { ...base, ...known, action: "silent", reason: "MODE_OFF", gate: 1 };
+  const action = effectiveAction(mode, topic, enabledTopics, draftOnly);
+  if (action === null) return mode === "off" ? { ...base, ...known, action: "silent", reason: "MODE_OFF", gate: 1 } : derive("TOPIC_NOT_DRAFTED", known);
   // La pregunta que vino con un adjunto, de un tema que no está habilitado: deriva por el adjunto, sin redactar nada.
   if (attachmentAside && action !== "reply") return derive("ATTACHMENT", { ...known, gate: 13 });
 

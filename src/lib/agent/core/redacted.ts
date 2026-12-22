@@ -121,8 +121,8 @@ export interface RedactedContext {
   benefits?: ReadonlyArray<{ text: string; insurerId: string | null }>;
   /** La pregunta por la zona del envío, para contestar por una obra social. `null`: ya se hizo, o el modo no deja. */
   askZone(text: string): Decision | null;
-  /** Qué deja hacer el modo con esos temas. */
-  allowed(topics: readonly Topic[]): "reply" | "suggest" | null;
+  /** Qué deja hacer el modo con esos temas. `null`: el agente está apagado. "derive": alguno no está habilitado y, con conversaciones reales, pasa entero a una persona (22/12). */
+  allowed(topics: readonly Topic[]): "reply" | "suggest" | "derive" | null;
   derive(reason: DecisionReason, extra?: Partial<Decision>): Decision;
   withIdentity(text: string): string;
   mentionsContact(text: string): boolean;
@@ -192,6 +192,8 @@ async function reply(c: RedactedContext): Promise<Decision> {
   const rejected = (failedRule: RedactedRule, secondReading: Decision["verification"]["secondReading"] = "not_run") => derive("DRAFT_REJECTED", { verification: checkedBy({ failedRule, secondReading }) });
   const action = c.allowed(topics);
   if (action === null) return { ...c.base, ...known, action: "silent", reason: "MODE_OFF", gate: 1 };
+  // Un tema apagado, solo o junto a uno habilitado (22/12): no se contesta la mitad ni se redacta nada. Una persona ve la consulta entera.
+  if (action === "derive") return derive("TOPIC_NOT_DRAFTED");
 
   // Los días que escribió el cliente los lee también el código: si el modelo entendió otros, no se contesta.
   const dated = asked.filter((q) => q.kind === "horarios" || q.kind === "envios" || q.kind === "atencion_por_chat" || serviceDay(q));
