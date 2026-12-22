@@ -2385,6 +2385,10 @@ async function main() {
       assert.equal(await n(`SELECT count(*) AS n FROM "AgentAction" WHERE "conversationId" = 'rd1'`), 0, "nada publicado");
       assert.equal(t[0].note, null, "sin nota interna");
       assert.equal((await state("rd1")).stored, null);
+      // La frase rechazada es para Probar: en la decisión guardada queda solo la regla (22/12).
+      const [saved] = await q<{ d: string }>(`SELECT "decision"::text AS d FROM "AgentTurn" WHERE "conversationId" = 'rd1'`);
+      assert.ok(!saved.d.includes("25 horas") && !saved.d.includes("sentence"), "sin la frase rechazada");
+      assert.deepEqual((JSON.parse(saved.d) as { verification: { rejections: Array<{ rule: unknown }> } }).verification.rejections.map((r) => typeof r.rule), ["string"]);
       // El tope del día reserva lo máximo de una decisión redactada, con su reintento: sin ese margen, no sale nada al modelo.
       await saveCfg(db, shadowConfig({ replyStyle: "redactado", dailyCapMicroUsd: worstTurnMicroUsd(undefined, "redactado") - 1 }), "u-1");
       tasks.length = 0;

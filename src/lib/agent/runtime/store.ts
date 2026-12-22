@@ -27,6 +27,7 @@ import { randomUUID } from "node:crypto";
 import { utcTimestampParam } from "../../call-center/metrics/business-time";
 import { PAUSE_LABEL } from "../core/gate-patterns";
 import { assigneeOf, type RuntimeConversation, type RuntimeMessage } from "./snapshot";
+import { storedDecision } from "./stored-decision";
 
 /** ¿La lista de etiquetas trae la de pausa? Igual que la compuerta del motor: sin mirar mayúsculas ni espacios. */
 export const hasPause = (labels: readonly string[] | null | undefined): boolean => (labels ?? []).some((l) => typeof l === "string" && l.trim().toLowerCase() === PAUSE_LABEL);
@@ -516,7 +517,7 @@ async function writeTurn(tx: RuntimeDb, conversationId: string, t: TurnRecord): 
      WHERE "AgentTurn"."status" = 'FALLO' OR ("AgentTurn"."reason" = 'RESOLVED' AND EXCLUDED."reason" IS DISTINCT FROM 'RESOLVED')
      RETURNING "id"`,
     t.id, conversationId, t.triggerMessageId, stamp(t.segmentStartAt), t.mode, t.status, t.action, t.reason, t.gate, t.topic, t.template, t.needsHuman, t.priority,
-    t.text, t.note, json(t.decision), t.checkAction, t.checkReason, t.redecided, t.agentVersion, t.knowledgeVersion, json(t.config), t.failure, t.ms, t.unrecordedCalls ?? 0,
+    t.text, t.note, json(storedDecision(t.decision)), t.checkAction, t.checkReason, t.redecided, t.agentVersion, t.knowledgeVersion, json(t.config), t.failure, t.ms, t.unrecordedCalls ?? 0,
   );
   return rows[0]?.id ?? null;
 }

@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { mapLink } from "../core/geo";
+import { storedDecision } from "./stored-decision";
 import { noteAfterCheck, storedNote } from "./stored-note";
 
 let passed = 0;
@@ -54,6 +55,36 @@ test("el trabajador guarda la nota con ese control, y con la foto que se revalid
   const worker = fs.readFileSync(path.join(__dirname, "worker.ts"), "utf8");
   assert.match(worker, /note: noteAfterCheck\(done\.result\.order\.note, made\.check\.action, checked\)/);
   assert.match(worker, /checked = now;/);
+});
+
+// La decisión guardada en producción no lleva lo que el modelo escribió y no pasó una regla (17/12: es para Probar).
+const REJECTED = "Hoy TKL Inventada A abre las 25 horas.";
+const decisionWith = (rejections: unknown, extra: Record<string, unknown> = {}) => ({ action: "reply", text: "Hoy TKL Inventada A abre de 8 a 20.", verification: { failedRule: null, secondReading: "supported", rejections, retried: true }, ...extra });
+test("decisión guardada: el reintento que pasó conserva la regla y pierde la frase rechazada", () => {
+  const kept = storedDecision(decisionWith([{ rule: "UNSUPPORTED_FACT", sentence: REJECTED }])) as { verification: { rejections: unknown; retried: boolean; failedRule: unknown } };
+  assert.deepEqual(kept.verification.rejections, [{ rule: "UNSUPPORTED_FACT" }]);
+  assert.equal(kept.verification.retried, true);
+  assert.equal(JSON.stringify(kept).includes("25 horas"), false);
+});
+test("decisión guardada: el reintento que vuelve a fallar conserva las dos reglas y ninguna frase", () => {
+  const kept = storedDecision({ ...decisionWith([{ rule: "UNSUPPORTED_FACT", sentence: REJECTED }, { rule: "TOO_LONG", sentence: "Otra frase inventada que no pasó." }]), action: "derive", text: null });
+  assert.deepEqual((kept as { verification: { rejections: unknown } }).verification.rejections, [{ rule: "UNSUPPORTED_FACT" }, { rule: "TOO_LONG" }]);
+  for (const leak of ["25 horas", "Otra frase", "sentence"]) assert.equal(JSON.stringify(kept).includes(leak), false, leak);
+});
+test("decisión guardada: sin rechazos, nula o con otra forma, queda igual; no modifica la decisión original", () => {
+  const plain = { action: "reply", verification: { failedRule: null, secondReading: "not_run" } };
+  assert.deepEqual(storedDecision(plain), plain);
+  assert.equal(storedDecision(null), null);
+  const original = decisionWith([{ rule: "UNSUPPORTED_FACT", sentence: REJECTED }]);
+  storedDecision(original);
+  assert.equal((original.verification.rejections as Array<{ sentence: string }>)[0].sentence, REJECTED, "Probar sigue viéndola");
+  // Una entrada rara no deja pasar texto: solo se copia la regla.
+  assert.deepEqual((storedDecision(decisionWith([null, "texto suelto", { rule: "X", sentence: REJECTED, otro: REJECTED }])) as { verification: { rejections: unknown } }).verification.rejections, [{ rule: null }, { rule: null }, { rule: "X" }]);
+});
+test("el registro de turnos guarda la decisión por ese filtro, en su único punto de escritura", () => {
+  const store = fs.readFileSync(path.join(__dirname, "store.ts"), "utf8");
+  assert.match(store, /json\(storedDecision\(t\.decision\)\)/);
+  assert.equal((store.match(/"decision" = EXCLUDED/g) ?? []).length, 1);
 });
 
 console.log(`\n${passed} ok, ${failures.length} con error`);
