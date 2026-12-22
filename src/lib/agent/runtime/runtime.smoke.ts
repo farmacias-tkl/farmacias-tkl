@@ -2129,7 +2129,8 @@ async function main() {
       const slow = { $queryRawUnsafe: async (sql: string, ...a: unknown[]) => { const rows = await root.$queryRawUnsafe(sql, ...a); if (/INSERT INTO "SyncLog"/.test(sql)) gone = true; return rows; }, $executeRawUnsafe: (sql: string, ...a: unknown[]) => root.$executeRawUnsafe(sql, ...a), $transaction: (fn: Parameters<RuntimeRoot["$transaction"]>[0]) => root.$transaction(fn) };
       const late = production({ db: slow as never, enteredAt: new Date(clock.getTime() - 15_000), now: () => new Date(clock.getTime() + (gone ? 7_000 : 0)) });
       const first = await sweepOnEvent(late, { limit: 10 });
-      assert.equal(first?.pending, 1); assert.equal(first?.ran, 0);
+      // Sin tiempo para decidir tampoco se lee la cola: no se espera una consulta que no se va a usar.
+      assert.equal(first?.pending, 0); assert.equal(first?.ran, 0); assert.equal((await turnRow()).status, "PARTIAL");
       assert.equal(await sweepOnEvent(production(), { limit: 10 }), null, "no se repite la limpieza ni la recuperación enseguida");
       const since = (await q<{ s: number }>(`SELECT extract(epoch FROM timezone('utc', now()) - "createdAt")::int AS s FROM "SyncLog" WHERE id = '${SWEEP_ROW}'`))[0].s;
       assert.ok(since < 60, `el turno figura empezado hace ${since} s`);
@@ -2231,6 +2232,25 @@ async function main() {
       assert.equal((await turnRow()).status, "PARTIAL");
       await x(`DELETE FROM "WebhookEvent" WHERE id LIKE 'ev-rp%'`);
       await settle();
+    });
+    await check("una lectura lenta de la base en la preparación no se come el turno: la recuperación se corta y se decide lo pendiente", async () => {
+      await settle(); await age(400);
+      await open("rs0"); await say("rs0", "CUSTOMER", 58, PROMO);
+      await open("rs1"); const m = await say("rs1", "CUSTOMER", 58, HOURS, false); await event("ev-rs1", "rs1", await extOf(m), MARK);
+      // La primera lectura de avisos tarda 7 s de verdad: más que lo que queda para preparar.
+      let stray: Promise<unknown> | null = null;
+      const slow = { $queryRawUnsafe: (sql: string, ...a: unknown[]) => {
+        if (stray === null && /FROM "WebhookEvent" WHERE/.test(sql) && /"eventType" = 'message_created'/.test(sql)) { stray = new Promise((ok) => setTimeout(ok, 7_000)).then(() => root.$queryRawUnsafe(sql, ...a)); return stray; }
+        return root.$queryRawUnsafe(sql, ...a);
+      }, $executeRawUnsafe: (sql: string, ...a: unknown[]) => root.$executeRawUnsafe(sql, ...a), $transaction: (fn: Parameters<RuntimeRoot["$transaction"]>[0]) => root.$transaction(fn) };
+      const start = Date.now();
+      // Toma el turno con 13 s ya pasados: le quedan 8 s antes de no poder empezar una decisión.
+      const r = await sweepOnEvent(production({ db: slow as never, enteredAt: new Date(clock.getTime() - 13_000), now: () => new Date(clock.getTime() + (Date.now() - start)) }), { limit: 10 });
+      try {
+        assert.ok(r !== null && r.turns >= 1, `decidió ${r?.turns}`);
+        assert.equal((await turnRow()).status, "PARTIAL");
+        assert.ok(Date.now() - start < 7_000, `tardó ${Date.now() - start} ms: esperó la lectura lenta`);
+      } finally { await stray; await x(`DELETE FROM "WebhookEvent" WHERE id = 'ev-rs1'`); await settle(); }
     });
     await check("un evento con muy poco margen no toma el turno: la preparación también necesita tiempo", async () => {
       await settle(); await age(400); const before = await turnRow();

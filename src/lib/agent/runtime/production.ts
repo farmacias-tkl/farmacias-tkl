@@ -283,15 +283,20 @@ async function sweepCounting(p: ProductionDeps, options: { limit: number }): Pro
   if (runtimeMode(p.env) !== "apagado") {
     try {
       // La recuperación no se come el tiempo de decidir lo que ya estaba pendiente: corta cuando queda solo la reserva para el resto.
-      const r = await recoverLostNotes(p.db, { maxAgeMinutes: mode === "apagado" || !current?.config ? null : current.config.maxAgeMinutes, limit: MARKERS_PER_SWEEP, timeLeft: () => canStillDecide(p.enteredAt, new Date(p.now().getTime() + RECOVERY_RESERVE_MS)) });
-      recovered = r.noted; incomplete = r.stuck > 0 || r.more; recoveryFailed = r.stuck > 0;
+      // Una lectura lenta (o la espera de un bloqueo) tampoco: pasado su plazo no se la espera más, y queda para la pasada siguiente.
+      const timeLeft = () => canStillDecide(p.enteredAt, new Date(p.now().getTime() + RECOVERY_RESERVE_MS));
+      const r = await withinTime(recoverLostNotes(p.db, { maxAgeMinutes: mode === "apagado" || !current?.config ? null : current.config.maxAgeMinutes, limit: MARKERS_PER_SWEEP, timeLeft }), msUntilDecide(p) - RECOVERY_RESERVE_MS);
+      if (r === TIMED_OUT) incomplete = true;
+      else { recovered = r.noted; incomplete = r.stuck > 0 || r.more; recoveryFailed = r.stuck > 0; }
     } catch { incomplete = true; recoveryFailed = true; console.error("[agent-runtime] no se pudieron mirar los avisos perdidos"); }
   }
   if (mode === "apagado") return { result: { ...NOTHING, purged, ...(recoveryFailed ? { recoveryFailed } : {}) }, left: 0, incomplete };
   const deadline = p.enteredAt.getTime() + RUN_BUDGET_MS - 2 * CALL_MAX_MS;
   // Un mensaje del cliente cuyo aviso se perdió entre la ingesta y la cola: se encuentra acá.
-  if (current?.config) await requeueUnnoted(p.db, current.config.maxAgeMinutes);
-  const ids = await pendingConversations(p.db, options.limit);
+  if (current?.config && (await withinTime(requeueUnnoted(p.db, current.config.maxAgeMinutes), msUntilDecide(p))) === TIMED_OUT) incomplete = true;
+  const queued = await withinTime(pendingConversations(p.db, options.limit), msUntilDecide(p));
+  if (queued === TIMED_OUT) incomplete = true;
+  const ids = queued === TIMED_OUT ? [] : queued;
   let ran = 0, turns = 0, failed = 0, behind = 0;
   for (const id of ids) {
     if (p.now().getTime() >= deadline) break;
@@ -314,6 +319,17 @@ export const canStillDecide = (enteredAt: Date, now: Date): boolean => now.getTi
 const SWEEP_PREP_MS = 5_000;
 /** Lo que la recuperación de avisos deja libre para armar la cola, antes de la primera decisión. */
 const RECOVERY_RESERVE_MS = 2_000;
+const TIMED_OUT = Symbol("plazo");
+/** Cuánto le queda a este pedido para poder empezar una decisión. */
+const msUntilDecide = (p: ProductionDeps): number => p.enteredAt.getTime() + RUN_BUDGET_MS - 2 * CALL_MAX_MS - p.now().getTime();
+/** Espera lo que tarde `work`, como mucho `ms`. Si vence, no lo espera más (la consulta sigue en la base y termina sola) y dice TIMED_OUT. */
+async function withinTime<T>(work: Promise<T>, ms: number): Promise<T | typeof TIMED_OUT> {
+  work.catch(() => {});
+  if (ms <= 0) return TIMED_OUT;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try { return await Promise.race([work, new Promise<typeof TIMED_OUT>((ok) => { timer = setTimeout(() => ok(TIMED_OUT), ms); })]); }
+  finally { clearTimeout(timer); }
+}
 /** ¿A un pedido le queda tiempo para tomar el turno del barrido: preparar y, además, empezar una decisión? */
 export const canStillSweep = (enteredAt: Date, now: Date): boolean => canStillDecide(enteredAt, new Date(now.getTime() + SWEEP_PREP_MS));
 

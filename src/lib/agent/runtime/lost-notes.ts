@@ -151,7 +151,8 @@ export async function recoverLostNotes(db: RuntimeDb, input: { maxAgeMinutes: nu
   let noted = 0, cleared = 0, resolved = 0;
   // Las que no se pudieron anotar en esta pasada: no se vuelven a traer, y quedan para la siguiente.
   const stuck: string[] = [];
-  for (let page = 0; page < RECOVERY_PAGES && resolved < input.limit; page++) {
+  const outOfTime = () => input.timeLeft !== undefined && !input.timeLeft();
+  for (let page = 0; page < RECOVERY_PAGES && resolved < input.limit && !outOfTime(); page++) {
     const rows = await db.$queryRawUnsafe<MarkedEvent[]>(
       `SELECT id, "externalConversationId" AS conversation, "externalMessageId" AS message, payload, ("receivedAt" > ${NOW} - ($1::int * interval '1 minute')) AS fresh
        FROM "WebhookEvent" WHERE ${MARKED} AND "eventType" = 'message_created' AND "receivedAt" > ${NOW} - interval '${MARKER_SCAN_HOURS} hours' AND NOT (id = ANY($3::text[]))
@@ -176,6 +177,8 @@ export async function recoverLostNotes(db: RuntimeDb, input: { maxAgeMinutes: nu
     // No quedaba más que esto, o todo lo que vino se resolvió: lo que siga entra en la pasada siguiente.
     if (rows.length < input.limit - (resolved - done.length) || done.length === rows.length || (input.timeLeft !== undefined && !input.timeLeft())) break;
   }
+  // Sin tiempo no se lanza otra consulta: queda para la pasada siguiente, como si hubiera más.
+  if (outOfTime()) return { noted, cleared, stuck: stuck.length, more: true };
   // ¿Queda alguna detrás del lote? Las que se dejaron en esta pasada ya cuentan aparte (stuck).
   const rest = await db.$queryRawUnsafe<Array<{ more: boolean }>>(
     `SELECT EXISTS (SELECT 1 FROM "WebhookEvent" WHERE ${MARKED} AND "eventType" = 'message_created' AND "receivedAt" > ${NOW} - interval '${MARKER_SCAN_HOURS} hours' AND NOT (id = ANY($1::text[]))) AS more`, stuck);
