@@ -41,6 +41,8 @@ export default function InboxFilters({ status, operator, q, sealed, sort, stuck,
   const [text, setText] = useState(q ?? "");
   const [sealing, setSealing] = useState(false);
   const [failed, setFailed] = useState(false);
+  // Lo que se pidió con el interruptor de trabados mientras carga la vista. `null`: lo que se ve.
+  const [wantStuck, setWantStuck] = useState<boolean | null>(null);
   const turns = useRef(latestOnly()).current;
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const form = useRef<HTMLFormElement>(null);
@@ -65,13 +67,15 @@ export default function InboxFilters({ status, operator, q, sealed, sort, stuck,
     if (sent.current.delete(here)) return;
     sent.current.clear();
     retry.current = null;
-    setFailed(false);
+    setFailed(false); setWantStuck(null);
     latest.current = shown.current;
     if (timer.current) clearTimeout(timer.current);
     turns.cancel();
     setSealing(false);
     setText(shown.current.q ?? "");
   }, [here, turns]);
+  // Llegó una vista: el interruptor muestra la que se ve.
+  useEffect(() => { setWantStuck(null); }, [here]);
   // Atrás o adelante: lo que se estaba preparando ya no vale, aunque solo cambie la página.
   useEffect(() => {
     const onHistory = () => {
@@ -80,7 +84,7 @@ export default function InboxFilters({ status, operator, q, sealed, sort, stuck,
       setSealing(false);
       sent.current.clear();
       retry.current = null;
-      setFailed(false);
+      setFailed(false); setWantStuck(null);
       latest.current = shown.current;
       // Dos entradas pueden mostrar la misma bandeja: lo escrito y cancelado vuelve a ser lo que se ve.
       setText(shown.current.q ?? "");
@@ -102,7 +106,7 @@ export default function InboxFilters({ status, operator, q, sealed, sort, stuck,
       // Lo cancelado no cuenta como pedido: escribirlo de nuevo lo busca.
       sent.current.clear();
       retry.current = null;
-      setFailed(false);
+      setFailed(false); setWantStuck(null);
       latest.current = shown.current;
       setText(shown.current.q ?? "");
     };
@@ -151,6 +155,7 @@ export default function InboxFilters({ status, operator, q, sealed, sort, stuck,
       // Queda como estaba, con lo escrito en el cuadro: se puede volver a buscar.
       latest.current = shown.current;
       retry.current = target;
+      setWantStuck(null);
       setSealing(false);
       setFailed(true);
     }
@@ -236,13 +241,16 @@ export default function InboxFilters({ status, operator, q, sealed, sort, stuck,
         onClick={(e) => {
           if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
           e.preventDefault();
-          void go({ stuck: !stuck }, draft);
+          // Sobre lo último que se pidió, no sobre lo que se ve: dos clics mientras carga vuelven a como estaba.
+          const next = !latest.current.stuck;
+          setWantStuck(next);
+          void go({ stuck: next }, draft);
         }}
         role="switch"
-        aria-checked={stuck}
+        aria-checked={wantStuck ?? stuck}
         title="Sin respuesta de un operador y con el mensaje de opción inválida del bot repetido"
         className={`inline-flex h-9 items-center rounded-full border px-3.5 text-[13px] font-medium no-underline ${
-          stuck ? "border-[#9A3412] bg-[#FFEDD5] text-[#9A3412]" : "border-gray-200 bg-white text-gray-700 hover:border-gray-400"
+          (wantStuck ?? stuck) ? "border-[#9A3412] bg-[#FFEDD5] text-[#9A3412]" : "border-gray-200 bg-white text-gray-700 hover:border-gray-400"
         }`}
       >
         Trabados en el bot
