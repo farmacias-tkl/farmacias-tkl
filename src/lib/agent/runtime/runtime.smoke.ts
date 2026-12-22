@@ -2353,6 +2353,48 @@ async function main() {
       await action("ok1", "nota", "sugerencias");
       await assert.rejects(x(`INSERT INTO "AgentAction" (id, "turnId", "conversationId", kind, mode, "dedupeKey", status) VALUES ('ok1-bis', 't-sugerencias', 'a', 'nota', 'sugerencias', 'ok1', 'prepared')`), /dedupeKey|Unique|23505/i);
     });
+    await check("modo redactado en sombra: entiende, redacta con un reintento y verifica; cada llamada queda registrada como sombra, y no se publica ni se anota nada", async () => {
+      await saveCfg(db, shadowConfig({ replyStyle: "redactado", dailyCapMicroUsd: 50_000_000 }), "u-1");
+      const { readSafeText } = await import("../core/pii-filter");
+      const tasks: string[] = [];
+      let composed = 0;
+      // El modelo del modo redactado, guionado: la primera redacción no pasa una regla, la segunda sí.
+      const redactedModel = (conversationId: string, record: (call: never) => Promise<void>) => {
+        const logged = <I, O>(task: string, call: (i: I) => O) => async (i: I) => {
+          tasks.push(task);
+          const out = call(i);
+          await record({ conversationId, task, model: "claude-prueba", result: "ok", failure: null, inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, ms: 1 } as never);
+          return out;
+        };
+        const never = () => { throw new Error("el modo redactado no usa esta tarea"); };
+        return {
+          classify: never, draft: never, extract: never,
+          understand: logged("understand", (i: { places?: Array<{ id: string; name: unknown }> }) => ({ ok: true, usage: null, value: { intent: "consulta", matter: null, more: false, queries: [{ kind: "horarios", days: [], product: false, services: [], place: (i.places ?? []).find((pl) => readSafeText(pl.name as never) === "Inventada A")?.id ?? null }] } })),
+          compose: logged("compose", () => ({ ok: true, usage: null, value: { sentences: [{ text: ++composed === 1 ? "Hoy TKL Inventada A abre las 25 horas, {h1}." : "Hoy TKL Inventada A abre {h1}.", facts: ["h1"] }], unanswered: [] } })),
+          verify: logged("verify", () => ({ ok: true, usage: null, value: { supported: true } })),
+        } as unknown as AgentModel;
+      };
+      await open("rd1"); await say("rd1", "CUSTOMER", 58, HOURS);
+      await runConversation("rd1", workerFor("rd1", production({ model: redactedModel })));
+      const t = await turns("rd1");
+      assert.equal(t.length, 1, JSON.stringify(t)); assert.equal(t[0].mode, "sombra"); assert.equal(t[0].status, "DECIDIDO", JSON.stringify(t[0]));
+      assert.deepEqual(tasks, ["understand", "compose", "compose", "verify"], "con el reintento");
+      const calls = await q<{ task: string; source: string | null }>(`SELECT task, source FROM "AgentModelCall" WHERE "conversationId" = 'rd1' ORDER BY "createdAt", id`);
+      assert.deepEqual(calls.map((c) => c.task).sort(), ["compose", "compose", "understand", "verify"], "el reintento también queda registrado");
+      assert.ok(calls.every((c) => c.source === "sombra"));
+      assert.equal(await n(`SELECT count(*) AS n FROM "AgentAction" WHERE "conversationId" = 'rd1'`), 0, "nada publicado");
+      assert.equal(t[0].note, null, "sin nota interna");
+      assert.equal((await state("rd1")).stored, null);
+      // El tope del día reserva lo máximo de una decisión redactada, con su reintento: sin ese margen, no sale nada al modelo.
+      await saveCfg(db, shadowConfig({ replyStyle: "redactado", dailyCapMicroUsd: worstTurnMicroUsd(undefined, "redactado") - 1 }), "u-1");
+      tasks.length = 0;
+      await open("rd2"); await say("rd2", "CUSTOMER", 58, HOURS);
+      await runConversation("rd2", workerFor("rd2", production({ model: redactedModel })));
+      const cut = await turns("rd2");
+      assert.equal(cut.length, 1); assert.equal(cut[0].status, "DESCARTADO"); assert.equal(cut[0].checkReason, "BUDGET");
+      assert.deepEqual(tasks, [], "ninguna llamada");
+      await saveCfg(db, shadowConfig({ dailyCapMicroUsd: 50_000_000 }), "u-1");
+    });
     await check("un envío del agente sin confirmar frena el turno siguiente", async () => {
       await action("ok2", "respuesta", "respuestas", "uncertain");
       await say("a", "CUSTOMER", 9, "¿y los domingos?");
