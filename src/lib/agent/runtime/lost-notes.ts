@@ -31,7 +31,7 @@
  * No toca ninguna tabla de la bandeja ni de las métricas: lee y vacía una columna del evento, y
  * escribe en la cola del agente.
  */
-import { AGENT_MARKER_KEY, MARKER_SCAN_HOURS, type RuntimeDb } from "./store";
+import { AGENT_MARKER_KEY, MARKER_SCAN_HOURS, type RuntimeDb, type RuntimeRoot } from "./store";
 import { noteAgentWork, type AgentWork, type HeldInEvent, type RuntimeMode } from "./trigger";
 
 export { AGENT_MARKER_KEY, MARKER_SCAN_HOURS };
@@ -105,33 +105,43 @@ async function clearMarkers(db: RuntimeDb, ids: readonly string[]): Promise<numb
  * anota nada (la reapertura de una conversación que el agente no conocía) no las toca, y la marca
  * de un mensaje que terminó de procesarse en el medio queda para su propio aviso.
  */
-export async function noteEventWork(db: RuntimeDb, input: { mode: RuntimeMode; work: AgentWork; externalConversationId: string; inboxId: string | null; held: HeldInEvent | null }): Promise<boolean> {
+export async function noteEventWork(db: RuntimeRoot, input: { mode: RuntimeMode; work: AgentWork; externalConversationId: string; inboxId: string | null; held: HeldInEvent | null }): Promise<boolean> {
   if (input.mode !== "sombra" || input.work === null) return false;
-  let { inboxId } = input;
-  let read: string[] = [];
-  // Lo que frena, de cada marca leída: de la más vieja a la más nueva.
-  const holds: HeldInEvent[] = [];
-  if (input.work === "message") {
-    const rows = await db.$queryRawUnsafe<MarkedEvent[]>(
-      `SELECT id, "externalMessageId" AS message, payload FROM "WebhookEvent" WHERE "externalConversationId" = $1 AND ${MARKED} ORDER BY "receivedAt" DESC, id DESC LIMIT ${MARKS_PER_NOTE}`, input.externalConversationId);
-    read = rows.map((r) => r.id);
-    const marked = rows.map((r) => ({ message: r.message, marker: readAgentMarker(r.payload) })).filter((r): r is { message: string | null; marker: AgentMarker } => r.marker !== null);
-    inboxId = inboxId ?? marked.find((r) => r.marker.inbox !== null)?.marker.inbox ?? null;
-    for (const mark of [...marked].reverse()) {
-      const hold = heldOf(mark.marker, mark.message);
-      // La del propio evento se anota al final, con lo que el receptor leyó de él.
-      if (hold !== null && !(input.held !== null && hold.externalMessageId === input.held.externalMessageId)) holds.push(hold);
-    }
-  }
-  const base = { mode: input.mode, work: input.work, externalConversationId: input.externalConversationId, inboxId };
-  let noted = false;
-  for (const held of holds) noted = (await noteAgentWork(db, { ...base, held })) || noted;
-  // El aviso del propio evento: con lo que traía, o uno común si las marcas ya dejaron anotado lo suyo.
-  if (input.held !== null || holds.length === 0) noted = (await noteAgentWork(db, { ...base, held: input.held })) || noted;
-  // El trabajo ya quedó anotado: si sacar la marca falla, el barrido anota de nuevo (no decide dos veces) y la saca.
-  if (noted) { try { await clearMarkers(db, read); } catch { /* la saca el barrido */ } }
-  return noted;
+  const base = { mode: input.mode, work: input.work, externalConversationId: input.externalConversationId };
+  try {
+    return await db.$transaction(async (tx) => {
+      let { inboxId } = input;
+      // Lo que frena, de cada marca tomada: de la más vieja a la más nueva.
+      const holds: HeldInEvent[] = [];
+      if (input.work === "message") {
+        // Las marcas se toman y se sacan en la misma transacción que anota (22/12): la que está tomando el barrido no se espera ni se
+        // anota dos veces (SKIP LOCKED); si el aviso no queda anotado, se deshace todo y las marcas vuelven.
+        const rows = await tx.$queryRawUnsafe<Array<MarkedEvent & { receivedAt: Date }>>(
+          `WITH taken AS (SELECT id, "externalMessageId" AS message, payload, "receivedAt" FROM "WebhookEvent" WHERE "externalConversationId" = $1 AND ${MARKED}
+             ORDER BY "receivedAt" DESC, id DESC LIMIT ${MARKS_PER_NOTE} FOR UPDATE SKIP LOCKED)
+           UPDATE "WebhookEvent" w SET payload = 'null'::jsonb FROM taken WHERE w.id = taken.id RETURNING taken.id, taken.message, taken.payload, taken."receivedAt"`, input.externalConversationId);
+        rows.sort((a, b) => new Date(b.receivedAt).getTime() - new Date(a.receivedAt).getTime() || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+        const marked = rows.map((r) => ({ message: r.message, marker: readAgentMarker(r.payload) })).filter((r): r is { message: string | null; marker: AgentMarker } => r.marker !== null);
+        inboxId = inboxId ?? marked.find((r) => r.marker.inbox !== null)?.marker.inbox ?? null;
+        for (const mark of [...marked].reverse()) {
+          const hold = heldOf(mark.marker, mark.message);
+          // La del propio evento se anota al final, con lo que el receptor leyó de él.
+          if (hold !== null && !(input.held !== null && hold.externalMessageId === input.held.externalMessageId)) holds.push(hold);
+        }
+      }
+      let noted = false;
+      for (const held of holds) noted = (await noteAgentWork(tx, { ...base, inboxId, held })) || noted;
+      // El aviso del propio evento: con lo que traía, o uno común si las marcas ya dejaron anotado lo suyo.
+      if (input.held !== null || holds.length === 0) noted = (await noteAgentWork(tx, { ...base, inboxId, held: input.held })) || noted;
+      // Sin aviso anotado no se saca ninguna marca: se deshace la transacción y quedan para el barrido.
+      if (!noted) throw new NotNoted();
+      return true;
+    });
+  } catch (e) { if (e instanceof NotNoted) return false; throw e; }
 }
+
+/** Anotar no dejó nada: se deshace la transacción y la marca vuelve a su evento. */
+class NotNoted extends Error { constructor() { super("NOT_NOTED"); this.name = "NotNoted"; } }
 
 /**
  * En el barrido: los mensajes del cliente cuyo aviso se perdió (la marca sigue en su evento). Anota
@@ -147,35 +157,54 @@ export async function noteEventWork(db: RuntimeDb, input: { mode: RuntimeMode; w
  * la misma pasada, hasta resolver `limit` marcas o haber mirado RECOVERY_PAGES lotes. Así un lote
  * entero de marcas que no se pueden anotar no deja vencer a las siguientes.
  */
-export async function recoverLostNotes(db: RuntimeDb, input: { maxAgeMinutes: number | null; limit: number; timeLeft?: () => boolean }): Promise<{ noted: number; cleared: number; stuck: number; more: boolean }> {
+export async function recoverLostNotes(db: RuntimeRoot, input: { maxAgeMinutes: number | null; limit: number; timeLeft?: () => boolean }): Promise<{ noted: number; cleared: number; stuck: number; more: boolean }> {
   let noted = 0, cleared = 0, resolved = 0;
   // Las que no se pudieron anotar en esta pasada: no se vuelven a traer, y quedan para la siguiente.
   const stuck: string[] = [];
   const outOfTime = () => input.timeLeft !== undefined && !input.timeLeft();
   for (let page = 0; page < RECOVERY_PAGES && resolved < input.limit && !outOfTime(); page++) {
+    const askFor = input.limit - resolved;
     const rows = await db.$queryRawUnsafe<MarkedEvent[]>(
       `SELECT id, "externalConversationId" AS conversation, "externalMessageId" AS message, payload, ("receivedAt" > ${NOW} - ($1::int * interval '1 minute')) AS fresh
        FROM "WebhookEvent" WHERE ${MARKED} AND "eventType" = 'message_created' AND "receivedAt" > ${NOW} - interval '${MARKER_SCAN_HOURS} hours' AND NOT (id = ANY($3::text[]))
        ORDER BY "receivedAt", id LIMIT $2::int`,
-      input.maxAgeMinutes ?? 0, input.limit - resolved, stuck);
+      input.maxAgeMinutes ?? 0, askFor, stuck);
     const done: string[] = [];
+    // Las que se resolvieron una por una: anotadas, o ya tomadas por otro.
+    let handled = 0;
     for (const row of rows) {
       // Sin tiempo: lo que falta queda para la pasada siguiente (more).
       if (input.timeLeft !== undefined && !input.timeLeft()) break;
       const marker = readAgentMarker(row.payload);
       if (input.maxAgeMinutes !== null && row.fresh === true && marker !== null && row.conversation !== null) {
+        const conversation = row.conversation;
         try {
-          // Sin anotar no se saca: la marca es lo único que queda de ese aviso.
-          if (!(await noteAgentWork(db, { mode: "sombra", work: "message", externalConversationId: row.conversation, inboxId: marker.inbox, held: heldOf(marker, row.message) }))) { stuck.push(row.id); continue; }
-          noted++;
+          // La marca se toma y se saca en la misma transacción que anota (22/12): solo quien la toma anota. La que ya tomó el aviso
+          // del receptor (o otra pasada) no se espera ni se anota otra vez. Sin anotar no se saca: la marca es lo único que queda de ese aviso.
+          const took = await db.$transaction(async (tx) => {
+            const taken = await tx.$queryRawUnsafe<Array<{ payload: unknown }>>(
+              `WITH taken AS (SELECT id, payload FROM "WebhookEvent" WHERE id = $1 AND ${MARKED} FOR UPDATE SKIP LOCKED)
+               UPDATE "WebhookEvent" w SET payload = 'null'::jsonb FROM taken WHERE w.id = taken.id RETURNING taken.payload`, row.id);
+            // Ya la tomó otro (el aviso del receptor, u otra pasada): ese anota.
+            if (taken.length === 0) return "gone" as const;
+            // Lo que frena sale de la marca tomada, no de la lectura anterior.
+            const now = readAgentMarker(taken[0].payload);
+            if (now === null) return "cleared" as const;
+            if (!(await noteAgentWork(tx, { mode: "sombra", work: "message", externalConversationId: conversation, inboxId: now.inbox, held: heldOf(now, row.message) }))) throw new NotNoted();
+            return "noted" as const;
+          });
+          if (took !== "gone") cleared++;
+          if (took === "noted") noted++;
         } catch { stuck.push(row.id); continue; }
+        handled++;
+        continue;
       }
       done.push(row.id);
     }
     cleared += await clearMarkers(db, done);
-    resolved += done.length;
+    resolved += done.length + handled;
     // No quedaba más que esto, o todo lo que vino se resolvió: lo que siga entra en la pasada siguiente.
-    if (rows.length < input.limit - (resolved - done.length) || done.length === rows.length || (input.timeLeft !== undefined && !input.timeLeft())) break;
+    if (rows.length < askFor || done.length + handled === rows.length || (input.timeLeft !== undefined && !input.timeLeft())) break;
   }
   // Sin tiempo no se lanza otra consulta: queda para la pasada siguiente, como si hubiera más.
   if (outOfTime()) return { noted, cleared, stuck: stuck.length, more: true };

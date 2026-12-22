@@ -45,6 +45,7 @@ import { EMOZION_ACCOUNT_ID, effectiveMode, engineConfig, geoUsesOf, parseRuntim
 import { loadCurrentConfig, purgeTurnText } from "./config-store";
 import { ENGINE_READS_GEO_SWITCHES } from "./engine-geo";
 import { guardModel } from "./guard";
+import { boundedDb, isOutOfTime } from "./bounded-db";
 import { recoverLostNotes } from "./lost-notes";
 import type { RuntimeRoot } from "./store";
 import { heldBack, hasPause, isMissingAgentTables, pendingConversations, requeueUnnoted, settledAfter, type Hold } from "./store";
@@ -268,7 +269,14 @@ export async function sweep(p: ProductionDeps, options: { limit: number }): Prom
 /** El barrido, y de las conversaciones que miró cuántas siguen con trabajo al terminar, por cualquier motivo. */
 async function sweepCounting(p: ProductionDeps, options: { limit: number }): Promise<{ result: SweepResult; left: number; incomplete: boolean }> {
   if (p.env.VERCEL_ENV !== "production") return { result: NOTHING, left: 0, incomplete: false };
-  const cleaned = await purgeExpired(p);
+  // Las consultas de preparación tienen el plazo en la base (bounded-db.ts): pasado el momento de empezar una
+  // decisión, PostgreSQL las cancela y no queda ninguna corriendo ni escribiendo después de que el barrido volvió.
+  const clock = () => p.now().getTime();
+  const decideBy = decideDeadline(p);
+  const prep = boundedDb(p.db, decideBy, clock);
+  let cleaned: Awaited<ReturnType<typeof purgeExpired>>;
+  try { cleaned = await purgeExpired({ db: prep, now: p.now }); }
+  catch (e) { if (!isOutOfTime(e)) throw e; return { result: { ...NOTHING, mode: runtimeMode(p.env) }, left: 0, incomplete: true }; }
   if (cleaned === null) return { result: NOTHING, left: 0, incomplete: false };
   const { purged, current } = cleaned;
   const mode = effectiveMode(runtimeMode(p.env), current?.config ?? null);
@@ -284,19 +292,24 @@ async function sweepCounting(p: ProductionDeps, options: { limit: number }): Pro
     try {
       // La recuperación no se come el tiempo de decidir lo que ya estaba pendiente: corta cuando queda solo la reserva para el resto.
       // Una lectura lenta (o la espera de un bloqueo) tampoco: pasado su plazo no se la espera más, y queda para la pasada siguiente.
+      // Vencido el plazo, la base cancela la sentencia y deshace la toma de la marca: la marca queda para la pasada siguiente.
       const timeLeft = () => canStillDecide(p.enteredAt, new Date(p.now().getTime() + RECOVERY_RESERVE_MS));
-      const r = await withinTime(recoverLostNotes(p.db, { maxAgeMinutes: mode === "apagado" || !current?.config ? null : current.config.maxAgeMinutes, limit: MARKERS_PER_SWEEP, timeLeft }), msUntilDecide(p) - RECOVERY_RESERVE_MS);
-      if (r === TIMED_OUT) incomplete = true;
-      else { recovered = r.noted; incomplete = r.stuck > 0 || r.more; recoveryFailed = r.stuck > 0; }
-    } catch { incomplete = true; recoveryFailed = true; console.error("[agent-runtime] no se pudieron mirar los avisos perdidos"); }
+      const r = await recoverLostNotes(boundedDb(p.db, decideBy - RECOVERY_RESERVE_MS, clock), { maxAgeMinutes: mode === "apagado" || !current?.config ? null : current.config.maxAgeMinutes, limit: MARKERS_PER_SWEEP, timeLeft });
+      recovered = r.noted; incomplete = r.stuck > 0 || r.more; recoveryFailed = r.stuck > 0;
+    } catch (e) {
+      // Sin tiempo o con un error, la recuperación no terminó: lo ve la tarea programada.
+      incomplete = true; recoveryFailed = true;
+      console.error(isOutOfTime(e) ? "[agent-runtime] la recuperación de avisos se quedó sin tiempo" : "[agent-runtime] no se pudieron mirar los avisos perdidos");
+    }
   }
   if (mode === "apagado") return { result: { ...NOTHING, purged, ...(recoveryFailed ? { recoveryFailed } : {}) }, left: 0, incomplete };
-  const deadline = p.enteredAt.getTime() + RUN_BUDGET_MS - 2 * CALL_MAX_MS;
+  const deadline = decideBy;
   // Un mensaje del cliente cuyo aviso se perdió entre la ingesta y la cola: se encuentra acá.
-  if (current?.config && (await withinTime(requeueUnnoted(p.db, current.config.maxAgeMinutes), msUntilDecide(p))) === TIMED_OUT) incomplete = true;
-  const queued = await withinTime(pendingConversations(p.db, options.limit), msUntilDecide(p));
-  if (queued === TIMED_OUT) incomplete = true;
-  const ids = queued === TIMED_OUT ? [] : queued;
+  try { if (current?.config) await requeueUnnoted(prep, current.config.maxAgeMinutes); }
+  catch (e) { if (!isOutOfTime(e)) throw e; incomplete = true; }
+  let ids: string[] = [];
+  try { ids = await pendingConversations(prep, options.limit); }
+  catch (e) { if (!isOutOfTime(e)) throw e; incomplete = true; }
   let ran = 0, turns = 0, failed = 0, behind = 0;
   for (const id of ids) {
     if (p.now().getTime() >= deadline) break;
@@ -306,8 +319,14 @@ async function sweepCounting(p: ProductionDeps, options: { limit: number }): Pro
     ran++; turns += outcome.turns; if (outcome.failed) failed++; if (outcome.behind === true) behind++;
   }
   // Las que siguen con trabajo después de esta pasada, por el motivo que sea (atrasada, sin tiempo, una falla, otro mensaje).
-  const left = ids.length === 0 ? 0 : Number((await p.db.$queryRawUnsafe<Array<{ n: unknown }>>(
-    `SELECT count(*) AS n FROM "AgentConversationState" WHERE "conversationId" = ANY($1::text[]) AND "dirtySeq" > "doneSeq"`, ids))[0]?.n ?? 0);
+  // Con el plazo del cierre. Si no alcanza, se cuentan todas como pendientes: el turno no figura completo.
+  let left = 0;
+  if (ids.length > 0) {
+    try {
+      left = Number((await boundedDb(p.db, closeDeadline(p), clock).$queryRawUnsafe<Array<{ n: unknown }>>(
+        `SELECT count(*) AS n FROM "AgentConversationState" WHERE "conversationId" = ANY($1::text[]) AND "dirtySeq" > "doneSeq"`, ids))[0]?.n ?? 0);
+    } catch (e) { if (!isOutOfTime(e)) throw e; left = ids.length; incomplete = true; }
+  }
   return { result: { mode, pending: ids.length, ran, turns, failed, purged, recovered, behind, ...(recoveryFailed ? { recoveryFailed } : {}) }, left, incomplete };
 }
 
@@ -319,16 +338,14 @@ export const canStillDecide = (enteredAt: Date, now: Date): boolean => now.getTi
 const SWEEP_PREP_MS = 5_000;
 /** Lo que la recuperación de avisos deja libre para armar la cola, antes de la primera decisión. */
 const RECOVERY_RESERVE_MS = 2_000;
-const TIMED_OUT = Symbol("plazo");
-/** Cuánto le queda a este pedido para poder empezar una decisión. */
-const msUntilDecide = (p: ProductionDeps): number => p.enteredAt.getTime() + RUN_BUDGET_MS - 2 * CALL_MAX_MS - p.now().getTime();
-/** Espera lo que tarde `work`, como mucho `ms`. Si vence, no lo espera más (la consulta sigue en la base y termina sola) y dice TIMED_OUT. */
-async function withinTime<T>(work: Promise<T>, ms: number): Promise<T | typeof TIMED_OUT> {
-  work.catch(() => {});
-  if (ms <= 0) return TIMED_OUT;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try { return await Promise.race([work, new Promise<typeof TIMED_OUT>((ok) => { timer = setTimeout(() => ok(TIMED_OUT), ms); })]); }
-  finally { clearTimeout(timer); }
+/** Hasta cuándo este pedido puede empezar una decisión: también el plazo de la preparación del barrido (tomar el turno, limpiar, recuperar, armar la cola). */
+const decideDeadline = (p: Pick<ProductionDeps, "enteredAt">): number => p.enteredAt.getTime() + RUN_BUDGET_MS - 2 * CALL_MAX_MS;
+/** Hasta cuándo se puede cerrar el barrido (contar lo que quedó, leer el aviso pendiente, anotar el turno): el presupuesto entero del pedido. */
+const closeDeadline = (p: Pick<ProductionDeps, "enteredAt">): number => p.enteredAt.getTime() + RUN_BUDGET_MS;
+/** Toma el turno con el plazo de la preparación. Sin tiempo para tomarlo, es como si no tocara. */
+async function claimTurn(p: ProductionDeps, by: "CRON" | "WEBHOOK"): Promise<string | null> {
+  try { return await claimSweep(boundedDb(p.db, decideDeadline(p), () => p.now().getTime()), by); }
+  catch (e) { if (isOutOfTime(e)) return null; throw e; }
 }
 /** ¿A un pedido le queda tiempo para tomar el turno del barrido: preparar y, además, empezar una decisión? */
 export const canStillSweep = (enteredAt: Date, now: Date): boolean => canStillDecide(enteredAt, new Date(now.getTime() + SWEEP_PREP_MS));
@@ -342,12 +359,14 @@ async function sweepWithTurn(p: ProductionDeps, turn: string, limit: number, by:
   try {
     const counted = await sweepCounting(p, { limit });
     const { left, incomplete } = counted;
+    // El cierre también tiene plazo: sin tiempo, el aviso pendiente se conserva y el turno lo cierra el siguiente.
+    const close = boundedDb(p.db, closeDeadline(p), () => p.now().getTime());
     // La tarea programada informa también la falla que vio antes un barrido de un evento (quedó pendiente en el turno).
-    const earlier = by === "CRON" && (await pendingAlert(p.db, turn).catch(() => false));
+    const earlier = by === "CRON" && (await pendingAlert(close, turn).catch(() => false));
     const result: SweepResult = earlier ? { ...counted.result, recoveryFailed: true } : counted.result;
-    await finishSweep(p.db, turn, { ...countsOf(counted.result), left, ...(incomplete ? { incomplete: 1 } : {}) }, left > 0 || result.failed > 0 || incomplete, by === "CRON").catch(() => {});
+    await finishSweep(close, turn, { ...countsOf(counted.result), left, ...(incomplete ? { incomplete: 1 } : {}) }, left > 0 || result.failed > 0 || incomplete, by === "CRON").catch(() => {});
     return result;
-  } catch (e) { await finishSweep(p.db, turn, null).catch(() => {}); throw e; }
+  } catch (e) { await finishSweep(boundedDb(p.db, closeDeadline(p), () => p.now().getTime()), turn, null).catch(() => {}); throw e; }
 }
 
 /**
@@ -359,7 +378,7 @@ export async function sweepOnSchedule(p: ProductionDeps, options: { limit: numbe
   if (runtimeMode(p.env) === "apagado") return sweep(p, options);
   // Igual que un evento: sin margen para decidir, no se toma el turno.
   if (!canStillSweep(p.enteredAt, p.now())) return "busy";
-  const turn = await claimSweep(p.db, "CRON");
+  const turn = await claimTurn(p, "CRON");
   return turn === null ? "busy" : sweepWithTurn(p, turn, options.limit, "CRON");
 }
 
@@ -372,6 +391,6 @@ export async function sweepOnEvent(p: ProductionDeps, options: { limit: number }
   if (runtimeMode(p.env) === "apagado") return null;
   // Sin margen no se toma el turno: lo gastaría sin recuperar nada. Lo toma el evento siguiente.
   if (!canStillSweep(p.enteredAt, p.now())) return null;
-  const turn = await claimSweep(p.db, "WEBHOOK");
+  const turn = await claimTurn(p, "WEBHOOK");
   return turn === null ? null : sweepWithTurn(p, turn, options.limit, "WEBHOOK");
 }

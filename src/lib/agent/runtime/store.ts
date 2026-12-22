@@ -38,7 +38,8 @@ export interface RuntimeDb {
   $executeRawUnsafe(query: string, ...values: unknown[]): Promise<number>;
 }
 export interface RuntimeRoot extends RuntimeDb {
-  $transaction<T>(fn: (tx: RuntimeDb) => Promise<T>): Promise<T>;
+  /** `maxWait`: cuánto se espera una conexión libre; `timeout`: cuánto dura la transacción entera (bounded-db.ts). */
+  $transaction<T>(fn: (tx: RuntimeDb) => Promise<T>, options?: { maxWait?: number; timeout?: number }): Promise<T>;
 }
 
 /** Cuántos intentos sin terminar se le dan a un mismo mensaje. Después el trabajo se cierra, hasta el próximo mensaje. */

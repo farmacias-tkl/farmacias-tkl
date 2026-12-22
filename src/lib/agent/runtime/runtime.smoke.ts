@@ -30,7 +30,7 @@ import { rulesModel } from "../model/rules";
 import { scriptedModel } from "../model/scripted";
 import { KNOWLEDGE } from "../sim/cases";
 import { DEFAULT_TOPICS } from "../sim/runner";
-import { applyDelivery, claim, enteredAt, finishTurn, markDirty, pendingConversations, release, MAX_FAILURES, type RuntimeRoot } from "./store";
+import { applyDelivery, claim, enteredAt, finishTurn, markDirty, pendingConversations, release, MAX_FAILURES, type RuntimeDb, type RuntimeRoot } from "./store";
 import { STORED_STATE_VERSION } from "./turn";
 import { runConversation, type TurnContext, type WorkerDeps } from "./worker";
 
@@ -165,12 +165,14 @@ async function main() {
     /** Una base en la que la lectura número `nth` de la conversación viene vacía (la conversación dejó de poder leerse). */
     const vanishing = (nth: number): RuntimeRoot => {
       let reads = 0;
-      return {
-        $queryRawUnsafe: (sql: string, ...p: unknown[]) => (/FROM "Conversation" c\s+JOIN "Customer" cu/.test(sql) && ++reads === nth ? Promise.resolve([]) : db.$queryRawUnsafe(sql, ...p)),
-        $executeRawUnsafe: (sql: string, ...p: unknown[]) => db.$executeRawUnsafe(sql, ...p),
-        $transaction: (fn: Parameters<RuntimeRoot["$transaction"]>[0]) => root.$transaction(fn),
-      } as unknown as RuntimeRoot;
+      return viaTx((base) => ({
+        $queryRawUnsafe: (sql: string, ...p: unknown[]) => (/FROM "Conversation" c\s+JOIN "Customer" cu/.test(sql) && ++reads === nth ? Promise.resolve([]) : base.$queryRawUnsafe(sql, ...p)),
+        $executeRawUnsafe: (sql: string, ...p: unknown[]) => base.$executeRawUnsafe(sql, ...p)
+      })) as unknown as RuntimeRoot;
     };
+
+    /** Una base doble con sus ganchos también dentro de las transacciones: la base con plazo (bounded-db.ts) corre cada sentencia en una. */
+    const viaTx = (make: (base: RuntimeDb) => object): RuntimeRoot => ({ ...(make(root) as RuntimeDb), $transaction: (fn, o) => root.$transaction((tx) => fn(make(tx) as RuntimeDb), o) });
 
     // 1 y 2. El gate
     const stmts = statements(fs.readFileSync(GATE, "utf8"));
@@ -1179,11 +1181,10 @@ async function main() {
       await settle();
       await open("l3"); const m = await say("l3", "CUSTOMER", 58, HOURS, false);
       await event("ev-l3", "l3", await extOf(m), MARK);
-      const failing = {
-        $queryRawUnsafe: (sql: string, ...p: unknown[]) => db.$queryRawUnsafe(sql, ...p),
-        $executeRawUnsafe: (sql: string, ...p: unknown[]) => (/INSERT INTO "AgentConversationState"/.test(sql) ? Promise.reject(new Error("la base no respondió")) : db.$executeRawUnsafe(sql, ...p)),
-        $transaction: (fn: Parameters<RuntimeRoot["$transaction"]>[0]) => root.$transaction(fn),
-      } as unknown as RuntimeRoot;
+      const failing = viaTx((base) => ({
+        $queryRawUnsafe: (sql: string, ...p: unknown[]) => base.$queryRawUnsafe(sql, ...p),
+        $executeRawUnsafe: (sql: string, ...p: unknown[]) => (/INSERT INTO "AgentConversationState"/.test(sql) ? Promise.reject(new Error("la base no respondió")) : base.$executeRawUnsafe(sql, ...p))
+      })) as unknown as RuntimeRoot;
       const r1 = await sweep(production({ db: failing }), { limit: 10 }) as unknown as { recovered: number };
       assert.equal(r1.recovered, 0);
       assert.equal(await state("l3"), undefined);
@@ -1236,6 +1237,32 @@ async function main() {
       const s = await state("l7"); assert.equal(s.dirtySeq, s.doneSeq);
       assert.equal(await payloadOf("ev-l7"), "null");
     });
+    for (const [why, marker] of [["la pausa", { ...MARK, paused: true }], ["una persona asignada", { ...MARK, human: true }]] as const) {
+      await check(`la recuperación del barrido y el aviso inmediato a la vez sobre la misma marca con ${why}: se toma una sola vez, lo que frena se conserva y no sale nada al modelo`, async () => {
+        for (let round = 0; round < 6; round++) {
+          await settle();
+          const conv = `rc${why === "la pausa" ? "p" : "h"}${round}`;
+          await open(conv); const m = await say(conv, "CUSTOMER", 58, PROMO, false);
+          await event(`ev-${conv}`, conv, await extOf(m), marker);
+          // Las dos a la vez, en el orden que les toque: la del barrido y la del webhook que llegó por el mismo mensaje.
+          const [recovered, noted] = await Promise.all([
+            lost.recoverLostNotes(root, { maxAgeMinutes: 120, limit: 10 }),
+            lost.noteEventWork(root, { mode: "sombra", work: "message", externalConversationId: `ext-${conv}`, inboxId: "53", held: null }),
+          ]);
+          assert.equal(await payloadOf(`ev-${conv}`), "null", "la marca se sacó");
+          assert.ok(recovered.noted + (noted ? 1 : 0) >= 1, "alguna de las dos anotó el trabajo");
+          assert.equal(recovered.stuck, 0);
+          const calls = tapped(async () => {});
+          await sweep(production({ model: calls.model }), { limit: 10 });
+          assert.equal(calls.out.calls, 0, `ronda ${round}: con ${why} no sale nada al modelo`);
+          const st = await state(conv); assert.equal(st.dirtySeq, st.doneSeq, `ronda ${round}: no queda trabajo`);
+          const t = await turns(conv);
+          for (const turn of t) { assert.notEqual(turn.status, "DECIDIDO", `ronda ${round}: no se decidió`); assert.equal(turn.note, null); assert.equal(turn.text, null); }
+          assert.equal(await n(`SELECT count(*) AS n FROM "AgentAction" WHERE "conversationId" = '${conv}'`), 0);
+          await x(`DELETE FROM "WebhookEvent" WHERE id = $1`, `ev-${conv}`);
+        }
+      });
+    }
     await check("una marca vieja, o con el agente apagado, se saca sin anotar nada; lo que no es una marca no se toca", async () => {
       await settle();
       // Más vieja que el plazo de la configuración (dos horas): ya no se decide, y la marca no queda guardada.
@@ -1406,15 +1433,15 @@ async function main() {
       await event("ev-c6a", "c6", await extOf(a), MARK);
       const extB = await extOf(b);
       let landed = false;
-      const racing = {
+      const racing = viaTx((base) => ({
         $queryRawUnsafe: async (sql: string, ...p: unknown[]) => {
-          const rows = await db.$queryRawUnsafe(sql, ...p);
-          // Justo después de que el aviso leyó las marcas, termina de procesarse el mensaje siguiente, que traía la pausa.
+          const rows = await base.$queryRawUnsafe(sql, ...p);
+          // Justo después de que el aviso tomó las marcas, termina de procesarse el mensaje siguiente, que traía la pausa.
           if (!landed && /FROM "WebhookEvent"/.test(sql)) { landed = true; await event("ev-c6b", "c6", extB, { ...MARK, paused: true }, "0 minutes"); }
           return rows;
         },
-        $executeRawUnsafe: (sql: string, ...p: unknown[]) => db.$executeRawUnsafe(sql, ...p),
-      };
+        $executeRawUnsafe: (sql: string, ...p: unknown[]) => base.$executeRawUnsafe(sql, ...p),
+      }));
       assert.equal(await lost.noteEventWork(racing as never, { mode: "sombra", work: "message", externalConversationId: "ext-c6", inboxId: "53", held: null }), true);
       assert.ok(landed);
       assert.equal(await payloadOf("ev-c6a"), "null");
@@ -1458,11 +1485,10 @@ async function main() {
     });
     await check("con la variable del servidor apagada el barrido no mira los eventos: apagado, ni una consulta más que antes", async () => {
       const asked: string[] = [];
-      const spy = {
-        $queryRawUnsafe: (sql: string, ...p: unknown[]) => { asked.push(sql); return db.$queryRawUnsafe(sql, ...p); },
-        $executeRawUnsafe: (sql: string, ...p: unknown[]) => { asked.push(sql); return db.$executeRawUnsafe(sql, ...p); },
-        $transaction: (fn: Parameters<RuntimeRoot["$transaction"]>[0]) => root.$transaction(fn),
-      } as unknown as RuntimeRoot;
+      const spy = viaTx((base) => ({
+        $queryRawUnsafe: (sql: string, ...p: unknown[]) => { asked.push(sql); return base.$queryRawUnsafe(sql, ...p); },
+        $executeRawUnsafe: (sql: string, ...p: unknown[]) => { asked.push(sql); return base.$executeRawUnsafe(sql, ...p); }
+      })) as unknown as RuntimeRoot;
       const r = await sweep(production({ db: spy, env: { ...ON, AGENT_RUNTIME_MODE: "apagado" } }), { limit: 10 }) as unknown as { mode: string };
       assert.equal(r.mode, "apagado");
       assert.ok(asked.length > 0, "el barrido sigue vaciando el texto vencido");
@@ -1477,11 +1503,10 @@ async function main() {
       await x(`UPDATE "ConversationMessage" SET "createdAt" = timezone('utc', now()) - interval '1 minute' WHERE id = $1`, b);
       await event("ev-c8", "c8", await extOf(b), { ...MARK, paused: true });
       // El barrido no puede leer las marcas (falla esa consulta), pero encuentra el mensaje por la conversación, que ya conocía.
-      const blind = {
-        $queryRawUnsafe: (sql: string, ...p: unknown[]) => (/AS fresh/.test(sql) ? Promise.reject(new Error("la base no respondió")) : db.$queryRawUnsafe(sql, ...p)),
-        $executeRawUnsafe: (sql: string, ...p: unknown[]) => db.$executeRawUnsafe(sql, ...p),
-        $transaction: (fn: Parameters<RuntimeRoot["$transaction"]>[0]) => root.$transaction(fn),
-      } as unknown as RuntimeRoot;
+      const blind = viaTx((base) => ({
+        $queryRawUnsafe: (sql: string, ...p: unknown[]) => (/AS fresh/.test(sql) ? Promise.reject(new Error("la base no respondió")) : base.$queryRawUnsafe(sql, ...p)),
+        $executeRawUnsafe: (sql: string, ...p: unknown[]) => base.$executeRawUnsafe(sql, ...p)
+      })) as unknown as RuntimeRoot;
       const calls = tapped(async () => {});
       const r = await sweep(production({ db: blind, model: calls.model }), { limit: 10 }) as unknown as { recovered: number; ran: number };
       assert.equal(r.recovered, 0); assert.ok(r.ran >= 1, "el barrido tomó la conversación");
@@ -1716,14 +1741,13 @@ async function main() {
       await open("dc6d"); await say("dc6d", "CUSTOMER", 58, "Hola");
       // La pausa queda aplicada justo antes del último control de lo ya recibido: ese control no ve ningún evento pendiente.
       let armed = false, landed = false;
-      const paused = {
+      const paused = viaTx((base) => ({
         $queryRawUnsafe: async (sql: string, ...p: unknown[]) => {
           if (armed && !landed && /jsonb_agg\(jsonb_build_object\('message'/.test(sql)) { landed = true; await x(`UPDATE "Conversation" SET "externalLabels" = ARRAY['ia_pausa'] WHERE id = 'dc6d'`); }
-          return root.$queryRawUnsafe(sql, ...p);
+          return base.$queryRawUnsafe(sql, ...p);
         },
-        $executeRawUnsafe: (sql: string, ...p: unknown[]) => root.$executeRawUnsafe(sql, ...p),
-        $transaction: (fn: Parameters<RuntimeRoot["$transaction"]>[0]) => root.$transaction(fn),
-      };
+        $executeRawUnsafe: (sql: string, ...p: unknown[]) => base.$executeRawUnsafe(sql, ...p)
+      }));
       await runConversation("dc6d", { ...workerFor("dc6d", production({ db: paused })), afterDecide: async () => { armed = true; } });
       assert.ok(landed, "la pausa entró antes del último control");
       const t = await turns("dc6d");
@@ -2002,15 +2026,14 @@ async function main() {
       await open("g1");
       let located = 0, armed = false, reads = 0;
       const inner = { locate: async () => { located++; return { ok: false as const, reason: "not_found" as const }; }, drivingKm: async () => { located++; return 1; } };
-      const pausing = {
+      const pausing = viaTx((base) => ({
         $queryRawUnsafe: async (sql: string, ...p: unknown[]) => {
           // La segunda vez que se lee la configuración antes de esa consulta, el operador pausa la conversación.
           if (armed && /"AgentRuntimeConfig"/.test(sql) && ++reads === 2) await x(`UPDATE "Conversation" SET "externalLabels" = ARRAY['ia_pausa'] WHERE id = 'g1'`);
-          return db.$queryRawUnsafe(sql, ...p);
+          return base.$queryRawUnsafe(sql, ...p);
         },
-        $executeRawUnsafe: (sql: string, ...p: unknown[]) => db.$executeRawUnsafe(sql, ...p),
-        $transaction: (fn: Parameters<RuntimeRoot["$transaction"]>[0]) => root.$transaction(fn),
-      } as unknown as RuntimeRoot;
+        $executeRawUnsafe: (sql: string, ...p: unknown[]) => base.$executeRawUnsafe(sql, ...p)
+      })) as unknown as RuntimeRoot;
       const built = await workerFor("g1", production({ db: pausing, geo: () => inner })).context();
       assert.ok(!("off" in built));
       const geo = (built as TurnContext).deps.geo;
@@ -2117,7 +2140,7 @@ async function main() {
     });
     await check("el barrido de un evento falla: queda anotado como error, sin el motivo, y el turno siguiente se toma igual", async () => {
       await age(400);
-      const broken = { $queryRawUnsafe: (sql: string, ...a: unknown[]) => { if (/to_regclass/.test(sql)) throw new Error("dato +000000"); return root.$queryRawUnsafe(sql, ...a); }, $executeRawUnsafe: (sql: string, ...a: unknown[]) => root.$executeRawUnsafe(sql, ...a), $transaction: (fn: Parameters<RuntimeRoot["$transaction"]>[0]) => root.$transaction(fn) };
+      const broken = viaTx((base) => ({ $queryRawUnsafe: (sql: string, ...a: unknown[]) => { if (/to_regclass/.test(sql)) throw new Error("dato +000000"); return base.$queryRawUnsafe(sql, ...a); }, $executeRawUnsafe: (sql: string, ...a: unknown[]) => base.$executeRawUnsafe(sql, ...a) }));
       await assert.rejects(sweepOnEvent(production({ db: broken }), { limit: 10 }));
       const row = await turnRow(); assert.equal(row.status, "ERROR"); assert.equal(row.w, null);
       await age(400); assert.ok(await sweepOnEvent(production(), { limit: 10 }));
@@ -2126,7 +2149,7 @@ async function main() {
       await settle(); await age(400); await open("st1"); await say("st1", "CUSTOMER", 58, PROMO);
       // Entra con margen y se le va el tiempo mientras prepara la cola.
       let gone = false;
-      const slow = { $queryRawUnsafe: async (sql: string, ...a: unknown[]) => { const rows = await root.$queryRawUnsafe(sql, ...a); if (/INSERT INTO "SyncLog"/.test(sql)) gone = true; return rows; }, $executeRawUnsafe: (sql: string, ...a: unknown[]) => root.$executeRawUnsafe(sql, ...a), $transaction: (fn: Parameters<RuntimeRoot["$transaction"]>[0]) => root.$transaction(fn) };
+      const slow = viaTx((base) => ({ $queryRawUnsafe: async (sql: string, ...a: unknown[]) => { const rows = await base.$queryRawUnsafe(sql, ...a); if (/INSERT INTO "SyncLog"/.test(sql)) gone = true; return rows; }, $executeRawUnsafe: (sql: string, ...a: unknown[]) => base.$executeRawUnsafe(sql, ...a) }));
       const late = production({ db: slow as never, enteredAt: new Date(clock.getTime() - 15_000), now: () => new Date(clock.getTime() + (gone ? 7_000 : 0)) });
       const first = await sweepOnEvent(late, { limit: 10 });
       // Sin tiempo para decidir tampoco se lee la cola: no se espera una consulta que no se va a usar.
@@ -2141,7 +2164,7 @@ async function main() {
     await check("la última lectura falla un instante: no sale nada, y el mensaje queda pendiente en vez de darse por visto", async () => {
       await settle(); await open("lf1"); await say("lf1", "CUSTOMER", 58, PROMO);
       let broken = true;
-      const flaky = { $queryRawUnsafe: (sql: string, ...a: unknown[]) => { if (broken && / AS newer\b/.test(sql)) throw new Error("se cortó"); return root.$queryRawUnsafe(sql, ...a); }, $executeRawUnsafe: (sql: string, ...a: unknown[]) => root.$executeRawUnsafe(sql, ...a), $transaction: (fn: Parameters<RuntimeRoot["$transaction"]>[0]) => root.$transaction(fn) };
+      const flaky = viaTx((base) => ({ $queryRawUnsafe: (sql: string, ...a: unknown[]) => { if (broken && / AS newer\b/.test(sql)) throw new Error("se cortó"); return base.$queryRawUnsafe(sql, ...a); }, $executeRawUnsafe: (sql: string, ...a: unknown[]) => base.$executeRawUnsafe(sql, ...a) }));
       const calls = tapped(async () => {});
       await runConversation("lf1", workerFor("lf1", production({ db: flaky, model: calls.model })));
       assert.equal(calls.out.calls, 0, "llamadas"); assert.deepEqual((await turns("lf1")).map((t) => [t.status, t.checkReason, (t as { failure?: string }).failure]), []);
@@ -2153,7 +2176,7 @@ async function main() {
     await check("la última lectura falla una y otra vez DESPUÉS de una llamada: el intento queda contado y el mensaje deja de gastar al tercero", async () => {
       await settle(); await open("lf2"); await say("lf2", "CUSTOMER", 58, PROMO);
       let broken = false;
-      const flaky = { $queryRawUnsafe: (sql: string, ...a: unknown[]) => { if (broken && / AS newer\b/.test(sql)) throw new Error("se cortó"); return root.$queryRawUnsafe(sql, ...a); }, $executeRawUnsafe: (sql: string, ...a: unknown[]) => root.$executeRawUnsafe(sql, ...a), $transaction: (fn: Parameters<RuntimeRoot["$transaction"]>[0]) => root.$transaction(fn) };
+      const flaky = viaTx((base) => ({ $queryRawUnsafe: (sql: string, ...a: unknown[]) => { if (broken && / AS newer\b/.test(sql)) throw new Error("se cortó"); return base.$queryRawUnsafe(sql, ...a); }, $executeRawUnsafe: (sql: string, ...a: unknown[]) => base.$executeRawUnsafe(sql, ...a) }));
       const calls = tapped(async (c) => { if (c >= 1) broken = true; });
       for (let i = 0; i < 6; i++) { broken = false; await runConversation("lf2", workerFor("lf2", production({ db: flaky, model: calls.model }))); }
       assert.ok(calls.out.calls <= 3, `salieron ${calls.out.calls} llamadas`);
@@ -2181,7 +2204,7 @@ async function main() {
     });
     await check("la recuperación de avisos perdidos falla: el turno no queda SUCCESS", async () => {
       await settle(); await age(400);
-      const failing = { $queryRawUnsafe: (sql: string, ...a: unknown[]) => (/"WebhookEvent" WHERE/.test(sql) && /ORDER BY "receivedAt", id LIMIT/.test(sql) ? Promise.reject(new Error("se cortó")) : root.$queryRawUnsafe(sql, ...a)), $executeRawUnsafe: (sql: string, ...a: unknown[]) => root.$executeRawUnsafe(sql, ...a), $transaction: (fn: Parameters<RuntimeRoot["$transaction"]>[0]) => root.$transaction(fn) };
+      const failing = viaTx((base) => ({ $queryRawUnsafe: (sql: string, ...a: unknown[]) => (/"WebhookEvent" WHERE/.test(sql) && /ORDER BY "receivedAt", id LIMIT/.test(sql) ? Promise.reject(new Error("se cortó")) : base.$queryRawUnsafe(sql, ...a)), $executeRawUnsafe: (sql: string, ...a: unknown[]) => base.$executeRawUnsafe(sql, ...a) }));
       const r = await sweepOnSchedule(production({ db: failing as never }), { limit: 10 });
       assert.ok(r !== "busy");
       assert.equal((await turnRow()).status, "PARTIAL");
@@ -2209,7 +2232,7 @@ async function main() {
     await check("entra otro mensaje mientras se revalida el primero y el control del segundo falla antes de que gaste: el segundo no pierde un intento", async () => {
       await settle(); await open("ab1"); await say("ab1", "CUSTOMER", 57, PROMO);
       let broken = false;
-      const flaky = { $queryRawUnsafe: (sql: string, ...a: unknown[]) => { if (broken && / AS newer\b/.test(sql)) throw new Error("se cortó"); return root.$queryRawUnsafe(sql, ...a); }, $executeRawUnsafe: (sql: string, ...a: unknown[]) => root.$executeRawUnsafe(sql, ...a), $transaction: (fn: Parameters<RuntimeRoot["$transaction"]>[0]) => root.$transaction(fn) };
+      const flaky = viaTx((base) => ({ $queryRawUnsafe: (sql: string, ...a: unknown[]) => { if (broken && / AS newer\b/.test(sql)) throw new Error("se cortó"); return base.$queryRawUnsafe(sql, ...a); }, $executeRawUnsafe: (sql: string, ...a: unknown[]) => base.$executeRawUnsafe(sql, ...a) }));
       const calls = tapped(async () => {});
       let b: string | null = null;
       const worker = { ...workerFor("ab1", production({ db: flaky, model: calls.model })), afterDecide: async () => { if (b === null) { b = await say("ab1", "CUSTOMER", 58, PROMO); broken = true; } } };
@@ -2225,7 +2248,7 @@ async function main() {
       for (let i = 1; i <= 4; i++) { await open(`rp${i}`); const m = await say(`rp${i}`, "CUSTOMER", 58, HOURS, false); await event(`ev-rp${i}`, `rp${i}`, await extOf(m), MARK); }
       let spent = 0;
       // Cada aviso recuperado tarda 3 s.
-      const slow = { $queryRawUnsafe: (sql: string, ...a: unknown[]) => root.$queryRawUnsafe(sql, ...a), $executeRawUnsafe: async (sql: string, ...a: unknown[]) => { if (/INSERT INTO "AgentConversationState"/.test(sql)) spent += 3_000; return root.$executeRawUnsafe(sql, ...a); }, $transaction: (fn: Parameters<RuntimeRoot["$transaction"]>[0]) => root.$transaction(fn) };
+      const slow = viaTx((base) => ({ $queryRawUnsafe: (sql: string, ...a: unknown[]) => base.$queryRawUnsafe(sql, ...a), $executeRawUnsafe: async (sql: string, ...a: unknown[]) => { if (/INSERT INTO "AgentConversationState"/.test(sql)) spent += 3_000; return base.$executeRawUnsafe(sql, ...a); } }));
       const r = await sweepOnEvent(production({ db: slow as never, enteredAt: new Date(clock.getTime() - 10_000), now: () => new Date(clock.getTime() + spent) }), { limit: 10 });
       assert.ok(r !== null && r.turns >= 1, `decidió ${r?.turns}`);
       assert.ok(r!.recovered < 4, "no recuperó todo: el plazo lo cortó");
@@ -2237,25 +2260,35 @@ async function main() {
       await settle(); await age(400);
       await open("rs0"); await say("rs0", "CUSTOMER", 58, PROMO);
       await open("rs1"); const m = await say("rs1", "CUSTOMER", 58, HOURS, false); await event("ev-rs1", "rs1", await extOf(m), MARK);
-      // La primera lectura de avisos tarda 7 s de verdad: más que lo que queda para preparar.
-      let stray: Promise<unknown> | null = null;
-      const slow = { $queryRawUnsafe: (sql: string, ...a: unknown[]) => {
-        if (stray === null && /FROM "WebhookEvent" WHERE/.test(sql) && /"eventType" = 'message_created'/.test(sql)) { stray = new Promise((ok) => setTimeout(ok, 7_000)).then(() => root.$queryRawUnsafe(sql, ...a)); return stray; }
-        return root.$queryRawUnsafe(sql, ...a);
-      }, $executeRawUnsafe: (sql: string, ...a: unknown[]) => root.$executeRawUnsafe(sql, ...a), $transaction: (fn: Parameters<RuntimeRoot["$transaction"]>[0]) => root.$transaction(fn) };
+      // La primera lectura de avisos tarda 7 s de verdad, en la base (pg_sleep): más que lo que queda para preparar.
+      let slowed = false;
+      const slow = viaTx((base) => ({ $queryRawUnsafe: (sql: string, ...a: unknown[]) => {
+        if (!slowed && /"WebhookEvent"/.test(sql) && /'message_created'/.test(sql)) { slowed = true; return base.$queryRawUnsafe(`SELECT pg_sleep(7)::text`).then(() => base.$queryRawUnsafe(sql, ...a)); }
+        return base.$queryRawUnsafe(sql, ...a);
+      }, $executeRawUnsafe: (sql: string, ...a: unknown[]) => base.$executeRawUnsafe(sql, ...a) }));
+      const marked = async () => Number((await q<{ n: bigint }>(`SELECT count(*) AS n FROM "WebhookEvent" WHERE id = 'ev-rs1' AND jsonb_typeof(payload) = 'object'`))[0].n);
       const start = Date.now();
       // Toma el turno con 13 s ya pasados: le quedan 8 s antes de no poder empezar una decisión.
       const r = await sweepOnEvent(production({ db: slow as never, enteredAt: new Date(clock.getTime() - 13_000), now: () => new Date(clock.getTime() + (Date.now() - start)) }), { limit: 10 });
       try {
+        assert.ok(slowed, "la lectura lenta se pidió");
         assert.ok(r !== null && r.turns >= 1, `decidió ${r?.turns}`);
+        assert.equal(r!.recoveryFailed, true, "la recuperación sin tiempo queda a la vista");
         assert.equal((await turnRow()).status, "PARTIAL");
         assert.ok(Date.now() - start < 7_000, `tardó ${Date.now() - start} ms: esperó la lectura lenta`);
-      } finally { await stray; await x(`DELETE FROM "WebhookEvent" WHERE id = 'ev-rs1'`); await settle(); }
+        // La base canceló la lectura: no quedó ninguna corriendo, y nada escribe después.
+        const sleeping = await q<{ n: bigint }>(`SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database() AND query LIKE 'SELECT pg_sleep(7)%' AND state = 'active'`);
+        assert.equal(Number(sleeping[0].n), 0, "la lectura lenta sigue viva en la base");
+        assert.equal(await marked(), 1, "la marca quedó para la pasada siguiente");
+        await new Promise((ok) => setTimeout(ok, 7_500 - (Date.now() - start)));
+        assert.equal(await marked(), 1, "nada sacó la marca después de que el barrido volvió");
+        assert.equal((await turns("rs1")).length, 0, "nada decidió esa conversación después");
+      } finally { await x(`DELETE FROM "WebhookEvent" WHERE id = 'ev-rs1'`); await settle(); }
     });
     await check("si la recuperación falla en un barrido de un evento, la tarea programada se entera aunque entre medio haya otro barrido de un evento", async () => {
       await settle(); await age(400);
       await open("rf1"); const m = await say("rf1", "CUSTOMER", 58, HOURS, false); await event("ev-rf1", "rf1", await extOf(m), MARK);
-      const broken = { $queryRawUnsafe: (sql: string, ...a: unknown[]) => root.$queryRawUnsafe(sql, ...a), $executeRawUnsafe: (sql: string, ...a: unknown[]) => { if (/INSERT INTO "AgentConversationState"/.test(sql)) throw new Error("se cortó"); return root.$executeRawUnsafe(sql, ...a); }, $transaction: (fn: Parameters<RuntimeRoot["$transaction"]>[0]) => root.$transaction(fn) };
+      const broken = viaTx((base) => ({ $queryRawUnsafe: (sql: string, ...a: unknown[]) => base.$queryRawUnsafe(sql, ...a), $executeRawUnsafe: (sql: string, ...a: unknown[]) => { if (/INSERT INTO "AgentConversationState"/.test(sql)) throw new Error("se cortó"); return base.$executeRawUnsafe(sql, ...a); } }));
       const first = await sweepOnEvent(production({ db: broken as never }), { limit: 10 });
       assert.equal(first?.recoveryFailed, true, "el barrido del evento vio la falla");
       await x(`DELETE FROM "WebhookEvent" WHERE id = 'ev-rf1'`);
