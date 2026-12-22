@@ -88,5 +88,15 @@ test("trabados en el bot: solo \"1\" activa el filtro, y el enlace lo conserva",
   assert.equal(inboxHref("PENDIENTE", 2, "9001", { sealed: "CERRADO", sort: "wait", stuck: true }), "/call-center?status=PENDIENTE&operator=9001&trabados=1&b=CERRADO&sort=espera&page=2");
 });
 
+test("ningún enlace de la bandeja lleva barras repetidas ni lo buscado", () => {
+  const sealed = "Abc-_123".repeat(10);
+  for (const status of [null, "PENDIENTE", "RESUELTA"]) for (const operator of [null, "op-1"]) for (const page of [1, 2, 9])
+    for (const s of [null, sealed]) for (const sort of ["recent", "wait"] as const) for (const stuck of [false, true]) {
+      const href = inboxHref(status, page, operator, { sealed: s, sort, stuck });
+      assert.ok(href.startsWith("/call-center") && !href.includes("//") && !/[?&]q=/.test(href), href);
+      assert.equal(new URL(href, "http://x").pathname, "/call-center");
+    }
+});
+
 console.log(`\ninbox-pagination: ${passed} ok, ${failures.length} fail`);
 if (failures.length) process.exit(1);
