@@ -82,6 +82,12 @@ const RECOVERY_PAGES = 5;
 const MARKS_PER_NOTE = 50;
 /** Un evento procesado que todavía tiene su marca. Lo demás de un evento procesado es JSON `null`. */
 const MARKED = `status = 'PROCESSED' AND jsonb_typeof(payload) = 'object'`;
+/**
+ * Las marcas que toma el aviso desde el receptor: solo de mensajes, con la clave de la marca y dentro del plazo en que se miran.
+ * Un evento histórico de otro tipo que conserva contenido (los de una captura de diagnóstico del 23/11) no es una marca y no se
+ * toca; una marca más vieja que el plazo tampoco (22/12).
+ */
+const TAKEABLE = `${MARKED} AND "eventType" = 'message_created' AND payload ? '${AGENT_MARKER_KEY}' AND "receivedAt" > ${NOW} - interval '${MARKER_SCAN_HOURS} hours'`;
 interface MarkedEvent { id: string; conversation: string | null; message: string | null; payload: unknown; fresh?: boolean }
 
 /** Lo que frena al mensaje de ese evento, según su marca. */
@@ -117,7 +123,7 @@ export async function noteEventWork(db: RuntimeRoot, input: { mode: RuntimeMode;
         // Las marcas se toman y se sacan en la misma transacción que anota (22/12): la que está tomando el barrido no se espera ni se
         // anota dos veces (SKIP LOCKED); si el aviso no queda anotado, se deshace todo y las marcas vuelven.
         const rows = await tx.$queryRawUnsafe<Array<MarkedEvent & { receivedAt: Date }>>(
-          `WITH taken AS (SELECT id, "externalMessageId" AS message, payload, "receivedAt" FROM "WebhookEvent" WHERE "externalConversationId" = $1 AND ${MARKED}
+          `WITH taken AS (SELECT id, "externalMessageId" AS message, payload, "receivedAt" FROM "WebhookEvent" WHERE "externalConversationId" = $1 AND ${TAKEABLE}
              ORDER BY "receivedAt" DESC, id DESC LIMIT ${MARKS_PER_NOTE} FOR UPDATE SKIP LOCKED)
            UPDATE "WebhookEvent" w SET payload = 'null'::jsonb FROM taken WHERE w.id = taken.id RETURNING taken.id, taken.message, taken.payload, taken."receivedAt"`, input.externalConversationId);
         rows.sort((a, b) => new Date(b.receivedAt).getTime() - new Date(a.receivedAt).getTime() || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));

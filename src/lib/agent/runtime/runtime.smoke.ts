@@ -1311,6 +1311,23 @@ async function main() {
       await sweep(production(), { limit: 10 });
       await saveCfg(db, shadowConfig(), "u-1");
     });
+    await check("el aviso desde el receptor no toca eventos históricos de la conversación que no son marcas: otro tipo de evento con contenido, o una marca vencida", async () => {
+      await settle();
+      // Como los 20 eventos de una captura de diagnóstico anterior (23/11): procesados, de otro tipo, con contenido que no es una marca.
+      await open("l10"); const m = await say("l10", "CUSTOMER", 58, HOURS, false);
+      await x(`INSERT INTO "WebhookEvent" (id, source, "eventType", "accountId", "externalConversationId", payload, status, attempts, "receivedAt", "processedAt")
+               VALUES ('ev-l10-diag', 'EMOZION', 'conversation_updated', 22, 'ext-l10', '{"keyPaths":["inventado"]}'::jsonb, 'PROCESSED', 0, timezone('utc', now()) - interval '29 days', timezone('utc', now()) - interval '29 days')`);
+      // Una marca más vieja que el plazo en que se mira: ya no frena ni se anota.
+      await event("ev-l10-old", "l10", "ext-old-l10", { inbox: "53", paused: true, human: false }, "3 days");
+      await event("ev-l10", "l10", await extOf(m), MARK);
+      assert.equal(await lost.noteEventWork(db, { mode: "sombra", work: "message", externalConversationId: "ext-l10", inboxId: "53", held: null }), true);
+      assert.equal(await payloadOf("ev-l10"), "null");
+      assert.deepEqual(JSON.parse(await payloadOf("ev-l10-diag")), { keyPaths: ["inventado"] });
+      assert.notEqual(await payloadOf("ev-l10-old"), "null");
+      await x(`DELETE FROM "WebhookEvent" WHERE id IN ('ev-l10-diag', 'ev-l10-old')`);
+      await sweep(production(), { limit: 10 });
+      await saveCfg(db, shadowConfig(), "u-1");
+    });
     // ── Comprobación dirigida de Codex sobre la pausa, la persona y los avisos (19/12) ──
     await check("con el mapa prendido: sin la pausa ese mensaje consulta el mapa; con la pausa que solo traía el evento no sale nada, ni al modelo ni al mapa, por el barrido ni por la corrida inmediata", async () => {
       const allOn = { nearness: true, zone: true, fare: true };
