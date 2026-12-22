@@ -79,8 +79,14 @@ export async function handleSearch(req: Request, env: Env = process.env): Promis
 }
 
 /** La bandeja a la que lleva un enlace viejo, con lo buscado a la vista: la misma, cerrado. */
-export function sealedInboxHref(params: Parameters<typeof inboxReturnHref>[0] & { q?: string }): string {
+export function sealedInboxHref(params: Parameters<typeof inboxReturnHref>[0] & { q?: string }, env: Env = process.env): string {
   const q = parseQuery(params.q);
-  return inboxReturnHref({ ...params, b: parseSealed(params.b) ?? (q ? sealSearch(q) : undefined) });
+  let b: string | undefined = parseSealed(params.b) ?? undefined;
+  if (b === undefined && q) {
+    // Si no se puede cerrar, la misma bandeja sin búsqueda: nunca una página de error con lo buscado en la dirección.
+    try { b = sealSearch(q, env); }
+    catch { console.error("[call-center] no se pudo cerrar la búsqueda de un enlace viejo"); }
+  }
+  return inboxReturnHref({ ...params, b });
 }
 

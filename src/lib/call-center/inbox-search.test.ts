@@ -5,8 +5,8 @@
  */
 import assert from "node:assert/strict";
 import { INBOX_QUERY_MAX, inboxHref, parseSealed } from "./inbox-pagination";
-import { inboxReturnFor, inboxReturnToStore } from "./inbox-return";
-import { handleSearch, openSearch, sealSearch } from "./inbox-search";
+import { inboxReturnFor, inboxReturnHref, inboxReturnToStore } from "./inbox-return";
+import { handleSearch, openSearch, sealSearch, sealedInboxHref } from "./inbox-search";
 import { latestOnly, requestSeal } from "./search-navigation";
 
 let passed = 0;
@@ -101,6 +101,23 @@ test("solo vale la última búsqueda: una anterior que contesta después, o fall
   // Al salir de la bandeja (o volver atrás) mientras se cierra, tampoco.
   const last = slow(); turns.cancel(); gates[3].ok("tarde"); assert.equal(await last, null);
   await assert.rejects(turns.run(async () => { throw new Error("la vigente sí avisa"); }));
+});
+
+test("enlace viejo con lo buscado: si no se puede cerrar, lleva a la bandeja con sus filtros y sin búsqueda, nunca a una página de error", () => {
+  const errors: unknown[] = []; const orig = console.error; console.error = (...a: unknown[]) => { errors.push(a); };
+  try {
+    for (const env of [{}, { AUTH_SECRET: "" }]) {
+      const href = sealedInboxHref({ q: "Zulema Inventada 1155550000", status: "PENDIENTE", operator: "op-1", trabados: "1" }, env);
+      assert.equal(href, inboxReturnHref({ status: "PENDIENTE", operator: "op-1", trabados: "1" }));
+      assert.ok(href.includes("trabados=1"), href);
+      assert.ok(!/Zulema|1155550000|[?&]q=/.test(href), href);
+    }
+    assert.ok(!JSON.stringify(errors).includes("Zulema"), "el aviso no copia lo buscado");
+    // Con clave, el de siempre: la misma bandeja con lo buscado cerrado.
+    const ok = sealedInboxHref({ q: "Zulema", status: "PENDIENTE" }, { AUTH_SECRET: "x".repeat(40) });
+    const b = new URL(ok, "http://x").searchParams.get("b");
+    assert.ok(b && openSearch(b, { AUTH_SECRET: "x".repeat(40) }) === "Zulema" && !ok.includes("Zulema"), ok);
+  } finally { console.error = orig; }
 });
 
 void Promise.all(pending).then(() => {
