@@ -58,7 +58,7 @@ Remove-Variable u, s
 
 ## Cuándo detenerse
 
-Avisar y volver atrás si, después del paso 5, pasa cualquiera de estas cosas: un 404 en el webhook, cinco
+Avisar y volver atrás si, después del paso 5, pasa cualquiera de estas cosas: un 404 en una entrega de Emozion (un POST; los GET de control del paso 4 y del 7 contestan 404 a propósito), cinco
 minutos en horario hábil sin eventos, eventos sin procesar, o mensajes que están en Emozion y no en la
 plataforma. Qué hacer depende de hasta dónde se llegó:
 
