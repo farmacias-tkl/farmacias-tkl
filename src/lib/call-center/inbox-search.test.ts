@@ -120,6 +120,59 @@ test("enlace viejo con lo buscado: si no se puede cerrar, lleva a la bandeja con
   } finally { console.error = orig; }
 });
 
+// La clave sale de la misma variable que usa el inicio de sesión (next-auth: AUTH_SECRET ?? NEXTAUTH_SECRET).
+// Producción tiene solo NEXTAUTH_SECRET (22/12): con eso la búsqueda tiene que andar.
+const A = "clave-auth-inventada-".padEnd(48, "a"), N = "clave-nextauth-inventada-".padEnd(48, "n");
+test("clave: solo AUTH_SECRET", () => {
+  const e = { AUTH_SECRET: A };
+  assert.equal(openSearch(sealSearch("ana maría", e), e), "ana maría");
+});
+test("clave: solo NEXTAUTH_SECRET, como producción hoy", () => {
+  const e = { NEXTAUTH_SECRET: N };
+  assert.equal(openSearch(sealSearch("ana maría", e), e), "ana maría");
+  // Es la misma clave que daría AUTH_SECRET con ese valor: no hay una derivación distinta por variable.
+  assert.equal(openSearch(sealSearch("ana maría", e), { AUTH_SECRET: N }), "ana maría");
+});
+test("clave: con las dos, manda AUTH_SECRET, como en el inicio de sesión", () => {
+  const both = { AUTH_SECRET: A, NEXTAUTH_SECRET: N };
+  const sealed = sealSearch("ana maría", both);
+  assert.equal(openSearch(sealed, { AUTH_SECRET: A }), "ana maría");
+  assert.equal(openSearch(sealed, { NEXTAUTH_SECRET: N }), null);
+});
+test("clave: ausentes o vacías, no se cierra ni se abre nada; AUTH_SECRET vacía no cae en NEXTAUTH_SECRET", () => {
+  const sealed = sealSearch("ana", { NEXTAUTH_SECRET: N });
+  for (const none of [{}, { AUTH_SECRET: "" }, { NEXTAUTH_SECRET: "" }, { AUTH_SECRET: "", NEXTAUTH_SECRET: "" }, { AUTH_SECRET: "", NEXTAUTH_SECRET: N }, { AUTH_SECRET: undefined, NEXTAUTH_SECRET: undefined }]) {
+    assert.throws(() => sealSearch("ana", none), JSON.stringify(none));
+    assert.equal(openSearch(sealed, none), null, JSON.stringify(none));
+  }
+});
+test("solo NEXTAUTH_SECRET: el servicio, el formulario con filtros, la paginación y el enlace viejo funcionan sin mostrar lo buscado", async () => {
+  const e = { NEXTAUTH_SECRET: N };
+  const r = await handleSearch(post(JSON.stringify({ q: "Zulema Inventada" }), "application/json"), e);
+  assert.equal(r.status, 200);
+  const { b } = await r.json(); assert.equal(openSearch(b, e), "Zulema Inventada");
+  const f = await handleSearch(post(new URLSearchParams({ q: "Zulema Inventada", status: "PENDIENTE", operator: "9001", sort: "espera", trabados: "1" })), e);
+  const to = new URL(f.headers.get("location")!, "https://plataforma.invalid");
+  assert.deepEqual(["status", "operator", "sort", "trabados"].map((k) => to.searchParams.get(k)), ["PENDIENTE", "9001", "espera", "1"]);
+  assert.equal(openSearch(to.searchParams.get("b")!, e), "Zulema Inventada"); assert.ok(!to.href.includes("Zulema"));
+  const page = inboxHref("PENDIENTE", 3, "9001", { sealed: b, sort: "wait" });
+  assert.equal(openSearch(new URL(page, "http://x").searchParams.get("b")!, e), "Zulema Inventada"); assert.ok(!page.includes("Zulema"));
+  const old = sealedInboxHref({ q: "Zulema Inventada", status: "PENDIENTE", trabados: "1" }, e);
+  assert.ok(!/Zulema|[?&]q=/.test(old), old);
+  assert.equal(openSearch(new URL(old, "http://x").searchParams.get("b")!, e), "Zulema Inventada");
+});
+test("sin clave (las dos vacías): el enlace viejo limpia la dirección y el servicio da 500 sin copiar lo buscado", async () => {
+  const none = { AUTH_SECRET: "", NEXTAUTH_SECRET: "" };
+  const orig = console.error; const logged: string[] = []; console.error = (...a: unknown[]) => { logged.push(a.map(String).join(" ")); };
+  try {
+    const old = sealedInboxHref({ q: "Zulema Inventada", status: "PENDIENTE", trabados: "1" }, none);
+    assert.equal(old, inboxReturnHref({ status: "PENDIENTE", trabados: "1" }));
+    const r = await handleSearch(post(JSON.stringify({ q: "Zulema Inventada" }), "application/json"), none);
+    assert.equal(r.status, 500); assert.ok(!(await r.text()).includes("Zulema"));
+  } finally { console.error = orig; }
+  assert.ok(!logged.join("\n").includes("Zulema"));
+});
+
 void Promise.all(pending).then(() => {
   console.log(`\n${passed} ok, ${failures.length} con error`);
   if (failures.length > 0) process.exit(1);

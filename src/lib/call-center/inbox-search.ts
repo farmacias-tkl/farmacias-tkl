@@ -6,8 +6,9 @@
  * lo abre. El texto viaja en el cuerpo de un pedido, que no se registra. Los demás filtros no dicen nada
  * de nadie y siguen a la vista.
  *
- * - AES-256-GCM con una clave propia, derivada de AUTH_SECRET: no hay una variable nueva que cargar. Lo
- *   alterado no se abre. Si AUTH_SECRET cambia, los enlaces guardados con una búsqueda dejan de valer: la
+ * - AES-256-GCM con una clave propia, derivada del secreto del inicio de sesión, con la misma prioridad que
+ *   next-auth: AUTH_SECRET y, si no está definida, NEXTAUTH_SECRET. No hay una variable nueva que cargar. Lo
+ *   alterado no se abre. Si ese secreto cambia, los enlaces guardados con una búsqueda dejan de valer: la
  *   bandeja lo avisa.
  * - Cada vez da un valor distinto, y el largo va de a 32 bytes: en un registro no se ve que dos búsquedas
  *   son la misma ni se distingue un nombre de un teléfono.
@@ -22,7 +23,9 @@ type Env = Readonly<Record<string, string | undefined>>;
 const BLOCK = 32, IV = 12, TAG = 16;
 
 function keyOf(env: Env): Buffer | null {
-  return env.AUTH_SECRET ? Buffer.from(hkdfSync("sha256", env.AUTH_SECRET, "", "call-center:busqueda:v1", 32)) : null;
+  // La misma variable que usa el inicio de sesión (next-auth: AUTH_SECRET ?? NEXTAUTH_SECRET). Vacía: sin clave.
+  const secret = env.AUTH_SECRET ?? env.NEXTAUTH_SECRET;
+  return secret ? Buffer.from(hkdfSync("sha256", secret, "", "call-center:busqueda:v1", 32)) : null;
 }
 
 /** Cierra lo buscado. Sin clave, tira: nunca devuelve el texto en su lugar. */
