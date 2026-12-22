@@ -39,7 +39,7 @@ test("autorizado: corre con el límite fijo y contesta solo cantidades", async (
   let asked = 0;
   const r = await handleSweep({ authorization: `Bearer ${SECRET}` }, { env: { [SWEEP_SECRET_ENV]: SECRET }, sweep: async (limit) => { asked = limit; return result; } });
   assert.equal(asked, SWEEP_LIMIT);
-  assert.deepEqual(r, { status: 200, body: { status: "ok", pending: 3, ran: 2, turns: 2, failed: 1, purged: 4, recovered: 1, behind: 1 } });
+  assert.deepEqual(r, { status: 200, body: { status: "ok", pending: 3, ran: 2, turns: 2, failed: 1, purged: 4, recovered: 1, behind: 1, lostNotesFailed: 0 } });
 });
 
 /** Lo que hace la tarea de GitHub con esa respuesta: el propio paso de shell del workflow, con un curl de mentira. */
@@ -59,6 +59,14 @@ test("la tarea de GitHub entiende cada respuesta del barrido, y no da por buena 
   const busy = workflow(await answer(async () => "busy"));
   assert.equal(busy.code, 0, busy.out); assert.match(busy.out, /No tocaba barrer/);
   for (const other of [{ status: "error" }, { status: "ok" }, { ...result, status: "ok", texto: "x" }]) assert.equal(workflow(other).code, 1);
+});
+
+test("si la recuperación de avisos falló, la tarea de GitHub lo advierte; un lote con más avisos detrás no", async () => {
+  const answer = async (r: typeof result) => (await handleSweep({ authorization: `Bearer ${SECRET}` }, { env: { [SWEEP_SECRET_ENV]: SECRET }, sweep: async () => r })).body;
+  const failed = workflow(await answer({ ...result, recoveryFailed: true } as typeof result));
+  assert.equal(failed.code, 0, failed.out); assert.match(failed.out, /::warning::.*avisos perdidos/);
+  const normal = workflow(await answer(result));
+  assert.doesNotMatch(normal.out, /avisos perdidos/);
 });
 
 test("con el agente apagado contesta off", async () => {

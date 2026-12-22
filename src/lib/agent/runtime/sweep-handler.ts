@@ -35,7 +35,7 @@ export async function handleSweep(req: { authorization: string | null }, deps: {
   try {
     const r = await deps.sweep(SWEEP_LIMIT);
     if (r === "busy") return { status: 200, body: { status: "busy" } };
-    return { status: 200, body: { status: r.mode === "apagado" ? "off" : "ok", pending: r.pending, ran: r.ran, turns: r.turns, failed: r.failed, purged: r.purged, recovered: r.recovered, behind: r.behind } };
+    return { status: 200, body: { status: r.mode === "apagado" ? "off" : "ok", pending: r.pending, ran: r.ran, turns: r.turns, failed: r.failed, purged: r.purged, recovered: r.recovered, behind: r.behind, lostNotesFailed: r.recoveryFailed ? 1 : 0 } };
   } catch (e) {
     const code = failureCode(e);
     console.error("[sync/agent-runtime-sweep]", code);

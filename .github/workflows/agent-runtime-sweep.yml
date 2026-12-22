@@ -73,7 +73,7 @@ jobs:
           echo "Estado: $HTTP_STATUS"
 
           N='(0|[1-9][0-9]{0,5})'
-          SHAPE="^\{\"status\":\"(ok|off)\",\"pending\":$N,\"ran\":$N,\"turns\":$N,\"failed\":$N,\"purged\":$N,\"recovered\":$N,\"behind\":$N\}$"
+          SHAPE="^\{\"status\":\"(ok|off)\",\"pending\":$N,\"ran\":$N,\"turns\":$N,\"failed\":$N,\"purged\":$N,\"recovered\":$N,\"behind\":$N,\"lostNotesFailed\":(0|1)\}$"
           if [ "$HTTP_STATUS" = "200" ] && [ "$BODY" = '{"status":"busy"}' ]; then
             echo "No tocaba barrer: hubo uno hace menos de cinco minutos, o a este pedido no le quedaba tiempo. Nada que hacer."
             exit 0
@@ -82,6 +82,9 @@ jobs:
             echo "Agente: ${BASH_REMATCH[1]}. Pendientes: ${BASH_REMATCH[2]}. Conversaciones decididas: ${BASH_REMATCH[3]}. Decisiones: ${BASH_REMATCH[4]}. Con fallo: ${BASH_REMATCH[5]}. Textos vencidos vaciados: ${BASH_REMATCH[6]}. Avisos recuperados: ${BASH_REMATCH[7]}. Para después: ${BASH_REMATCH[8]}."
             if [ "${BASH_REMATCH[5]}" != "0" ]; then
               echo "::warning::Hubo conversaciones con fallo técnico. Ver Agente IA → Operación."
+            fi
+            if [ "${BASH_REMATCH[9]}" = "1" ]; then
+              echo "::warning::No se pudieron recuperar los avisos perdidos en esta pasada: lo intenta la siguiente. Si se repite, ver Agente IA → Operación."
             fi
             exit 0
           fi

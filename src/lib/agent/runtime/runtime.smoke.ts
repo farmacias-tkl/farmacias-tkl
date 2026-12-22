@@ -2218,6 +2218,20 @@ async function main() {
       assert.ok(st.dirtySeq > st.doneSeq, "el segundo sigue pendiente");
       assert.equal(st.failures, 0, "sin intento contado para el segundo");
     });
+    await check("la recuperación de avisos tiene un plazo: si tarda, deja tiempo para decidir lo que ya estaba pendiente", async () => {
+      await settle(); await age(400);
+      await open("rp0"); await say("rp0", "CUSTOMER", 58, PROMO);
+      for (let i = 1; i <= 4; i++) { await open(`rp${i}`); const m = await say(`rp${i}`, "CUSTOMER", 58, HOURS, false); await event(`ev-rp${i}`, `rp${i}`, await extOf(m), MARK); }
+      let spent = 0;
+      // Cada aviso recuperado tarda 3 s.
+      const slow = { $queryRawUnsafe: (sql: string, ...a: unknown[]) => root.$queryRawUnsafe(sql, ...a), $executeRawUnsafe: async (sql: string, ...a: unknown[]) => { if (/INSERT INTO "AgentConversationState"/.test(sql)) spent += 3_000; return root.$executeRawUnsafe(sql, ...a); }, $transaction: (fn: Parameters<RuntimeRoot["$transaction"]>[0]) => root.$transaction(fn) };
+      const r = await sweepOnEvent(production({ db: slow as never, enteredAt: new Date(clock.getTime() - 10_000), now: () => new Date(clock.getTime() + spent) }), { limit: 10 });
+      assert.ok(r !== null && r.turns >= 1, `decidió ${r?.turns}`);
+      assert.ok(r!.recovered < 4, "no recuperó todo: el plazo lo cortó");
+      assert.equal((await turnRow()).status, "PARTIAL");
+      await x(`DELETE FROM "WebhookEvent" WHERE id LIKE 'ev-rp%'`);
+      await settle();
+    });
     await check("un evento con muy poco margen no toma el turno: la preparación también necesita tiempo", async () => {
       await settle(); await age(400); const before = await turnRow();
       // Le quedan 10 ms para empezar una decisión: no alcanza para preparar la cola.

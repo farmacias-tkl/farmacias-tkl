@@ -227,7 +227,7 @@ export async function runAfterMessage(externalConversationId: string, p: Product
  * `recovered`: avisos de mensajes del cliente que se habían perdido y esta pasada anotó (lost-notes.ts).
  * `behind`: conversaciones que quedaron para después porque la base estaba atrasada respecto de lo ya recibido.
  */
-export interface SweepResult { mode: ConfigMode; pending: number; ran: number; turns: number; failed: number; purged: number; recovered: number; behind: number }
+export interface SweepResult { mode: ConfigMode; pending: number; ran: number; turns: number; failed: number; purged: number; recovered: number; behind: number; recoveryFailed?: true }
 
 const NOTHING: SweepResult = { mode: "apagado", pending: 0, ran: 0, turns: 0, failed: 0, purged: 0, recovered: 0, behind: 0 };
 /** Cuántas marcas mira una pasada, como mucho. */
@@ -278,13 +278,16 @@ async function sweepCounting(p: ProductionDeps, options: { limit: number }): Pro
   let recovered = 0;
   // La recuperación falló, o dejó avisos sin anotar: el turno no puede figurar como completo.
   let incomplete = false;
+  // Falló de verdad (no solo quedaron más avisos detrás del lote): lo tiene que ver la tarea programada.
+  let recoveryFailed = false;
   if (runtimeMode(p.env) !== "apagado") {
     try {
-      const r = await recoverLostNotes(p.db, { maxAgeMinutes: mode === "apagado" || !current?.config ? null : current.config.maxAgeMinutes, limit: MARKERS_PER_SWEEP });
-      recovered = r.noted; incomplete = r.stuck > 0 || r.more;
-    } catch { incomplete = true; console.error("[agent-runtime] no se pudieron mirar los avisos perdidos"); }
+      // La recuperación no se come el tiempo de decidir lo que ya estaba pendiente: corta cuando queda solo la reserva para el resto.
+      const r = await recoverLostNotes(p.db, { maxAgeMinutes: mode === "apagado" || !current?.config ? null : current.config.maxAgeMinutes, limit: MARKERS_PER_SWEEP, timeLeft: () => canStillDecide(p.enteredAt, new Date(p.now().getTime() + RECOVERY_RESERVE_MS)) });
+      recovered = r.noted; incomplete = r.stuck > 0 || r.more; recoveryFailed = r.stuck > 0;
+    } catch { incomplete = true; recoveryFailed = true; console.error("[agent-runtime] no se pudieron mirar los avisos perdidos"); }
   }
-  if (mode === "apagado") return { result: { ...NOTHING, purged }, left: 0, incomplete };
+  if (mode === "apagado") return { result: { ...NOTHING, purged, ...(recoveryFailed ? { recoveryFailed } : {}) }, left: 0, incomplete };
   const deadline = p.enteredAt.getTime() + RUN_BUDGET_MS - 2 * CALL_MAX_MS;
   // Un mensaje del cliente cuyo aviso se perdió entre la ingesta y la cola: se encuentra acá.
   if (current?.config) await requeueUnnoted(p.db, current.config.maxAgeMinutes);
@@ -300,17 +303,19 @@ async function sweepCounting(p: ProductionDeps, options: { limit: number }): Pro
   // Las que siguen con trabajo después de esta pasada, por el motivo que sea (atrasada, sin tiempo, una falla, otro mensaje).
   const left = ids.length === 0 ? 0 : Number((await p.db.$queryRawUnsafe<Array<{ n: unknown }>>(
     `SELECT count(*) AS n FROM "AgentConversationState" WHERE "conversationId" = ANY($1::text[]) AND "dirtySeq" > "doneSeq"`, ids))[0]?.n ?? 0);
-  return { result: { mode, pending: ids.length, ran, turns, failed, purged, recovered, behind }, left, incomplete };
+  return { result: { mode, pending: ids.length, ran, turns, failed, purged, recovered, behind, ...(recoveryFailed ? { recoveryFailed } : {}) }, left, incomplete };
 }
 
-const countsOf = ({ mode: _mode, ...counts }: SweepResult): Record<string, number> => counts;
+const countsOf = ({ mode: _mode, recoveryFailed, ...counts }: SweepResult): Record<string, number> => ({ ...counts, ...(recoveryFailed ? { recoveryFailed: 1 } : {}) });
 
 /** ¿A un pedido que entró en ese momento le queda tiempo para empezar una decisión? */
 export const canStillDecide = (enteredAt: Date, now: Date): boolean => now.getTime() < enteredAt.getTime() + RUN_BUDGET_MS - 2 * CALL_MAX_MS;
 /** Lo que se reserva para preparar un barrido (limpiar, recuperar avisos, armar la cola) antes de la primera decisión. */
 const SWEEP_PREP_MS = 5_000;
+/** Lo que la recuperación de avisos deja libre para armar la cola, antes de la primera decisión. */
+const RECOVERY_RESERVE_MS = 2_000;
 /** ¿A un pedido le queda tiempo para tomar el turno del barrido: preparar y, además, empezar una decisión? */
-const canStillSweep = (enteredAt: Date, now: Date): boolean => canStillDecide(enteredAt, new Date(now.getTime() + SWEEP_PREP_MS));
+export const canStillSweep = (enteredAt: Date, now: Date): boolean => canStillDecide(enteredAt, new Date(now.getTime() + SWEEP_PREP_MS));
 
 /**
  * Barre con el turno tomado y deja anotado cómo terminó. Que esa anotación falle no cambia el resultado.

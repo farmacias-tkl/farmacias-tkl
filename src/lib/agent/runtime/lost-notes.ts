@@ -147,7 +147,7 @@ export async function noteEventWork(db: RuntimeDb, input: { mode: RuntimeMode; w
  * la misma pasada, hasta resolver `limit` marcas o haber mirado RECOVERY_PAGES lotes. Así un lote
  * entero de marcas que no se pueden anotar no deja vencer a las siguientes.
  */
-export async function recoverLostNotes(db: RuntimeDb, input: { maxAgeMinutes: number | null; limit: number }): Promise<{ noted: number; cleared: number; stuck: number; more: boolean }> {
+export async function recoverLostNotes(db: RuntimeDb, input: { maxAgeMinutes: number | null; limit: number; timeLeft?: () => boolean }): Promise<{ noted: number; cleared: number; stuck: number; more: boolean }> {
   let noted = 0, cleared = 0, resolved = 0;
   // Las que no se pudieron anotar en esta pasada: no se vuelven a traer, y quedan para la siguiente.
   const stuck: string[] = [];
@@ -159,6 +159,8 @@ export async function recoverLostNotes(db: RuntimeDb, input: { maxAgeMinutes: nu
       input.maxAgeMinutes ?? 0, input.limit - resolved, stuck);
     const done: string[] = [];
     for (const row of rows) {
+      // Sin tiempo: lo que falta queda para la pasada siguiente (more).
+      if (input.timeLeft !== undefined && !input.timeLeft()) break;
       const marker = readAgentMarker(row.payload);
       if (input.maxAgeMinutes !== null && row.fresh === true && marker !== null && row.conversation !== null) {
         try {
@@ -172,7 +174,7 @@ export async function recoverLostNotes(db: RuntimeDb, input: { maxAgeMinutes: nu
     cleared += await clearMarkers(db, done);
     resolved += done.length;
     // No quedaba más que esto, o todo lo que vino se resolvió: lo que siga entra en la pasada siguiente.
-    if (rows.length < input.limit - (resolved - done.length) || done.length === rows.length) break;
+    if (rows.length < input.limit - (resolved - done.length) || done.length === rows.length || (input.timeLeft !== undefined && !input.timeLeft())) break;
   }
   // ¿Queda alguna detrás del lote? Las que se dejaron en esta pasada ya cuentan aparte (stuck).
   const rest = await db.$queryRawUnsafe<Array<{ more: boolean }>>(

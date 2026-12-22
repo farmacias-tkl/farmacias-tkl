@@ -17,7 +17,7 @@ import { anthropicModel } from "../agent/model/anthropic";
 import { buildAgentClient } from "../agent/model/client";
 import { failureCode } from "../agent/runtime/failure-code";
 import type { ProductionDeps, SeenInEvent } from "../agent/runtime/production";
-import { canStillDecide, runAfterMessage, sweepOnEvent, sweepOnSchedule } from "../agent/runtime/production";
+import { canStillSweep, runAfterMessage, sweepOnEvent, sweepOnSchedule } from "../agent/runtime/production";
 import type { RuntimeRoot } from "../agent/runtime/store";
 import { SWEEP_LIMIT } from "../agent/runtime/sweep-handler";
 import { loadTryKnowledge } from "../agent/try/knowledge";
@@ -70,7 +70,8 @@ let lastAsked = Number.NEGATIVE_INFINITY;
 export async function sweepAfterEvent(prisma: PrismaClient, enteredAt: Date): Promise<void> {
   const asked = Date.now();
   // A este pedido ya no le queda tiempo para decidir nada (su propia decisión tardó): que pregunte el evento siguiente.
-  if (!canStillDecide(enteredAt, new Date(asked))) return;
+  // El mismo umbral que usa el barrido para tomar el turno: un pedido que ya no podría tomarlo no gasta la espera de este proceso.
+  if (!canStillSweep(enteredAt, new Date(asked))) return;
   if (asked - lastAsked < ASK_EVERY_MS) return;
   lastAsked = asked;
   try { await sweepOnEvent(productionDeps(prisma, enteredAt), { limit: SWEEP_LIMIT }); }
