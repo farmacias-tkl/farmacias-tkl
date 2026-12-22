@@ -11,7 +11,7 @@
  *  4. Vacía el texto vencido, también con el agente apagado (por la variable del servidor o por la
  *     configuración: → 200 "off" con lo vaciado), y decide lo pendiente si está prendido → 200 con
  *     cantidades (production.ts).
- *     Si ya hubo un barrido hace menos de cinco minutos (lo disparó un evento) → 200 "busy", sin hacer nada.
+ *     Si hubo un barrido hace menos de cinco minutos, o al pedido no le queda tiempo → 200 "busy", sin hacer nada.
  *  5. Si algo falla → 500 sin detalle. Al registro va solo el tipo de error.
  *
  * La respuesta lleva solo el estado y cantidades: nunca un identificador, un texto ni un mensaje de error.

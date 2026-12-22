@@ -77,8 +77,6 @@ export interface TurnContext {
   stopped(): Stop | null;
   /** Cuántas llamadas al modelo de este contexto salieron y no se pudieron anotar en el registro de consumo. */
   unrecorded?(): number;
-  /** ¿Falló la lectura de control después de que ya había salido alguna llamada con este contexto? */
-  spentThenFailed?(): boolean;
 }
 
 export type LeakState = "ok" | "LEAK_GATE" | "LEAK_GATE_ERROR" | "SWITCHED_OFF";
@@ -113,6 +111,8 @@ export interface WorkerDeps {
    * la base, y queda registrado el motivo. A un mensaje posterior, que entró sin eso, no se le aplica.
    */
   held?: { why: Hold; externalMessageId: string | null };
+  /** Cuántas llamadas llegaron al servicio y cuántas lecturas de control fallaron en toda la corrida, hasta ahora. */
+  outcomes?(): { sent: number; failedReads: number };
   /**
    * `false`: si la base está atrasada al empezar, no se espera a que se ponga al día; el trabajo
    * queda para la pasada siguiente. Es lo que usa el barrido, que vuelve solo. Por defecto se
@@ -252,6 +252,8 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
       let attemptOn: string | null = null, counted = false;
       // Los contextos con que se llamó al modelo en esta vuelta: de ellos sale cuántas llamadas no se pudieron anotar.
       const used: TurnContext[] = [];
+      // Lo de este mensaje: desde acá.
+      const since = w.outcomes?.() ?? { sent: 0, failedReads: 0 };
       const unrecordedOf = () => used.reduce((sum, c) => sum + (c.unrecorded?.() ?? 0), 0);
       // Esta vuelta no guarda su turno. Pero una llamada suya que no se pudo anotar en el consumo queda contada igual.
       const keepCount = async () => {
@@ -423,7 +425,8 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
           // el medio de esa decisión. Lo que se gastó queda anotado y cuenta contra el tope del día.
           // Salvo que la postergación venga de una lectura de control que falló después de gastar: eso sí se puede repetir
           // solo, sin otro evento. Queda contado, y termina en el límite de intentos en vez de gastar de nuevo sin fin.
-          const spent = used.some((c) => c.spentThenFailed?.() === true);
+          const now = w.outcomes?.() ?? since;
+          const spent = now.sent > since.sent && now.failedReads > since.failedReads;
           if (counted && !spent) { try { await undoAttempt(w.db, conversationId, token, attemptOn); } catch { /* queda contado */ } }
           try { await postpone(w.db, conversationId, token); } catch { /* queda donde estaba */ }
           break;

@@ -147,7 +147,7 @@ export async function noteEventWork(db: RuntimeDb, input: { mode: RuntimeMode; w
  * la misma pasada, hasta resolver `limit` marcas o haber mirado RECOVERY_PAGES lotes. Así un lote
  * entero de marcas que no se pueden anotar no deja vencer a las siguientes.
  */
-export async function recoverLostNotes(db: RuntimeDb, input: { maxAgeMinutes: number | null; limit: number }): Promise<{ noted: number; cleared: number }> {
+export async function recoverLostNotes(db: RuntimeDb, input: { maxAgeMinutes: number | null; limit: number }): Promise<{ noted: number; cleared: number; stuck: number }> {
   let noted = 0, cleared = 0, resolved = 0;
   // Las que no se pudieron anotar en esta pasada: no se vuelven a traer, y quedan para la siguiente.
   const stuck: string[] = [];
@@ -174,5 +174,5 @@ export async function recoverLostNotes(db: RuntimeDb, input: { maxAgeMinutes: nu
     // No quedaba más que esto, o todo lo que vino se resolvió: lo que siga entra en la pasada siguiente.
     if (rows.length < input.limit - (resolved - done.length) || done.length === rows.length) break;
   }
-  return { noted, cleared };
+  return { noted, cleared, stuck: stuck.length };
 }

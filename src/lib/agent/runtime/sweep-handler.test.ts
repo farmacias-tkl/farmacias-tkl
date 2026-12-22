@@ -57,7 +57,7 @@ test("la tarea de GitHub entiende cada respuesta del barrido, y no da por buena 
   assert.equal(ok.code, 0, ok.out); assert.match(ok.out, /Agente: ok\. Pendientes: 3\..*Avisos recuperados: 1\. Para después: 1\./);
   assert.equal(workflow(await answer(async () => ({ ...result, mode: "apagado" as never }))).code, 0);
   const busy = workflow(await answer(async () => "busy"));
-  assert.equal(busy.code, 0, busy.out); assert.match(busy.out, /Ya hubo un barrido/);
+  assert.equal(busy.code, 0, busy.out); assert.match(busy.out, /No tocaba barrer/);
   for (const other of [{ status: "error" }, { status: "ok" }, { ...result, status: "ok", texto: "x" }]) assert.equal(workflow(other).code, 1);
 });
 

@@ -100,10 +100,10 @@ export async function currentMode(p: Pick<ProductionDeps, "db" | "env">): Promis
 export interface SeenInEvent { labels?: readonly string[]; human?: boolean; messageId?: string | null }
 
 export function workerFor(conversationId: string, p: ProductionDeps, seen?: SeenInEvent): WorkerDeps {
-  // De toda la corrida, no de un contexto: una decisión que se recalcula arma otro. Si salió alguna llamada y
-  // después falló una lectura de control, el intento queda contado (worker.ts).
+  // De toda la corrida, no de un contexto: una decisión que se recalcula arma otro. El trabajador toma una
+  // referencia al empezar cada mensaje (worker.ts, outcomes): lo de un mensaje no se le cuenta al siguiente.
   let sent = 0;
-  let readFailed = false;
+  let failedReads = 0;
   const deadline = new Date(p.enteredAt.getTime() + RUN_BUDGET_MS);
   // Lo que frena por lo que traía el evento, aunque la base todavía no lo tenga. Lo aplica el trabajador, al mensaje de ese evento.
   const seenHeld: Hold | null = hasPause(seen?.labels) ? "PAUSED" : seen?.human === true ? "HUMAN_ASSIGNED" : null;
@@ -166,7 +166,7 @@ export function workerFor(conversationId: string, p: ProductionDeps, seen?: Seen
           },
         )) ?? "ok";
         // Una lectura que falló no dice nada de la conversación: no sale nada, y el mensaje queda pendiente (no se da por visto).
-      } catch { state = "BEHIND"; readFailed = true; }
+      } catch { state = "BEHIND"; failedReads++; }
       if (state !== "ok") stopped = state;
       return state === "ok";
     };
@@ -203,7 +203,6 @@ export function workerFor(conversationId: string, p: ProductionDeps, seen?: Seen
       leakGate,
       stopped: () => stopped,
       unrecorded: () => unrecorded,
-      spentThenFailed: () => sent > 0 && readFailed,
     };
   };
   const sha = p.env.VERCEL_GIT_COMMIT_SHA;
@@ -212,6 +211,7 @@ export function workerFor(conversationId: string, p: ProductionDeps, seen?: Seen
   return {
     db: p.db, context, now: p.now, deadline: startBy, agentVersion: typeof sha === "string" && /^[0-9a-f]{7,40}$/.test(sha) ? sha.slice(0, 12) : null,
     ...(seenHeld !== null ? { held: { why: seenHeld, externalMessageId: seen?.messageId ?? null } } : {}),
+    outcomes: () => ({ sent, failedReads }),
   };
 }
 
@@ -266,21 +266,25 @@ export async function sweep(p: ProductionDeps, options: { limit: number }): Prom
 }
 
 /** El barrido, y de las conversaciones que miró cuántas siguen con trabajo al terminar, por cualquier motivo. */
-async function sweepCounting(p: ProductionDeps, options: { limit: number }): Promise<{ result: SweepResult; left: number }> {
-  if (p.env.VERCEL_ENV !== "production") return { result: NOTHING, left: 0 };
+async function sweepCounting(p: ProductionDeps, options: { limit: number }): Promise<{ result: SweepResult; left: number; incomplete: boolean }> {
+  if (p.env.VERCEL_ENV !== "production") return { result: NOTHING, left: 0, incomplete: false };
   const cleaned = await purgeExpired(p);
-  if (cleaned === null) return { result: NOTHING, left: 0 };
+  if (cleaned === null) return { result: NOTHING, left: 0, incomplete: false };
   const { purged, current } = cleaned;
   const mode = effectiveMode(runtimeMode(p.env), current?.config ?? null);
   // Los avisos que se perdieron entre la ingesta y la cola: se anotan los que están dentro del plazo. Apagado por la
   // configuración no se anota nada, pero la marca no queda guardada. Si esto falla, el barrido sigue: lo intenta la
   // pasada siguiente. Con la variable del servidor apagada no hay marcas nuevas, y no se miran los eventos.
   let recovered = 0;
+  // La recuperación falló, o dejó avisos sin anotar: el turno no puede figurar como completo.
+  let incomplete = false;
   if (runtimeMode(p.env) !== "apagado") {
-    try { recovered = (await recoverLostNotes(p.db, { maxAgeMinutes: mode === "apagado" || !current?.config ? null : current.config.maxAgeMinutes, limit: MARKERS_PER_SWEEP })).noted; }
-    catch { console.error("[agent-runtime] no se pudieron mirar los avisos perdidos"); }
+    try {
+      const r = await recoverLostNotes(p.db, { maxAgeMinutes: mode === "apagado" || !current?.config ? null : current.config.maxAgeMinutes, limit: MARKERS_PER_SWEEP });
+      recovered = r.noted; incomplete = r.stuck > 0;
+    } catch { incomplete = true; console.error("[agent-runtime] no se pudieron mirar los avisos perdidos"); }
   }
-  if (mode === "apagado") return { result: { ...NOTHING, purged }, left: 0 };
+  if (mode === "apagado") return { result: { ...NOTHING, purged }, left: 0, incomplete };
   const deadline = p.enteredAt.getTime() + RUN_BUDGET_MS - 2 * CALL_MAX_MS;
   // Un mensaje del cliente cuyo aviso se perdió entre la ingesta y la cola: se encuentra acá.
   if (current?.config) await requeueUnnoted(p.db, current.config.maxAgeMinutes);
@@ -296,7 +300,7 @@ async function sweepCounting(p: ProductionDeps, options: { limit: number }): Pro
   // Las que siguen con trabajo después de esta pasada, por el motivo que sea (atrasada, sin tiempo, una falla, otro mensaje).
   const left = ids.length === 0 ? 0 : Number((await p.db.$queryRawUnsafe<Array<{ n: unknown }>>(
     `SELECT count(*) AS n FROM "AgentConversationState" WHERE "conversationId" = ANY($1::text[]) AND "dirtySeq" > "doneSeq"`, ids))[0]?.n ?? 0);
-  return { result: { mode, pending: ids.length, ran, turns, failed, purged, recovered, behind }, left };
+  return { result: { mode, pending: ids.length, ran, turns, failed, purged, recovered, behind }, left, incomplete };
 }
 
 const countsOf = ({ mode: _mode, ...counts }: SweepResult): Record<string, number> => counts;
@@ -311,8 +315,8 @@ export const canStillDecide = (enteredAt: Date, now: Date): boolean => now.getTi
  */
 async function sweepWithTurn(p: ProductionDeps, turn: string, limit: number): Promise<SweepResult> {
   try {
-    const { result, left } = await sweepCounting(p, { limit });
-    await finishSweep(p.db, turn, { ...countsOf(result), left }, left > 0 || result.failed > 0).catch(() => {});
+    const { result, left, incomplete } = await sweepCounting(p, { limit });
+    await finishSweep(p.db, turn, { ...countsOf(result), left, ...(incomplete ? { incomplete: 1 } : {}) }, left > 0 || result.failed > 0 || incomplete).catch(() => {});
     return result;
   } catch (e) { await finishSweep(p.db, turn, null).catch(() => {}); throw e; }
 }

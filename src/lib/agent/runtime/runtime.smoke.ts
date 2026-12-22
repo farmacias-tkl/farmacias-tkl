@@ -2178,6 +2178,33 @@ async function main() {
       assert.ok(r2 !== "busy" && r2.failed >= 1, JSON.stringify(r2));
       assert.equal((await turnRow()).status, "PARTIAL");
     });
+    await check("la recuperación de avisos perdidos falla: el turno no queda SUCCESS", async () => {
+      await settle(); await age(400);
+      const failing = { $queryRawUnsafe: (sql: string, ...a: unknown[]) => (/"WebhookEvent" WHERE/.test(sql) && /ORDER BY "receivedAt", id LIMIT/.test(sql) ? Promise.reject(new Error("se cortó")) : root.$queryRawUnsafe(sql, ...a)), $executeRawUnsafe: (sql: string, ...a: unknown[]) => root.$executeRawUnsafe(sql, ...a), $transaction: (fn: Parameters<RuntimeRoot["$transaction"]>[0]) => root.$transaction(fn) };
+      const r = await sweepOnSchedule(production({ db: failing as never }), { limit: 10 });
+      assert.ok(r !== "busy");
+      assert.equal((await turnRow()).status, "PARTIAL");
+    });
+    await check("el gasto de un mensaje no le cuenta un intento al siguiente: si la lectura falla antes de que el segundo gaste, su intento se devuelve", async () => {
+      await settle(); await open("gm1"); await say("gm1", "CUSTOMER", 57, PROMO);
+      let broken = false, b: string | null = null;
+      const flaky = {
+        $queryRawUnsafe: (sql: string, ...a: unknown[]) => { if (broken && / AS newer\b/.test(sql)) throw new Error("se cortó"); return root.$queryRawUnsafe(sql, ...a); },
+        $executeRawUnsafe: (sql: string, ...a: unknown[]) => root.$executeRawUnsafe(sql, ...a),
+        // El segundo entra justo antes de que se guarde lo decidido para el primero: la misma corrida sigue con él.
+        $transaction: async (fn: Parameters<RuntimeRoot["$transaction"]>[0]) => {
+          if (b === null && calls.out.calls > 0) b = await say("gm1", "CUSTOMER", 58, PROMO);
+          const out = await root.$transaction(fn); if (b !== null) broken = true; return out;
+        },
+      };
+      const calls = tapped(async () => {});
+      await runConversation("gm1", workerFor("gm1", production({ db: flaky, model: calls.model })));
+      const t = await turns("gm1");
+      assert.equal(t.length, 1, JSON.stringify(t.map((x) => x.status))); assert.notEqual(t[0].triggerMessageId, b);
+      const st = await state("gm1");
+      assert.ok(st.dirtySeq > st.doneSeq, "el segundo sigue pendiente");
+      assert.equal(st.failures, 0, "sin intento contado para el segundo");
+    });
     await check("sin margen de tiempo no se gasta el turno; apagado por la variable, o fuera de producción, un evento no toca la base", async () => {
       await age(400); const before = await turnRow();
       assert.equal(await sweepOnEvent(production({ enteredAt: new Date(clock.getTime() - 22_000) }), { limit: 10 }), null);

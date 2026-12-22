@@ -156,7 +156,7 @@ test("un pedido que no llegó a salir no cuenta como gasto aunque después falle
   const read = db.$queryRawUnsafe.bind(db);
   db.$queryRawUnsafe = async (sql: string) => { if (/LEFT JOIN "AgentConversationState"/.test(sql)) throw new Error("se cortó"); return read(sql); };
   await second.deps.model.classify({} as never);
-  assert.equal(second.spentThenFailed?.(), false);
+  assert.deepEqual(worker.outcomes?.(), { sent: 0, failedReads: 1 }, "no salió nada: no hay gasto que contar");
 });
 
 test("la lectura de control falla en el recálculo después de que la primera vuelta gastó: queda a la vista para contar el intento", async () => {
@@ -175,7 +175,7 @@ test("la lectura de control falla en el recálculo después de que la primera vu
   await second.deps.model.classify({} as never);
   assert.equal(w.modelCalls, 1);
   assert.equal(second.stopped(), "BEHIND");
-  assert.equal(second.spentThenFailed?.(), true);
+  assert.deepEqual(worker.outcomes?.(), { sent: 1, failedReads: 1 });
 });
 
 test("si entre dos consultas un uso se apagó y se volvió a prender, esa decisión no consulta más el mapa", async () => {

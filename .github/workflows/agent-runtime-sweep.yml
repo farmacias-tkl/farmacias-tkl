@@ -75,7 +75,7 @@ jobs:
           N='(0|[1-9][0-9]{0,5})'
           SHAPE="^\{\"status\":\"(ok|off)\",\"pending\":$N,\"ran\":$N,\"turns\":$N,\"failed\":$N,\"purged\":$N,\"recovered\":$N,\"behind\":$N\}$"
           if [ "$HTTP_STATUS" = "200" ] && [ "$BODY" = '{"status":"busy"}' ]; then
-            echo "Ya hubo un barrido hace menos de cinco minutos (lo disparó un evento). Nada que hacer."
+            echo "No tocaba barrer: hubo uno hace menos de cinco minutos, o a este pedido no le quedaba tiempo. Nada que hacer."
             exit 0
           fi
           if [ "$HTTP_STATUS" = "200" ] && [[ "$BODY" =~ $SHAPE ]]; then
