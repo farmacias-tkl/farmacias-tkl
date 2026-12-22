@@ -272,6 +272,17 @@ Fuente: documentación del proveedor, «Rate limits → Spend limits» y «Works
    decide de nuevo, así que el barrido no duplica decisiones ni gasto. Sin el secreto cargado, la tarea
    termina sin hacer nada.
 
+   **Aviso de fallas (22/12).** Una falla de la recuperación de avisos, la vea un evento o la tarea, deja un
+   aviso pendiente en su propia fila de `SyncLog` (`agent-runtime-alert`, `sweep-alert.ts`): un identificador
+   opaco y un número de falla. Cada respuesta de la tarea, también `busy`, lo trae (`alert`). Con un aviso,
+   la corrida falla para que GitHub avise, y un segundo paso (`if: failure()`) lo confirma en
+   `POST /api/sync/agent-runtime-sweep/ack`, con el mismo secreto: retira el aviso solo si coinciden el
+   identificador y el número, y la corrida queda en falla igual. Una falla nueva antes de la confirmación sube
+   el número: la confirmación vieja no la retira, y repetir una confirmación no hace nada. Sin confirmación
+   efectiva (se perdió la respuesta, falló el pedido, se cortó la tarea) el aviso vuelve en la corrida
+   siguiente. El registro público no imprime el aviso. Como GitHub atrasa las tareas programadas, el aviso
+   llega con esa demora; y que GitHub registre la falla no garantiza que el correo llegue.
+
 También dejan trabajo anotado: el evento que destrabó mensajes que habían quedado pendientes (un mensaje
 que llegó antes que el alta de su conversación) y la conversación que se abre. Esto último porque el
 mensaje que reabre puede decidirse cuando la conversación todavía figura resuelta: queda como silencio,

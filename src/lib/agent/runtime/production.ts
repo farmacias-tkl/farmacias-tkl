@@ -49,7 +49,8 @@ import { boundedDb, isOutOfTime } from "./bounded-db";
 import { recoverLostNotes } from "./lost-notes";
 import type { RuntimeRoot } from "./store";
 import { heldBack, hasPause, isMissingAgentTables, pendingConversations, requeueUnnoted, settledAfter, type Hold } from "./store";
-import { claimSweep, finishSweep, pendingAlert } from "./sweep-turn";
+import { raiseAlert } from "./sweep-alert";
+import { claimSweep, finishSweep } from "./sweep-turn";
 import { runtimeMode } from "./trigger";
 import { runConversation, type LeakState, type Off, type Stop, type TurnContext, type WorkerDeps, type WorkerOutcome } from "./worker";
 
@@ -359,13 +360,13 @@ async function sweepWithTurn(p: ProductionDeps, turn: string, limit: number, by:
   try {
     const counted = await sweepCounting(p, { limit });
     const { left, incomplete } = counted;
-    // El cierre también tiene plazo: sin tiempo, el aviso pendiente se conserva y el turno lo cierra el siguiente.
+    // El cierre también tiene plazo: sin tiempo, el turno lo cierra el siguiente.
     const close = boundedDb(p.db, closeDeadline(p), () => p.now().getTime());
-    // La tarea programada informa también la falla que vio antes un barrido de un evento (quedó pendiente en el turno).
-    const earlier = by === "CRON" && (await pendingAlert(close, turn).catch(() => false));
-    const result: SweepResult = earlier ? { ...counted.result, recoveryFailed: true } : counted.result;
-    await finishSweep(close, turn, { ...countsOf(counted.result), left, ...(incomplete ? { incomplete: 1 } : {}) }, left > 0 || result.failed > 0 || incomplete, by === "CRON").catch(() => {});
-    return result;
+    // Una falla de la recuperación deja el aviso pendiente hasta que la tarea programada confirme que lo recibió
+    // (sweep-alert.ts): la vea un evento o la tarea. Si no se puede dejar, la tarea igual la ve en su respuesta.
+    if (counted.result.recoveryFailed) await raiseAlert(close, by).catch(() => { console.error("[agent-runtime] no se pudo dejar el aviso de la falla"); });
+    await finishSweep(close, turn, { ...countsOf(counted.result), left, ...(incomplete ? { incomplete: 1 } : {}) }, left > 0 || counted.result.failed > 0 || incomplete).catch(() => {});
+    return counted.result;
   } catch (e) { await finishSweep(boundedDb(p.db, closeDeadline(p), () => p.now().getTime()), turn, null).catch(() => {}); throw e; }
 }
 

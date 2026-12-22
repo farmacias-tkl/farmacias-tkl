@@ -14,7 +14,13 @@ name: Agente IA — barrido de lo pendiente
 #                                Mientras no esté cargado, la tarea termina sin hacer nada.
 #
 # Este registro es público. De lo que responde la plataforma se imprimen solo cantidades, y solo
-# si la respuesta entera es la esperada.
+# si la respuesta entera es la esperada. El aviso opaco de una falla no se imprime.
+#
+# Aviso de fallas (22/12): si la plataforma tiene una falla pendiente de confirmar, la respuesta trae
+# su aviso ("identificador.número"). Entonces la corrida FALLA, para que GitHub mande su aviso, y un
+# segundo paso, que corre aunque el primero haya fallado, confirma la recepción. La corrida queda en
+# falla igual. Sin esa confirmación (se cortó la tarea, falló el pedido), la plataforma lo repite en
+# la corrida siguiente. Que GitHub haya registrado la falla no garantiza que el correo llegue.
 
 on:
   schedule:
@@ -35,6 +41,7 @@ jobs:
     timeout-minutes: 4
     steps:
       - name: Pedir el barrido
+        id: sweep
         shell: bash
         env:
           DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
@@ -73,20 +80,71 @@ jobs:
           echo "Estado: $HTTP_STATUS"
 
           N='(0|[1-9][0-9]{0,5})'
-          SHAPE="^\{\"status\":\"(ok|off)\",\"pending\":$N,\"ran\":$N,\"turns\":$N,\"failed\":$N,\"purged\":$N,\"recovered\":$N,\"behind\":$N,\"lostNotesFailed\":(0|1)\}$"
-          if [ "$HTTP_STATUS" = "200" ] && [ "$BODY" = '{"status":"busy"}' ]; then
-            echo "No tocaba barrer: hubo uno hace menos de cinco minutos, o a este pedido no le quedaba tiempo. Nada que hacer."
-            exit 0
-          fi
-          if [ "$HTTP_STATUS" = "200" ] && [[ "$BODY" =~ $SHAPE ]]; then
+          ALERT='"alert":"([0-9a-f]{16}\.[1-9][0-9]{0,5})?"'
+          SHAPE="^\{\"status\":\"(ok|off)\",\"pending\":$N,\"ran\":$N,\"turns\":$N,\"failed\":$N,\"purged\":$N,\"recovered\":$N,\"behind\":$N,\"lostNotesFailed\":(0|1),$ALERT\}$"
+          BUSY="^\{\"status\":\"busy\",$ALERT\}$"
+          PENDING_ALERT=""
+          LOST_NOTES=0
+          if [ "$HTTP_STATUS" = "200" ] && [[ "$BODY" =~ $BUSY ]]; then
+            echo "No tocaba barrer: hubo uno hace menos de cinco minutos, o a este pedido no le quedaba tiempo."
+            PENDING_ALERT="${BASH_REMATCH[1]}"
+          elif [ "$HTTP_STATUS" = "200" ] && [[ "$BODY" =~ $SHAPE ]]; then
             echo "Agente: ${BASH_REMATCH[1]}. Pendientes: ${BASH_REMATCH[2]}. Conversaciones decididas: ${BASH_REMATCH[3]}. Decisiones: ${BASH_REMATCH[4]}. Con fallo: ${BASH_REMATCH[5]}. Textos vencidos vaciados: ${BASH_REMATCH[6]}. Avisos recuperados: ${BASH_REMATCH[7]}. Para después: ${BASH_REMATCH[8]}."
             if [ "${BASH_REMATCH[5]}" != "0" ]; then
               echo "::warning::Hubo conversaciones con fallo técnico. Ver Agente IA → Operación."
             fi
-            if [ "${BASH_REMATCH[9]}" = "1" ]; then
-              echo "::warning::No se pudieron recuperar los avisos perdidos en esta pasada: lo intenta la siguiente. Si se repite, ver Agente IA → Operación."
-            fi
+            LOST_NOTES="${BASH_REMATCH[9]}"
+            PENDING_ALERT="${BASH_REMATCH[10]}"
+          else
+            echo "::error::La plataforma no confirmó el barrido."
+            exit 1
+          fi
+          if [ -n "$PENDING_ALERT" ]; then
+            # Para el paso que confirma la recepción. No va al registro.
+            echo "alert=$PENDING_ALERT" >> "$GITHUB_OUTPUT"
+            echo "::error::La plataforma registró una falla en la recuperación de avisos del agente. Ver Agente IA → Operación."
+            exit 1
+          fi
+          if [ "$LOST_NOTES" = "1" ]; then
+            echo "::error::No se pudieron recuperar los avisos perdidos en esta pasada y la falla no quedó registrada para confirmar. Ver Agente IA → Operación."
+            exit 1
+          fi
+          exit 0
+
+      # Corre aunque el paso anterior haya fallado (es justamente cuando falla): confirma que la falla quedó
+      # registrada en esta corrida. La corrida sigue en falla. Si este paso no llega a confirmar, el aviso
+      # vuelve en la corrida siguiente.
+      - name: Confirmar la recepción del aviso
+        if: ${{ failure() && steps.sweep.outputs.alert != '' }}
+        shell: bash
+        env:
+          DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
+          SWEEP_SECRET: ${{ secrets.AGENT_RUNTIME_SWEEP_SECRET }}
+          PENDING_ALERT: ${{ steps.sweep.outputs.alert }}
+        run: |
+          export LC_ALL=C
+          if [[ ! "$PENDING_ALERT" =~ ^[0-9a-f]{16}\.[1-9][0-9]{0,5}$ ]]; then
+            echo "::error::El aviso no tiene la forma esperada: no se confirma."
+            exit 1
+          fi
+          URL="${DASHBOARD_URL%/}"
+          BODY_FILE="$(mktemp)"
+          HTTP_STATUS=$(printf 'Authorization: Bearer %s' "$SWEEP_SECRET" | curl --silent --header @- \
+            --proto '=https' --request POST --header 'Content-Type: application/json' \
+            --data "{\"alert\":\"$PENDING_ALERT\"}" "${URL}/api/sync/agent-runtime-sweep/ack" \
+            --output "$BODY_FILE" --write-out "%{http_code}" --max-time 30) || HTTP_STATUS=""
+          if [[ ! "$HTTP_STATUS" =~ ^[1-5][0-9][0-9]$ ]]; then HTTP_STATUS="sin respuesta"; fi
+          BODY=""
+          if [ "$(wc -c < "$BODY_FILE")" -le 100 ]; then BODY="$(cat "$BODY_FILE")"; fi
+          rm -f "$BODY_FILE"
+          echo "Estado: $HTTP_STATUS"
+          if [ "$HTTP_STATUS" = "200" ] && [ "$BODY" = '{"status":"acked"}' ]; then
+            echo "Recepción del aviso confirmada."
             exit 0
           fi
-          echo "::error::La plataforma no confirmó el barrido."
+          if [ "$HTTP_STATUS" = "200" ] && [ "$BODY" = '{"status":"stale"}' ]; then
+            echo "El aviso ya no estaba pendiente o hay una falla posterior: la informa la corrida siguiente."
+            exit 0
+          fi
+          echo "::error::No se pudo confirmar la recepción del aviso: la plataforma lo repite en la corrida siguiente."
           exit 1

@@ -2285,23 +2285,63 @@ async function main() {
         assert.equal((await turns("rs1")).length, 0, "nada decidió esa conversación después");
       } finally { await x(`DELETE FROM "WebhookEvent" WHERE id = 'ev-rs1'`); await settle(); }
     });
-    await check("si la recuperación falla en un barrido de un evento, la tarea programada se entera aunque entre medio haya otro barrido de un evento", async () => {
+    await check("una falla de la recuperación deja el aviso pendiente hasta una confirmación que coincida: ni otro barrido, ni una confirmación vieja, ni repetirla lo pierden", async () => {
+      const { ackAlert, currentAlert, raiseAlert } = await import("./sweep-alert");
+      await x(`DELETE FROM "SyncLog" WHERE id = 'agent-runtime-alert'`);
       await settle(); await age(400);
       await open("rf1"); const m = await say("rf1", "CUSTOMER", 58, HOURS, false); await event("ev-rf1", "rf1", await extOf(m), MARK);
       const broken = viaTx((base) => ({ $queryRawUnsafe: (sql: string, ...a: unknown[]) => base.$queryRawUnsafe(sql, ...a), $executeRawUnsafe: (sql: string, ...a: unknown[]) => { if (/INSERT INTO "AgentConversationState"/.test(sql)) throw new Error("se cortó"); return base.$executeRawUnsafe(sql, ...a); } }));
       const first = await sweepOnEvent(production({ db: broken as never }), { limit: 10 });
       assert.equal(first?.recoveryFailed, true, "el barrido del evento vio la falla");
+      const one = await currentAlert(root);
+      assert.ok(one !== null && /^[0-9a-f]{16}\.1$/.test(one), `quedó el aviso: ${one}`);
       await x(`DELETE FROM "WebhookEvent" WHERE id = 'ev-rf1'`);
-      await age(301);
-      const between = await sweepOnEvent(production(), { limit: 10 });
-      assert.ok(between !== null && between.recoveryFailed === undefined, "otro barrido de un evento, sin falla propia");
-      await age(301);
-      const cron = await sweepOnSchedule(production(), { limit: 10 });
-      assert.ok(cron !== "busy" && cron.recoveryFailed === true, "la tarea programada informa la falla que vio un evento");
-      await age(301);
-      const after = await sweepOnSchedule(production(), { limit: 10 });
-      assert.ok(after !== "busy" && after.recoveryFailed === undefined, "una vez informada, no se repite");
+      // Otros barridos sin falla propia, de un evento o de la tarea, no lo retiran.
+      await age(301); assert.ok(await sweepOnEvent(production(), { limit: 10 }));
+      await age(301); const cron = await sweepOnSchedule(production(), { limit: 10 });
+      assert.ok(cron !== "busy" && cron.recoveryFailed === undefined);
+      assert.equal(await currentAlert(root), one, "sigue pendiente hasta que se confirme");
+      // Una falla nueva antes de la confirmación: mismo identificador, otro número.
+      const two = await raiseAlert(root, "WEBHOOK");
+      assert.equal(two, `${one!.split(".")[0]}.2`);
+      // La confirmación de la falla anterior no retira la nueva.
+      assert.equal(await ackAlert(root, one!), "stale");
+      assert.equal(await currentAlert(root), two);
+      // Otro identificador con el mismo número, tampoco.
+      assert.equal(await ackAlert(root, `ffffffffffffffff.2`), "stale");
+      assert.equal(await currentAlert(root), two);
+      // La que coincide la retira; repetirla no hace nada.
+      assert.equal(await ackAlert(root, two), "acked");
+      assert.equal(await currentAlert(root), null);
+      assert.equal(await ackAlert(root, two), "stale");
+      assert.equal(await currentAlert(root), null);
+      // Una falla después: aviso nuevo, con otro identificador.
+      const three = await raiseAlert(root, "CRON");
+      assert.ok(/\.1$/.test(three) && three.split(".")[0] !== one!.split(".")[0], three);
+      assert.equal(await ackAlert(root, three), "acked");
       await settle();
+    });
+    await check("una falla que llega mientras se confirma la anterior nunca queda borrada", async () => {
+      const { ackAlert, currentAlert, raiseAlert } = await import("./sweep-alert");
+      for (let round = 0; round < 10; round++) {
+        const before = await raiseAlert(root, "WEBHOOK");
+        const [, acked] = await Promise.all([raiseAlert(root, "WEBHOOK"), ackAlert(root, before)]);
+        const left = await currentAlert(root);
+        // Si la confirmación llegó primero, la falla nueva abrió un aviso nuevo; si llegó después, era vieja y no retiró nada.
+        assert.ok(left !== null, `ronda ${round}: la falla nueva se perdió (${acked})`);
+        assert.notEqual(left, before);
+        assert.equal(await ackAlert(root, left!), "acked");
+      }
+    });
+    await check("sin tiempo, la lectura y la confirmación del aviso no se lanzan, y el aviso queda", async () => {
+      const { ackAlert, currentAlert, raiseAlert } = await import("./sweep-alert");
+      const { boundedDb, isOutOfTime } = await import("./bounded-db");
+      const token = await raiseAlert(root, "CRON");
+      const late = boundedDb(root, Date.now() - 1);
+      await assert.rejects(currentAlert(late), (e: unknown) => isOutOfTime(e));
+      await assert.rejects(ackAlert(late, token), (e: unknown) => isOutOfTime(e));
+      assert.equal(await currentAlert(root), token);
+      assert.equal(await ackAlert(root, token), "acked");
     });
     await check("un evento con muy poco margen no toma el turno: la preparación también necesita tiempo", async () => {
       await settle(); await age(400); const before = await turnRow();

@@ -17,7 +17,9 @@ import { anthropicModel } from "../agent/model/anthropic";
 import { buildAgentClient } from "../agent/model/client";
 import { failureCode } from "../agent/runtime/failure-code";
 import type { ProductionDeps, SeenInEvent } from "../agent/runtime/production";
-import { canStillSweep, runAfterMessage, sweepOnEvent, sweepOnSchedule } from "../agent/runtime/production";
+import { canStillSweep, runAfterMessage, RUN_BUDGET_MS, sweepOnEvent, sweepOnSchedule } from "../agent/runtime/production";
+import { boundedDb } from "../agent/runtime/bounded-db";
+import { ackAlert, currentAlert } from "../agent/runtime/sweep-alert";
 import type { RuntimeRoot } from "../agent/runtime/store";
 import { SWEEP_LIMIT } from "../agent/runtime/sweep-handler";
 import { loadTryKnowledge } from "../agent/try/knowledge";
@@ -61,6 +63,10 @@ export async function decideAfterMessage(prisma: PrismaClient, externalConversat
 }
 
 export const sweepPending = (prisma: PrismaClient, enteredAt: Date, limit: number) => sweepOnSchedule(productionDeps(prisma, enteredAt), { limit });
+/** El aviso de una falla pendiente de confirmación, con el plazo del pedido en la base (sweep-alert.ts). */
+export const sweepAlert = (prisma: PrismaClient, enteredAt: Date) => currentAlert(boundedDb(prisma as unknown as RuntimeRoot, enteredAt.getTime() + RUN_BUDGET_MS));
+/** La confirmación de recepción de ese aviso: lo retira solo si coinciden el identificador y el número. */
+export const confirmSweepAlert = (prisma: PrismaClient, enteredAt: Date, token: string) => ackAlert(boundedDb(prisma as unknown as RuntimeRoot, enteredAt.getTime() + RUN_BUDGET_MS), token);
 
 /** Cada cuánto pregunta este proceso, como mucho, si toca barrer: con decenas de eventos por minuto no hace falta preguntarle a la base en cada uno. */
 export const ASK_EVERY_MS = 30_000;

@@ -29,8 +29,8 @@ export async function claimSweep(db: RuntimeDb, by: "CRON" | "WEBHOOK", gapSecon
     `INSERT INTO "SyncLog" AS s (id, source, status, message, "syncDate", "triggeredBy", "createdAt")
      VALUES ('${SWEEP_ROW}', 'EMOZION', 'PARTIAL', $1, ${NOW}::date, $3::"SyncTrigger", ${NOW})
      ON CONFLICT (id) DO UPDATE SET status = 'PARTIAL', message = $1, "rowsProcessed" = NULL,
-       -- Una falla de la recuperación que la tarea programada todavía no informó se conserva hasta que la lea.
-       warnings = CASE WHEN s.warnings->>'recoveryFailed' = '1' OR s.warnings->>'alertPending' = '1' THEN '{"alertPending":1}'::jsonb END, "durationMs" = NULL, "syncDate" = EXCLUDED."syncDate", "triggeredBy" = EXCLUDED."triggeredBy", "createdAt" = EXCLUDED."createdAt"
+       -- El aviso de una falla no vive acá: tiene su propia fila (sweep-alert.ts), que el turno no pisa.
+       warnings = NULL, "durationMs" = NULL, "syncDate" = EXCLUDED."syncDate", "triggeredBy" = EXCLUDED."triggeredBy", "createdAt" = EXCLUDED."createdAt"
      WHERE s."createdAt" <= ${NOW} - ($2::int * interval '1 second')
      RETURNING s.id`, turn, gapSeconds, by);
   return rows.length === 0 ? null : turn;
@@ -40,17 +40,10 @@ export async function claimSweep(db: RuntimeDb, by: "CRON" | "WEBHOOK", gapSecon
  * Cómo terminó ese turno: solo cantidades. `null`: falló. `PARTIAL`: había conversaciones pendientes y
  * no llegó a decidir ninguna; quedan para el turno siguiente. La hora del turno no se toca. Si otro barrido ya tomó el turno siguiente, no toca nada.
  */
-export async function finishSweep(db: RuntimeDb, turn: string, counts: Readonly<Record<string, number>> | null, unfinished = false, alertRead = false): Promise<void> {
-  // El aviso pendiente de una falla anterior se conserva, salvo que este turno ya lo haya informado (`alertRead`).
+export async function finishSweep(db: RuntimeDb, turn: string, counts: Readonly<Record<string, number>> | null, unfinished = false): Promise<void> {
   await db.$executeRawUnsafe(
     `UPDATE "SyncLog" SET status = $2::"SyncStatus", "rowsProcessed" = $3::int,
-       warnings = CASE WHEN $4::jsonb IS NULL THEN warnings WHEN $5::boolean OR warnings IS NULL OR warnings->>'alertPending' IS NULL THEN $4::jsonb ELSE $4::jsonb || '{"alertPending":1}'::jsonb END, "durationMs" = GREATEST(0, (extract(epoch FROM ${NOW} - "createdAt") * 1000)::int)
+       warnings = CASE WHEN $4::jsonb IS NULL THEN warnings ELSE $4::jsonb END, "durationMs" = GREATEST(0, (extract(epoch FROM ${NOW} - "createdAt") * 1000)::int)
      WHERE id = '${SWEEP_ROW}' AND message = $1`,
-    turn, counts === null ? "ERROR" : unfinished ? "PARTIAL" : "SUCCESS", counts?.turns ?? null, counts === null ? null : JSON.stringify(counts), alertRead);
-}
-
-/** ¿Hay una falla de la recuperación, de un turno anterior, que la tarea programada todavía no informó? */
-export async function pendingAlert(db: RuntimeDb, turn: string): Promise<boolean> {
-  const rows = await db.$queryRawUnsafe<Array<{ a: boolean }>>(`SELECT (warnings->>'alertPending' = '1') AS a FROM "SyncLog" WHERE id = '${SWEEP_ROW}' AND message = $1`, turn);
-  return rows[0]?.a === true;
+    turn, counts === null ? "ERROR" : unfinished ? "PARTIAL" : "SUCCESS", counts?.turns ?? null, counts === null ? null : JSON.stringify(counts));
 }

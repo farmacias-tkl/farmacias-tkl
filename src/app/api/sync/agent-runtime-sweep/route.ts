@@ -9,8 +9,11 @@
  *  - 503 { status: "unavailable" }   el secreto no está cargado o no sirve (no toca la base)
  *  - 401 (sin cuerpo)                el secreto no coincide (no toca la base)
  *  - 200 { status: "off", ... }      el agente está apagado: no decidió nada
- *  - 200 { status: "ok", pending, ran, turns, failed, purged }
+ *  - 200 { status: "ok", pending, ran, turns, failed, purged, recovered, behind, lostNotesFailed, alert }
+ *  - 200 { status: "busy", alert }   hubo un barrido hace menos de cinco minutos
  *  - 500 { status: "error" }         el tipo de error queda en el registro
+ * `alert`: el aviso de una falla pendiente de confirmación ("identificador.número", opaco) o "". La tarea lo
+ * confirma en POST /api/sync/agent-runtime-sweep/ack.
  * Solo cantidades. No publica nada en Emozion: decide y registra (lib/agent/runtime/production.ts).
  */
 import { NextRequest, NextResponse } from "next/server";
@@ -29,6 +32,10 @@ export async function POST(request: NextRequest) {
       sweep: async (limit) => {
         const [{ prisma }, { sweepPending }] = await Promise.all([import("@/lib/prisma"), import("@/lib/call-center/agent-runtime")]);
         return sweepPending(prisma, enteredAt, limit);
+      },
+      alert: async () => {
+        const [{ prisma }, { sweepAlert }] = await Promise.all([import("@/lib/prisma"), import("@/lib/call-center/agent-runtime")]);
+        return sweepAlert(prisma, enteredAt);
       },
     },
   );
