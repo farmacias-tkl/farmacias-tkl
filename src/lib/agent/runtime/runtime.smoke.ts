@@ -2127,7 +2127,7 @@ async function main() {
       // Entra con margen y se le va el tiempo mientras prepara la cola.
       let gone = false;
       const slow = { $queryRawUnsafe: async (sql: string, ...a: unknown[]) => { const rows = await root.$queryRawUnsafe(sql, ...a); if (/INSERT INTO "SyncLog"/.test(sql)) gone = true; return rows; }, $executeRawUnsafe: (sql: string, ...a: unknown[]) => root.$executeRawUnsafe(sql, ...a), $transaction: (fn: Parameters<RuntimeRoot["$transaction"]>[0]) => root.$transaction(fn) };
-      const late = production({ db: slow as never, enteredAt: new Date(clock.getTime() - 20_000), now: () => new Date(clock.getTime() + (gone ? 5_000 : 0)) });
+      const late = production({ db: slow as never, enteredAt: new Date(clock.getTime() - 15_000), now: () => new Date(clock.getTime() + (gone ? 7_000 : 0)) });
       const first = await sweepOnEvent(late, { limit: 10 });
       assert.equal(first?.pending, 1); assert.equal(first?.ran, 0);
       assert.equal(await sweepOnEvent(production(), { limit: 10 }), null, "no se repite la limpieza ni la recuperación enseguida");
@@ -2204,6 +2204,36 @@ async function main() {
       const st = await state("gm1");
       assert.ok(st.dirtySeq > st.doneSeq, "el segundo sigue pendiente");
       assert.equal(st.failures, 0, "sin intento contado para el segundo");
+    });
+    await check("entra otro mensaje mientras se revalida el primero y el control del segundo falla antes de que gaste: el segundo no pierde un intento", async () => {
+      await settle(); await open("ab1"); await say("ab1", "CUSTOMER", 57, PROMO);
+      let broken = false;
+      const flaky = { $queryRawUnsafe: (sql: string, ...a: unknown[]) => { if (broken && / AS newer\b/.test(sql)) throw new Error("se cortó"); return root.$queryRawUnsafe(sql, ...a); }, $executeRawUnsafe: (sql: string, ...a: unknown[]) => root.$executeRawUnsafe(sql, ...a), $transaction: (fn: Parameters<RuntimeRoot["$transaction"]>[0]) => root.$transaction(fn) };
+      const calls = tapped(async () => {});
+      let b: string | null = null;
+      const worker = { ...workerFor("ab1", production({ db: flaky, model: calls.model })), afterDecide: async () => { if (b === null) { b = await say("ab1", "CUSTOMER", 58, PROMO); broken = true; } } };
+      await runConversation("ab1", worker);
+      assert.ok(b !== null);
+      const st = await state("ab1");
+      assert.ok(st.dirtySeq > st.doneSeq, "el segundo sigue pendiente");
+      assert.equal(st.failures, 0, "sin intento contado para el segundo");
+    });
+    await check("un evento con muy poco margen no toma el turno: la preparación también necesita tiempo", async () => {
+      await settle(); await age(400); const before = await turnRow();
+      // Le quedan 10 ms para empezar una decisión: no alcanza para preparar la cola.
+      assert.equal(await sweepOnEvent(production({ enteredAt: new Date(clock.getTime() - (45_000 - 24_000 - 10)) }), { limit: 10 }), null);
+      assert.equal(await sweepOnSchedule(production({ enteredAt: new Date(clock.getTime() - (45_000 - 24_000 - 10)) }), { limit: 10 }), "busy");
+      assert.deepEqual(await turnRow(), before);
+    });
+    await check("quedan avisos perdidos detrás del lote: el turno queda PARTIAL", async () => {
+      await settle(); await age(400);
+      for (let i = 0; i < 3; i++) { await open(`lot${i}`); const m = await say(`lot${i}`, "CUSTOMER", 58, HOURS, false); await event(`ev-lot${i}`, `lot${i}`, await extOf(m), MARK); }
+      const { recoverLostNotes: recover } = await import("./lost-notes");
+      const r = await recover(db, { maxAgeMinutes: 120, limit: 2 });
+      assert.equal(r.noted, 2); assert.equal(r.more, true, "queda uno detrás del lote");
+      const again = await recover(db, { maxAgeMinutes: 120, limit: 2 });
+      assert.equal(again.noted, 1); assert.equal(again.more, false);
+      await settle();
     });
     await check("sin margen de tiempo no se gasta el turno; apagado por la variable, o fuera de producción, un evento no toca la base", async () => {
       await age(400); const before = await turnRow();

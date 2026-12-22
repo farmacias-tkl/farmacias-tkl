@@ -253,7 +253,7 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
       // Los contextos con que se llamó al modelo en esta vuelta: de ellos sale cuántas llamadas no se pudieron anotar.
       const used: TurnContext[] = [];
       // Lo de este mensaje: desde acá.
-      const since = w.outcomes?.() ?? { sent: 0, failedReads: 0 };
+      let since = w.outcomes?.() ?? { sent: 0, failedReads: 0 };
       const unrecordedOf = () => used.reduce((sum, c) => sum + (c.unrecorded?.() ?? 0), 0);
       // Esta vuelta no guarda su turno. Pero una llamada suya que no se pudo anotar en el consumo queda contada igual.
       const keepCount = async () => {
@@ -354,6 +354,8 @@ export async function runConversation(conversationId: string, w: WorkerDeps): Pr
               if (moved) {
                 // Antes de pagar por un mensaje distinto queda contado su intento: si el proceso muere acá, no vuelve con la tanda entera.
                 attemptOn = trigger;
+                // Lo gastado hasta acá fue por el mensaje anterior: no se le cuenta a este.
+                since = w.outcomes?.() ?? since;
                 if ((await beginAttempt(w.db, conversationId, token, attemptOn)) > MAX_FAILURES) throw new Skipped("ATTEMPTS");
               }
               shot = fresh;

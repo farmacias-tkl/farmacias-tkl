@@ -281,7 +281,7 @@ async function sweepCounting(p: ProductionDeps, options: { limit: number }): Pro
   if (runtimeMode(p.env) !== "apagado") {
     try {
       const r = await recoverLostNotes(p.db, { maxAgeMinutes: mode === "apagado" || !current?.config ? null : current.config.maxAgeMinutes, limit: MARKERS_PER_SWEEP });
-      recovered = r.noted; incomplete = r.stuck > 0;
+      recovered = r.noted; incomplete = r.stuck > 0 || r.more;
     } catch { incomplete = true; console.error("[agent-runtime] no se pudieron mirar los avisos perdidos"); }
   }
   if (mode === "apagado") return { result: { ...NOTHING, purged }, left: 0, incomplete };
@@ -307,6 +307,10 @@ const countsOf = ({ mode: _mode, ...counts }: SweepResult): Record<string, numbe
 
 /** ¿A un pedido que entró en ese momento le queda tiempo para empezar una decisión? */
 export const canStillDecide = (enteredAt: Date, now: Date): boolean => now.getTime() < enteredAt.getTime() + RUN_BUDGET_MS - 2 * CALL_MAX_MS;
+/** Lo que se reserva para preparar un barrido (limpiar, recuperar avisos, armar la cola) antes de la primera decisión. */
+const SWEEP_PREP_MS = 5_000;
+/** ¿A un pedido le queda tiempo para tomar el turno del barrido: preparar y, además, empezar una decisión? */
+const canStillSweep = (enteredAt: Date, now: Date): boolean => canStillDecide(enteredAt, new Date(now.getTime() + SWEEP_PREP_MS));
 
 /**
  * Barre con el turno tomado y deja anotado cómo terminó. Que esa anotación falle no cambia el resultado.
@@ -329,7 +333,7 @@ async function sweepWithTurn(p: ProductionDeps, turn: string, limit: number): Pr
 export async function sweepOnSchedule(p: ProductionDeps, options: { limit: number }): Promise<SweepResult | "busy"> {
   if (runtimeMode(p.env) === "apagado") return sweep(p, options);
   // Igual que un evento: sin margen para decidir, no se toma el turno.
-  if (!canStillDecide(p.enteredAt, p.now())) return "busy";
+  if (!canStillSweep(p.enteredAt, p.now())) return "busy";
   const turn = await claimSweep(p.db, "CRON");
   return turn === null ? "busy" : sweepWithTurn(p, turn, options.limit);
 }
@@ -342,7 +346,7 @@ export async function sweepOnSchedule(p: ProductionDeps, options: { limit: numbe
 export async function sweepOnEvent(p: ProductionDeps, options: { limit: number }): Promise<SweepResult | null> {
   if (runtimeMode(p.env) === "apagado") return null;
   // Sin margen no se toma el turno: lo gastaría sin recuperar nada. Lo toma el evento siguiente.
-  if (!canStillDecide(p.enteredAt, p.now())) return null;
+  if (!canStillSweep(p.enteredAt, p.now())) return null;
   const turn = await claimSweep(p.db, "WEBHOOK");
   return turn === null ? null : sweepWithTurn(p, turn, options.limit);
 }
