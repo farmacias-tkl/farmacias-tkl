@@ -38,7 +38,7 @@ import {
 // r2-config (no r2): el webhook NO debe cargar @aws-sdk/client-s3 (B6.3-C2c).
 import { getR2Config } from "@/lib/integrations/r2-config";
 import { safeErrorCode } from "@/lib/call-center/safe-error";
-import { receivedLogLine } from "@/lib/call-center/webhook-log";
+import { receivedLogLine, signatureSeen } from "@/lib/call-center/webhook-log";
 import { webhookKeyOf } from "@/lib/call-center/webhook-secret";
 import { EMOZION_ACCOUNT_ID, agentWorkOf, runtimeMode } from "@/lib/agent/runtime/trigger";
 import { seenInEventOf } from "@/lib/call-center/agent-seen";
@@ -179,6 +179,8 @@ export async function POST(req: NextRequest, { params }: { params: { secret: str
   if (key === null) return new NextResponse("Not Found", { status: 404 });
 
   // Secret válido → a partir de acá SIEMPRE persistimos y respondemos 200 (salvo fallo de persistencia).
+  // Solo para el registro: si el evento trae la firma de Chatwoot (webhook-log.ts). No se verifica ni cambia nada.
+  const signed = signatureSeen(req.headers);
   const raw = await req.json().catch(() => null);
   const env = raw && typeof raw === "object" ? readEnvelope(raw) : { event: null, accountId: null, conversation: null, message: null };
 
@@ -304,7 +306,7 @@ export async function POST(req: NextRequest, { params }: { params: { secret: str
     });
     eventId = ev.id;
     // Solo códigos y números internos (webhook-log.ts): ni el motivo, ni el identificador del mensaje, ni lo recibido.
-    console.log("[emozion-webhook]", receivedLogLine({ eventId: ev.id, eventType, externalMessageId, status, key }, SUPPORTED_EVENTS));
+    console.log("[emozion-webhook]", receivedLogLine({ eventId: ev.id, eventType, externalMessageId, status, key, signed }, SUPPORTED_EVENTS));
   } catch (e) {
     // No se pudo ni persistir → 5xx para que Emozion reintente (única red de seguridad).
     // B6.3-C2b: código seguro, NUNCA e.message (Prisma incluye los args: payload con PII y

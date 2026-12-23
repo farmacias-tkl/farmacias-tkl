@@ -15,6 +15,32 @@ export interface ReceivedEvent {
   status: "RECEIVED" | "IGNORED" | "ERROR";
   /** Con cuál de los secretos llegó (webhook-secret.ts): la palabra, nunca el valor. */
   key: WebhookKey;
+  /** Si llegó la firma de Chatwoot (signatureSeen): solo si estaba y con qué forma, nunca su valor. */
+  signed: SignatureSeen;
+}
+
+/**
+ * La firma de Chatwoot (23/12), SOLO INFORMATIVA: dice si el evento la trae, para saber si Emozion firma los envíos.
+ * No se verifica, no se rechaza nada por ella y no se guarda: va solo a la línea del registro.
+ *
+ * Chatwoot manda `X-Chatwoot-Signature` ("sha256=" y 64 hexadecimales) y `X-Chatwoot-Timestamp` (la hora en segundos).
+ * De cada uno se registra "presente" (con esa forma), "otro formato" (llegó con otra cosa) o "ausente". Nunca el
+ * valor, ni la hora. Un encabezado que no se puede leer cuenta como ausente: esto nunca corta la ingesta.
+ */
+export type Presence = "presente" | "otro formato" | "ausente";
+export interface SignatureSeen { signature: Presence; signatureTime: Presence }
+
+const SIGNATURE_FORM = /^sha256=[0-9a-f]{64}$/i;
+const TIME_FORM = /^[0-9]{9,11}$/;
+
+export function signatureSeen(headers: { get(name: string): string | null }): SignatureSeen {
+  const presence = (name: string, form: RegExp): Presence => {
+    try {
+      const v = headers.get(name);
+      return v === null ? "ausente" : form.test(v.trim()) ? "presente" : "otro formato";
+    } catch { return "ausente"; }
+  };
+  return { signature: presence("x-chatwoot-signature", SIGNATURE_FORM), signatureTime: presence("x-chatwoot-timestamp", TIME_FORM) };
 }
 
 export function receivedLogLine(e: ReceivedEvent, knownTypes: readonly string[]): string {
@@ -24,5 +50,7 @@ export function receivedLogLine(e: ReceivedEvent, knownTypes: readonly string[])
     hasMessageId: e.externalMessageId !== null,
     status: e.status,
     key: e.key,
+    signature: e.signed.signature,
+    signatureTime: e.signed.signatureTime,
   });
 }
