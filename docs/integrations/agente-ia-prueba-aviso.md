@@ -54,6 +54,16 @@ RETURNING s.id;
 
 No toca ninguna conversación, mensaje, evento ni dato de clientes.
 
+## Dos confirmaciones distintas
+
+- **Confirmación técnica (paso 5).** La tarea de GitHub recibió el aviso y lo confirmó a la plataforma,
+  y la fila queda en `SUCCESS`. Prueba que la tarea vio la falla. **No prueba que alguien se enteró.**
+- **Recepción del correo (paso 7).** Dirección ve el correo de GitHub en su bandeja, con la hora. Es la
+  única prueba de que el aviso llega a una persona.
+
+La prueba se aprueba solo con las dos. Que GitHub registre la corrida en falla, o que el aviso quede
+retirado, no alcanza.
+
 ## Pasos
 
 | # | Qué | Resultado esperado |
