@@ -2360,6 +2360,25 @@ async function main() {
       assert.equal(await currentAlert(root), token);
       assert.equal(await ackAlert(root, token), "acked");
     });
+    await check("el recuadro de Operación lee el turno y el aviso tal como quedan en la base, sin escribir nada", async () => {
+      const { loadSweepPanel, sweepPanel } = await import("./sweep-panel");
+      const { raiseAlert, ackAlert } = await import("./sweep-alert");
+      await age(400); const turn = await claimSweep(root, "CRON", 300); assert.ok(turn);
+      await finishSweep(root, turn, { pending: 2, ran: 1, turns: 1, failed: 1, purged: 0, recovered: 0, behind: 0, left: 1 }, true);
+      const first = await raiseAlert(root, "CRON"); await raiseAlert(root, "WEBHOOK");
+      const snapshot = async () => q<{ s: string }>(`SELECT string_agg(id || status::text || coalesce(message, '') || coalesce("rowsProcessed"::text, '') || "createdAt"::text, '|' ORDER BY id) AS s FROM "SyncLog" WHERE id IN ('${SWEEP_ROW}', 'agent-runtime-alert')`);
+      const before = await snapshot();
+      const read = await loadSweepPanel(root);
+      assert.deepEqual(await snapshot(), before, "leer no cambia nada");
+      assert.equal(read.sweep?.by, "CRON"); assert.equal(read.sweep?.status, "PARTIAL"); assert.ok(read.sweep?.durationMs !== null);
+      assert.equal(read.sweep?.counts?.failed, 1); assert.equal(read.sweep?.counts?.left, 1);
+      assert.equal(read.alert?.pending, true); assert.equal(read.alert?.count, 2, "dos fallas sin confirmar");
+      assert.ok(read.sweep!.startedAt instanceof Date && Math.abs(read.sweep!.startedAt.getTime() - Date.now()) < 10 * 60_000, "la hora llega en UTC, como la guarda la base");
+      const v = sweepPanel({ envMode: "sombra", effective: "sombra", ...read, now: new Date() });
+      assert.equal(v.level, "atencion"); assert.equal(v.sweep?.origin, "Tarea programada (GitHub)"); assert.equal(v.alert.count, 2);
+      assert.equal(await ackAlert(root, `${first.split(".")[0]}.2`), "acked");
+      assert.equal((await loadSweepPanel(root)).alert?.pending, false, "confirmado deja de contar");
+    });
     await check("un evento con muy poco margen no toma el turno: la preparación también necesita tiempo", async () => {
       await settle(); await age(400); const before = await turnRow();
       // Le quedan 10 ms para empezar una decisión: no alcanza para preparar la cola.

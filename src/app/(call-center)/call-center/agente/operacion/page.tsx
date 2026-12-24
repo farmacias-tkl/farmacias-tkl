@@ -8,6 +8,7 @@ import { CONFIG_TOPICS, DEFAULT_RUNTIME_CONFIG, EMOZION_ACCOUNT_ID, effectiveMod
 import { loadCurrentConfig, recentTurns, turnTotals, type CurrentConfig, type TurnRow } from "@/lib/agent/runtime/config-store";
 import { SKIP_TEXT } from "@/lib/agent/runtime/skip-text";
 import { runtimeMode } from "@/lib/agent/runtime/trigger";
+import { loadSweepPanel, sweepPanel, type Level, type PanelView } from "@/lib/agent/runtime/sweep-panel";
 import { ACTION_LABELS, REASON_LABELS } from "@/lib/agent/try/display";
 import { loadLeakClearance } from "@/lib/agent/eval/assemble";
 import ConfigForm from "./ConfigForm";
@@ -25,6 +26,38 @@ const CHECK_TEXT: Record<string, string> = { ...SKIP_TEXT, HUMAN_ASSIGNED: "Una 
 const usd = (microUsd: number) => `USD ${(microUsd / 1_000_000).toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const when = new Intl.DateTimeFormat("es-AR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", timeZone: "America/Argentina/Buenos_Aires" });
 const label = (map: Readonly<Record<string, string>>, key: string | null) => (key === null ? "—" : Object.hasOwn(map, key) ? map[key] : key);
+
+const hhmm = new Intl.DateTimeFormat("es-AR", { hour: "2-digit", minute: "2-digit", timeZone: "America/Argentina/Buenos_Aires" });
+const LEVEL_STYLE: Record<Level, { box: string; dot: string; word: string }> = {
+  ok: { box: "border-green-200 bg-green-50", dot: "bg-green-600", word: "Bien" },
+  info: { box: "border-gray-200 bg-gray-50", dot: "bg-gray-400", word: "Información" },
+  atencion: { box: "border-amber-300 bg-amber-50", dot: "bg-amber-500", word: "Atención" },
+  problema: { box: "border-red-300 bg-red-50", dot: "bg-red-600", word: "Problema" },
+};
+
+// El procesamiento del agente: último barrido y fallas pendientes de confirmación (sweep-panel.ts). Solo lectura.
+function SweepBox({ v }: { v: PanelView | null }) {
+  if (v === null) return <p className="mt-2 text-sm text-gray-500">No se pudo leer el estado del barrido.</p>;
+  const style = LEVEL_STYLE[v.level];
+  return (
+    <>
+      <div className={`mt-3 rounded-md border p-3 ${style.box}`} role="status">
+        <p className="flex items-center gap-2 text-sm font-medium text-gray-900">
+          <span className={`inline-block h-2.5 w-2.5 rounded-full ${style.dot}`} aria-hidden="true" />
+          <span>{style.word}: {v.title}</span>
+        </p>
+        {v.reasons.length > 0 && <ul className="mt-1 list-disc pl-6 text-xs text-gray-800">{v.reasons.map((r) => <li key={r}>{r}</li>)}</ul>}
+      </div>
+      <dl className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-5">
+        <div><dt className="text-xs text-gray-500">Último barrido</dt><dd className="text-sm font-medium tabular-nums text-gray-900">{v.sweep === null ? "—" : `${hhmm.format(v.sweep.startedAt)} (hace ${v.sweep.minutesAgo} min)`}</dd></div>
+        <div><dt className="text-xs text-gray-500">Lo pidió</dt><dd className="text-sm font-medium text-gray-900">{v.sweep?.origin ?? "—"}</dd></div>
+        <div><dt className="text-xs text-gray-500">Resultado</dt><dd className="text-sm font-medium text-gray-900">{v.sweep === null ? "—" : `${v.sweep.result}${v.sweep.seconds !== null ? ` · ${v.sweep.seconds.toLocaleString("es-AR")} s` : ""}`}</dd></div>
+        <div><dt className="text-xs text-gray-500">Fallas sin confirmar</dt><dd className="text-sm font-medium tabular-nums text-gray-900">{v.alert.count}</dd></div>
+        <div><dt className="text-xs text-gray-500">Última falla registrada</dt><dd className="text-sm font-medium tabular-nums text-gray-900">{v.alert.lastAt === null ? "—" : when.format(v.alert.lastAt)}</dd></div>
+      </dl>
+    </>
+  );
+}
 
 function Turn({ t }: { t: TurnRow }) {
   const why = t.status === "FALLO" ? `Código: ${t.failure ?? "—"}` : t.status === "DESCARTADO" ? label(CHECK_TEXT, t.checkReason) : label(REASON_LABELS, t.reason);
@@ -77,6 +110,12 @@ export default async function AgentOperationPage() {
   }
   const config = current?.config ?? null;
   const effective = effectiveMode(envMode, config);
+  // El barrido se lee aparte: si falla, el resto de la pantalla se muestra igual.
+  let sweepView: PanelView | null = null;
+  if (ready) {
+    try { sweepView = sweepPanel({ envMode, effective, ...(await loadSweepPanel(prisma as unknown as Parameters<typeof loadSweepPanel>[0])), now }); }
+    catch { console.error("[agente] no se pudo leer el estado del barrido"); }
+  }
   const decided = totals.reduce((sum, r) => sum + r.n, 0);
   const count = (pick: (r: (typeof totals)[number]) => boolean) => totals.filter(pick).reduce((sum, r) => sum + r.n, 0);
 
@@ -111,6 +150,14 @@ export default async function AgentOperationPage() {
                 {envMode === "apagado" ? " El interruptor del servidor está apagado; la configuración sola no lo prende." : current === null || config === null ? " No hay una configuración válida guardada." : ""}
               </p>
             )}
+          </section>
+
+          <section className="mt-6 rounded-lg border border-gray-200 bg-white p-4">
+            <h2 className="text-sm font-semibold text-gray-800">Procesamiento</h2>
+            <p className="mt-1 text-xs text-gray-500">
+              El barrido retoma lo pendiente cada cinco minutos como máximo: lo piden los eventos de Emozion y la tarea programada de GitHub, que puede demorarse.
+            </p>
+            <SweepBox v={sweepView} />
           </section>
 
           <section className="mt-6 rounded-lg border border-gray-200 bg-white p-4">
