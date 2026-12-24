@@ -48,16 +48,41 @@ segundo, las decisiones.
 
 ## C8: presencia de la firma
 
-La firma no se guarda en la base: va solo a la línea `[emozion-webhook]` de los registros de Vercel,
-que se conservan una hora. En cada línea figuran `"signature"` y `"signatureTime"`, cada uno con el
-valor `"presente"`, `"otro formato"` o `"ausente"`.
+Tres cosas distintas, que no hay que mezclar:
 
-Se cuentan las líneas de la última hora en horario hábil, con su valor, y nada más.
+1. **Presencia de los encabezados:** si el evento trae `X-Chatwoot-Signature` y `X-Chatwoot-Timestamp`.
+2. **Formato esperado:** si traen la forma de Chatwoot (`sha256=` y 64 hexadecimales; una hora Unix en
+   segundos). Lo registra el grupo A como `"presente"`, `"otro formato"` o `"ausente"`, en los campos
+   `"signature"` y `"signatureTime"` de la línea `[emozion-webhook]`. Nunca el valor.
+3. **Autenticidad:** que la firma corresponda a la clave de Emozion y al cuerpo recibido. **Hoy no se
+   comprueba.** Es un paso posterior, antes de habilitar publicaciones, con la clave que carga Dirección.
 
-- **Las primeras 24 horas después del despliegue del grupo A** sirven para saber si Emozion firma.
-  Si todas dicen "presente", firma. Si todas dicen "ausente", no firma, aunque el formulario
-  muestre la clave.
-- **Si firma:** desde ahí, cualquier "ausente" u "otro formato" es una alerta (criterio 6).
+Que algo diga "presente" no prueba que el evento sea auténtico: solo que trae algo con la forma correcta.
+
+### Medición después del despliegue del grupo A
+
+Los registros de Vercel duran una hora, y la presencia no se guarda en la base: una consulta al final
+del día solo ve la última hora. Por eso la medición se hace con **controles horarios**, cada uno sobre
+la hora anterior, contando cuántas líneas dicen cada valor:
+
+- **Sábado 26**, desde el despliegue: un control por hora mientras haya tráfico.
+- **Lunes 28**, de 9 a 13: un control por hora (cuatro horas de tráfico alto).
+- **Criterio:** al menos seis horas controladas en dos días distintos, con 300 eventos o más en total.
+  Si todas las líneas dicen "presente" en los dos campos, Emozion firma. Si todas dicen "ausente", no
+  firma, aunque el formulario muestre la clave. Una mezcla es un hallazgo en sí y se informa.
+
+Alcanza con muestras porque firmar o no es una configuración de Emozion: no cambia de una hora a otra.
+Las 24 horas completas no son un requisito para la sombra (la sombra no publica); sí lo será la
+verificación de autenticidad antes de publicar.
+
+**Si se quiere el conteo de las 24 horas completas** (no hace falta para el 28/12): un contador por día
+en la tabla de sincronizaciones, con tres números (presente, otro formato, ausente) y sin ningún valor.
+No cambia la estructura de la base, pero agrega una escritura por evento (unas 11.000 por día) en el
+camino del webhook, protegida para que una falla no afecte la ingesta. Estimado: una hora y media con
+pruebas. Queda propuesto para enero.
+
+- **Si firma:** desde ahí, cualquier "ausente" u "otro formato" es una alerta (criterio 6), y se prepara
+  el plan de verificación de autenticidad con la clave de Emozion antes de habilitar publicaciones.
 - **Si no firma:** C8 no da ninguna señal y la verificación de la firma queda descartada.
 
 ## Riesgo de un evento falso en una conversación existente
@@ -76,3 +101,13 @@ contexto que lee el agente.
 - **Lo que detectan estos controles:** C4 y C5 encuentran duplicados y horas que no cuadran. Un
   evento falso bien armado, con el secreto vigente y sin firma, no se distingue de uno real. Ese es
   el riesgo que queda.
+
+## Mejoras pendientes para enero
+
+- **Contador diario de recuperaciones por origen:** cuántas conversaciones recuperó el barrido pedido por
+  un evento y cuántas el de la tarea programada, cuánto tardó cada recuperación, cuántos avisos se
+  descartaron por viejos y el historial de fallas con su tiempo hasta la confirmación. Hoy el turno del
+  barrido se pisa cada vez y no guarda esa historia. Propuesta: una fila por día y por origen en la tabla
+  de sincronizaciones, sin cambiar la estructura de la base.
+- **Conteo de 24 horas de la presencia de la firma** (ver C8).
+- **Eventos «Mensaje actualizado» y «Estado de entrega»:** evaluar si conviene suscribirlos.

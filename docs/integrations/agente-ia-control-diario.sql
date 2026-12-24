@@ -89,3 +89,16 @@ SELECT (SELECT count(*) FROM "AgentAction" a, ayer WHERE a."createdAt" >= ayer.d
 -- C8. Presencia de la firma de Chatwoot: no está en la base (se registra solo en los registros de Vercel, que se
 -- guardan una hora). Se cuenta con la búsqueda de registros del webhook de la última hora: cuántas líneas
 -- "[emozion-webhook]" dicen "signature":"presente", "otro formato" y "ausente". Ver agente-ia-control-diario.md.
+
+-- R1. Control de la rotación del secreto del webhook: cada 15 minutos, sobre los 15 minutos anteriores, contra el
+-- mismo tramo de una y dos semanas antes. El uso de cada secreto ("key":"vigente" o "nuevo") no está en la base:
+-- se cuenta en los registros de Vercel del mismo tramo (emozion-rotacion-secreto.md, controles del paso 6).
+WITH t AS (SELECT timezone('utc', now()) AS hasta),
+v AS (SELECT k AS semanas_antes, t.hasta - k * interval '7 days' AS hasta FROM t, generate_series(0, 2) k)
+SELECT v.semanas_antes,
+       (SELECT count(*) FROM "WebhookEvent" w WHERE w."receivedAt" > v.hasta - interval '15 minutes' AND w."receivedAt" <= v.hasta) AS recibidos,
+       (SELECT count(*) FROM "WebhookEvent" w WHERE w."receivedAt" > v.hasta - interval '15 minutes' AND w."receivedAt" <= v.hasta AND w.status = 'PROCESSED') AS procesados,
+       (SELECT count(*) FROM "WebhookEvent" w WHERE w."receivedAt" > v.hasta - interval '15 minutes' AND w."receivedAt" <= v.hasta AND w.status = 'ERROR') AS errores,
+       (SELECT count(*) FROM "WebhookEvent" w WHERE w."receivedAt" > v.hasta - interval '15 minutes' AND w."receivedAt" <= v.hasta AND w.status = 'RECEIVED' AND w."receivedAt" < (SELECT hasta FROM t) - interval '2 minutes') AS pendientes,
+       (SELECT count(*) FROM "ConversationMessage" m WHERE m."createdAt" > v.hasta - interval '15 minutes' AND m."createdAt" <= v.hasta) AS mensajes_guardados
+FROM v ORDER BY v.semanas_antes;

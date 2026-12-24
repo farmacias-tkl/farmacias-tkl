@@ -25,16 +25,40 @@ que no vale se pierde. Por eso primero se acepta el nuevo y recién después se 
 | # | Quién | Qué | Cómo se comprueba | Vuelta atrás |
 |---|---|---|---|---|
 | 1 **(A)** | Quien asiste | Desplegar el receptor que acepta dos secretos, sin cargar todavía el nuevo | Los eventos siguen entrando y procesándose; en los registros, `"key":"vigente"` | Volver al despliegue anterior |
-| 2 | Dirección | Generar el nuevo en su computadora (abajo). Queda solo en el portapapeles | — | — |
-| 3 **(A)** | Dirección | Cargar en Vercel, producción, `EMOZION_WEBHOOK_SECRET_NEXT`, marcada como sensible, y volver a desplegar el mismo commit | La variable figura; los eventos siguen entrando con `"key":"vigente"` | Borrar la variable y volver al despliegue del paso 1 |
+| 2 | Dirección | **Antes de cambiar nada**, guardar en su gestor de contraseñas el secreto **viejo** y el **nuevo**. El viejo se copia del tramo final de la dirección del webhook en Emozion: en Vercel `EMOZION_WEBHOOK_SECRET` es sensible y su valor no se puede leer. El nuevo se genera en su computadora (abajo) y queda solo en el portapapeles hasta guardarlo | Comprobar, sin mostrarlos, que los dos son distintos y que el nuevo tiene la forma que acepta el receptor (abajo) | — |
+| 3 **(A)** | Dirección | Cargar en Vercel, producción, `EMOZION_WEBHOOK_SECRET_NEXT`, marcada como sensible, y volver a desplegar el mismo commit (Redeploy) | La variable figura; los eventos siguen entrando con `"key":"vigente"`. **Anotar el identificador del despliegue nuevo** (`dpl_…`): acepta los dos secretos y es el punto de vuelta atrás | Borrar la variable y volver al despliegue del paso 1 |
 | 4 | Dirección | Probar tres direcciones sin mandar ningún evento (abajo): una inventada, la vieja y la nueva | La inventada contesta **404**; la vieja y la nueva, **405**. Si la inventada contesta 405, está atendiendo el receptor anterior, que no distingue: la prueba no vale y no hay que seguir. Si la nueva contesta 404, no quedó bien cargada | — |
-| 5 **(A)** | Dirección, o Emozion a su pedido | Editar la dirección del webhook en Emozion: cambia solo el tramo final | En uno o dos minutos los eventos llegan con `"key":"nuevo"`, al ritmo de antes, sin 404 y sin pendientes | **Volver a poner la dirección vieja en Emozion.** Sigue valiendo: no se pierde nada |
-| 6 | Quien asiste | Esperar dos horas de horario hábil sin ningún evento con `"key":"vigente"` | Conteo en los registros, y mensajes guardados contra eventos recibidos en la base | La del paso 5 |
-| 7 **(A)** | Dirección | Antes de empezar, copiar el valor viejo a su gestor de contraseñas: hace falta solo si hay que volver atrás. Se borra siete días después de este paso, si en ese tiempo no hubo vuelta atrás; desde entonces no se vuelve al viejo (abajo). Retirar el viejo: en Vercel, poner el valor nuevo en `EMOZION_WEBHOOK_SECRET`, borrar `EMOZION_WEBHOOK_SECRET_NEXT` y volver a desplegar | Los eventos llegan con `"key":"vigente"`; la dirección vieja y una inventada contestan **404**, y la nueva **405**. Las direcciones propias de despliegues anteriores (las que Vercel da a cada uno) también pueden aceptar el viejo: confirmar que estén protegidas por la autenticación de Vercel. El despliegue del paso 3 se conserva, protegido y sin borrar, durante los siete días: es la vuelta atrás. Los demás anteriores se pueden retirar; el del paso 3, recién al vencer el plazo | Volver al despliegue del paso 3, que acepta los dos. **No** poner la dirección vieja en Emozion antes de eso: ya no vale |
+| 5 **(A)** | Dirección | Editar la dirección del webhook en Emozion: cambia solo el tramo final. No se tocan la clave secreta (de firma), las suscripciones ni otros webhooks | En uno o dos minutos los eventos llegan con `"key":"nuevo"`, al ritmo de antes, sin 404 y sin pendientes | **Volver a poner la dirección vieja en Emozion.** Sigue valiendo: no se pierde nada |
+| 6 | Quien asiste | Controles cada 15 minutos durante las dos horas completas posteriores al paso 5, con tráfico (abajo) | Ningún evento con `"key":"vigente"` en las dos horas, y los controles de cada corte sin novedades | La del paso 5 |
+| 7 **(A)** | Dirección | Solo si el paso 6 terminó bien y con tráfico. Retirar el viejo: en Vercel, poner el valor nuevo (del gestor) en `EMOZION_WEBHOOK_SECRET`, borrar `EMOZION_WEBHOOK_SECRET_NEXT` y volver a desplegar. El valor viejo se borra del gestor siete días después de este paso, si en ese tiempo no hubo vuelta atrás; desde entonces no se vuelve al viejo (abajo) | La dirección vieja y una inventada contestan **404**, y la nueva **405**. Después del despliegue definitivo, los eventos reales siguen entrando y procesándose, con `"key":"vigente"` (ahora el vigente es el nuevo). Las direcciones propias de despliegues anteriores (las que Vercel da a cada uno) también pueden aceptar el viejo: confirmar que estén protegidas por la autenticación de Vercel. El despliegue del paso 3 se conserva, protegido y sin borrar, durante los siete días: es la vuelta atrás | Volver al despliegue del paso 3, que acepta los dos. **No** poner la dirección vieja en Emozion antes de eso: ya no vale |
 
 **Cuidado con volver a un despliegue anterior.** Cada despliegue guarda las variables con las que se hizo.
 Después del paso 5, volver a uno anterior al paso 3 deja afuera la dirección nueva y **se pierden eventos**.
 Desde ese momento, el despliegue más viejo al que se puede volver es el del paso 3.
+
+## Controles del paso 6 (cada 15 minutos, dos horas)
+
+Vercel guarda una hora de registros: con un control cada 15 minutos ningún tramo queda sin mirar. En cada corte,
+sobre los 15 minutos anteriores y sin mostrar valores:
+
+- **Eventos recibidos** y **procesados** en la base, comparados con el mismo tramo de días anteriores.
+- **Errores** y **pendientes** (recibidos sin procesar con más de dos minutos).
+- **Mensajes guardados** en ese tramo.
+- **Uso de cada secreto** en los registros: cantidad con `"key":"nuevo"` y con `"key":"vigente"`. Desde el paso 5,
+  `vigente` tiene que ser cero.
+- Ningún POST del webhook contestado con 404.
+
+Si el paso 6 no termina bien, o no hubo tráfico suficiente, el paso 7 se posterga al siguiente día hábil a las
+9:00, repitiendo antes los controles que faltaron. Mientras tanto valen los dos secretos y no se pierde nada.
+
+## Si el secreto viejo sigue habilitado al desplegar otra versión
+
+Las variables son del proyecto: un despliegue nuevo hecho antes del paso 7 lleva las dos (`EMOZION_WEBHOOK_SECRET`
+y `EMOZION_WEBHOOK_SECRET_NEXT`). Antes de ese despliegue, confirmar que las dos siguen en Vercel. Después,
+repetir el control de tres direcciones del paso 4 sobre él (inventada 404, vieja y nueva 405).
+
+La vuelta atrás de ese despliegue es el del paso 3, que también acepta las dos. Cuando después se haga el paso 7,
+su vuelta atrás pasa a ser ese despliegue nuevo, que también acepta las dos; se conservan los dos durante los siete días.
 
 ## Generar el secreto (PowerShell, no lo muestra)
 
@@ -43,6 +67,20 @@ $b = New-Object byte[] 32
 [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
 Set-Clipboard (($b | ForEach-Object { $_.ToString('x2') }) -join '')
 Remove-Variable b
+```
+
+## Comprobar que los dos secretos son distintos (PowerShell, no los muestra)
+
+Pide los dos sin mostrarlos y escribe solo el resultado.
+
+```powershell
+$a = Read-Host 'Secreto viejo' -AsSecureString
+$b = Read-Host 'Secreto nuevo' -AsSecureString
+$va = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($a))
+$vb = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($b))
+if ($va -ceq $vb) { 'IGUALES: no seguir' } else { 'Distintos' }
+if ($vb -cmatch '^[A-Za-z0-9_-]{32,}$') { 'El nuevo tiene la forma correcta' } else { 'El nuevo NO tiene la forma correcta: no seguir' }
+Remove-Variable a, b, va, vb
 ```
 
 ## Probar una dirección sin mandar eventos
