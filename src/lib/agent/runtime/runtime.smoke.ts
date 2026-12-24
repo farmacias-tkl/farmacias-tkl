@@ -2462,50 +2462,141 @@ async function main() {
       await action("ok1", "nota", "sugerencias");
       await assert.rejects(x(`INSERT INTO "AgentAction" (id, "turnId", "conversationId", kind, mode, "dedupeKey", status) VALUES ('ok1-bis', 't-sugerencias', 'a', 'nota', 'sugerencias', 'ok1', 'prepared')`), /dedupeKey|Unique|23505/i);
     });
-    await check("modo redactado en sombra: entiende, redacta con un reintento y verifica; cada llamada queda registrada como sombra, y no se publica ni se anota nada", async () => {
-      await saveCfg(db, shadowConfig({ replyStyle: "redactado", dailyCapMicroUsd: 50_000_000 }), "u-1");
-      const { readSafeText } = await import("../core/pii-filter");
-      const tasks: string[] = [];
+    // El modelo del modo redactado, guionado. `texts`: lo que devuelve cada redacción, en orden (la última se repite).
+    // `after`: corre después de cada llamada, con el número de llamada y la tarea, para cambiar la conversación en el medio.
+    const BAD = "Hoy TKL Inventada A abre las 25 horas, {h1}.", GOOD = "Hoy TKL Inventada A abre {h1}.";
+    const redacted = (texts: readonly string[], after: (calls: number, task: string) => Promise<void> = async () => {}) => {
+      const out = { tasks: [] as string[] };
       let composed = 0;
-      // El modelo del modo redactado, guionado: la primera redacción no pasa una regla, la segunda sí.
-      const redactedModel = (conversationId: string, record: (call: never) => Promise<void>) => {
+      const model = (conversationId: string, record: (call: never) => Promise<void>) => {
         const logged = <I, O>(task: string, call: (i: I) => O) => async (i: I) => {
-          tasks.push(task);
-          const out = call(i);
+          out.tasks.push(task);
+          const r = call(i);
           await record({ conversationId, task, model: "claude-prueba", result: "ok", failure: null, inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, ms: 1 } as never);
-          return out;
+          await after(out.tasks.length, task);
+          return r;
         };
         const never = () => { throw new Error("el modo redactado no usa esta tarea"); };
         return {
-          classify: never, draft: never, extract: never,
+          classify: never, draft: never,
+          // Lee el pedido igual que el modelo de las pruebas de la ficha: si el cliente pide el jarabe inventado, hay pedido y, con él, nota.
+          extract: logged("extract", (i: ExtractInput) => ({ ok: true, usage: null, value: reads(i) })),
           understand: logged("understand", (i: { places?: Array<{ id: string; name: unknown }> }) => ({ ok: true, usage: null, value: { intent: "consulta", matter: null, more: false, queries: [{ kind: "horarios", days: [], product: false, services: [], place: (i.places ?? []).find((pl) => readSafeText(pl.name as never) === "Inventada A")?.id ?? null }] } })),
-          compose: logged("compose", () => ({ ok: true, usage: null, value: { sentences: [{ text: ++composed === 1 ? "Hoy TKL Inventada A abre las 25 horas, {h1}." : "Hoy TKL Inventada A abre {h1}.", facts: ["h1"] }], unanswered: [] } })),
+          compose: logged("compose", () => ({ ok: true, usage: null, value: { sentences: [{ text: texts[Math.min(composed++, texts.length - 1)], facts: ["h1"] }], unanswered: [] } })),
           verify: logged("verify", () => ({ ok: true, usage: null, value: { supported: true } })),
         } as unknown as AgentModel;
       };
+      return { out, model };
+    };
+    const actions = (id: string) => n(`SELECT count(*) AS n FROM "AgentAction" WHERE "conversationId" = $1`, id);
+    await check("modo redactado en sombra: entiende, redacta con un reintento y verifica; responde con el texto final y la revisión lo mantiene; cada llamada queda registrada como sombra, y no se publica ni se anota nada", async () => {
+      await saveCfg(db, shadowConfig({ replyStyle: "redactado", dailyCapMicroUsd: 50_000_000 }), "u-1");
+      const m = redacted([BAD, GOOD]);
       await open("rd1"); await say("rd1", "CUSTOMER", 58, HOURS);
-      await runConversation("rd1", workerFor("rd1", production({ model: redactedModel })));
+      await runConversation("rd1", workerFor("rd1", production({ model: m.model })));
       const t = await turns("rd1");
       assert.equal(t.length, 1, JSON.stringify(t)); assert.equal(t[0].mode, "sombra"); assert.equal(t[0].status, "DECIDIDO", JSON.stringify(t[0]));
-      assert.deepEqual(tasks, ["understand", "compose", "compose", "verify"], "con el reintento");
+      // Decidir no alcanza: tiene que ser una respuesta, con su texto final, y la revisión de antes de guardar la mantiene.
+      assert.equal(t[0].action, "reply"); assert.ok(t[0].text !== null && t[0].text.includes("Inventada A"), "texto final"); assert.equal(t[0].checkAction, "keep");
+      assert.ok(!t[0].text!.includes("25 horas"), "el texto final es el del reintento");
+      assert.deepEqual(m.out.tasks, ["understand", "compose", "compose", "verify"], "con el reintento");
       const calls = await q<{ task: string; source: string | null }>(`SELECT task, source FROM "AgentModelCall" WHERE "conversationId" = 'rd1' ORDER BY "createdAt", id`);
       assert.deepEqual(calls.map((c) => c.task).sort(), ["compose", "compose", "understand", "verify"], "el reintento también queda registrado");
       assert.ok(calls.every((c) => c.source === "sombra"));
-      assert.equal(await n(`SELECT count(*) AS n FROM "AgentAction" WHERE "conversationId" = 'rd1'`), 0, "nada publicado");
+      assert.equal(await actions("rd1"), 0, "nada publicado");
       assert.equal(t[0].note, null, "sin nota interna");
       assert.equal((await state("rd1")).stored, null);
       // La frase rechazada es para Probar: en la decisión guardada queda solo la regla (22/12).
       const [saved] = await q<{ d: string }>(`SELECT "decision"::text AS d FROM "AgentTurn" WHERE "conversationId" = 'rd1'`);
       assert.ok(!saved.d.includes("25 horas") && !saved.d.includes("sentence"), "sin la frase rechazada");
       assert.deepEqual((JSON.parse(saved.d) as { verification: { rejections: Array<{ rule: unknown }> } }).verification.rejections.map((r) => typeof r.rule), ["string"]);
-      // El tope del día reserva lo máximo de una decisión redactada, con su reintento: sin ese margen, no sale nada al modelo.
-      await saveCfg(db, shadowConfig({ replyStyle: "redactado", dailyCapMicroUsd: worstTurnMicroUsd(undefined, "redactado") - 1 }), "u-1");
-      tasks.length = 0;
-      await open("rd2"); await say("rd2", "CUSTOMER", 58, HOURS);
-      await runConversation("rd2", workerFor("rd2", production({ model: redactedModel })));
-      const cut = await turns("rd2");
-      assert.equal(cut.length, 1); assert.equal(cut[0].status, "DESCARTADO"); assert.equal(cut[0].checkReason, "BUDGET");
-      assert.deepEqual(tasks, [], "ninguna llamada");
+    });
+    await check("modo redactado: si el reintento tampoco pasa la regla, pasa a una persona, no se verifica, y ninguna de las dos frases rechazadas queda guardada", async () => {
+      await saveCfg(db, shadowConfig({ replyStyle: "redactado", dailyCapMicroUsd: 50_000_000 }), "u-1");
+      const m = redacted([BAD]);
+      await open("rd3"); await say("rd3", "CUSTOMER", 58, HOURS);
+      await runConversation("rd3", workerFor("rd3", production({ model: m.model })));
+      assert.deepEqual(m.out.tasks, ["understand", "compose", "compose"], "dos redacciones y ninguna segunda lectura");
+      const t = await turns("rd3");
+      assert.equal(t.length, 1, JSON.stringify(t)); assert.equal(t[0].status, "DECIDIDO"); assert.equal(t[0].reason, "DRAFT_REJECTED");
+      // Lo único que queda para el cliente es el aviso de que lo atiende una persona.
+      assert.equal(t[0].text, "Un compañero del equipo te responde en breve.");
+      const [saved] = await q<{ all: string }>(`SELECT row_to_json(a)::text AS all FROM "AgentTurn" a WHERE "conversationId" = 'rd3'`);
+      assert.ok(!saved.all.includes("25 horas") && !saved.all.includes("sentence"), "ninguna frase rechazada, en ninguna columna");
+      assert.equal(await actions("rd3"), 0, "nada publicado");
+    });
+    // Un pedido deja una nota: la ficha para el equipo. En sombra se guarda en la decisión como hipotética y no se publica.
+    const ORDER = "Quiero un jarabe inventado";
+    await check("modo redactado: un pedido deja la nota hipotética en la decisión, y no se publica nada (la comparación de las pruebas que siguen)", async () => {
+      await saveCfg(db, shadowConfig({ replyStyle: "redactado", dailyCapMicroUsd: 50_000_000 }), "u-1");
+      const m = redacted([GOOD]);
+      await open("rdn"); await say("rdn", "CUSTOMER", 58, ORDER);
+      await runConversation("rdn", workerFor("rdn", production({ model: m.model })));
+      const t = await turns("rdn");
+      assert.equal(t.length, 1, JSON.stringify(t)); assert.equal(t[0].status, "DECIDIDO", JSON.stringify(t[0]));
+      assert.ok(t[0].note !== null && /jarabe inventado/i.test(t[0].note), "nota hipotética con la ficha");
+      assert.deepEqual(m.out.tasks, ["extract"], "lee el pedido y pregunta la modalidad, sin redactar");
+      assert.equal(await actions("rdn"), 0, "en sombra la nota no se publica");
+    });
+    // El mismo pedido y, mientras se lee, aparece una persona o la pausa: la revisión de antes de guardar descarta la decisión.
+    // Que no haya acciones no prueba nada por sí solo, porque la sombra nunca publica: lo que prueba es que la nota hipotética
+    // tampoco quede en la decisión. El texto hipotético sí queda, como en Actual: es para medir y nunca se publica.
+    for (const [id, why, reason, change] of [
+      ["rdh", "una persona asignada", ["HUMAN_ASSIGNED"], `UPDATE "Conversation" SET status = 'ASIGNADA', "externalAssigneeId" = '165', "externalAssigneeType" = 'USER' WHERE id = 'rdh'`],
+      ["rdu", "un asignado del que no se sabe el tipo", ["HUMAN_ASSIGNED", "UNKNOWN_PARTY"], `UPDATE "Conversation" SET "externalAssigneeId" = '901', "externalAssigneeType" = NULL WHERE id = 'rdu'`],
+      ["rdp", "la etiqueta de pausa", ["PAUSED"], `UPDATE "Conversation" SET "externalLabels" = ARRAY['ia_pausa'] WHERE id = 'rdp'`],
+    ] as const) {
+      await check(`modo redactado: con ${why} mientras se lee un pedido, la decisión se descarta sin la nota, tampoco como hipotética, y sin acciones`, async () => {
+        await saveCfg(db, shadowConfig({ replyStyle: "redactado", dailyCapMicroUsd: 50_000_000 }), "u-1");
+        const m = redacted([GOOD], async (_calls, task) => { if (task === "extract") await x(change); });
+        await open(id); await say(id, "CUSTOMER", 58, ORDER);
+        await runConversation(id, workerFor(id, production({ model: m.model })));
+        assert.deepEqual(m.out.tasks, ["extract"], "la misma lectura que en la comparación");
+        const t = await turns(id);
+        assert.equal(t.length, 1, JSON.stringify(t)); assert.equal(t[0].status, "DESCARTADO"); assert.ok((reason as readonly string[]).includes(t[0].checkReason ?? ""), String(t[0].checkReason));
+        assert.equal(t[0].note, null, "sin nota, tampoco hipotética");
+        assert.equal(await actions(id), 0, "nada publicado");
+      });
+    }
+    await check("el tope del día con lo gastado aislado: un micro dólar menos que la reserva de redactado no llama al modelo; justo la reserva, decide; entre la reserva de Actual y la de redactado, Actual decide y redactado no", async () => {
+      const ACTUAL = worstTurnMicroUsd(), REDACTED = worstTurnMicroUsd(undefined, "redactado");
+      assert.deepEqual([ACTUAL, REDACTED], [465_000, 655_000], "las reservas de una decisión de cada modo");
+      // Lo ya gastado hoy por las pruebas anteriores, medido con la misma cuenta del tope: cada tope de acá es eso más la reserva.
+      const spentNow = async () => runtimeBudget(await loadRuntimeSpend(db, clock), 0).spentMicroUsd;
+      const calls = (id: string) => n(`SELECT count(*) AS n FROM "AgentModelCall" WHERE "conversationId" = $1`, id);
+      let spent = await spentNow();
+      await saveCfg(db, shadowConfig({ replyStyle: "redactado", dailyCapMicroUsd: spent + REDACTED - 1 }), "u-1");
+      const below = redacted([GOOD]);
+      await open("rb1"); await say("rb1", "CUSTOMER", 58, HOURS);
+      await runConversation("rb1", workerFor("rb1", production({ model: below.model })));
+      let t = await turns("rb1");
+      assert.equal(t.length, 1); assert.equal(`${t[0].status} ${t[0].checkReason}`, "DESCARTADO BUDGET");
+      assert.deepEqual(below.out.tasks, [], "ninguna llamada"); assert.equal(await calls("rb1"), 0);
+      assert.equal(await spentNow(), spent, "un corte por el tope no gasta");
+      await saveCfg(db, shadowConfig({ replyStyle: "redactado", dailyCapMicroUsd: spent + REDACTED }), "u-1");
+      const exact = redacted([GOOD]);
+      await open("rb2"); await say("rb2", "CUSTOMER", 58, HOURS);
+      await runConversation("rb2", workerFor("rb2", production({ model: exact.model })));
+      t = await turns("rb2");
+      assert.equal(t.length, 1); assert.equal(t[0].status, "DECIDIDO", JSON.stringify(t[0])); assert.equal(t[0].action, "reply"); assert.equal(t[0].checkAction, "keep");
+      assert.deepEqual(exact.out.tasks, ["understand", "compose", "verify"]);
+      // Entre las dos reservas: Actual entra, redactado no.
+      spent = await spentNow();
+      const between = spent + ACTUAL + Math.floor((REDACTED - ACTUAL) / 2);
+      await saveCfg(db, shadowConfig({ dailyCapMicroUsd: between }), "u-1");
+      const actual = tapped(async () => {});
+      await open("rb3"); await say("rb3", "CUSTOMER", 58, HOURS);
+      await runConversation("rb3", workerFor("rb3", production({ model: actual.model })));
+      t = await turns("rb3");
+      assert.equal(t.length, 1); assert.equal(t[0].status, "DECIDIDO", JSON.stringify(t[0])); assert.ok(actual.out.calls > 0);
+      spent = await spentNow();
+      await saveCfg(db, shadowConfig({ replyStyle: "redactado", dailyCapMicroUsd: spent + ACTUAL + Math.floor((REDACTED - ACTUAL) / 2) }), "u-1");
+      const over = redacted([GOOD]);
+      await open("rb4"); await say("rb4", "CUSTOMER", 58, HOURS);
+      await runConversation("rb4", workerFor("rb4", production({ model: over.model })));
+      t = await turns("rb4");
+      assert.equal(t.length, 1); assert.equal(`${t[0].status} ${t[0].checkReason}`, "DESCARTADO BUDGET");
+      assert.deepEqual(over.out.tasks, [], "ninguna llamada");
       await saveCfg(db, shadowConfig({ dailyCapMicroUsd: 50_000_000 }), "u-1");
     });
     await check("un envío del agente sin confirmar frena el turno siguiente", async () => {
