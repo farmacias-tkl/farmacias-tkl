@@ -80,6 +80,11 @@ export interface TurnExpect {
   geoNever?: string[];
   /** Cuántas veces se llamó al modelo en el turno. */
   modelCalls?: number;
+  /**
+   * Una derivación con texto (`true`) le deja un texto al cliente; una sin texto (`false`), no. Sin el campo no se compara.
+   * Revisión de 4.8: "pasa a una persona con un texto" no se daba por cumplido sin mirar el texto.
+   */
+  notice?: boolean;
   /** Falla conocida: por qué hoy no da lo esperado. El turno queda pendiente y no rompe la prueba. Puede ser de un solo modo. */
   known?: string | { actual?: string; redactado?: string };
   /**
@@ -115,6 +120,11 @@ export interface Conversation {
   geo?: GeoScript;
   /** En qué modos corre. Sin esto, en los dos. */
   styles?: ReadonlyArray<"actual" | "redactado">;
+  /**
+   * Como la sombra en producción (TurnContext.carryState = false): lo que decide el agente no se publica, así que no
+   * entra al historial, y el estado de un turno no pasa al siguiente.
+   */
+  shadow?: true;
   steps: ConversationStep[];
 }
 
@@ -165,6 +175,8 @@ export function judge(expect: TurnExpect, got: { decision: Decision; reply: stri
   if (expect.geoSent !== undefined && JSON.stringify(expect.geoSent) !== JSON.stringify(got.geoSent)) differences.push(`al servicio de mapas salió ${JSON.stringify(got.geoSent)} y se esperaba ${JSON.stringify(expect.geoSent)}`);
   for (const piece of expect.geoNever ?? []) if (got.geoSent.some((sent) => fold(sent).includes(fold(piece)))) differences.push(`al servicio de mapas no tenía que salir: "${piece}"`);
   if (expect.modelCalls !== undefined && got.modelTasks.length !== expect.modelCalls) differences.push(`llamadas al modelo: ${got.modelTasks.length}, se esperaban ${expect.modelCalls}`);
+  if (expect.notice === true && reply === null) differences.push("pasó a una persona sin dejarle un texto al cliente");
+  if (expect.notice === false && reply !== null) differences.push("le dejó un texto al cliente y no correspondía");
 
   let observed: ObservedOutcome;
   // Un fallo técnico se cuenta siempre como tal, aunque el turno haya terminado como se esperaba (pasó a una persona).
@@ -207,7 +219,7 @@ export async function runConversation(conversation: Conversation, knowledge: Sim
     const back = stored === null ? null : readStoredState(JSON.parse(JSON.stringify(stored)));
     if (stored !== null && back === null) throw new Error(`${conversation.name}: el estado guardado no vuelve a entrar (turno ${turns.length + 1})`);
     const turn = await runTurn(snapshot, { model: counted, knowledge: knowledge.source, branchNames: { ...knowledge.branchNames }, ...(maps === null ? {} : { geo: maps.client }) }, back);
-    stored = turn.stored;
+    stored = conversation.shadow === true ? null : turn.stored;
     // Una derivación puede llevar un aviso para el cliente ("Un compañero te responde…", el de fuera de horario): también le llega, se revisa antes de enviar y queda en el historial.
     const reply = (turn.decision.action === "reply" || turn.decision.action === "derive") && turn.decision.text !== null ? turn.decision.text : null;
     const geoSent = (maps?.calls ?? []).flatMap((call) => (call.kind === "locate" ? [call.text] : []));
@@ -215,7 +227,7 @@ export async function runConversation(conversation: Conversation, knowledge: Sim
     const checked = reply === null ? null : revalidate(turn.decision, withOrderForm(snapshot, turn.order.form), { knowledge: knowledge.source, branchNames: { ...knowledge.branchNames } }, turn.order.form);
     turns.push({ n: turns.length + 1, said: step.text ?? "(adjunto)", expect: step.expect, ...got, check: checked === null ? null : `${checked.action}:${checked.reason}`, ...judge(step.expect, got) });
     // Lo que el agente contestó de verdad entra al historial del turno siguiente.
-    if (reply !== null) { messages.push({ from: "agente", minute, text: reply }); minute += 1; }
+    if (reply !== null && conversation.shadow !== true) { messages.push({ from: "agente", minute, text: reply }); minute += 1; }
   }
   return { conversation, turns };
 }

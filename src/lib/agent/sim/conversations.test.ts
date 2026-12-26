@@ -129,6 +129,34 @@ test("lo que sale al servicio de mapas se compara entero, y lo que no puede sali
   assert.equal(judge({ outcome: "completa", geoNever: ["plan"] }, got({ text: "x" }, { geoSent: ["Calle Inventada 1, con el Plan"] })).differences.length, 1);
 });
 
+test("revisión de 4.8: una derivación con texto exige el texto, y una sin texto exige que no lo haya", () => {
+  const derived = decision({ action: "derive", reason: "SHIPPING_COST", needsHuman: true });
+  const run = (expect: TurnExpect, reply: string | null) => judge(expect, { decision: { ...derived, text: reply }, reply, note: null, modelTasks: [], geoSent: [] }).differences;
+  assert.deepEqual(run({ outcome: "derivacion", human: true, notice: true }, null), ["pasó a una persona sin dejarle un texto al cliente"]);
+  assert.deepEqual(run({ outcome: "derivacion", human: true, notice: true }, "Un compañero del equipo te responde en breve."), []);
+  assert.deepEqual(run({ outcome: "derivacion", human: true, notice: false }, "Un compañero del equipo te responde en breve."), ["le dejó un texto al cliente y no correspondía"]);
+  assert.deepEqual(run({ outcome: "derivacion", human: true, notice: false }, null), []);
+  // Sin el campo no se compara, como antes.
+  assert.deepEqual(run({ outcome: "derivacion", human: true }, null), []);
+});
+
+test("en la sombra no hay arrastre: lo que decidió no entra al historial y el estado no pasa al turno siguiente, como en producción", async () => {
+  const { turns } = await runConversation({ ...order, shadow: true }, KNOWLEDGE.muestra());
+  assert.equal(turns.length, 2);
+  assert.notEqual(turns[0].reply, null);
+  const knowledge = KNOWLEDGE.muestra();
+  const deps = { model: rulesModel(), knowledge: knowledge.source, branchNames: knowledge.branchNames };
+  // El segundo turno se decide con los dos mensajes del cliente solos y sin ficha: igual que la foto armada a mano así.
+  const byHand = await decideWithOrder(buildSnapshot([
+    { from: "cliente", minute: 0, text: "Hola, quiero pedir un Analgésico Inventado 400" }, { from: "cliente", minute: 1, text: "lo retiro" },
+  ], { nowMinute: 1 }, new Date(DEFAULT_BASE)), deps, null);
+  assert.equal(turns[1].reply, byHand.decision.text);
+  assert.equal(turns[1].decision.reason, byHand.decision.reason);
+  // Con arrastre, el mismo segundo turno sigue el pedido: la diferencia es real.
+  const carried = await runConversation(order, KNOWLEDGE.muestra());
+  assert.notEqual(carried.turns[1].decision.reason === turns[1].decision.reason && carried.turns[1].reply === turns[1].reply, true);
+});
+
 // ── Las fallas conocidas ─────────────────────────────────────────────────────────────────────────
 const fake = (expect: TurnExpect, over: Partial<Decision>): { style: string; result: ConversationResult } => {
   const g = got(over);
