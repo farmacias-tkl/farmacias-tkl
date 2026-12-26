@@ -77,7 +77,9 @@ export async function handleAck(req: { authorization: string | null; body: strin
   try {
     return { status: 200, body: { status: await deps.ack(m[1]) } };
   } catch (e) {
-    console.error("[sync/agent-runtime-sweep/ack]", failureCode(e));
+    // Solo el código fijo, como en el barrido: el error no se imprime (src/lib/no-raw-error-log.test.ts).
+    const code = failureCode(e);
+    console.error("[sync/agent-runtime-sweep/ack]", code);
     return { status: 500, body: { status: "error" } };
   }
 }

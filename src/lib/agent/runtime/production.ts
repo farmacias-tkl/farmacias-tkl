@@ -300,7 +300,9 @@ async function sweepCounting(p: ProductionDeps, options: { limit: number }): Pro
     } catch (e) {
       // Sin tiempo o con un error, la recuperación no terminó: lo ve la tarea programada.
       incomplete = true; recoveryFailed = true;
-      console.error(isOutOfTime(e) ? "[agent-runtime] la recuperación de avisos se quedó sin tiempo" : "[agent-runtime] no se pudieron mirar los avisos perdidos");
+      // Solo un texto fijo: el error no se imprime (src/lib/no-raw-error-log.test.ts).
+      const late = isOutOfTime(e);
+      console.error(late ? "[agent-runtime] la recuperación de avisos se quedó sin tiempo" : "[agent-runtime] no se pudieron mirar los avisos perdidos");
     }
   }
   if (mode === "apagado") return { result: { ...NOTHING, purged, ...(recoveryFailed ? { recoveryFailed } : {}) }, left: 0, incomplete };
