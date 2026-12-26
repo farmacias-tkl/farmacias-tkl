@@ -2471,7 +2471,8 @@ async function main() {
       const model = (conversationId: string, record: (call: never) => Promise<void>) => {
         const logged = <I, O>(task: string, call: (i: I) => O) => async (i: I) => {
           out.tasks.push(task);
-          const r = call(i);
+          // Como el cliente real (model/anthropic.ts): una llamada que sale bien trae su uso, y la decisión lo guarda (las métricas lo leen).
+          const r = { ...(call(i) as object), usage: { model: "claude-prueba", inputTokens: 10, outputTokens: 5, ms: 1 } } as O;
           await record({ conversationId, task, model: "claude-prueba", result: "ok", failure: null, inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, ms: 1 } as never);
           await after(out.tasks.length, task);
           return r;
@@ -2524,6 +2525,29 @@ async function main() {
       const [saved] = await q<{ all: string }>(`SELECT row_to_json(a)::text AS all FROM "AgentTurn" a WHERE "conversationId" = 'rd3'`);
       assert.ok(!saved.all.includes("25 horas") && !saved.all.includes("sentence"), "ninguna frase rechazada, en ninguna columna");
       assert.equal(await actions("rd3"), 0, "nada publicado");
+    });
+    // Las métricas de la sombra (docs/integrations/agente-ia-metricas-sombra.sql) leen estos campos de lo que guarda el agente de verdad:
+    // si cambia la forma de la decisión guardada, esta prueba lo dice antes de que las cifras salgan mal.
+    await check("las métricas leen lo que guarda el agente: llamadas, aclaración, derivación con texto, causa del reintento, regla final y segunda lectura", async () => {
+      const rows = await q<{ c: string; action: string; texto: boolean; persona: boolean; aclaracion: boolean; llamadas: number; registradas: number; sin_precio: number; causa: string | null; final: string | null; lectura: string | null; reintento: string | null }>(`
+        SELECT t."conversationId" AS c, t.action, t.text IS NOT NULL AS texto, t."needsHuman" AS persona,
+          coalesce(t.template ~ '(^|_)ASK(_|$)' OR t.template = 'ORDER_CLARIFICATION', false) AS aclaracion,
+          jsonb_array_length(CASE WHEN jsonb_typeof(t.decision -> 'modelUsage') = 'array' THEN t.decision -> 'modelUsage' ELSE '[]'::jsonb END)::int AS llamadas,
+          (SELECT count(*) FROM "AgentModelCall" m WHERE m."conversationId" = t."conversationId" AND m.source = 'sombra')::int AS registradas,
+          (SELECT count(*) FROM "AgentModelCall" m WHERE m."conversationId" = t."conversationId" AND m.source = 'sombra' AND m."costMicroUsd" IS NULL)::int AS sin_precio,
+          t.decision -> 'verification' -> 'rejections' -> 0 ->> 'rule' AS causa, t.decision -> 'verification' ->> 'failedRule' AS final,
+          t.decision -> 'verification' ->> 'secondReading' AS lectura, t.decision -> 'verification' ->> 'retried' AS reintento
+        FROM "AgentTurn" t WHERE t."conversationId" IN ('rd1', 'rd3') ORDER BY 1`);
+      assert.equal(rows.length, 2, JSON.stringify(rows));
+      const [ok, rejected] = rows;
+      // rd1: respuesta que no es aclaración ni pide una persona (resolución potencial), con el reintento y la segunda lectura.
+      assert.deepEqual([ok.action, ok.texto, ok.persona, ok.aclaracion], ["reply", true, false, false], JSON.stringify(ok));
+      assert.equal(typeof ok.causa, "string"); assert.equal(ok.final, null); assert.equal(ok.lectura, "supported"); assert.equal(ok.reintento, "true");
+      // rd3: derivación con texto, con las dos reglas y sin segunda lectura.
+      assert.deepEqual([rejected.action, rejected.texto, rejected.persona], ["derive", true, true], JSON.stringify(rejected));
+      assert.equal(typeof rejected.causa, "string"); assert.equal(typeof rejected.final, "string"); assert.equal(rejected.lectura, "not_run"); assert.equal(rejected.reintento, "true");
+      // Las llamadas de la decisión son las registradas, y un modelo sin precio cuenta como "sin precio" (M8 lo separa).
+      for (const r of rows) { assert.ok(r.llamadas > 0 && r.llamadas === r.registradas, JSON.stringify(r)); assert.equal(r.sin_precio, r.registradas); }
     });
     // Un pedido deja una nota: la ficha para el equipo. En sombra se guarda en la decisión como hipotética y no se publica.
     const ORDER = "Quiero un jarabe inventado";
