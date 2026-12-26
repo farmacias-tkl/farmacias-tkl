@@ -1,8 +1,25 @@
 # Métricas de la sombra del agente IA
 
-Consultas en `agente-ia-metricas-sombra.sql`. Son de solo lectura y devuelven únicamente cantidades,
-porcentajes, duraciones y costos: nunca textos, teléfonos, nombres ni identificadores. No amplían lo que se
-guarda.
+Consultas en `agente-ia-metricas-sombra.sql`. Son de solo lectura y devuelven cantidades, porcentajes,
+duraciones, costos y, en M8, el identificador del modelo: nunca textos, teléfonos, nombres ni identificadores de
+conversaciones o mensajes. No amplían lo que se guarda.
+
+La prueba `src/lib/agent/runtime/metricas-sombra.smoke.ts` corre las consultas tal como están en el archivo sobre
+una base local efímera con datos inventados de resultado conocido, y compara cada cifra. Si se cambia una
+consulta, se corre esa prueba.
+
+## Cinco conceptos que no se mezclan
+
+- **Respuesta generada:** la decisión trae un texto para el cliente: una respuesta o una derivación con texto.
+- **Aclaración solicitada:** una respuesta que le pregunta algo al cliente (las plantillas con `ASK` y
+  `ORDER_CLARIFICATION`). Es respuesta generada, pero no resolución.
+- **Derivación:** la decisión pasa la conversación a una persona, con texto o sin texto.
+- **Resolución potencial sin intervención humana:** una respuesta que no es aclaración y no pide una persona.
+- **Resolución correcta confirmada:** solo la confirma la revisión humana de una muestra. Ninguna consulta la
+  calcula.
+
+Solo cuentan las decisiones vigentes: un turno reemplazado porque llegó otro mensaje mientras se decidía no
+llegó a valer. «A una persona» es la marca `needsHuman` de la decisión final, cualquiera sea la acción.
 
 ## Dos coberturas que no se mezclan
 
@@ -17,17 +34,17 @@ guarda.
 |---|---|---|
 | Mensajes de clientes | M1 | Directo: mensajes guardados |
 | Conversaciones distintas | M1 | Directo |
-| Turnos agrupados (mensajes a menos de 60 s) | M1, M2 | Reconstruido, aproximado: la sombra junta los mensajes que llegan mientras decide; la cantidad real de sus turnos es M4 |
-| Excluidos antes del modelo: menú, operador, resuelta | M2 | Reconstruido con el historial de estados |
+| Turnos agrupados (mensajes seguidos del cliente a menos de 60 s, sin un mensaje del bot o del operador en el medio) | M1, M2 | Reconstruido, aproximado: la sombra junta los mensajes que llegan mientras decide; la cantidad real de sus turnos es M4 |
+| Excluidos antes del modelo: menú, operador, resuelta | M2 | Reconstruido con el historial de estados hasta el mensaje, sin margen. Menú como la compuerta 11: pendiente, o el bot escribió después del turno. Un mensaje de cierre del menú cuenta como menú activo (la compuerta lo distingue leyendo el texto) |
 | Excluidos antes del modelo: reglas de texto (reclamo, urgencia, receta, adjunto, envío y las de `decide.ts`) | M5 | Directo: la decisión guarda la compuerta y el motivo |
-| Llegaron al modelo | M4, M5 | Directo, dentro de la retención: la decisión guarda sus llamadas |
-| Se generó una respuesta | M4 | Directo |
-| Habría resuelto sin una persona | M4 | Directo: respondió y no pidió una persona. **Si la respuesta era correcta lo dice la revisión humana** |
-| Descartados por presupuesto, prueba de fuga, vencimiento o intentos | M4, M5 | Directo: motivo del descarte |
+| Llegaron al modelo | M4, M5 | Directo, dentro de la retención: la decisión guarda sus llamadas. Una falla del modelo cuenta como «llegó con error» |
+| Respuesta generada, aclaración, derivación (con texto) | M4 | Directo |
+| Resolución potencial sin una persona | M4 | Directo: respondió, no es aclaración y no pidió una persona. **Si la respuesta era correcta lo dice la revisión humana** |
+| Descartados por presupuesto, prueba de fuga, vencimiento, intentos, una persona o la pausa | M4, M5 | Directo: en un descarte, primero el motivo de la revalidación |
 | Errores técnicos | M4, M5 | Directo |
 | Mensajes tapados por el filtro de privacidad | M6 | Directo, dentro de la retención |
-| Reintentos y reglas de redacción | M7 | Directo, dentro de la retención |
-| Costo por día, franja, tarea, modelo, conversación y respuesta | M8 | Directo |
+| Reintentos y reglas de redacción | M7 | Directo, dentro de la retención: la causa es la regla del primer texto rechazado (la decisión guarda las reglas, no las frases) |
+| Costo por día, franja, tarea, modelo, conversación y respuesta generada | M8 | Directo: gasto de las llamadas con precio registrado; las llamadas sin precio se cuentan aparte. Se divide antes de redondear |
 | Tiempo de procesamiento | M9 | Directo |
 | Potencial del menú de Emozion | M2, M3 | Reconstruido |
 
